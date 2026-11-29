@@ -20,7 +20,7 @@
 import { existsSync } from 'node:fs';
 import { requireGame } from '../src/lib/game.mjs';
 import {
-  streamCapture, aggregate, sessions, archetype, UNATTRIBUTED, resolveCapture, describeMissingCapture,
+  streamCapture, aggregate, sessions, archetype, UNATTRIBUTED, resolveCapture, describeMissingCapture, describeSessionBuild,
 } from '../src/capture.mjs';
 
 const argv = process.argv.slice(2);
@@ -118,9 +118,15 @@ if (cmd === 'info') {
       + (named ? '; `bench verify` says whether that is the installed one' : ', so no reader can place it on a build'));
   } else if (r.sessionRows.length) {
     const last = r.sessionRows[r.sessionRows.length - 1];
-    const boots = new Set(r.sessionRows.map((s) => `${s.bootBytes}/${s.bootMtimeMs}`));
+    const boots = new Set(r.sessionRows.map((s) => s.bootSha256 ?? `${s.bootBytes}/${s.bootMtimeMs}`));
+    // From probe v15 the row names the build itself (capture.mjs parseSession).
+    const named = describeSessionBuild(last);
     console.log(`${r.sessionRows.length} boot(s) recorded (${last.probe ?? 'probe ?'}), against ${boots.size} hlboot.dat - `
-      + `the last one ${last.bootBytes ?? '?'} bytes; \`bench verify\` says whether that is the installed one`);
+      + `the last one ${named ?? `${last.bootBytes ?? '?'} bytes`}; \`bench verify\` says whether that is the installed one`);
+    if (last.hooks) {
+      console.log(`the probe installed ${last.hooks.installed} of its ${last.hooks.declared} hooks on that boot`
+        + (last.hooksOff?.length ? `; not installed: ${last.hooksOff.map((h) => `${h.role} (${h.why || '?'})`).join(', ')}` : ''));
+    }
   } else {
     console.log('no session row: written by probe v9 or older, so the file does not say which build it was recorded on');
   }

@@ -23,6 +23,32 @@
 // BUILD a stretch of the log was recorded on; v9 and older wrote none, so a
 // log without one predates this probe. See captureEra below.
 //
+// Probe v15 and v16 (2026-11-29) run on any build of the game, each hook
+// checked against the running game's own function at load, and their
+// session row names the build outright: `boot_sha256`, `steam_build`,
+// `branch`, `gated=0|1` (the boot the probe was built against or not), and
+// the hooks the loader installed (`hooks=<installed>/<declared>`,
+// `hooks_off`, `hooks_via=<role>:<Class.method#variant>|...`). parseSession
+// reads them, and captureEra holds the hash to the loaded data's. What the
+// rows carry differs by branch, not by probe:
+//
+//   * an `inflict` row on the public branch (Steam build 26297974) comes from
+//     ent.Unit.rpcReceiveDamage__impl, whose DamageResult carries the skill:
+//     skill_id names it - a status's own id for its tick - and extra adds
+//     `step=<the step's index>;hits=<the hit's count>` and `kill=1`, and no
+//     `attack=`. On the PTR the skill column is empty and the reader below
+//     names it from the step, hit and proj_hit rows around it. A named row
+//     never reaches that reader.
+//   * `heal` and `step` rows come from the public branch's variants of the
+//     same targets (`rpcDisplayHeal__impl#damageResult`,
+//     `clientsPlayStep__impl#noStartPos`) with the PTR's columns.
+//   * snap_gear adds `flags=<raw bits>` (Flawless bit 1, Prismatic bit 2),
+//     `prismatic=1`, `infusion=` and `infusion_stat=`, each written when set;
+//     a `snap_infusion` row per infusion worn gives the piece count and the
+//     passive's rank; and v16 writes the gear carried in the bag (`bag`, then
+//     `snap_bag` with snap_gear's fields and the bag position in `stacks`).
+//     See snapshots().
+//
 // This file is the only authoritative thing the bench has. Everything else in
 // src/ is a claim about how Farever computes damage; this is a record of what
 // Farever computed. Where the two disagree, this wins.
@@ -213,7 +239,41 @@ export function parseSession(r) {
     // parses to the object it always did, so `--json` output is unchanged.
     ...(typeof x.build === 'string' && x.build !== '' ? { build: x.build } : {}),
     ...(x.presses !== undefined ? { presses: n(x.presses) } : {}),
+    // Probe v15 on: the build by hash, Steam's build id and branch, and the
+    // hooks (see the header). Again only on the rows that carry them.
+    ...probeBuildOf(x),
   };
+}
+
+// The build and hooks a v15+ session row names. A sha256 that is not 64 hex
+// digits and a build id that is not a number are not kept.
+function probeBuildOf(x) {
+  const out = {};
+  if (typeof x.boot_sha256 === 'string' && /^[0-9a-f]{64}$/i.test(x.boot_sha256)) out.bootSha256 = x.boot_sha256.toLowerCase();
+  if (typeof x.steam_build === 'string' && /^\d{1,12}$/.test(x.steam_build)) out.steamBuild = x.steam_build;
+  if (typeof x.branch === 'string' && x.branch !== '') out.branch = x.branch;
+  if (x.gated === '0' || x.gated === '1') out.gated = x.gated === '1';
+  const hooks = typeof x.hooks === 'string' ? /^(\d+)\/(\d+)$/.exec(x.hooks) : null;
+  if (hooks) out.hooks = { installed: Number(hooks[1]), declared: Number(hooks[2]) };
+  // `<role>:<why>|...` and `<role>:<target>|...`, cut at each entry's first
+  // colon: a target is `Class.method` or `Class.method#variant`.
+  const pairs = (s) => (typeof s === 'string' ? s.split('|').filter(Boolean).map((e) => {
+    const i = e.indexOf(':');
+    return i < 0 ? [e, ''] : [e.slice(0, i), e.slice(i + 1)];
+  }) : null);
+  const off = pairs(x.hooks_off);
+  if (off) out.hooksOff = off.map(([role, why]) => ({ role, why }));
+  const via = pairs(x.hooks_via);
+  if (via) out.hooksVia = Object.fromEntries(via);
+  return out;
+}
+
+// A build as a session row names it, in words: "Steam build 26297974
+// (public), hlboot.dat sha256 5133f32393ca". Null when the row names none.
+export function describeSessionBuild(s) {
+  if (!s?.bootSha256 && !s?.steamBuild) return null;
+  const steam = s.steamBuild ? `Steam build ${s.steamBuild}${s.branch ? ` (${s.branch})` : ''}` : null;
+  return [steam, s.bootSha256 ? `hlboot.dat sha256 ${s.bootSha256.slice(0, 12)}` : null].filter(Boolean).join(', ');
 }
 
 // The two facts a session row carries, off the installed bytecode.
@@ -244,9 +304,17 @@ export function bootFacts(gameDir) {
 // - another build, unless Steam merely re-verified the file - and one that did
 // not is an old probe running on this boot, about which nothing can be said.
 //
+// A session row of probe v15 or later names its hlboot.dat by sha256, and the
+// loaded data's own hash (`bootSha`) is then the whole answer: the same hash
+// is this build, any other is another build, and the sentence names both -
+// the capture's Steam build and branch as its row says them, and the loaded
+// data's where the caller knows them (`bootBuild`: { steamBuild, branch }).
+// The size-and-date rule below stays for the rows that name no hash, and for
+// a caller with no hash of its own.
+//
 // `onThisBuild` is true, false, or null for "cannot tell"; `reason` is the
 // sentence to print. Pure, so it can be tested without a game.
-export function captureEra({ sessionRows = [], from = null, to = null, boot = null, bootSha = null } = {}) {
+export function captureEra({ sessionRows = [], from = null, to = null, boot = null, bootSha = null, bootBuild = null } = {}) {
   const day = (ms) => (ms == null ? '?' : new Date(ms).toISOString().slice(0, 10));
   const sorted = [...sessionRows].filter((s) => s.ts != null).sort((a, b) => a.ts - b.ts);
   const opener = from == null ? null : sorted.filter((s) => s.ts <= from).pop() ?? null;
@@ -282,6 +350,27 @@ export function captureEra({ sessionRows = [], from = null, to = null, boot = nu
         + 'so which build it describes cannot be told' };
   }
   // --- end of the combat-log branch -------------------------------------------
+  // --- a probe's session row that names its hlboot.dat by hash (v15 on) -------
+  const loaded = typeof bootSha === 'string' && /^[0-9a-f]{64}$/i.test(bootSha) ? bootSha.toLowerCase() : null;
+  const hashed = sessions.filter((s) => typeof s.bootSha256 === 'string');
+  if (loaded && hashed.length) {
+    const theirs = bootBuild?.steamBuild
+      ? `Steam build ${bootBuild.steamBuild}${bootBuild.branch ? ` (${bootBuild.branch})` : ''}, hlboot.dat sha256 ${loaded.slice(0, 12)}`
+      : `hlboot.dat sha256 ${loaded.slice(0, 12)}`;
+    const other = hashed.find((s) => s.bootSha256 !== loaded);
+    if (other) {
+      return { ...out, onThisBuild: false, captureBuild: describeSessionBuild(other),
+        reason: `recorded on another build: its session row (${other.probe ?? 'probe ?'}, ${day(other.ts)}) names ${describeSessionBuild(other)}, `
+          + `and the loaded data is ${theirs}` };
+    }
+    // Every row of the window names the loaded hash, and nothing of the
+    // window lies before the first of them.
+    if (hashed.length === sessions.length && (opener || from == null)) {
+      const last = sessions[sessions.length - 1];
+      return { ...out, onThisBuild: true, captureBuild: describeSessionBuild(last),
+        reason: `recorded on this build (${last.probe ?? 'probe ?'} session row of ${day(last.ts)} names ${describeSessionBuild(last)}, the loaded data's)` };
+    }
+  }
   if (!boot) {
     return { ...out, onThisBuild: null, reason: 'the installed hlboot.dat could not be read, so the capture\'s build cannot be told' };
   }
@@ -1020,6 +1109,12 @@ async function unknownPlacements(path) {
   return map;
 }
 
+// A probe's session row standing as a file's first line (see streamCapture).
+function isBootCut(line) {
+  const p = splitRow(line);
+  return !!p && /^\d+$/.test(p[0]) && p[1] === 'session' && p[4] === 'bench-probe';
+}
+
 export async function streamCapture(path, onRow, { marks = null, affinities = null, bounces = null } = {}) {
   if (!existsSync(path)) throw new Error(`capture: no such file ${path}`);
   // A combat log (gzip, or JSON on its first line): see the block above.
@@ -1041,16 +1136,20 @@ export async function streamCapture(path, onRow, { marks = null, affinities = nu
   for await (const line of rl) {
     lineNo++;
     if (lineNo === 1) {
-      header = line;
       const got = line.split(',');
       const missing = COLUMNS.filter((c) => !got.includes(c));
-      if (missing.length) {
+      // A log CUT AT A BOOT: the probe writes its column names once, when it
+      // starts a file, and every boot after that opens with a session row
+      // (`<ts>,session,,,bench-probe,<schema>,...`) - so one boot copied out
+      // of the appended log starts on that row, with no header above it. The
+      // row is the probe's own mark; anything else on line 1 is no log.
+      if (missing.length && !isBootCut(line)) {
         throw new Error(
           `capture: ${path} is not a bench-probe log - missing column(s) ` +
           `${missing.join(', ')}. Header was: ${line}`
         );
       }
-      continue;
+      if (!missing.length) { header = line; continue; }
     }
     if (!line) continue;
 
@@ -1751,6 +1850,11 @@ export async function freeFrame(path, { source, windows = null, heldMs = 60 } = 
 // not resolved yet (`#-1`: half of Death Mark's on 2026-11-28) is the next
 // instance of that unit the source hits, until that instance's own row ends
 // it.
+// A swing is a row the probe marks `attack=1` (v12 on, the PTR's damage RPC).
+// The public branch's damage row carries no attack flag: the server names the
+// skill itself (`step=` on the row), so a row it names after a base-attack
+// link is that link's swing - each of Emsey's four dagger links lands from
+// one step, step 2 on all 1 020 of their rows on 2026-11-29.
 export async function swingStates(path, { source, target, windows = null, swings, affinities = null } = {}) {
   const inWindows = windowTest(windows);
   const worn = new Map();       // wearer -> Map(status -> stacks)
@@ -1776,7 +1880,8 @@ export async function swingStates(path, { source, target, windows = null, swings
     if (p?.size && r.source === source) { for (const [k, v] of p) on(r.target).set(k, v); p.clear(); }
     if (r.source !== source || archetype(r.target) !== target || !swings.has(r.skill)) return;
     if (r.ts == null || !inWindows(r.ts) || (r.crit && r.crit !== '0')) return;
-    if (parseExtra(r.extra).attack !== '1') return;
+    const x = parseExtra(r.extra);
+    if (x.attack !== '1' && !(x.attack === undefined && x.step !== undefined)) return;
     out.push({ ts: r.ts, skill: r.skill, amount: Number(r.amount), target: new Map(on(r.target)), self: new Map(on(source)) });
   }, { affinities });
   return out;
@@ -2043,6 +2148,61 @@ export function affixEnumNamed(s, kinds) {
   return m[2] != null ? `${name}:${m[2]}` : name;
 }
 
+// One piece of gear as snap_gear and snap_bag write it. `probe` is the schema
+// of the boot the row is from (its session row's `probe=v<n>`), null where no
+// session row said.
+//
+// Up to v14 a key the row does not carry was never written by that probe,
+// and is left off: inventory.mjs reads a missing key as "not recorded", which
+// is not "not infused". From v15 the probe writes `infusion=`,
+// `infusion_stat=` and `prismatic=1` whenever they are set and `flags=`
+// whenever the flags were read (BenchProbeMod gearExtra), so on its rows an
+// absent infusion is none, recorded, and the flags say Flawless (bit 1) and
+// Prismatic (bit 2) both ways; with no `flags=` Prismatic is unread (null).
+// A row with `flags=` is v15's whatever the session row said.
+function gearOf(kind, x, probe) {
+  const num = (v) => (v === '' || v === undefined ? null : Number(v));
+  const flags = typeof x.flags === 'string' && /^\d+$/.test(x.flags) ? Number(x.flags) : null;
+  const g = {
+    kind,
+    upgrade: num(x.upgrade),
+    level: num(x.level),
+    rarity: x.rarity === '' || x.rarity === undefined ? null : x.rarity,
+    ilevel: num(x.ilevel),
+    flawless: x.flawless === '1' || (flags !== null && (flags & 1) !== 0),
+  };
+  // The infusion fields, under the names the modkit dump uses (the probe's
+  // `infusion_stat` and the game's own `infusionBonusStat` are accepted).
+  const stat = x.infusion_stat ?? x.infusionStat ?? x.infusionBonusStat;
+  if ((probe != null && probe >= 15) || x.flags !== undefined) {
+    g.infusion = x.infusion || null;
+    g.infusionStat = stat || null;
+    g.prismatic = flags !== null ? (flags & 2) !== 0 : (x.prismatic === '1' ? true : null);
+    if (flags !== null) g.flags = flags;
+    return g;
+  }
+  if (x.infusion !== undefined) g.infusion = x.infusion === '' ? null : x.infusion;
+  if (stat !== undefined) g.infusionStat = stat || null;
+  if (x.prismatic !== undefined) g.prismatic = x.prismatic === '1';
+  return g;
+}
+
+// The probe schema a session row names (`v16` -> 16), or null.
+const probeSchema = (s) => { const m = /^v(\d+)$/.exec(s?.probe ?? ''); return m ? Number(m[1]) : null; };
+
+// THE BAG (probe v16). The gear the hero carries and does not wear: a `bag`
+// row (amount the piece count, extra `key=` the probe's change key) and one
+// `snap_bag` row per piece, snap_gear's fields with the bag position in
+// `stacks`. Written on a change key of its own - loot and selling write a new
+// bag, never a new snapshot - so the bag is a timeline beside the snapshots:
+// `bags` on the result, each { actor, ts, count, key, gear: [piece + place] },
+// and on a snapshot the one standing when it was written (`bag`): the last
+// before it, or the one the same poll wrote right after its rows. Only worn
+// gear gets snap_affix rows; a carried piece has no affix values.
+//
+// Nothing in the bench takes owned-but-unworn gear yet - the build readers
+// (toLoadout, the character sheet) take what is worn, and the search takes
+// the whole catalogue - so the bag is read and carried, and priced nowhere.
 export async function snapshots(path, { source = null } = {}) {
   const open = new Map();   // actor -> the snapshot currently being filled
   const out = [];
@@ -2051,8 +2211,26 @@ export async function snapshots(path, { source = null } = {}) {
   // pressed" only in a log that writes them, and this pass reads every row
   // anyway.
   let pressRows = 0;
+  let probe = null;           // the schema of the boot the rows are from
+  const bags = [];
+  const bagOf = new Map();    // actor -> the bag standing
+  let burst = null;           // the actor whose snapshot rows the previous row was
 
   const receipt = await streamCapture(path, (r) => {
+    if (r.event === 'session') { probe = probeSchema(parseSession(r)); burst = null; return; }
+    const ofSnapshot = !!r.event && (r.event.startsWith('snap') || r.event === 'bag');
+    if (!ofSnapshot) burst = null;
+    if ((r.event === 'bag' || r.event === 'snap_bag') && (!source || r.source === source)) {
+      if (r.event === 'bag') {
+        const b = { actor: r.source, ts: r.ts, count: r.amount, key: parseExtra(r.extra).key ?? '', gear: [] };
+        bags.push(b);
+        bagOf.set(r.source, b);
+        if (burst === r.source && open.get(r.source)) open.get(r.source).bag = b;
+      } else {
+        bagOf.get(r.source)?.gear.push({ ...gearOf(r.skill, parseExtra(r.extra), probe), place: r.stacks });
+      }
+      return;
+    }
     // Damage attributed to whichever build was standing when it landed. Counted
     // here because this pass is already reading every row, and because picking a
     // snapshot by recency picks the one written as the player logged out - which
@@ -2077,6 +2255,7 @@ export async function snapshots(path, { source = null } = {}) {
     }
     if (!r.event || !r.event.startsWith('snap')) return;
     if (source && r.source !== source) return;
+    burst = r.source;
 
     if (r.event === 'snap') {
       const x = parseExtra(r.extra);
@@ -2098,6 +2277,7 @@ export async function snapshots(path, { source = null } = {}) {
         damage: 0,
         targets: {},
       };
+      if (bagOf.has(r.source)) s.bag = bagOf.get(r.source);
       open.set(r.source, s);
       out.push(s);
       return;
@@ -2107,27 +2287,24 @@ export async function snapshots(path, { source = null } = {}) {
     if (!s) return;   // a burst whose marker was rotated out of this file
     const x = parseExtra(r.extra);
     switch (r.event) {
-      case 'snap_gear': {
-        const num = (v) => (v === '' || v === undefined ? null : Number(v));
-        s.gear.push({
-          kind: r.skill,
-          upgrade: num(x.upgrade),
-          level: num(x.level),
-          rarity: x.rarity === '' || x.rarity === undefined ? null : x.rarity,
-          ilevel: num(x.ilevel),
-          flawless: x.flawless === '1',
-          // The infusion fields, under the names the modkit dump uses
-          // (`infusionBonusStat`, the game's own field name, is accepted).
-          // Set ONLY when the row carries the key: a probe that predates
-          // them writes none, and inventory.mjs reads a missing key as "not
-          // recorded" - which is not the same thing as "not infused".
-          ...(x.infusion !== undefined ? { infusion: x.infusion === '' ? null : x.infusion } : {}),
-          ...((x.infusionStat ?? x.infusionBonusStat) !== undefined
-            ? { infusionStat: (x.infusionStat ?? x.infusionBonusStat) || null } : {}),
-          ...(x.prismatic !== undefined ? { prismatic: x.prismatic === '1' } : {}),
-        });
+      case 'snap_gear':
+        s.gear.push(gearOf(r.skill, x, probe));
         break;
-      }
+      // v15: the infusion sets as the probe counted them off the worn gear
+      // (Hero.refreshInfusions counts the same way): `skill_id` the
+      // passive's id, `amount` the pieces, `stacks` its rank - the
+      // internalRank of the hero's own instance of the passive, empty when
+      // the hero holds none (`skill=0`) - and `pieces=` their item ids. The
+      // `none` row says nothing worn is infused: an empty list, recorded.
+      case 'snap_infusion':
+        s.infusions ??= [];
+        if (r.skill !== 'none') {
+          s.infusions.push({
+            id: r.skill, pieces: r.amount, rank: r.stacks,
+            kinds: (x.pieces ?? '').split('|').filter(Boolean), held: x.skill === '1',
+          });
+        }
+        break;
       // The live stat sheet, off UnitAttributes.attributes. Distinct from
       // snap_attr, which reads the named scalars on the same object and was
       // observed returning BASE values - critChance 5 and every attribute 0 on
@@ -2239,7 +2416,7 @@ export async function snapshots(path, { source = null } = {}) {
     counts.set(s.actor, s.index);
   }
 
-  return { ...receipt, snapshots: out, pressRows };
+  return { ...receipt, snapshots: out, pressRows, bags };
 }
 
 // The snapshot STANDING at a moment: the last one written at or before it.
