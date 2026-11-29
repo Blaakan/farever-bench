@@ -854,6 +854,46 @@ and judged by `bench update`.
 
 ### Fixed
 
+- **Ice-infused Blades is played.** Stalagmite Ripper's passive lays a
+  charge of its buff on each use of a weapon skill, to the buff's cap (2).
+  Each damage instance of an attack that finds a charge, a base attack or
+  the finisher, plays the buff's Damage step on what it hit (0.6 x
+  WeaponPower, Magic) and spends the charge. The bench named it "no rate"
+  and priced it at nothing. The shape is read off the two scripts
+  (skills.mjs `attackChargesOf`), and the fight lays the charges at the
+  uses and spends them at the chain's hits, each priced at the state it
+  lands in (sim.mjs `acSt`).
+  - On Emsay's 2026-11-28 window with the Ripper in the hand (snapshot
+    #20), its 59 numbers were 3.1% of her damage with no line. The
+    replay's line now reads 170.5 a hit against 171.2 (ordinary 150.9
+    against 150.9, critical 235.5 against 236.4), and lands as often as
+    hers.
+  - That window's per-hit error goes from 3.45% to 3.35%, its
+    damage-weighted line rate from 18.59% to 17.96%, and coverage from
+    88.6% to 91.8%. The net rate goes from +0.6% to +3.7%.
+  - Her Winterwaker window (#21) holds no Ripper passive and does not
+    change. Neither do Emsai's, Emsey's or Emsei's verifies.
+
+  Not read yet: the finisher's crit behind the buff (Circle of Cold's
+  `critChance = 1` while it stands, from rank 3), the rank-2 bonus below
+  35% health, and the rank-3 MagicArmor debuff its hits lay.
+- **Three of the Mage's coverage sentences were false, and say what is
+  true now.** None of them moves a number.
+  - Below rank 3, Freezing Cold's reset is off and its stacks on the
+    target are all it does. The fight lays them for Ice Lance, but it was
+    said that "everything it does lives in its hscript body".
+  - Blizzard's Frost Pillar is counted toward only from rank 3, behind
+    `rank >= 3` in the release. It was said to wait on a hook this fight
+    does not raise, and is now said to be off at this rank.
+  - The Spark Golem's burn on a marked target is priced as its own line
+    (Spark Burn, 275 ticks on Emsay's 2026-11-28 window). Beside that line
+    it was said that "nothing gives Magic Burn Mark a rate".
+
+  On the same window, Snow Dance's three links laid 84 of the 200
+  Freezing Cold stacks, each in the millisecond of one of their numbers.
+  Frozen Orb laid 87, Spinning Crescent 21, and the Snowballs 2 of 821.
+  The fight lays them from every weapon-skill hit but Ice Lance, the links
+  among them, and not from the Snowballs. That matches.
 - **Potent Fortitude stands while Prayer: Virtue's shield does.** Its
   script lays its +15 PhysicalMastery when the shield lands on you
   (onInflictStatus) and takes it off when the shield ends (onStatusEnd).

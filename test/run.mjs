@@ -52435,6 +52435,70 @@ if (on) await (async () => { try {
   ok('...and the stakes add to the fight', ev3.throughput.dps > 0 && shard.total.damage > 0);
 } catch (e) { crashed(e); } })();
 
+// Ice-infused Blades (Stalagmite Ripper's passive) lays a charge of its buff
+// on each use of a weapon skill, to the buff's cap, and each damage instance
+// of an attack that finds one plays the buff's Damage step (0.6 x
+// WeaponPower, Magic) and spends it. Named "no rate" and priced at nothing:
+// on Emsay's 2026-11-28 window with the Ripper in the hand (snapshot #20) 59
+// of its numbers, 3.1% of her damage, had no line (skills.mjs
+// attackChargesOf, sim.mjs `acSt`).
+group('Ice-infused Blades: a charge each weapon-skill use lays, to its cap, and the next attack\'s damage instance spends for the buff\'s own step');
+if (on) await (async () => { try {
+  const eng = createEngine({ quiet: true });
+  const sk = cdb.byId('skill');
+  const host = sk.get('Crescent_Dance_Passive'), buff = sk.get('Crescent_Dance_Passive_Buff');
+  ok('premise: the passive lays the buff on a weapon skill\'s use, and the buff plays its step on an attack and spends a stack',
+    /ctx\.isWeaponSkill\) \{\s*addStatus\(owner, Skill\.Crescent_Dance_Passive_Buff\)/.test(host.script)
+      && /dmg\.isAttack\) \{\s*playStep\(Steps\.Damage, dmg\.target\);/.test(buff.script) && /consumeStatus\(owner, Skill\.Crescent_Dance_Passive_Buff, 1\)/.test(buff.script),
+    buff.script.slice(0, 200));
+  const read = eng.plan.attackChargesOf(eng.cdb.lines('skill').map((r) => r.id), { rank: 3 });
+  ok('read: one row of the sheet, its buff, the buff\'s step and its cap off the buff\'s own maxStacks',
+    read.length === 1 && read[0].host === host.id && read[0].status === buff.id && read[0].step === 'Damage' && read[0].cap === buff.props.status.maxStacks
+      && read[0].name === host.texts.name, JSON.stringify(read));
+  const l = emptyLoadout(eng.cat, 'Mage', 35);
+  l.gear.Slot_Weapon1 = { item: 'Crescent_Dance', rarity: 'Rare', stars: 3, level: 35 };
+  eng.plan.pruneSelection(l);
+  const ev = eng.evaluate(l, { target: eng.combat.foe('Dummy', 35), rank: 3 });
+  const line = ev.throughput.lines.find((x) => x.id === `${buff.id}#Damage`);
+  const m = /([0-9.]+) laid, ([0-9.]+) spent/.exec(line?.why ?? '');
+  const uses = ev.throughput.lines.filter((x) => x.kind === 'active' && /^Crescent_Dance_Skill/.test(x.id)).reduce((n, x) => n + (x.casts ?? 0), 0);
+  ok('the fight lands it as a line of the buff\'s step', line?.hits > 0 && line.total.damage > 0 && !!m, line?.why);
+  ok('...one a charge spent, never more than were laid, and never more laid than weapon skills were used',
+    Math.abs(Number(m?.[2]) - line.hits) < 0.05 && Number(m[2]) <= Number(m[1]) + 1e-9 && Number(m[1]) <= uses + 1e-9, `${line?.why}; ${uses} uses`);
+  ok('...each priced as the buff\'s own step, its ordinary and critical halves kept', line.perCast.damage > 0 && line.split?.cHits > 0, JSON.stringify(line.split));
+  ok('...and it is no longer said to be in no number', !(ev.throughput.unmodelled ?? []).some((u) => u.id === buff.id),
+    JSON.stringify((ev.throughput.unmodelled ?? []).filter((u) => u.id === buff.id)));
+} catch (e) { crashed(e); } })();
+
+// Three sentences of the Mage's coverage list that were false. Below rank 3
+// Freezing Cold's reset is off and its stacks are all it does, and the fight
+// lays them for Ice Lance: it was said "everything it does lives in its
+// hscript body". Blizzard's Frost Pillar is counted toward only from rank 3:
+// it was said to wait on a hook this fight does not raise. And the Spark
+// Golem's burn on a marked target is priced as its own line, beside which it
+// was said that nothing gives Magic Burn Mark a rate.
+group('the Mage\'s coverage says what Freezing Cold, the Frost Pillar and Spark Burn are at each rank, and nothing it prices is said to be unread');
+if (on) await (async () => { try {
+  const eng = createEngine({ quiet: true });
+  const l = emptyLoadout(eng.cat, 'Mage', 35);
+  l.gear.Slot_Weapon1 = { item: 'Staff_Magefrost', rarity: 'Rare', stars: 0 };
+  l.talents = { Mage_Talent_SparkGolem: 1, Mage_Talent_MagicBurnMark: 1 };
+  eng.plan.pruneSelection(l);
+  const said = (ev, id) => (ev.throughput.unmodelled ?? []).filter((u) => u.id === id);
+  const ev1 = eng.evaluate(l, { target: eng.combat.foe('Dummy', 35), rank: 1 });
+  const ev3 = eng.evaluate(l, { target: eng.combat.foe('Dummy', 35), rank: 3 });
+  ok('premise: at rank 1 Freezing Cold\'s stacks are laid for Ice Lance', ev1.rotation.targetBank?.feeds.some((f) => f.host === 'Staff_Magefrost_Passive'), JSON.stringify(ev1.rotation.targetBank?.feeds));
+  ok('...and Freezing Cold is not said to be unread', said(ev1, 'Staff_Magefrost_Passive').length === 0, JSON.stringify(said(ev1, 'Staff_Magefrost_Passive')));
+  const pil = said(ev1, 'Staff_Magefrost_Combo#Pillar');
+  ok('below rank 3 the Frost Pillar is said to be off at this rank, and from rank 3 it is played', pil.length === 1 && pil[0].kind === 'gated off' && /rank 3/.test(pil[0].why)
+    && said(ev3, 'Staff_Magefrost_Combo#Pillar').length === 0, JSON.stringify(pil));
+  for (const [r, ev] of [[1, ev1], [3, ev3]]) {
+    const burn = ev.throughput.lines.find((x) => x.id === 'Mage_Talent_MagicBurnMark_Burn');
+    ok(`rank ${r}: Spark Burn has its line and is not said to have no rate`, burn?.hits > 0 && !said(ev, 'Mage_Talent_MagicBurnMark_Burn').some((u) => u.kind === 'no rate'),
+      JSON.stringify(said(ev, 'Mage_Talent_MagicBurnMark_Burn')));
+  }
+} catch (e) { crashed(e); } })();
+
 // The mechanics on a schedule this test controls: a stack for each damage
 // instance of a weapon skill the feeder does not leave out, kept to the cap
 // and until a spend; a spend takes up to `most` for `per` each and crits at
