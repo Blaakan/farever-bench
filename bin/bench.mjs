@@ -6070,6 +6070,9 @@ const commands = {
         console.log(JSON.stringify(all.map((x, i) => ({
           index: x.index, ts: x.ts, until: x.until, events: x.events, onTarget: evidence(x),
           usable: describes(x) >= 5, talents: x.talents, changed: i ? differ(all[i - 1], x) : null,
+          // (Only where the probe wrote them: v15's sets, v16's bag.)
+          ...(x.infusions ? { infusions: x.infusions } : {}),
+          ...(x.bag ? { bag: { ts: x.bag.ts, count: x.bag.count, gear: x.bag.gear } } : {}),
         })), null, 2));
         return;
       }
@@ -6082,6 +6085,17 @@ const commands = {
           + (wantArchetype ? `, ${evidence(x).toLocaleString()} on ${wantArchetype}` : '')
           + `; ${describes(x)} worn pieces, ${x.talents.length} talent rows`
           + (describes(x) >= 5 ? '' : ' - too little gear to price a build')));
+        // What probe v15 and v16 add (capture.mjs snapshots): the infusion
+        // sets the game counted, each by the name its passive's row gives,
+        // and the gear carried in the bag - read, and priced nowhere.
+        const sets = x.infusions
+          ? (x.infusions.length
+            ? `infusion sets the game counted: ${x.infusions.map((g) => `${engine.cat.infusions.get(g.id)?.name ?? g.id} (${g.id}) ${g.pieces} piece${g.pieces === 1 ? '' : 's'}`
+              + `${g.rank != null ? `, rank ${g.rank}` : ''}`).join('; ')}`
+            : 'nothing worn is infused')
+          : null;
+        const bag = x.bag ? `${x.bag.count} gear piece${x.bag.count === 1 ? '' : 's'} in the bag, priced nowhere` : null;
+        if (sets || bag) console.log(f.dim(`       ${[sets, bag].filter(Boolean).join('; ')}`));
         if (changed) {
           console.log(f.dim(changed.length
             ? `       against #${all[i - 1].index}: ${changed.join('; ')}`
@@ -6534,8 +6548,15 @@ const commands = {
       from: cap.firstTs ?? (asked.windows ? null : since),
       to: cap.lastTs ?? (asked.windows ? null : until ?? since),
       boot: bootFacts(game),
-      // A combat log names its build by the hlboot.dat hash its header carries.
+      // A combat log names its build by the hlboot.dat hash its header
+      // carries, and so does a probe's session row from v15 on.
       bootSha: engine.meta.bootSha,
+      // ...and where that row names another build than the loaded data's,
+      // the sentence names the loaded data's Steam build too, as Steam's own
+      // files or a custody record say it (installIdentity). Asked only then.
+      bootBuild: cap.sessionRows.some((s) => s.bootSha256 && engine.meta.bootSha && s.bootSha256 !== engine.meta.bootSha.toLowerCase())
+        ? (() => { const id = installIdentity(game, { meta: engine.meta }); return id?.build ? { steamBuild: id.build, branch: id.branch ?? null } : null; })()
+        : null,
     });
     // PRICE AGAINST WHAT WAS HIT. `--target Dummy` filtered the capture to
     // dummy hits and then priced the model against the default reference foe
@@ -7743,6 +7764,8 @@ const commands = {
         captureEra: {
           onThisBuild: era.onThisBuild, reason: era.reason, from: era.from, to: era.to,
           probe: era.probe, sessions: era.sessions, boot: era.boot,
+          // The build a v15+ session row names, in words (null before v15).
+          captureBuild: era.captureBuild ?? null,
         },
         // What the rows are hits on, what the model stood on and at which
         // level - with the levels the capture itself logged for those rows.

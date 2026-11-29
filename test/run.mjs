@@ -59149,6 +59149,327 @@ if (on) await (async () => { try {
     `${found.length} found: ${found.slice(0, 20).join('; ')}`);
 } catch (e) { crashed(e); } })();
 
+// --- bench-probe v15 and v16: any build, the public branch's rows, infusions and the bag ---
+// Probe v15 and v16 (2026-11-29) run on any build of the game. Their session
+// row names the build (boot_sha256, steam_build, branch) and the hooks the
+// loader installed; on the public branch (Steam build 26297974) the damage row
+// comes from ent.Unit.rpcReceiveDamage__impl and names its skill, with step=
+// and hits=; snap_gear carries the flag bits, the infusion and its bonus stat;
+// snap_infusion the sets the game counted; and v16 the gear carried in the bag.
+// The rows are an excerpt of the owner's first v16 boot on the public branch,
+// Emsey's alone, cut at its session row as a boot copied out of the appended
+// log is: no column names above it. `sha` and the Steam build are the session
+// row's, so a test can name the loaded data's build or another.
+const PUBLIC_BOOT_SHA = '5133f32393ca94ba401e0396fc067eff5a6d2a63e16b66c5bf8658c75ab8fa3c';
+function probeV16Rows({ sha = PUBLIC_BOOT_SHA, steam = '26297974', branch = 'public', probe = 16, gear = null } = {}) {
+  const T = 1795958990991;
+  const worn = gear ?? [
+    'Daggers_Demondash,,,,,upgrade=3;level=25;rarity=Epic;ilevel=300;flags=0',
+    'Daggers_DuplicatePoison,,,,,upgrade=4;level=25;rarity=Legendary;ilevel=320;flags=0',
+    'Head_EBee_AssWiz,,,,,upgrade=0;level=25;rarity=Epic;ilevel=300;flags=0;infusion=Infusion_Bee_DPS;infusion_stat=CritChanceRating',
+    'Chest_EBee_AssCle,,,,,upgrade=0;level=25;rarity=Epic;ilevel=300;flags=0;infusion=Infusion_Bee_DPS;infusion_stat=ArmorPenetrationRating',
+    'Hands_RManfish_Ass,,,,,upgrade=0;level=25;rarity=Rare;ilevel=260;flags=0',
+    'Legs_RBee_Ass,,,,,upgrade=0;level=25;rarity=Rare;ilevel=260;flags=0',
+    'Feet_RCrimson_Ass,,,,,upgrade=0;level=25;rarity=Rare;ilevel=260;flags=0',
+  ];
+  return [
+    `${T},session,,,bench-probe,${probe},,,,probe=v${probe};boot_bytes=14859424;boot_mtime_ms=1795945595000;boot_sha256=${sha};steam_build=${steam};branch=${branch};gated=0;hooks=17/17;hooks_off=;hooks_via=inflict:ent.Unit.rpcReceiveDamage__impl|heal:ent.Unit.rpcDisplayHeal__impl#damageResult|step:st.skill.BaseSkill.clientsPlayStep__impl#noStartPos`,
+    `${T},go_state,,???,,,,,,state=Free`,
+    '1795959003858,snap,Emsey,,,,,,,level=25;key=k1',
+    // (A row of no one's inside the burst: the probe's slot read of a piece.)
+    '1795959003858,snap_err,,,slots,,,,,no_slots_field',
+    ...worn.map((g) => `1795959003858,snap_gear,Emsey,,${g}`),
+    '1795959003858,snap_gear,Emsey,,Pickaxe,,,,,upgrade=0;level=0;rarity=Common;ilevel=;flags=0',
+    '1795959003859,snap_infusion,Emsey,,Infusion_Bee_DPS,2,,1,,pieces=Head_EBee_AssWiz|Chest_EBee_AssCle;skill=1',
+    '1795959003859,snap_talent,Emsey,,Rogue_Talent_Envenom,,,1,,',
+    '1795959003859,snap_talent,Emsey,,Rogue_Talent_LethalPoison,,,1,,',
+    '1795959003860,bag,Emsey,,,2,,,,key=n2|0:Axe_Boomerang:0:25:0::|9:Feet_EManfish_Ass:0:25:0::SpellPenetrationRating',
+    '1795959003860,snap_bag,Emsey,,Axe_Boomerang,,,0,,upgrade=0;level=25;rarity=Epic;ilevel=300;flags=0',
+    '1795959003860,snap_bag,Emsey,,Feet_EManfish_Ass,,,9,,upgrade=0;level=25;rarity=Epic;ilevel=300;flags=0;infusion_stat=SpellPenetrationRating',
+    '1795959003861,go_state,Emsey,Emsey,,,,,,state=Free',
+    '1795959408387,hit,Emsey,Crabgantua#1,Rogue_Shadowstep,,,,,n=1',
+    '1795959408422,inflict,Emsey,Crabgantua#1,Rogue_Shadowstep,75,0,,,affinity=Physical;tlvl=25;step=4;hits=1',
+    '1795959408537,press,Emsey,T:Crabgantua#1,Daggers_DuplicatePoison_Skill1,,,,,kind=Daggers_DuplicatePoison_Skill1;rage=0;spark=0',
+    '1795959408852,inflict,Emsey,Crabgantua#1,Daggers_DuplicatePoison_Skill1,217,1,,,affinity=Physical;tlvl=25;step=5;hits=1',
+    '1795959408853,hit,Emsey,Crabgantua#1,Daggers_DuplicatePoison_Skill1,,,,,n=1',
+    '1795959409258,inflict,Emsey,Crabgantua#1,Infusion_Bee_DPS_Dot,66,0,,,affinity=Magic;tlvl=25;step=0;hits=1',
+    '1795959409937,press,Emsey,T:Crabgantua#1,Daggers_Demondash_Skill2_Shoot,,,,,kind=Daggers_Demondash_Skill2_Shoot;rage=0;spark=0',
+    '1795959410258,inflict,Emsey,Crabgantua#1,Daggers_Demondash_Skill2,53,0,,,affinity=Chaos;tlvl=25;step=3;hits=1',
+    '1795959410258,hit,Emsey,Crabgantua#1,Daggers_Demondash_Skill2,,,,,n=1',
+    '1795959410258,proj_hit,Emsey,Crabgantua#1,Daggers_Demondash_Skill2,,,,,step=2;n=1',
+    '1795959410753,press,Emsey,T:Crabgantua#1,Rogue_Sig_Finisher,,,,,kind=Rogue_Sig_Finisher;rage=0;spark=0',
+    '1795959410764,inflict,Emsey,Crabgantua#1,Rogue_Talent_VirulentMagic_Status,83,0,,,affinity=Raw;tlvl=25;step=0;hits=1',
+    '1795959410945,hit,Emsey,Crabgantua#1,Rogue_Sig_Finisher,,,,,n=1',
+    '1795959410994,step,Emsey,Crabgantua#1,Rogue_Talent_AcidicSplatter,,,,,k=Area;i=;g=',
+    '1795959410994,inflict,Emsey,Crabgantua#1,Rogue_Sig_Finisher,359,0,,,affinity=Physical;tlvl=25;step=10;hits=1',
+    '1795959411260,inflict,Emsey,Crabgantua#1,Infusion_Bee_DPS_Dot,110,1,,,affinity=Magic;tlvl=25;step=0;hits=2',
+    '1795959414203,inflict,Emsey,Crabgantua#1,Daggers_Base_Attack,18,0,,,affinity=Physical;tlvl=25;step=2;hits=1',
+    '1795959414508,inflict,Emsey,Crabgantua#1,Daggers_Base_Attack2,17,0,,,affinity=Physical;tlvl=25;step=2;hits=1',
+    '1795959519834,heal,Emsey,Emsey,ConsumeFlask,100,0,,,',
+    '1795959619436,inflict,Emsey,Crab_Crabgantua_Summon_Heroic#12,Rogue_Talent_LethalPoison_Status,66,0,,,affinity=Magic;tlvl=25;step=0;hits=8;kill=1',
+    '1795960004617,bag,Emsey,,,3,,,,key=n3',
+    '1795960004617,snap_bag,Emsey,,Axe_Boomerang,,,0,,upgrade=0;level=25;rarity=Epic;ilevel=300;flags=0',
+    '1795960004617,snap_bag,Emsey,,Fists_WaterUppecut,,,1,,upgrade=0;level=25;rarity=Epic;ilevel=300;flags=0',
+    '1795960004617,snap_bag,Emsey,,Feet_EManfish_Ass,,,9,,upgrade=0;level=25;rarity=Epic;ilevel=300;flags=0;infusion_stat=SpellPenetrationRating',
+    '1795960005000,go_state,Emsey,Emsey,,,,,,state=Free',
+    '',
+  ];
+}
+
+group('capture v16: a session row names its build and its hooks, and a window is placed on a build by the hash it names');
+if (on) await (async () => { try {
+  const { parseSession, captureEra, describeSessionBuild } = await import('../src/capture.mjs');
+  const row = (extra) => ({ ts: 1795958990991, extra });
+  const v16 = parseSession(row(probeV16Rows()[0].split(',').slice(9).join(',')));
+  ok('a v16 session row reads the hash, the Steam build and the branch',
+    v16.probe === 'v16' && v16.bootSha256 === PUBLIC_BOOT_SHA && v16.steamBuild === '26297974' && v16.branch === 'public'
+      && v16.bootBytes === 14859424, JSON.stringify(v16));
+  ok('...whether this is the boot the probe was gated against, and the hooks installed of those declared',
+    v16.gated === false && v16.hooks?.installed === 17 && v16.hooks?.declared === 17 && Array.isArray(v16.hooksOff) && v16.hooksOff.length === 0,
+    JSON.stringify(v16));
+  ok('...and which function each role was hooked through, a variant after its #',
+    v16.hooksVia?.inflict === 'ent.Unit.rpcReceiveDamage__impl' && v16.hooksVia?.heal === 'ent.Unit.rpcDisplayHeal__impl#damageResult'
+      && v16.hooksVia?.step === 'st.skill.BaseSkill.clientsPlayStep__impl#noStartPos', JSON.stringify(v16.hooksVia));
+  const off = parseSession(row('probe=v15;boot_sha256=ABC;steam_build=x1;gated=1;hooks=15/17;hooks_off=heal:sig|step:install'));
+  ok('a role the loader left out is named with why, and a hash or a build id that is not one is not kept',
+    off.gated === true && off.hooks.installed === 15 && off.hooksOff.map((h) => `${h.role}:${h.why}`).join(',') === 'heal:sig,step:install'
+      && !('bootSha256' in off) && !('steamBuild' in off), JSON.stringify(off));
+  ok('a v10 row parses to the object it always did',
+    JSON.stringify(Object.keys(parseSession(row('probe=v10;boot_bytes=1;boot_mtime_ms=2'))))
+      === JSON.stringify(['ts', 'probe', 'bootBytes', 'bootMtimeMs', 'bootUnreadable']));
+  ok('the build in words: the Steam build and branch, and the hash cut to twelve',
+    describeSessionBuild(v16) === 'Steam build 26297974 (public), hlboot.dat sha256 5133f32393ca'
+      && describeSessionBuild(parseSession(row('probe=v10;boot_bytes=1'))) === null, describeSessionBuild(v16));
+
+  // captureEra, by hash.
+  const other = 'ab'.repeat(32);
+  const win = { from: v16.ts + 1000, to: v16.ts + 5000 };
+  const same = captureEra({ sessionRows: [v16], ...win, bootSha: PUBLIC_BOOT_SHA.toUpperCase(), boot: null });
+  ok('a window under a row naming the loaded data\'s hash is this build\'s, said with the build the row names',
+    same.onThisBuild === true && /v16 session row of 2026-11-29 names Steam build 26297974 \(public\), hlboot\.dat sha256 5133f32393ca, the loaded data's/.test(same.reason)
+      && same.captureBuild === 'Steam build 26297974 (public), hlboot.dat sha256 5133f32393ca', same.reason);
+  const away = captureEra({ sessionRows: [v16], ...win, bootSha: other, bootBuild: { steamBuild: '26954612', branch: 'public-test-branch' } });
+  ok('under a row naming another hash it is another build\'s, and the sentence names both builds',
+    away.onThisBuild === false && /recorded on another build: its session row \(v16, 2026-11-29\) names Steam build 26297974 \(public\), hlboot\.dat sha256 5133f32393ca/.test(away.reason)
+      && /and the loaded data is Steam build 26954612 \(public-test-branch\), hlboot\.dat sha256 abababababab$/.test(away.reason), away.reason);
+  ok('...the loaded data named by its hash alone where its Steam build is not known',
+    /and the loaded data is hlboot\.dat sha256 abababababab$/.test(captureEra({ sessionRows: [v16], ...win, bootSha: other }).reason));
+  ok('...and that is so whatever the file sizes and dates say',
+    captureEra({ sessionRows: [v16], ...win, bootSha: other, boot: { bytes: 14859424, mtimeMs: 1795945595000 } }).onThisBuild === false);
+  const noHash = captureEra({ sessionRows: [v16], ...win, boot: { bytes: 14859424, mtimeMs: 1795945595000 } });
+  ok('with no hash of the loaded data the size-and-date rule still speaks',
+    noHash.onThisBuild === true && /names the installed hlboot\.dat/.test(noHash.reason) && !('captureBuild' in noHash), noHash.reason);
+  const v14 = parseSession({ ts: v16.ts + 2000, extra: 'probe=v14;boot_bytes=999;boot_mtime_ms=1795945595000' });
+  const mixed = captureEra({ sessionRows: [v16, v14], from: v16.ts + 1000, to: v16.ts + 9000, bootSha: PUBLIC_BOOT_SHA,
+    boot: { bytes: 14859424, mtimeMs: 1795945595000 } });
+  ok('a window that also crosses a row naming no hash is held to the size-and-date rule for it',
+    mixed.onThisBuild === false && /recorded on another build: its session row \(v14,/.test(mixed.reason), mixed.reason);
+  const before = captureEra({ sessionRows: [v16], from: v16.ts - 1000, to: v16.ts + 5000, bootSha: PUBLIC_BOOT_SHA, boot: null });
+  ok('...and one that starts before the first session row is not placed by the hash alone',
+    before.onThisBuild === null, before.reason);
+} catch (e) { crashed(e); } })();
+
+group('capture v16: a boot cut at its session row reads, and the public branch\'s damage, heal and step rows are read as written');
+if (on) await (async () => { try {
+  const { streamCapture, aggregate, parseExtra: px } = await import('../src/capture.mjs');
+  const dir = mkdtempSync(join(tmpdir(), 'bench-capv16-'));
+  try {
+    const cut = join(dir, 'boot.csv');
+    const lines = probeV16Rows();
+    writeFileSync(cut, lines.join('\n'));
+    const rows = [];
+    const r = await streamCapture(cut, (x) => rows.push(x));
+    ok('a file whose first line is the probe\'s session row is read from that row, with no column names',
+      r.header === null && r.malformed === 0 && r.rows === lines.length - 1 && rows[0].event === 'session' && rows[0].line === 1,
+      JSON.stringify({ header: r.header, rows: r.rows, malformed: r.malformed, first: rows[0]?.event }));
+    ok('...its session row on the receipt, naming the build', r.sessionRows.length === 1 && r.sessionRows[0].steamBuild === '26297974');
+    const headed = join(dir, 'headed.csv');
+    writeFileSync(headed, ['ts_ms,event,source,target,skill_id,amount,crit,stacks,max_stacks,extra', ...lines].join('\n'));
+    const rowsH = [];
+    const rh = await streamCapture(headed, (x) => rowsH.push(x));
+    ok('...and reads the rows a file with the column names above them does, a line further down',
+      rh.rows === r.rows && rh.header !== null && rowsH.every((x, i) => x.line === rows[i].line + 1 && x.event === rows[i].event && x.skill === rows[i].skill));
+    const junk = join(dir, 'junk.csv');
+    writeFileSync(junk, ['1795958990991,go_state,,???,,,,,,state=Free', ...lines.slice(1)].join('\n'));
+    let refused = null;
+    try { await streamCapture(junk, () => {}); } catch (e) { refused = e.message; }
+    ok('a first line that is neither is still no log', /is not a bench-probe log/.test(refused ?? ''), refused);
+
+    // THE DAMAGE ROW: the skill is the server's, kept as written.
+    const hits = rows.filter((x) => x.event === 'inflict');
+    ok('every damage row keeps the skill it names, and none is named again by the rows around it',
+      hits.length === 10 && hits.every((x) => x.skill !== '' && x.by === undefined),
+      JSON.stringify(hits.map((x) => [x.skill, x.by])));
+    ok('...a status\'s tick under the status\'s own id, the infusion\'s among them',
+      hits.filter((x) => x.skill === 'Infusion_Bee_DPS_Dot').length === 2 && hits.some((x) => x.skill === 'Rogue_Talent_VirulentMagic_Status'));
+    const fin = px(hits.find((x) => x.skill === 'Rogue_Sig_Finisher').extra);
+    ok('...its extra carries the step\'s index and the hit\'s count, and no attack flag',
+      fin.step === '10' && fin.hits === '1' && fin.affinity === 'Physical' && fin.tlvl === '25' && fin.attack === undefined, JSON.stringify(fin));
+    ok('...and a killing hit says so', px(hits.find((x) => x.skill === 'Rogue_Talent_LethalPoison_Status').extra).kill === '1');
+    const heal = rows.find((x) => x.event === 'heal');
+    ok('a heal row from the public branch\'s variant has the PTR\'s columns: who healed whom, with what, how much',
+      heal.source === 'Emsey' && heal.target === 'Emsey' && heal.skill === 'ConsumeFlask' && heal.amount === 100 && heal.crit === false && heal.extra === '',
+      JSON.stringify(heal));
+    const step = rows.find((x) => x.event === 'step');
+    ok('...and so has a step row: the unit it struck, the skill, the step\'s key',
+      step.target === 'Crabgantua#1' && step.skill === 'Rogue_Talent_AcidicSplatter' && px(step.extra).k === 'Area', JSON.stringify(step));
+    const agg = await aggregate(cut, { source: 'Emsey', target: 'Crabgantua', groupBy: 'skill' });
+    const dot = agg.groups.find((g) => g.key === 'Infusion_Bee_DPS_Dot');
+    ok('the readers group the named rows as they come: Hive Venom\'s tick is its own line',
+      agg.matched === 9 && dot?.hits === 2 && dot.total === 176, JSON.stringify(agg.groups.map((g) => [g.key, g.hits])));
+    // A swing: the public row carries no attack flag, and a row the server
+    // named after a base-attack link is that link's swing.
+    const { swingStates } = await import('../src/capture.mjs');
+    const links = new Set(['Daggers_Base_Attack', 'Daggers_Base_Attack2']);
+    const swung = await swingStates(cut, { source: 'Emsey', target: 'Crabgantua', swings: links });
+    ok('a row the server named after a swing link is that swing, with no attack flag on it',
+      swung.map((x) => `${x.skill}=${x.amount}`).join(',') === 'Daggers_Base_Attack=18,Daggers_Base_Attack2=17', JSON.stringify(swung.map((x) => [x.skill, x.amount])));
+    const ptrShape = join(dir, 'ptr-shape.csv');
+    writeFileSync(ptrShape, lines.map((l) => (/,inflict,/.test(l) ? l.replace(/;step=\d+;hits=\d+/, ';attack=0') : l)).join('\n'));
+    const noFlag = join(dir, 'no-flag.csv');
+    writeFileSync(noFlag, lines.map((l) => (/,inflict,/.test(l) ? l.replace(/;step=\d+;hits=\d+/, '') : l)).join('\n'));
+    ok('...while a row that says attack=0, or neither, is still no swing',
+      (await swingStates(ptrShape, { source: 'Emsey', target: 'Crabgantua', swings: links })).length === 0
+        && (await swingStates(noFlag, { source: 'Emsey', target: 'Crabgantua', swings: links })).length === 0);
+    // The capture tool names the build too.
+    const info = spawnSync(process.execPath, [fileURLToPath(new URL('../bin/capture.mjs', import.meta.url)), 'info', '--file', cut],
+      { encoding: 'utf8', env: { ...process.env, NO_COLOR: '1' } });
+    ok('bin/capture.mjs info names the build the session row names, and the hooks installed',
+      info.status === 0 && /the last one Steam build 26297974 \(public\), hlboot\.dat sha256 5133f32393ca/.test(info.stdout)
+        && /installed 17 of its 17 hooks/.test(info.stdout), (info.stderr || info.stdout).slice(0, 400));
+  } finally { rmSync(dir, { recursive: true, force: true }); }
+} catch (e) { crashed(e); } })();
+
+group('capture v16: snap_gear\'s flag bits, infusion and bonus stat, the sets snap_infusion counts, and the bag beside the snapshot');
+if (on) await (async () => { try {
+  const dir = mkdtempSync(join(tmpdir(), 'bench-capv16-snap-'));
+  try {
+    const write = (name, lines) => { const p = join(dir, name); writeFileSync(p, lines.join('\n')); return p; };
+    const r = await snapshots(write('boot.csv', probeV16Rows()), { source: 'Emsey' });
+    const s = r.snapshots[0];
+    const piece = (id) => s.gear.find((g) => g.kind === id);
+    ok('one snapshot, its worn pieces and nothing of the bag among them',
+      r.snapshots.length === 1 && s.gear.length === 8 && !s.gear.some((g) => g.kind === 'Axe_Boomerang'), JSON.stringify(s.gear.map((g) => g.kind)));
+    const head = piece('Head_EBee_AssWiz');
+    ok('an infused piece: the infusion, the bonus stat as infusion_stat writes it, and the flag bits',
+      head.infusion === 'Infusion_Bee_DPS' && head.infusionStat === 'CritChanceRating' && head.flags === 0
+        && head.prismatic === false && head.flawless === false, JSON.stringify(head));
+    const legs = piece('Legs_RBee_Ass');
+    ok('a piece with none: no infusion and no bonus stat, recorded as none - not left unrecorded',
+      legs.infusion === null && legs.infusionStat === null && legs.prismatic === false, JSON.stringify(legs));
+    const bits = await snapshots(write('bits.csv', probeV16Rows({ gear: [
+      'Head_EBee_AssWiz,,,,,upgrade=0;level=25;rarity=Epic;ilevel=300;flawless=1;prismatic=1;flags=3;infusion=Infusion_Bee_DPS;infusion_stat=CritChanceRating',
+      'Legs_RBee_Ass,,,,,upgrade=0;level=25;rarity=Rare;ilevel=260',
+    ] })), { source: 'Emsey' });
+    const [h3, l3] = bits.snapshots[0].gear;
+    ok('the flag bits say Flawless (bit 1) and Prismatic (bit 2)', h3.flags === 3 && h3.flawless === true && h3.prismatic === true, JSON.stringify(h3));
+    ok('...and a v16 row whose flags could not be read leaves Prismatic unread, the infusion still recorded as none',
+      l3.prismatic === null && l3.infusion === null && !('flags' in l3), JSON.stringify(l3));
+    const old = await snapshots(write('v14.csv', probeV16Rows({ probe: 14, gear: ['Legs_RBee_Ass,,,,,upgrade=0;level=25;rarity=Rare;ilevel=260'] })
+      .filter((l) => !/,snap_infusion,/.test(l))), { source: 'Emsey' });
+    const l14 = old.snapshots[0].gear[0];
+    ok('a v14 row without the keys still has none of them: not recorded is not "not infused"',
+      !('infusion' in l14) && !('infusionStat' in l14) && !('prismatic' in l14) && !('flags' in l14), JSON.stringify(l14));
+    ok('the sets the game counted: the passive, its pieces, its rank, which pieces, and that the hero holds the passive',
+      JSON.stringify(s.infusions) === JSON.stringify([{ id: 'Infusion_Bee_DPS', pieces: 2, rank: 1, kinds: ['Head_EBee_AssWiz', 'Chest_EBee_AssCle'], held: true }]),
+      JSON.stringify(s.infusions));
+    const none = await snapshots(write('none.csv', probeV16Rows().map((l) => (/,snap_infusion,/.test(l)
+      ? '1795959003859,snap_infusion,Emsey,,none,,,,,count=0' : l))), { source: 'Emsey' });
+    ok('...and `none` is an empty list, recorded', Array.isArray(none.snapshots[0].infusions) && none.snapshots[0].infusions.length === 0);
+    ok('a snapshot from a probe that writes no snap_infusion has no list at all', !('infusions' in old.snapshots[0]));
+    // THE BAG.
+    ok('the bag is a timeline beside the snapshots: each bag row with its count and pieces',
+      r.bags.length === 2 && r.bags[0].count === 2 && r.bags[0].gear.length === 2 && r.bags[1].count === 3 && r.bags[1].gear.length === 3,
+      JSON.stringify(r.bags.map((b) => [b.ts, b.count, b.gear.length])));
+    const carried = r.bags[0].gear.find((g) => g.kind === 'Feet_EManfish_Ass');
+    ok('...a carried piece with snap_gear\'s fields and its place in the bag, its rolled bonus stat with no infusion',
+      carried.place === 9 && carried.infusionStat === 'SpellPenetrationRating' && carried.infusion === null && carried.level === 25, JSON.stringify(carried));
+    ok('...and the snapshot holds the bag its own poll wrote just after it, not the later one',
+      s.bag === r.bags[0], JSON.stringify(s.bag?.ts));
+    const later = await snapshots(write('later.csv', [...probeV16Rows().filter(Boolean),
+      '1795960100000,snap,Emsey,,,,,,,level=25;key=k2', '1795960100000,snap_gear,Emsey,,Legs_RBee_Ass,,,,,upgrade=0;level=25;rarity=Rare;ilevel=260;flags=0', '']), { source: 'Emsey' });
+    ok('a snapshot written with the bag unchanged holds the bag standing then',
+      later.snapshots.length === 2 && later.snapshots[1].bag === later.bags[1], JSON.stringify(later.snapshots.map((x) => x.bag?.ts ?? null)));
+  } finally { rmSync(dir, { recursive: true, force: true }); }
+} catch (e) { crashed(e); } })();
+
+group('capture v16: the build a snapshot carries reaches the loadout - the infusion\'s bonus stat lit, the game\'s set count held to the loadout\'s, the bag carried');
+if (on) await (async () => { try {
+  const { infusionSets } = await import('../src/loadout.mjs');
+  const dir = mkdtempSync(join(tmpdir(), 'bench-capv16-load-'));
+  try {
+    const p = join(dir, 'boot.csv');
+    writeFileSync(p, probeV16Rows().join('\n'));
+    const snap = (await snapshots(p, { source: 'Emsey' })).snapshots[0];
+    const built = fromSnapshot(cat, snap, { unit: 'Rogue' });
+    const at = (id) => built.loadout.gear[built.placed.find((x) => x.item === id)?.slot];
+    const head = at('Head_EBee_AssWiz');
+    ok('the infused piece reaches the loadout with its infusion and its bonus stat',
+      head?.infusion === 'Infusion_Bee_DPS' && head.infusionStat === 'CritChanceRating' && !head.prismatic, JSON.stringify(head));
+    ok('...whose bonus line is lit (the infusion\'s faction is the piece\'s), so it is priced',
+      cat.infusionBonusActive(cat.itemById.get('Head_EBee_AssWiz'), head) === true
+        && cat.infusionBonusActive(cat.itemById.get('Chest_EBee_AssCle'), at('Chest_EBee_AssCle')) === true);
+    const sets = infusionSets(cat, built.loadout);
+    ok('the loadout counts the set the game counted, at the same rank',
+      sets.length === 1 && sets[0].id === 'Infusion_Bee_DPS' && sets[0].pieces === 2 && sets[0].rank === 1 && cat.infusionRank(2) === 1,
+      JSON.stringify(sets));
+    ok('...so no infusion gap is named, and the snapshot is not said to predate infusions',
+      !built.gaps.some((g) => /Infusion_Bee_DPS|infusions are not in this/.test(g)), JSON.stringify(built.gaps));
+    ok('the bag rides along, priced nowhere', built.bag === snap.bag && built.bag.gear.length === 2);
+    const more = fromSnapshot(cat, { ...snap, infusions: [{ ...snap.infusions[0], pieces: 4, rank: 2 }] }, { unit: 'Rogue' });
+    ok('a game count the loadout does not reach is named, with what is priced',
+      more.gaps.some((g) => /the game counts 4 worn pieces of Infusion_Bee_DPS at rank 2; the loadout counts 2 \(rank 1\), which is what is priced/.test(g)),
+      JSON.stringify(more.gaps));
+    const nothing = fromSnapshot(cat, { ...snap, infusions: [] }, { unit: 'Rogue' });
+    ok('...and a set the loadout counts where the game counted none',
+      nothing.gaps.some((g) => /the loadout counts 2 pieces of Infusion_Bee_DPS \(rank 1\) and the game counted none/.test(g)), JSON.stringify(nothing.gaps));
+  } finally { rmSync(dir, { recursive: true, force: true }); }
+} catch (e) { crashed(e); } })();
+
+group('capture v16: bench verify places a v16 window on a build by its hash, and warns naming both builds when it is not the loaded data\'s');
+if (on) await (async () => { try {
+  const dir = mkdtempSync(join(tmpdir(), 'bench-capv16-verify-'));
+  try {
+    const loaded = String(cdb.meta.bootSha ?? '');
+    ok('the loaded data has an hlboot.dat hash, or this group means nothing', /^[0-9a-f]{64}$/.test(loaded), loaded);
+    const other = loaded.startsWith('ab') ? 'cd'.repeat(32) : 'ab'.repeat(32);
+    const here = join(dir, 'here.csv');
+    const away = join(dir, 'away.csv');
+    writeFileSync(here, probeV16Rows({ sha: loaded, steam: '1', branch: 'fixture' }).join('\n'));
+    writeFileSync(away, probeV16Rows({ sha: other }).join('\n'));
+    const bench = (...args) => spawnSync(process.execPath,
+      [fileURLToPath(new URL('../bin/bench.mjs', import.meta.url)), 'verify', '--character', 'Emsey', '--class', 'Rogue', '--target', 'Crabgantua', ...args],
+      { encoding: 'utf8', env: { ...process.env, NO_COLOR: '1' } });
+    const json = (run) => { try { return JSON.parse(run.stdout); } catch { return null; } };
+    const tail = (run) => (run.stderr || run.stdout || '').trim().split('\n').slice(-3).join(' | ');
+    const a = bench('--capture', here, '--json');
+    const ja = json(a);
+    ok('a boot cut at its session row is a capture verify reads', a.status === 0 && !!ja, tail(a));
+    ok('...placed on this build by the hash its row names, said with the build the row names',
+      ja?.captureEra?.onThisBuild === true && /names Steam build 1 \(fixture\), hlboot\.dat sha256 [0-9a-f]{12}, the loaded data's/.test(ja.captureEra.reason)
+        && ja.captureEra.captureBuild === `Steam build 1 (fixture), hlboot.dat sha256 ${loaded.slice(0, 12)}`, JSON.stringify(ja?.captureEra ?? null).slice(0, 400));
+    ok('...its rows the named lines, Hive Venom\'s tick among them', ja?.rows?.some((x) => x.id === 'Infusion_Bee_DPS_Dot' && x.liveHits === 2), JSON.stringify(ja?.rows?.map((x) => x.id)));
+    const list = bench('--capture', here, '--snapshots');
+    const venom = cat.infusions.get('Infusion_Bee_DPS')?.name;
+    ok('--snapshots says the sets the game counted, by their passive\'s name, and the bag carried',
+      list.status === 0 && !!venom && list.stdout.includes(`infusion sets the game counted: ${venom} (Infusion_Bee_DPS) 2 pieces, rank 1; 2 gear pieces in the bag, priced nowhere`),
+      tail(list));
+    const listed = json(bench('--capture', here, '--snapshots', '--json'));
+    ok('...as data too', listed?.[0]?.infusions?.[0]?.pieces === 2 && listed[0].bag?.count === 2 && listed[0].bag.gear.length === 2, JSON.stringify(listed?.[0] ?? null).slice(0, 300));
+    const b = bench('--capture', away, '--json');
+    const jb = json(b);
+    ok('under a row naming another hash the window is another build\'s, the sentence naming both',
+      b.status === 0 && jb?.captureEra?.onThisBuild === false
+        && jb.captureEra.reason.includes(`its session row (v16, 2026-11-29) names Steam build 26297974 (public), hlboot.dat sha256 ${other.slice(0, 12)}, `)
+        && jb.captureEra.reason.includes('and the loaded data is ') && jb.captureEra.reason.endsWith(`hlboot.dat sha256 ${loaded.slice(0, 12)}`),
+      JSON.stringify(jb?.captureEra?.reason ?? null) + tail(b));
+    const c = bench('--capture', away);
+    ok('...and the printed ledger opens with that warning',
+      c.status === 0 && /this capture window is not this build's - recorded on another build: its session row \(v16, 2026-11-29\) names Steam build 26297974 \(public\)/.test(c.stdout)
+        && c.stdout.includes(`hlboot.dat sha256 ${loaded.slice(0, 12)}.`), tail(c));
+  } finally { rmSync(dir, { recursive: true, force: true }); }
+} catch (e) { crashed(e); } })();
+
 // --- summary ---------------------------------------------------------------
 if (LIST) process.exit(0);
 if (ONLY && groupsRun === 0) {

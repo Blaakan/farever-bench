@@ -38,7 +38,7 @@
 
 import { existsSync, readFileSync, readdirSync } from 'node:fs';
 import { join } from 'node:path';
-import { emptyLoadout } from './loadout.mjs';
+import { emptyLoadout, infusionSets } from './loadout.mjs';
 
 // A loadout from a capture's own build snapshot, which is strictly better
 // evidence than the login-time dump: it was written while the damage rows were
@@ -233,7 +233,38 @@ export function fromSnapshot(cat, snap, { level = null, unit = null } = {}) {
     }
   }
 
+  // THE INFUSION SETS THE GAME COUNTED (probe v15's snap_infusion), held to
+  // the ones the loadout counts off the same worn pieces (loadout.mjs
+  // infusionSets). The loadout's count is what is priced; the game's is the
+  // check on it. A piece the catalog would not infuse, an id it does not
+  // know, or a piece left unplaced counts in the game's and not in the
+  // loadout's, and the difference is named. The game's rank is the
+  // internalRank of the hero's own instance of the passive, empty where the
+  // hero holds none.
+  const infusionGaps = [];
+  if (snap.infusions) {
+    built.infusionsCounted = snap.infusions;
+    const mine = new Map(infusionSets(cat, built.loadout).map((e) => [e.id, e]));
+    for (const g of snap.infusions) {
+      const m = mine.get(g.id);
+      const said = `the game counts ${g.pieces} worn piece${g.pieces === 1 ? '' : 's'} of ${g.id}`
+        + (g.rank != null ? ` at rank ${g.rank}` : ', and the hero holds no instance of its passive');
+      if (!m) infusionGaps.push(`${said}; the loadout counts none, so its set is not priced`);
+      else if (m.pieces !== g.pieces) infusionGaps.push(`${said}; the loadout counts ${m.pieces} (rank ${m.rank}), which is what is priced`);
+      else if (g.rank != null && m.rank !== g.rank) infusionGaps.push(`${said}; the loadout counts the same pieces at rank ${m.rank}, which is what is priced`);
+    }
+    for (const [id, m] of mine) {
+      if (!snap.infusions.some((g) => g.id === id)) {
+        infusionGaps.push(`the loadout counts ${m.pieces} piece${m.pieces === 1 ? '' : 's'} of ${id} (rank ${m.rank}) and the game counted none`);
+      }
+    }
+  }
+  // The gear carried in the bag (probe v16), as the snapshot found it: not
+  // worn, so nothing here prices it (capture.mjs snapshots, THE BAG).
+  if (snap.bag) built.bag = snap.bag;
+
   built.gaps = [
+    ...infusionGaps,
     unplacedSockets.length
       ? `${unplacedSockets.length} socketed augment(s) could not be placed (${unplacedSockets.slice(0, 3).join(', ')})`
       : null,
