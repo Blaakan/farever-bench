@@ -42349,7 +42349,9 @@ if (on) await (async () => { try {
   ok('...and a replayed window swings at each instance\'s own, its RATE on the window\'s clock, as is a window replayed whole whose swings were gated',
     src2.includes('const wf = windowFight(fights, { swingHits: cap.swingHits ?? {} });')
       && src2.includes('Object.assign(schedule.policy, swingGate(wf.swings));')
-      && src2.includes('if ((perInstance || swungAt?.length) && clocks.liveSeconds > 0) clocks.modelSeconds = clocks.liveSeconds;'));
+      && src2.includes('if ((perInstance || swungAt?.length) && clocks.liveSeconds > 0) clocks.modelSeconds = clocks.liveSeconds;')
+      && src2.includes('if (k === 0) windowSelfBuffs = e.throughput?.selfBuffs ?? null;')
+      && src2.includes('...(windowSelfBuffs ? { selfBuffs: windowSelfBuffs } : {})'));
   rmSync(dir, { recursive: true, force: true });
 } catch (e) { crashed(e); } })();
 
@@ -42742,6 +42744,22 @@ if (on) await (async () => { try {
   };
   ok('premise: past its own 10 s, H lands without B', late([]) === 1);
   ok('...and with the rows holding B to 14 s, H at 12 s lands under it', late([{ t: 0, status: 'B', ev: 'on' }, { t: 14, status: 'B', ev: 'off' }]) === 10);
+  // ...and an early end is read against the copy's life as extended: B
+  // (10 s) gains 5 s when H gets its charge back at 3 s; the rows end it at
+  // 12 s, early for a copy that would stand to 15 s.
+  const BX = { ...B, extendOn: { on: 'weapon-skill-charge', amount: 5 } };
+  const extended = (statusFeeds) => {
+    const s = replaySchedule([{ t: 0, id: 'S' }, { t: 1, id: 'H' }, { t: 13, id: 'H' }], { fight: 20 });
+    const r = simulate({ rotation: { active: [entry(P('S', 30), [BX]), entry(P('H', 2))], filler: [], triggered: [], passive: [], dots: [], unmodelled: [], runes: [], rank: 3 },
+      cast: (prof, st) => ({ damage: prof.id === 'H' && (st?.self ?? []).some((b) => b.status === 'B') ? 10 : 1, heal: 0, shield: 0, hits: 1 }),
+      dotOutput: () => ({ damage: 0, heal: 0 }), fight: 20, policy: s.policy, statusFeeds, timedBuffs: [BX] });
+    return r.lines.find((l) => l.id === 'H')?.total?.damage;
+  };
+  ok("premise: extended by a charge, B stands at 13 s for both of H's casts", extended([]) === 20, String(extended([])));
+  ok('...and the rows ending it at 12 s end the extended copy there: the second H lands without it',
+    extended([{ t: 0, status: 'B', ev: 'on' }, { t: 12, status: 'B', ev: 'off' }]) === 11, String(extended([{ t: 0, status: 'B', ev: 'on' }, { t: 12, status: 'B', ev: 'off' }])));
+  ok('a weapon sub-skill getting its charge (a recast window opening, by its parent or by the rows) is a weapon skill getting one',
+    (simSrc.match(/if \(weaponSkillIds\.has\(actives\[ci\]\.prof\.id\)\) chargeGained\(/g) ?? []).length === 2);
   ok("a finisher's bank of projectiles the rows count holds their count, and the fight lays none of its own there (Blizzard's Ice Stakes)",
     simSrc.includes('if (fedShards.has(s)) continue;') && simSrc.includes('if (f.stacks > 0) for (const s of fedShards) if (s.b.bank === f.status) s.value = Math.min(s.b.cap, f.stacks);')
       && (readFileSync(fileURLToPath(new URL('../bin/bench.mjs', import.meta.url)), 'utf8').match(/ev: r\.event\.slice\(7\), \.\.\.\(r\.stacks != null \? \{ stacks: r\.stacks \} : \{\}\) \}\)/g) ?? []).length === 2);

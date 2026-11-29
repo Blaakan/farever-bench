@@ -349,6 +349,40 @@ and judged by `bench update`.
   rows had them run out, and took her error from 6.33% to 7.08%. Emsai's
   ten refusals (Raging Smash 5, Glacial Sash 3, Freezing Blast 1,
   Electrified Ground 1) do not move: none waits on a status this reads.
+- **A window of many instances says the self-buff uptimes of the fight its
+  lines come from.** Its lines are the replay's, and PRESSED SELF-BUFFS
+  printed the free fight's uptimes beside them. On Princess Beeatrice it
+  read Ascendant Crusader at 69.3% of the model's fight; the replayed fight
+  that priced the lines holds it 18.5%, against 62.6% of the window's
+  hits. No number moves.
+- **Mystic Empowerment's first mastery counts a weapon sub-skill getting
+  its charge, and an early end is read against the copy's life as
+  extended.** The mastery extends the status 0.5 s each time a weapon skill
+  gets a charge back. A weapon sub-skill is a weapon skill (types 7 and
+  8), and a recast's window opening is its charge. Inside her two
+  31 s and 34 s spans Emsay pressed 35 and 39 weapon skills and
+  sub-skills: 32.5 s and 34.5 s counting the sub-skills, 26 s and 27.5 s
+  without them. A status the rows end before the copy's own life (its
+  row's, and what the charges since the rows put it up added) is ended
+  there, extended or not.
+
+  | | per-hit | line rate (by damage) | rate | refused |
+  | --- | --- | --- | --- | --- |
+  | Emsay's replay (#21) | 2.08% to 2.09% | 6.98% to 6.92% | -3.0% to -3.6% | 17 to 18 |
+  | Emsai's replay (#18) | 8.42% to 8.42% | 13.74% to 13.74% | -5.5% to -5.5% | 11 to 11 |
+  | the 12 boss windows | 3.49% to 3.49% | Emsey 32.21%, Emsei 40.07%, unchanged | | |
+  | Emsay's own fight (free) | 2.38% to 2.41% | 17.96% to 19.29% | +10.5% to +12.9% | |
+
+  In her own fight Mystic Empowerment now stands 34.1% of it, against
+  29.1% of the window's hits: that fight presses weapon skills 10.5% more
+  often than she did, so it is extended more. It is not a judge of this.
+  Line by line, the replay's per-hit loses on Blizzard (-5.6% to -5.9% a
+  hit) and gains on Ice Lance (-0.4% to +0.1%) and Snow Dance (-0.2% to
+  0.0%). On rate, Conduits go from +14.0% to +10.8%, Ice Lance from -2.8%
+  to -4.2% and Snow Dance from -7.0% to -8.7%. Read against the row's life
+  alone, the early end left the copy standing past the rows' end: 2.12%
+  and 6.27%. Without the charge of a recast the rows opened: 2.08% and
+  7.45%.
 - **A replay counts Blizzard's Ice Stakes from the rows.** Blizzard's script
   lays an Ice Stake on the hero for every critical hit a weapon skill
   lands, up to its bank's cap, and its finisher fires every stake it holds.

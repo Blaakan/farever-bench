@@ -140,27 +140,29 @@ far more often than the window did, on the window's clock:
   | Lethal Poison laid by its doses | | about 920 | 975 (830 on a standing poison) | 854 (695) |
 
   With those presses played for the hero alone, the model lays fewer than
-  the rows from two sources:
-  - **The hits no press makes:** Acidic Splatter's area 96, Infernal
-    Plunge's status 33, Shadow Blades 27. The model lays a dose only for a
-    press or a swing.
-  - **Infernal Plunge's own hits:** 342 against 415. The model refuses
-    Infernal Plunge presses the game made: its cooldown comes back on a hit
-    on a target carrying Chaos Mark, which Void Fangs' hits lay.
-
-  The excess where every press is played on the boss (Knives Tempest 277,
-  Shadowstep 217, Gaping Wound 282, Finisher 868) is what those presses
-  laid on the boss and did not in game.
-- **What would settle it.** Lay the doses those procs' hits lay, from their
-  scripts:
-  - Acidic Splatter plays its area at the Finisher's target, and a hit of a
-    context new to that target lays a dose of the context's category.
-  - Read the same for Shadow Blades and Infernal Plunge's status.
-
-  Then count Chaos Mark on the boss against the rows (1 706 status_on in
-  window #6) to see why Infernal Plunge waits. Re-measure the hero-side-only
-  presses after both. Inflict rows carry no skill id, so the rows' Blasts
-  need the hit attributor (950 on the instance fought).
+  the rows. Two leads were checked in round 13:
+  - **The procs do not dose.** Every hit row of the hero on the boss within
+    60 ms of each dose was read, not only the first. 718 of the Finisher
+    doses have both the Finisher's and Acidic Splatter's hit rows beside
+    them, and only 4 have Acidic Splatter's alone. 600 of the finisher-combo
+    doses have the combo's and Shadow Blades' together; 24 have the blades
+    alone. Infernal Plunge's status is always beside a press's own hit. The
+    model laying a dose only for a press or a swing is what the rows say. A
+    proc dose tried from Acidic Splatter's script put the boss at 1 102
+    signature doses against the rows' 797.
+  - **Infernal Plunge lands as often as the rows say.** Its line is +2% on
+    rate on Crabgantua #6 with every press played. Over that window the
+    model lays Chaos Mark 2 201 times (combo 1 008, Void Fangs' throws
+    1 193), against the rows' 1 706 marks put up and 675 put up again. 1 467
+    of its 1 674 Plunges spend one. The 342 against 415 above are doses,
+    not Plunges: a Plunge doses only where its category is not held.
+- **What is left.** The rows show the presses named at an add moving the
+  boss's statuses within 1.5 s 13-25% of the time, against 73-83% after a
+  press named at the boss. Yet those presses, played for the hero alone,
+  take Venom Infusion on the boss from 7.47 to 5.12 (rows 7.54). What they
+  move on the boss has to be read event by event, the model's against the
+  rows' at the same instants. Start with the Lethal Poison doses and
+  Venom Infusion's stacks around the presses named at an add.
 
 ## Open, where the model and the 2026-10-13 rows disagree
 
