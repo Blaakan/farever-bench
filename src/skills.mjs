@@ -4648,10 +4648,34 @@ export function buildSkillPlan(cdb, ctx, cat, combat, { classSkillSlots = CLASS_
     // slots (it is an option of that pool - see `pools`). Returns the
     // passive's id, or null.
     let wornCache = null;
+    // ...and a status a weapon passive this build owns lays on what each
+    // weapon-skill hit strikes (`addStatus(hit.target, S, ..)` behind
+    // `hit.isWeaponSkill`: Power-driven Current's Storm Mark). Returns the
+    // passive's id, or null.
+    let laidCache = null;
+    const laidOnHits = (statusId) => {
+      if (!laidCache) {
+        wornAlways(null);
+        laidCache = new Map();
+        for (const pid of wornCache.owned) {
+          if (typeOf(pid) !== 'WeaponPassive') continue;
+          const src = liveScript(skills.get(pid)?.script ?? '');
+          const ob = hookBody(src, 'onInflictHit');
+          const al = new Map([...src.matchAll(new RegExp(SKILL_ALIAS.source, 'g'))].map((x) => [x[1], x[2]]));
+          if (!/^\s*if\s*\(\s*\w+\.isWeaponSkill\b/.test(ob)) continue;
+          for (const am of ob.matchAll(/addStatus\s*\(\s*\w+\.target\s*,\s*(?:Skill\.)?(\w+)\b/g)) {
+            const st = al.get(am[1]) ?? am[1];
+            if (!laidCache.has(st)) laidCache.set(st, pid);
+          }
+        }
+      }
+      return laidCache.get(statusId) ?? null;
+    };
     const wornAlways = (statusId) => {
       if (!wornCache) {
         wornCache = new Map();
         const owned = [];
+        wornCache.owned = owned;
         for (const slot of ['Slot_Weapon1', 'Slot_OffhandWeapon']) {
           const held = loadout.gear?.[slot]?.item ? cat.itemById.get(loadout.gear[slot].item) : null;
           owned.push(...(held?.skills ?? []));
@@ -4689,7 +4713,7 @@ export function buildSkillPlan(cdb, ctx, cat, combat, { classSkillSlots = CLASS_
       }
       let prof = base;
       if (base?.scripted?.length) {
-        const { riders, refused } = scriptedRiders(id, base, { rank: atRank, runes, talents, wornAlways, offhandSkill });
+        const { riders, refused } = scriptedRiders(id, base, { rank: atRank, runes, talents, wornAlways, laidOnHits, offhandSkill });
         let folded = null;
         for (const r of riders) {
           // ...nor is a per-cast rider behind a stated-health test folded: the
@@ -9013,6 +9037,90 @@ export function buildSkillPlan(cdb, ctx, cat, combat, { classSkillSlots = CLASS_
             continue;
           }
         }
+        // A MARK OF ITS OWN, CONSUMED BY ANOTHER WEAPON SKILL'S HIT. Lightning
+        // Strike is the row (build 26954612):
+        //
+        //   var hasConsumed = false;
+        //   function onStatusConsumed(s, stacks) {
+        //     if (s.kind == Skill.Scepter_Storm_Passive_Mark) {
+        //       if (s.getSourceSkill() == skill && rank >= 3 && !hasConsumed) {
+        //         reduceCooldown(skill.kind, vars.time); hasConsumed = true; } } }
+        //   function onStart(ctx) { hasConsumed = false; }
+        //
+        // and the mark is laid and consumed by a passive the build owns, on
+        // every weapon-skill hit (Scepter_Storm_Passive.onInflictHit):
+        //
+        //   if (hit.isWeaponSkill && !isAlly(hit.target)) {
+        //     var existingMark = getStatus(hit.target, Mark);
+        //     if (existingMark != null && existingMark.getSourceSkill() != hit.skill) {
+        //       consumeStatus(hit.target, Mark); ... }
+        //     ...
+        //     addStatus(hit.target, Mark, 1, hit.skill); }
+        //
+        // So the host's hit leaves a mark of its own on the target, the next
+        // hit of ANOTHER weapon skill there consumes it, and the host has the
+        // time back - once a cast, the flag its onStart clears. That is the
+        // fight's banked mark (`supply` + `mark`): the host supplies it, the
+        // others' hits spend it, the host's own (`except`) re-lay it. Read
+        // whole or not at all: any other test in the clause is left to the
+        // sentence below.
+        if (hook === 'onStatusConsumed' && targetId === hostId && call === 'reduceCooldown') {
+          const conds = [];
+          let open = false;
+          for (let im, IF = /\bif\s*\(/g; (im = IF.exec(scope));) {
+            let d = 1, k = im.index + im[0].length;
+            for (; k < scope.length && d > 0; k++) d += scope[k] === '(' ? 1 : scope[k] === ')' ? -1 : 0;
+            if (d > 0) { open = true; break; }
+            const txt = scope.slice(im.index + im[0].length, k - 1);
+            if (/\|\|/.test(txt)) { open = true; break; }
+            conds.push(...txt.split('&&').map((x) => x.trim()));
+          }
+          const kindC = conds.map((c) => /^(\w+)\.kind\s*==\s*(?:Skill\.)?(\w+)$/.exec(c)).find(Boolean);
+          const sv = kindC?.[1];
+          const stId = kindC ? (aliases.get(kindC[2]) ?? kindC[2]) : null;
+          const flagC = conds.map((c) => /^!\s*([A-Za-z_]\w*)$/.exec(c)).find(Boolean);
+          const flag = flagC?.[1];
+          const minRank = Math.max(0, ...conds.map((c) => Number(/^rank\s*>=\s*(\d+)$/.exec(c)?.[1] ?? 0)));
+          const known = (c) => c === kindC?.[0] || c === flagC?.[0] || /^rank\s*>=\s*\d+$/.test(c)
+            || (sv && new RegExp(`^${sv}\\.getSourceSkill\\s*\\(\\s*\\)\\s*==\\s*skill$`).test(c));
+          const ownSource = sv && conds.some((c) => new RegExp(`^${sv}\\.getSourceSkill\\s*\\(\\s*\\)\\s*==\\s*skill$`).test(c));
+          // (the flag: set where the call is, cleared by each cast's onStart)
+          const onceACast = flag
+            && new RegExp(`\\b${flag}\\s*=\\s*true\\b`).test(blockAround(body, site.index))
+            && new RegExp(`^\\s*${flag}\\s*=\\s*false\\s*;?\\s*$`).test(hookBody(body, 'onStart'));
+          const layer = stId && ownSource && onceACast && !open && conds.every(known)
+            ? [...seen].find((sid) => {
+              if (sid === hostId) return false;
+              const ob = hookBody(liveScript(skills.get(sid)?.script ?? ''), 'onInflictHit');
+              const oa = aliasesOf(liveScript(skills.get(sid)?.script ?? ''));
+              const is = (n) => (oa.get(n) ?? n) === stId;
+              const cm = /consumeStatus\s*\(\s*(\w+)\.target\s*,\s*(?:Skill\.)?(\w+)\s*\)/.exec(ob);
+              const am = /addStatus\s*\(\s*(\w+)\.target\s*,\s*(?:Skill\.)?(\w+)\s*,\s*1\s*,\s*(\w+)\.skill\s*\)/.exec(ob);
+              return /^\s*if\s*\(\s*(\w+)\.isWeaponSkill\b/.test(ob) && cm && is(cm[2]) && am && is(am[2])
+                && new RegExp(`getSourceSkill\\s*\\(\\s*\\)\\s*!=\\s*${cm[1]}\\.skill\\b`).test(ob);
+            })
+            : null;
+          if (layer) {
+            if (hostRank < minRank) continue;   // the clause is its rank's: off here
+            const mr = skills.get(stId);
+            const mName = mr?.texts?.name ?? stId;
+            cdMutations.push({
+              host: hostId, target: hostId, on: 'weapon-skill', except: [hostId], per: null,
+              supply: [hostId],
+              mark: {
+                status: stId,
+                duration: typeof mr?.duration === 'number' && mr.duration > 0 ? mr.duration : null,
+                stacks: Math.max(1, mr?.props?.status?.maxStacks ?? 1),
+              },
+              chance: 1, critGated: false, kind: 'reduce', seconds,
+              alt: null, via: null, instant: null,
+              why: `${hs.texts?.name ?? hostId} gives back ${seconds}s of its own cooldown when the ${mName} its hit leaves `
+                + `on the target is consumed by the hit of another weapon skill (${skills.get(layer)?.texts?.name ?? layer} `
+                + 'consumes and lays it), once a cast',
+            });
+            continue;
+          }
+        }
         if (!hook || !KNOWN_HOOKS.test(hook)) {
           // A clause this build has SWITCHED OFF is not a missing cooldown.
           // The rank gate and the rune/talent gate are answerable whatever the
@@ -10704,16 +10812,45 @@ export function buildSkillPlan(cdb, ctx, cat, combat, { classSkillSlots = CLASS_
         // and said to be one. Each play is scaled by that S's own stacks; a
         // status that holds one stack (Status.getMaxStacks@15831 defaults to
         // 1 where props.status.maxStacks is absent) makes that exactly 1.
+        //
+        // ...or a cast that is enabled only while one is out, and plays the
+        // step once at each one's wearer. Lightning Strike is the row (build
+        // 26954612):
+        //
+        //   function checkEnabled() {
+        //     if (getInflictedStatuses(owner, Mark).length > 0) return Ok;
+        //     return Invalid; }
+        //   function onStep(step) { if (step.kind == Steps.Proc) {
+        //     var marks = getInflictedStatuses(owner, Mark);
+        //     for (m in marks) playStep(Steps.Damage, m.owner); } }
+        //
+        // Every cast the game lets through has at least one out, so one play
+        // per cast is certain; a wearer holds one Storm Mark (laid again it is
+        // refreshed: Emsay's rows of 2026-11-27 hold at most one on the dummy
+        // at a time, 1 143 laid and 1 143 gone), so on one target it is
+        // exactly one, and each other marked target adds a play: a floor.
         let fanNote = null;
         {
-          const fan = /\bvar\s+(\w+)\s*=\s*getInflictedStatuses\s*\(\s*(?:Skill\.)?(\w+)\s*\)\s*;[\s\S]*?\bfor\s*\(\s*(\w+)\s+in\s+\1\s*\)/.exec(scope);
+          const fan = /\bvar\s+(\w+)\s*=\s*getInflictedStatuses\s*\(\s*(?:owner\s*,\s*)?(?:Skill\.)?(\w+)\s*\)\s*;[\s\S]*?\bfor\s*\(\s*(\w+)\s+in\s+\1\s*\)/.exec(scope);
           if (fan) {
-            const stId = fan[2];
+            const alias = (n) => new RegExp(`\\bvar\\s+${n}\\s*=\\s*Skill\\.(\\w+)\\s*;`).exec(body)?.[1] ?? n;
+            const stId = skills.get(fan[2]) ? fan[2] : alias(fan[2]);
             const stName = skills.get(stId)?.texts?.name ?? stId;
             const perStack = new RegExp('\\.dmgMult\\s*\\*?=\\s*' + fan[3] + '\\.stacks\\b').test(blockAround(body, m.index));
             const cap = maxStacksOf(stId, opts.rank ?? 1);
             const keeper = opts.wornAlways?.(stId) ?? null;
-            if (!keeper) {
+            const enabled = hookBody(body, 'checkEnabled');
+            const gate = /^\s*if\s*\(\s*getInflictedStatuses\s*\(\s*(?:owner\s*,\s*)?(?:Skill\.)?(\w+)\s*\)\s*\.length\s*>\s*0\s*\)\s*\{?\s*return\s+Ok\s*;\s*\}?\s*return\s+Invalid\s*;?\s*$/.exec(enabled ?? '');
+            const atEach = new RegExp(`playStep\\s*\\(\\s*Steps\\.${step.stepId}\\s*,\\s*${fan[3]}\\.owner\\s*\\)`).test(blockAround(body, m.index));
+            // (...and only where something this build owns lays them, on what
+            // its weapon skills hit: with none, the game never lets it cast.)
+            const layer = opts.laidOnHits?.(stId) ?? null;
+            if (!keeper && gate && (skills.get(gate[1]) ? gate[1] : alias(gate[1])) === stId && atEach && !perStack && layer) {
+              fanNote = `${label} is played once at each target bearing a ${stName} you laid, and is priced at ONE - `
+                + `the cast is enabled only while one is out (its checkEnabled), ${skills.get(layer)?.texts?.name ?? layer} lays one `
+                + `on what each weapon-skill hit strikes, and a target holds one. Each other `
+                + `target bearing one adds a play this fight does not have, so past one target the line is a floor`;
+            } else if (!keeper) {
               why ??= `${label} is played once for every ${stName} you have out`
                 + (perStack ? ', each multiplied by that one\'s stacks' : '')
                 + ' - a count this fight does not track, and nothing this build owns keeps one up for good';
@@ -10721,7 +10858,7 @@ export function buildSkillPlan(cdb, ctx, cat, combat, { classSkillSlots = CLASS_
             }
             const stepRow = (s?.steps ?? []).find((x) => x.id === step.stepId);
             const atWearer = new RegExp('playStep\\s*\\(\\s*Steps\\.' + step.stepId + '\\s*,\\s*null\\s*,').test(body);
-            fanNote = `${label} is played once for every ${stName} you have out, and is priced at ONE - the `
+            if (keeper) fanNote = `${label} is played once for every ${stName} you have out, and is priced at ONE - the `
               + `one the weapon's own passive (${skills.get(keeper)?.texts?.name ?? keeper}, ${keeper}) keeps on you for good`
               + (perStack
                 ? (cap === 1 ? `, at the one stack a ${stName} holds` : `, at one stack of the ${cap} it can hold`)

@@ -52493,6 +52493,61 @@ if (on) await (async () => { try {
   ok('...below 35% of the target\'s health each hit is worth more', lowLine?.perCast.damage > line.perCast.damage * 1.1, `${line.perCast.damage.toFixed(1)} -> ${lowLine?.perCast.damage.toFixed(1)}`);
 } catch (e) { crashed(e); } })();
 
+// Lightning Strike plays its Damage step once at each target bearing a Storm
+// Mark the owner laid, and is enabled only while one is out, so a cast plays
+// it at least once and, on one target, exactly once; it was refused whole
+// ("`for (m in marks)` runs - a count this reader does not read") and its 125
+// presses on Emsay's 2026-11-27 window (#19) were outside the rotation. From
+// rank 3 the mark its hit leaves, consumed by another weapon skill's hit,
+// hands it 4 s back once a cast: the fight's banked mark.
+group('Lightning Strike is priced at one play a cast on one target, and from rank 3 the mark its hit leaves hands its cooldown back when another weapon skill consumes it');
+if (on) await (async () => { try {
+  const eng = createEngine({ quiet: true });
+  const sk = cdb.byId('skill');
+  const ls = sk.get('Scepter_Storm_Skill1'), passive = sk.get('Scepter_Storm_Passive'), mark = sk.get('Scepter_Storm_Passive_Mark');
+  ok('premise: enabled only while a mark is out, the Damage step played at each mark\'s wearer, the time back on its own mark consumed once a cast, and the passive consuming another skill\'s mark and laying its own',
+    /function checkEnabled\(\) \{\s*if\( ?getInflictedStatuses\(owner, Mark\)\.length > 0 ?\) \{\s*return Ok;/.test(ls.script)
+      && /for \(m in marks\) \{\s*playStep\(Steps\.Damage, m\.owner\);/.test(ls.script)
+      && /s\.getSourceSkill\(\) == skill && rank >= 3 && !hasConsumed\) \{\s*reduceCooldown\(skill\.kind, vars\.time\);\s*hasConsumed = true;/.test(ls.script)
+      && /existingMark\.getSourceSkill\(\) != hit\.skill\) \{\s*consumeStatus\(hit\.target, Mark\);/.test(passive.script)
+      && /addStatus\(hit\.target, Mark, 1, hit\.skill\);/.test(passive.script) && !mark.props?.status?.maxStacks,
+    ls.script.slice(0, 300));
+  const at = (rank) => {
+    const l = emptyLoadout(eng.cat, 'Mage', 35);
+    l.gear.Slot_Weapon1 = { item: 'Scepter_Storm', rarity: 'Rare', stars: 0 };
+    eng.plan.pruneSelection(l);
+    return eng.evaluate(l, { target: eng.combat.foe('Dummy', 35), rank });
+  };
+  const e2 = at(2), e3 = at(3);
+  const line = (ev) => ev.throughput.lines.find((x) => x.id === ls.id);
+  ok('the cast is a line of its own, one play a cast', line(e3)?.casts > 0 && Math.abs(line(e3).hits - line(e3).casts) < 1e-9 && line(e3).total.damage > 0,
+    JSON.stringify({ casts: line(e3)?.casts, hits: line(e3)?.hits }));
+  const floor = (ev) => (ev.throughput.unmodelled ?? []).filter((u) => u.id === `${ls.id}#Damage`);
+  ok('...said as one at each marked target, a floor past one, and no longer a count not read',
+    floor(e3).length === 1 && /once at each target bearing a Storm Mark you laid, and is priced at ONE/.test(floor(e3)[0].why) && /a floor/.test(floor(e3)[0].why)
+      && !(e3.throughput.unmodelled ?? []).some((u) => /for \(m in marks\)/.test(String(u.why))), JSON.stringify(floor(e3)));
+  const mu = (ev) => ev.rotation.cdMutations.filter((x) => x.host === ls.id);
+  const [g] = mu(e3);
+  ok('rank 3: the time back is a mark the cast supplies and another weapon skill\'s hit spends, its own hits left out',
+    mu(e3).length === 1 && g.target === ls.id && g.kind === 'reduce' && g.seconds === ls.vars.time && g.on === 'weapon-skill'
+      && g.supply?.join() === ls.id && g.except?.join() === ls.id && g.mark?.status === mark.id && g.mark.stacks === 1 && g.mark.duration === mark.duration,
+    JSON.stringify(mu(e3)));
+  ok('...and it is not said to be missing', !(e3.throughput.unmodelled ?? []).some((u) => u.id === ls.id && u.kind === 'conditional'),
+    JSON.stringify((e3.throughput.unmodelled ?? []).filter((u) => u.id === ls.id)));
+  ok('rank 2: no time back, and nothing said of it', mu(e2).length === 0 && !(e2.throughput.unmodelled ?? []).some((u) => u.id === ls.id && u.kind === 'conditional'),
+    JSON.stringify(mu(e2)));
+  ok('...and the time back buys casts', line(e3).casts > line(e2).casts, `${line(e2)?.casts} -> ${line(e3)?.casts}`);
+  // (In the arsenal its passive is not worn, nothing lays the marks, and the
+  // game never lets it cast: no line, and the count still said.)
+  const la = emptyLoadout(eng.cat, 'Mage', 35);
+  la.gear.Slot_Weapon1 = { item: 'Crescent_Dance', rarity: 'Rare', stars: 0 };
+  la.gear.Slot_Weapon2 = { item: 'Scepter_Storm', rarity: 'Rare', stars: 0 };
+  eng.plan.pruneSelection(la);
+  const ea = eng.evaluate(la, { target: eng.combat.foe('Dummy', 35), rank: 3 });
+  ok('...where nothing the build wears lays the mark, it is not priced at one',
+    !line(ea) && floor(ea).length === 1 && !/priced at ONE/.test(floor(ea)[0].why), JSON.stringify(floor(ea)));
+} catch (e) { crashed(e); } })();
+
 // Three sentences of the Mage's coverage list that were false. Below rank 3
 // Freezing Cold's reset is off and its stacks are all it does, and the fight
 // lays them for Ice Lance: it was said "everything it does lives in its
