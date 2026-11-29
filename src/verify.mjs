@@ -1207,3 +1207,80 @@ export function nearestHold(tried = [], { unheld, want }) {
   }
   return best;
 }
+
+// A WINDOW OF MANY INSTANCES, ONE FIGHT EACH. capture.mjs aggregate's
+// `fought` holds every followed instance's stretches of play ([from, to] in
+// ms, a break of more than `breakMs` ending one) and the presses filed to it.
+// Each stretch is a fight: it opens at its first row or the first press
+// filed to it, whichever is earlier, and lasts to its last row. A press goes
+// to the stretch of its own instance it falls in, from a break before that
+// stretch's first row to its last; one that falls in none of them - filed
+// to an instance after its last row, as an unnamed press on the way to the
+// next one is - opens the next stretch of any instance that starts within a
+// break; else it is `dropped`. Returns the stretches in time order, each
+// with its presses in seconds from its opening, and the count dropped.
+export function instanceFights(fought = [], { breakMs = 30_000 } = {}) {
+  const parts = [];
+  for (const f of fought) for (const [from, to] of f.spans ?? []) parts.push({ instance: f.instance, from, to, raw: [] });
+  parts.sort((a, b) => a.from - b.from || (a.instance < b.instance ? -1 : 1));
+  let dropped = 0;
+  for (const f of fought) {
+    const own = parts.filter((x) => x.instance === f.instance);
+    for (const p of f.presses ?? []) {
+      const home = own.find((x) => p.ts >= x.from - breakMs && p.ts <= x.to)
+        ?? parts.find((x) => x.from >= p.ts && x.from - p.ts <= breakMs);
+      if (home) home.raw.push(p); else dropped++;
+    }
+  }
+  return {
+    dropped,
+    fights: parts.map((x) => {
+      const start = Math.min(x.from, ...x.raw.map((p) => p.ts));
+      return {
+        instance: x.instance, from: start, to: x.to,
+        seconds: Math.max(0.5, (x.to - start) / 1000),
+        presses: x.raw.map((p) => ({ t: (p.ts - start) / 1000, id: p.id })).sort((a, b) => a.t - b.t),
+      };
+    }),
+  };
+}
+
+// ...and the replay tallies of many fights (replaySchedule's `tally`), added.
+export function addTallies(tallies = []) {
+  const out = { total: 0, replayed: 0, notReady: 0, unknown: 0, pressedLate: 0, beyond: 0, cut: { voided: 0, kept: 0 }, fights: 0, notReadyBy: {}, unknownBy: {} };
+  for (const t of tallies) {
+    for (const k of ['total', 'replayed', 'notReady', 'unknown', 'pressedLate', 'beyond', 'fights']) out[k] += t?.[k] ?? 0;
+    out.cut.voided += t?.cut?.voided ?? 0; out.cut.kept += t?.cut?.kept ?? 0;
+    for (const k of ['notReadyBy', 'unknownBy']) for (const [id, n] of Object.entries(t?.[k] ?? {})) out[k][id] = (out[k][id] ?? 0) + n;
+  }
+  return out;
+}
+
+// THE FIGHT A WINDOW OF MANY INSTANCES IS PRICED WITH (bench verify, a
+// followed window of two or more instances that pressed something, neither
+// replayed whole nor given a rotation, a --fight or --search-rotation):
+// `instances`, each instance's stretches of play a fight of its own with its
+// own presses replayed (`instanceFights`); `free`, one fight of the median
+// time in play on one (`instanceSpan`), pressing what the window pressed
+// whenever it is ready; or `search`, that fight in the order the rotation
+// search finds.
+// THE DEFAULT IS `instances`, by measured error. Over the owner's twelve
+// such windows of build 26954612 (Emsey's Crabgantua, Crab Summons and
+// Crabs of the Lost City on snapshots #6 and #7; Emsei's Crabgantua, Feeder
+// Bees, Crabs of the Lost City and three Champions), on the lines all three
+// price per hit (54 474 of the windows' hits), the per-hit error weighed by
+// hits is 6.05% replayed instance by instance, 6.13% in the free fight and
+// 6.35% in the searched order; the least on each character (Emsey 5.98,
+// 6.05, 6.16; Emsei 6.96, 7.24, 8.89) and on 9 of the 12 windows, and it
+// prices as much of the windows' damage as the free fight or more on all 12
+// (Emsei's Feeder Bees 97.5% against 29.4%). The whole window replayed as
+// one sequence (--replay) is 11.5%. The three it loses are the two longest
+// (Emsey's Crabgantua: 5.3% and 5.5% against 3.8% and 4.3%, the swings and
+// Demonic Bite lower) and Emsei's Crabgantua (6.0% against 4.5%). On every
+// line each prices, not the same lines, the free fight reads lower (6.11%
+// against 6.96%): it leaves out what it does not price.
+export const BOSS_FIGHT = {
+  modes: ['instances', 'free', 'search'],
+  mode: 'instances',
+  why: "the least per-hit error of the three over the owner's 12 such windows of build 26954612, on the lines all three price (6.05% against 6.13% free and 6.35% searched)",
+};

@@ -59,7 +59,7 @@ import {
 } from '../src/capture.mjs';
 import {
   compare, eraWarning, modelTarget, parseWindows, chooseSnapshot, INTEGER_STREAM, fillFromEvidence, fillFromPresses, replaySchedule,
-  sideShare, swingFactors, sayMissing, pointsSpent, instanceSpan, INSTANCE_SPAN, heldPolicy, nearestHold,
+  sideShare, swingFactors, sayMissing, pointsSpent, instanceSpan, INSTANCE_SPAN, heldPolicy, nearestHold, instanceFights, addTallies, BOSS_FIGHT,
 } from '../src/verify.mjs';
 import { readDump, toLoadout, listCharacters, fromSnapshot, classFromSnapshot } from '../src/inventory.mjs';
 import { skillNameOf } from '../src/skills.mjs';
@@ -6717,6 +6717,42 @@ const commands = {
     // cooldown/resource state, which is exactly what this mode exists to
     // expose. (A window it cannot play - several, or one with no opening -
     // was refused where the build was settled, above.)
+    // WHAT A REPLAYED SEQUENCE FEEDS that the model holds no press for.
+    // Presses the model holds no active for still advance the game's chain
+    // counter when their type is active-ish (BaseSkill.isActiveSkill@6156: weapon,
+    // class and signature skills - types 7, 9 and 17, and NOT the
+    // WeaponSubSkill that BaseSkill.isWeaponSkill@6161 now admits) - Blink and
+    // MysticEmpowerment fed the live Mage chain while the model's counter
+    // never saw them, which is why replay refused chain-reset presses the
+    // player demonstrably made.
+    const replayFeeds = (seq) => {
+      const out = { chainFeeds: null, useFeeds: null };
+      try {
+        const rotR = engine.plan.resolve(built.loadout, rank);
+        const knownIds = new Set([
+          ...(rotR.active ?? []).map((a) => a.prof.id),
+          ...(rotR.active ?? []).map((a) => a.via).filter(Boolean),
+        ]);
+        const activeish = new Set(['WeaponSkill', 'ClassSkill', 'SignatureSkill']);
+        out.chainFeeds = seq
+          .filter((p) => !knownIds.has(p.id) && activeish.has(engine.plan.typeOf(p.id)))
+          .map((p) => p.t);
+        // ...and they are USES for a window the talents open on one (skills.mjs
+        // `selfWindowOf`: Enrage counts every class and weapon skill used, a
+        // weapon sub-skill among them - BaseSkill.isWeaponSkill@12085 is types
+        // 7 and 8). The arsenal's Stormtongue Infusion is pressed and is no
+        // active of the model's, and the 2026-11-27 rows count it: Enrage's
+        // counter climbed on 21 of its presses. A follow-up the model plays
+        // off its parent's cast is that cast's, and is not fed twice.
+        if (rotR.selfWindow) {
+          const played = new Set([...knownIds, ...(rotR.triggered ?? []).map((g) => String(g.prof?.id ?? '').split('#')[0])]);
+          const uses = new Set(['WeaponSkill', 'WeaponSubSkill', 'ClassSkill']);
+          out.useFeeds = seq.filter((p) => !played.has(p.id) && uses.has(engine.plan.typeOf(p.id)))
+            .map((p) => ({ t: p.t, id: p.id, type: engine.plan.typeOf(p.id) }));
+        }
+      } catch { /* no feeds - replay still runs */ }
+      return out;
+    };
     if (args.flags.replay && pressed.size) {
       const presses = [];
       // ...and where the recorded sitting OPENS: the character's first skill
@@ -6746,37 +6782,7 @@ const commands = {
       replayOpens = opensTs === null ? null : (opensTs - since) / 1000;
       const seq = schedule.seq;
       fightLen = schedule.fight;
-      // Presses the model holds no active for still advance the game's chain
-      // counter when their type is active-ish (BaseSkill.isActiveSkill@6156: weapon,
-      // class and signature skills - types 7, 9 and 17, and NOT the
-      // WeaponSubSkill that BaseSkill.isWeaponSkill@6161 now admits) - Blink and
-      // MysticEmpowerment fed the live Mage chain while the model's counter
-      // never saw them, which is why replay refused chain-reset presses the
-      // player demonstrably made.
-      try {
-        const rotR = engine.plan.resolve(built.loadout, rank);
-        const knownIds = new Set([
-          ...(rotR.active ?? []).map((a) => a.prof.id),
-          ...(rotR.active ?? []).map((a) => a.via).filter(Boolean),
-        ]);
-        const activeish = new Set(['WeaponSkill', 'ClassSkill', 'SignatureSkill']);
-        chainFeeds = seq
-          .filter((p) => !knownIds.has(p.id) && activeish.has(engine.plan.typeOf(p.id)))
-          .map((p) => p.t);
-        // ...and they are USES for a window the talents open on one (skills.mjs
-        // `selfWindowOf`: Enrage counts every class and weapon skill used, a
-        // weapon sub-skill among them - BaseSkill.isWeaponSkill@12085 is types
-        // 7 and 8). The arsenal's Stormtongue Infusion is pressed and is no
-        // active of the model's, and the 2026-11-27 rows count it: Enrage's
-        // counter climbed on 21 of its presses. A follow-up the model plays
-        // off its parent's cast is that cast's, and is not fed twice.
-        if (rotR.selfWindow) {
-          const played = new Set([...knownIds, ...(rotR.triggered ?? []).map((g) => String(g.prof?.id ?? '').split('#')[0])]);
-          const uses = new Set(['WeaponSkill', 'WeaponSubSkill', 'ClassSkill']);
-          useFeeds = seq.filter((p) => !played.has(p.id) && uses.has(engine.plan.typeOf(p.id)))
-            .map((p) => ({ t: p.t, id: p.id, type: engine.plan.typeOf(p.id) }));
-        }
-      } catch { /* no feeds - replay still runs */ }
+      ({ chainFeeds, useFeeds } = replayFeeds(seq));
       // The tally is the schedule's own and is the RETURNED fight's: it starts
       // over with every fight the evaluation plays.
       divergence = schedule.tally;
@@ -6922,9 +6928,64 @@ const commands = {
     // window's swings were read at.)
     const fightOpts = { rank, mix, target: verifyTarget, fight: fightLen, chainFeeds, useFeeds, holdChain: holdChain || nothingToPlay, poolStart,
       ...(sideRead ? { behindFraction: sideRead.share } : {}) };
+    // EACH INSTANCE ITS OWN FIGHT, ITS OWN PRESSES REPLAYED. A window of many
+    // instances fought one after another is that many fights, each from a
+    // fresh target, and the window's rows say which presses went into which
+    // (capture.mjs aggregate, `fought`: every instance's stretches of play,
+    // a break of more than 30 s ending one, and the presses filed to it - a
+    // press that names an instance of the unit names it, an unnamed one or
+    // one cast at another unit is the fought instance's). So each stretch is
+    // played as a fight of its own length,
+    // its presses replayed where they were pressed (verify.mjs
+    // replaySchedule, never cut at a silence), and the ledger compares the
+    // window's rows with every stretch's lines together, over their summed
+    // time. A press filed to an instance after its last row - a Void Fangs
+    // press on the way to the next one, which names no target - opens the
+    // next stretch that starts within the break. The hero's own state
+    // between two instances (cooldowns, the pool) is not carried: each
+    // fight opens cold.
+    let perInstance = null;
+    // WHICH FIGHT a window of many instances is priced with: each instance
+    // replayed, one free fight, or the searched order (verify.mjs BOSS_FIGHT,
+    // chosen by measured error). --boss-fight names one; --fight <s> and
+    // --search-rotation ask for theirs.
+    const bossAsked = typeof args.flags['boss-fight'] === 'string' ? args.flags['boss-fight'] : null;
+    if (args.flags['boss-fight'] != null && !BOSS_FIGHT.modes.includes(bossAsked)) die(`--boss-fight must be one of ${BOSS_FIGHT.modes.join(', ')}`);
+    const manyInstances = (cap.instancePlay?.length ?? 0) >= 2;
+    const bossMode = bossAsked ?? (args.flags.fight === undefined && !args.flags['search-rotation'] && manyInstances ? BOSS_FIGHT.mode : null);
+    const searchAsked = args.flags['search-rotation'] ?? (bossMode === 'search' ? true : undefined);
+    const perInstanceAsked = bossMode === 'instances';
+    if (perInstanceAsked && !args.flags.replay && !authoredPolicy && followInstance && pressed.size > 0 && (cap.fought?.length ?? 0) > 0) {
+      const { fights, dropped } = instanceFights(cap.fought);
+      const lines = [], tallies = [];
+      let seconds = 0, damage = 0;
+      for (const x of fights) {
+        const schedule = replaySchedule(x.presses, { fight: x.seconds, silence: Infinity });
+        const feeds = replayFeeds(schedule.seq);
+        const e = engine.evaluate(built.loadout, { ...fightOpts, fight: x.seconds, policy: schedule.policy, chainFeeds: feeds.chainFeeds, useFeeds: feeds.useFeeds });
+        tallies.push({ ...schedule.tally, cut: { ...schedule.tally.cut }, notReadyBy: { ...schedule.tally.notReadyBy }, unknownBy: { ...schedule.tally.unknownBy } });
+        for (const l of e.throughput.lines ?? []) lines.push(l);
+        seconds += x.seconds;
+        damage += (e.throughput.lines ?? []).reduce((n, l) => n + (l.total?.damage ?? 0), 0);
+      }
+      const tally = addTallies(tallies);
+      perInstance = { instances: cap.fought.length, stretches: fights.length, seconds, presses: fights.reduce((n, x) => n + x.presses.length, 0), dropped, asked: bossAsked != null };
+      // A spender's points a press, over every fight's presses of it.
+      const spentBy = new Map();
+      for (const l of lines) {
+        if (l.poolSpent == null || !(l.hits > 0)) continue;
+        const e = spentBy.get(l.id) ?? { s: 0, h: 0 };
+        e.s += l.poolSpent * l.hits; e.h += l.hits;
+        spentBy.set(l.id, e);
+      }
+      const merged = lines.map((l) => (spentBy.has(l.id) ? { ...l, poolSpent: spentBy.get(l.id).s / spentBy.get(l.id).h } : l));
+      ev = { ...ev, throughput: { ...ev.throughput, lines: merged, fight: seconds, dps: seconds > 0 ? damage / seconds : 0 } };
+      fightLen = seconds;
+      divergence = tally;
+    }
     let searchedOrder = null;
-    if (args.flags['search-rotation'] && policy?.pressSet && !authoredPolicy) {
-      const restarts = args.flags['search-rotation'] === true ? 0 : Number(args.flags['search-rotation']);
+    if (searchAsked && policy?.pressSet && !authoredPolicy && !perInstance) {
+      const restarts = searchAsked === true ? 0 : Number(searchAsked);
       if (!Number.isInteger(restarts) || restarts < 0) die('--search-rotation takes a count of restarts, 0 or more');
       const ids = (ev.throughput.lines ?? []).filter((x) => x.kind === 'active' && policy.allowed.has(x.id)).map((x) => x.id);
       const dpsOf = (p) => {
@@ -7059,7 +7120,7 @@ const commands = {
     // pressing whenever ready; the ledger says which. (A replay presses
     // where the window pressed, and an authored rotation holds as written.)
     let heldFor = null;
-    if (pointsRead && pointsRead.cap > 0 && !authoredPolicy && (policy?.pressSet || searchedOrder?.kept)) {
+    if (pointsRead && pointsRead.cap > 0 && !authoredPolicy && !perInstance && (policy?.pressSet || searchedOrder?.kept)) {
       const atb = (ev.rotation?.active ?? []).find((a) => a.prof.id === pointsRead.spender)?.prof.poolRider?.atb ?? null;
       const inner = policy;
       const held = (n) => heldPolicy(inner, { spender: pointsRead.spender, atb, n });
@@ -7504,7 +7565,12 @@ const commands = {
         searched: searchedOrder,
         // A window of many instances: the statistic of their time in play
         // the fight was priced at, and its length.
-        instanceSpan: instanceFight,
+        instanceSpan: perInstance ? null : instanceFight,
+        // ...or each of its instances a fight of its own, its presses
+        // replayed (`instances`, `stretches`, `presses`, their `seconds`, the
+        // presses `dropped`, and whether --boss-fight `asked`): null where
+        // the window was priced otherwise.
+        perInstance,
         // Which build the window was recorded on: true, false, or null when
         // it cannot be told - and the sentence that says why.
         captureEra: {
@@ -7571,7 +7637,13 @@ const commands = {
             + `${p.cap != null ? `; the pool holds ${p.cap}` : ''}`
           : `the model's spent ${p.model.toFixed(1)}${p.cap != null ? ` (the pool holds ${p.cap})` : ''}`)));
     }
-    if (instanceFight) {
+    if (perInstance) {
+      console.log(f.dim(`  the window holds ${perInstance.instances} instance${perInstance.instances === 1 ? '' : 's'} of ${wantArchetype}: each of its ${perInstance.stretches} stretches of play is a fight of its own, `
+        + `its own ${perInstance.presses.toLocaleString()} presses replayed where they were pressed, ${perInstance.seconds.toFixed(1)}s in all`
+        + (perInstance.dropped ? ` (${perInstance.dropped.toLocaleString()} presses filed to its instances that fall in no stretch of play are left out)` : '')
+        + (perInstance.asked ? ' (--boss-fight)' : ` - ${BOSS_FIGHT.why}`)
+        + '; --boss-fight free prices one fight of the median time in play on one instead'));
+    } else if (instanceFight) {
       console.log(f.dim(`  the window holds ${instanceFight.instances} instances of ${wantArchetype}, fought one after another: the model is priced as one fight `
         + `of the ${INSTANCE_SPAN.label[instanceFight.stat]} time in play on one, ${instanceFight.seconds.toFixed(1)}s`
         + (instanceFight.asked ? ' (--instance-span)' : ` - ${INSTANCE_SPAN.why}`)
@@ -8182,10 +8254,14 @@ const USAGE = `farever-bench ${VERSION} - a gear bench for Farever
                    does --targets above 1). The ledger prints the capture's
                    damage a second over its time in play beside the model's,
                    and RATE per line: how often it lands, model against
-                   capture. A window of many instances is priced as one
-                   fight of the median time in play on one (the statistic
-                   of least measured error); --instance-span
-                   mean|median|weighted names another.
+                   capture. A window of many instances is priced as that
+                   many fights, each stretch of play on an instance a fight
+                   of its own with its own presses replayed (the fight of
+                   least measured error); --boss-fight free prices it as
+                   one fight of the median time in play on one instead
+                   (--instance-span mean|median|weighted names another
+                   statistic), and --boss-fight search as that fight in the
+                   searched order.
                    --search-rotation [restarts] plays the window's presses
                    in the order the rotation search finds (bench rotation's
                    search, from the free fight's order) where it beats

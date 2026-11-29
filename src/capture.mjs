@@ -1182,6 +1182,19 @@ export async function aggregate(path, {
   let momentPress = null;
   let momentBase = [];
   let pending = [];
+  // ...and the source's PRESSES, each filed to the instance being fought
+  // when its moment settles - a press that names one (`T:<unit>#<n>`) names
+  // it, an unnamed one is the fought instance's - inside the window read:
+  // instance -> [{ ts, id }]. Each instance's own presses, for a window of
+  // many replayed one instance at a time. A press that names another unit's
+  // instance (an add's) is filed to the fought one all the same: whatever it
+  // struck, it spent the hero's cooldown and changed the hero's state.
+  // MEASURED on the owner's twelve boss windows of build 26954612: leaving
+  // out the ones whose own hit rows (`hit`) all landed elsewhere brought
+  // Emsey's per-hit error from 6.01% to 5.66% and took Emsei's from 6.96%
+  // to 7.56%, so the one rule that helps both is to keep them.
+  const pressesOf = new Map();
+  let momentPresses = [];
 
   const keyOf = (r) => {
     switch (groupBy) {
@@ -1246,7 +1259,8 @@ export async function aggregate(path, {
     for (const r of pending) {
       if (fought === null || r.target === fought) take(r); else leave(r);
     }
-    momentPress = null; momentBase = []; pending = [];
+    if (fought !== null) for (const p of momentPresses) (pressesOf.get(fought) ?? pressesOf.set(fought, []).get(fought)).push(p);
+    momentPress = null; momentBase = []; pending = []; momentPresses = [];
   };
   // What a row says about the instance being fought, whatever the window and
   // the event filter make of the row afterwards.
@@ -1257,6 +1271,9 @@ export async function aggregate(path, {
     if (r.event === 'press') {
       const m = /^T:(.+#\d+)$/.exec(r.target ?? '');
       if (m && archetype(m[1]) === target) momentPress = m[1];
+      if (r.ts != null && (since === null || r.ts >= since) && (until === null || r.ts <= until) && inWindows(r.ts)) {
+        momentPresses.push({ ts: r.ts, id: r.skill });
+      }
     } else if (r.event === 'inflict' && archetype(r.target) === target && follow.isBaseAttack(r.skill)) {
       momentBase.push(r.target);
     }
@@ -1320,6 +1337,11 @@ export async function aggregate(path, {
     // instance), most first.
     instancePlay: [...instancePlay].map(([instance, e]) => ({ instance, ms: e.ms, hits: e.hits }))
       .sort((a, b) => b.ms - a.ms || (a.instance < b.instance ? -1 : 1)),
+    // ...and, with `follow`, each instance's stretches of play (its rows, a
+    // break of more than `gapCeilMs` ending one: [from, to] in ms) and the
+    // presses filed to it, in time order. Empty without `follow`.
+    fought: follow ? [...foughtSpans].map(([instance, spans]) => ({ instance, spans: spans.map((x) => [...x]), presses: pressesOf.get(instance) ?? [] }))
+      .sort((a, b) => a.spans[0][0] - b.spans[0][0]) : [],
     // Other players' rows on the target instances the source itself hit in
     // this read, landed while the source was fighting each (`foughtSpans`;
     // a row or a fight with no time counts, as it always did), per player,

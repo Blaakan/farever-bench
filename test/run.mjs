@@ -10351,7 +10351,7 @@ if (on) await (async () => { try {
     nearestHold(tried, { unheld: 2.7, want: 2.75 }).n === 0 && nearestHold(tried, { unheld: 2.7, want: 5 }).n === 5);
   const src = readFileSync(fileURLToPath(new URL('../bin/bench.mjs', import.meta.url)), 'utf8');
   ok('verify holds only a free fight it plays itself, priced again and compared again before the MISSING reasons are said',
-    /if \(pointsRead && pointsRead\.cap > 0 && !authoredPolicy && \(policy\?\.pressSet \|\| searchedOrder\?\.kept\)\)/.test(src)
+    /if \(pointsRead && pointsRead\.cap > 0 && !authoredPolicy && !perInstance && \(policy\?\.pressSet \|\| searchedOrder\?\.kept\)\)/.test(src)
       && /const best = nearestHold\(tried, \{ unheld: pointsRead\.model, want: pointsRead\.atLeast \}\);/.test(src)
       && /cmp = compare\(\{ modelLines: ev\.throughput\.lines, captureGroups: cap\.groups, pressed, \.\.\.clocks \}\);\n\s+heldFor = /.test(src)
       && src.indexOf('const best = nearestHold(') < src.indexOf('    sayMissing(cmp.rows, ev.throughput.unmodelled'));
@@ -10370,7 +10370,8 @@ if (on) await (async () => { try {
   const { FLAGS } = await import('../src/flags.mjs');
   ok('--search-rotation is a flag of its own, taking an optional count of restarts', FLAGS['search-rotation'] === FLAGS.capture);
   const src = readFileSync(fileURLToPath(new URL('../bin/bench.mjs', import.meta.url)), 'utf8');
-  ok('it searches only a free fight, never a replay or a given rotation', /if \(args\.flags\['search-rotation'\] && policy\?\.pressSet && !authoredPolicy\)/.test(src));
+  ok('it searches only a free fight, never a replay, a given rotation or a window replayed instance by instance', /if \(searchAsked && policy\?\.pressSet && !authoredPolicy && !perInstance\)/.test(src)
+    && /const searchAsked = args\.flags\['search-rotation'\] \?\? \(bossMode === 'search' \? true : undefined\);/.test(src));
   ok('...over the presses the window pressed, from the free fight\'s order, with the build\'s own vocabulary',
     /\.filter\(\(x\) => x\.kind === 'active' && policy\.allowed\.has\(x\.id\)\)/.test(src)
       && /searchApl\(\{ score: \(apl\) => dpsOf\(makePolicy\(apl\)\), ids, vocabulary: vocabularyFor\(ev\.rotation\), restarts, startFrom: derivedApl\(ids\) \}\)/.test(src));
@@ -42048,6 +42049,69 @@ if (on) await (async () => { try {
   ok('the ledger line names the statistic, and says why when it is the default',
     /of the \$\{INSTANCE_SPAN\.label\[instanceFight\.stat\]\} time in play on one/.test(src)
       && /instanceFight\.asked \? ' \(--instance-span\)' : ` - \$\{INSTANCE_SPAN\.why\}`/.test(src));
+} catch (e) { crashed(e); } })();
+
+// A window of many instances is that many fights, each from a fresh target,
+// and the rows say which presses went into which: a press that names an
+// instance names it, an unnamed one is the fought instance's. Each stretch
+// of play is then a fight of its own, its presses replayed where they were
+// pressed; a press filed to an instance after its last row (Void Fangs on
+// the way to the next crab names no target) opens the next stretch.
+group('verify: each instance of a window is a fight of its own, its own presses replayed');
+if (on) await (async () => { try {
+  const { instanceFights, addTallies } = await import('../src/verify.mjs');
+  const dir = mkdtempSync(join(tmpdir(), 'bench-instance-fights-'));
+  const path = join(dir, 'v14.csv');
+  const hit = (ts, inst) => `${ts},inflict,Tester,Dummy#${inst},GA_Base_Attack,20,0,,,affinity=Physical;attack=1`;
+  const press = (ts, id, inst = '') => `${ts},press,Tester,T:${inst ? `Dummy#${inst}` : ''},${id},,,,,kind=${id}`;
+  writeFileSync(path, [
+    'ts_ms,event,source,target,skill_id,amount,crit,stacks,max_stacks,extra',
+    press(1500, 'GA_Skill', 1), hit(2000, 1),
+    hit(3000, 1),
+    '5000,press,Tester,T:Crab#5,GA_Away,,,,,kind=GA_Away',   // aimed at another unit's instance: still the fought one's
+    '5100,hit,Tester,Crab#5,GA_Away,,,,,n=1',
+    hit(12000, 1),
+    press(20000, 'GA_Other'),                 // unnamed, after #1's last row: #1's by filing
+    press(20500, 'GA_Skill', 2), hit(21000, 2), hit(25000, 2),
+    press(100000, 'GA_Other'),                // unnamed, long after #2's last row
+    '',
+  ].join('\n'));
+  const cap = await aggregate(path, { source: 'Tester', target: 'Dummy', groupBy: 'skill', follow: { isBaseAttack: (id) => /^GA_Base_Attack/.test(id) } });
+  const by = new Map((cap.fought ?? []).map((x) => [x.instance, x]));
+  ok('each followed instance holds its stretches of play and the presses filed to it, one aimed at another unit\'s instance among them',
+    JSON.stringify(by.get('Dummy#1')?.spans) === '[[2000,12000]]' && JSON.stringify(by.get('Dummy#2')?.spans) === '[[21000,25000]]'
+      && by.get('Dummy#1').presses.map((p) => p.ts).join(',') === '1500,5000,20000' && by.get('Dummy#2').presses.map((p) => p.ts).join(',') === '20500,100000',
+    JSON.stringify(cap.fought));
+  ok('...and nothing without following', (await aggregate(path, { source: 'Tester', target: 'Dummy' })).fought.length === 0);
+  const got = instanceFights(cap.fought);
+  const [a, b] = got.fights;
+  ok('a stretch opens at the press filed to it before its first row, and lasts to its last row',
+    got.fights.length === 2 && a.instance === 'Dummy#1' && a.from === 1500 && Math.abs(a.seconds - 10.5) < 1e-9
+      && a.presses.map((p) => `${p.t}:${p.id}`).join(',') === '0:GA_Skill,3.5:GA_Away', JSON.stringify(a));
+  ok('a press filed to an instance after its last row opens the next stretch that starts within a break',
+    b.instance === 'Dummy#2' && b.from === 20000 && Math.abs(b.seconds - 5) < 1e-9
+      && b.presses.map((p) => `${p.t}:${p.id}`).join(',') === '0:GA_Other,0.5:GA_Skill', JSON.stringify(b));
+  ok('...and one that opens none is dropped and counted', got.dropped === 1);
+  const t = addTallies([{ total: 3, replayed: 2, notReady: 1, cut: { voided: 1, kept: 0 }, notReadyBy: { X: 1 } }, { total: 2, replayed: 2, cut: { voided: 0, kept: 2 }, unknownBy: { Y: 4 } }]);
+  const { BOSS_FIGHT } = await import('../src/verify.mjs');
+  const { FLAGS } = await import('../src/flags.mjs');
+  ok('a window of many instances is replayed instance by instance by default, the fight of least measured error, and the ledger says why',
+    BOSS_FIGHT.mode === 'instances' && ['instances', 'free', 'search'].every((m) => BOSS_FIGHT.modes.includes(m))
+      && /least per-hit error/.test(BOSS_FIGHT.why) && /26954612/.test(BOSS_FIGHT.why), BOSS_FIGHT.why);
+  ok('--boss-fight names another, taking one value', FLAGS['boss-fight'] === FLAGS.capture);
+  const src = readFileSync(fileURLToPath(new URL('../bin/bench.mjs', import.meta.url)), 'utf8');
+  ok('the default holds for a followed window of two or more instances, with no --fight or --search-rotation given',
+    /const bossMode = bossAsked \?\? \(args\.flags\.fight === undefined && !args\.flags\['search-rotation'\] && manyInstances \? BOSS_FIGHT\.mode : null\);/.test(src)
+      && /const manyInstances = \(cap\.instancePlay\?\.length \?\? 0\) >= 2;/.test(src));
+  ok('...and replays only a window that pressed something, neither replayed whole nor given a rotation',
+    /if \(perInstanceAsked && !args\.flags\.replay && !authoredPolicy && followInstance && pressed\.size > 0 && \(cap\.fought\?\.length \?\? 0\) > 0\)/.test(src));
+  ok('...each stretch over its own length, never cut at a silence, and its lines compared together over the summed time',
+    /replaySchedule\(x\.presses, \{ fight: x\.seconds, silence: Infinity \}\)/.test(src)
+      && /ev = \{ \.\.\.ev, throughput: \{ \.\.\.ev\.throughput, lines: merged, fight: seconds/.test(src)
+      && /` - \$\{BOSS_FIGHT\.why\}`/.test(src));
+  ok('the replay tallies of many fights add up', t.total === 5 && t.replayed === 4 && t.notReady === 1 && t.cut.voided === 1 && t.cut.kept === 2
+    && t.notReadyBy.X === 1 && t.unknownBy.Y === 4, JSON.stringify(t));
+  rmSync(dir, { recursive: true, force: true });
 } catch (e) { crashed(e); } })();
 
 // A MISSING row the model leaves out on purpose - Toxic Miasmas explodes when

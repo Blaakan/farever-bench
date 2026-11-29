@@ -127,6 +127,44 @@ and judged by `bench update`.
   Flames 2% short of the window's rate and 10.8% high a hit (55.7 against
   50.7). The two orders come within 0.5% of each other in the model and
   light Flames at rates about four times apart.
+- **A window of many instances is replayed instance by instance.** Each
+  stretch of play on an instance is a fight of its own, from a fresh
+  target, with the presses the window filed to that instance replayed
+  where they were pressed. A press that names an instance of the unit
+  goes to it. An unnamed press, or one cast at another unit, goes to the
+  instance being fought. A press filed after an instance's last row, such
+  as Void Fangs on the way to the next crab, opens the next stretch that
+  starts within 30 s. The ledger compares the window's rows with all the
+  stretches' lines together, over their summed time. Three fights were
+  priced over the owner's twelve boss windows of build 26954612, Emsey's
+  six and Emsei's six: this replay, the held free fight of the median
+  time in play, and that fight in the searched order. On the lines all
+  three price per hit (54 474 hits), the per-hit error weighed by hits is
+  6.05% replayed, 6.13% free and 6.35% searched. It is the least on each
+  character (Emsey 5.98%, 6.05% and 6.16%; Emsei 6.96%, 7.24% and 8.89%)
+  and on 9 of the 12 windows. It also prices as much of the windows'
+  damage as the free fight or more on all twelve: Emsei's Feeder Bees go
+  from 29.4% to 97.5%, the Crabs of the Lost City from 65.7..74.4% to
+  93.0..96.5%, and Emsey's Crabgantua lights Chaotic Flames (95.9% to
+  98.2%). Replaying the whole window as one sequence (`--replay`) comes
+  to 11.5%. The three windows the replay loses are Emsey's two
+  Crabgantuas (5.3% and 5.5% against 3.8% and 4.3%: the swings and
+  Demonic Bite land lower) and Emsei's Crabgantua (6.0% against 4.5%).
+  On every line each fight prices, not the same lines, the free fight
+  reads lower (6.11% against 6.96%), because it leaves out what it does
+  not price. Leaving out the presses cast at another unit whose hits all
+  landed there helps Emsey (5.66%) but hurts Emsei (7.56%), so they are
+  kept. The hero's state between two instances (cooldowns, the pool) is
+  not carried; each fight opens cold. The Finisher's hold (above) is the
+  free fight's: replayed, it is pressed where it was, and on Emsey's
+  Crabgantua it is -2.1% a hit either way. This is now the default for a
+  followed window of two or more instances that pressed something.
+  `--boss-fight free` prices one fight of the median time in play as
+  before, `--boss-fight search` prices that fight in the searched order,
+  and `--fight` or `--search-rotation` still ask for theirs. A replay of
+  the whole window is unchanged. Emsey's Crabgantua window takes about
+  75 s for 75 stretches, against 15 s. Emsai's and Emsay's replays do not
+  change by a digit.
 - **A fight is the mean of 512 timelines.** Each chance the game rolls
   during a fight, where the roll changes what comes next, is rolled over
   512 seeded timelines of the one fight, each roll dealt once in each
