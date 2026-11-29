@@ -52468,6 +52468,29 @@ if (on) await (async () => { try {
   ok('...each priced as the buff\'s own step, its ordinary and critical halves kept', line.perCast.damage > 0 && line.split?.cHits > 0, JSON.stringify(line.split));
   ok('...and it is no longer said to be in no number', !(ev.throughput.unmodelled ?? []).some((u) => u.id === buff.id),
     JSON.stringify((ev.throughput.unmodelled ?? []).filter((u) => u.id === buff.id)));
+
+  // The rest of its scripts: below 35% of the target's health its hits take
+  // +0.3 from rank 2; from rank 3 each lays a stack of a MagicArmor debuff on
+  // what it hits; and Circle of Cold, the Ripper's finisher, is a certain crit
+  // and hands Spinning Crescent back while a charge stands - read as a mark
+  // its passive supplied, the reset was banked off a passive that never lands.
+  const debuffRow = sk.get('Crescent_Dance_Passive_Debuff');
+  const [r1] = eng.plan.attackChargesOf([host.id], { rank: 1 });
+  const [r2] = eng.plan.attackChargesOf([host.id], { rank: 2 });
+  const [r3] = eng.plan.attackChargesOf([host.id], { rank: 3 });
+  ok('read: the bonus below the health threshold from rank 2, the debuff and the finisher\'s crit from rank 3, none at rank 1',
+    !r1.bonus && !r1.debuff && !r1.crits.length && r2.bonus?.below === host.vars.threshold && r2.bonus.add === host.vars.damage && !r2.debuff
+      && r3.debuff?.status === debuffRow.id && r3.debuff.cap === debuffRow.props.status.maxStacks && r3.debuff.duration === debuffRow.duration
+      && r3.debuff.affixes.some((a) => a.target.attribute === 'MagicArmor' && a.val < 0) && r3.crits.join() === 'Crescent_Dance_Combo_Attack',
+    JSON.stringify([r1, r2, r3].map((x) => ({ bonus: x.bonus, debuff: x.debuff?.status, crits: x.crits }))));
+  const reset = ev.rotation.cdMutations.find((mu) => mu.host === 'Crescent_Dance_Combo_Attack' && mu.target === 'Crescent_Dance_Skill2');
+  ok('Circle of Cold\'s reset rides the charge, and no mark a passive supplies', reset?.charge === buff.id && !reset.supply && !reset.mark, JSON.stringify(reset ?? null));
+  ok('...the line says how often a finisher found one and that its hits lay the debuff', /finishers found one standing/.test(line.why) && /MagicArmor -4% a stack, up to 3/.test(line.why), line.why);
+  ok('...and neither the debuff nor the crit clause is said to be unread', !(ev.throughput.unmodelled ?? []).some((u) => (u.id === host.id && u.kind === 'debuff')
+    || (u.id === 'Crescent_Dance_Combo_Attack' && u.kind === 'rider not read')), JSON.stringify((ev.throughput.unmodelled ?? []).filter((u) => /Crescent_Dance/.test(u.id))));
+  const low = eng.evaluate(l, { target: eng.combat.foe('Dummy', 35), rank: 3, targetHealth: 0.3 });
+  const lowLine = low.throughput.lines.find((x) => x.id === `${buff.id}#Damage`);
+  ok('...below 35% of the target\'s health each hit is worth more', lowLine?.perCast.damage > line.perCast.damage * 1.1, `${line.perCast.damage.toFixed(1)} -> ${lowLine?.perCast.damage.toFixed(1)}`);
 } catch (e) { crashed(e); } })();
 
 // Three sentences of the Mage's coverage list that were false. Below rank 3

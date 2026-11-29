@@ -4985,7 +4985,10 @@ export function buildCombat(cdb, ctx, assume = {}) {
           occupancy: 0, cooldown: 0, charges: 1, costs: [], isFiller: false, isCombo: false,
           scripted: [],
         };
-        return { ...b, prof, out: castOutput(prof, sheet, target, opts, NO_DEBUFF, live?.mods ?? NO_MODS) };
+        // (The host's bonus on these hits below a share of the target's
+        // health, where the evaluation states one under it: rank 2.)
+        const add = b.bonus && opts.targetHealth != null && opts.targetHealth <= b.bonus.below ? b.bonus.add : 0;
+        return { ...b, prof, add, out: castOutput(prof, sheet, target, opts, NO_DEBUFF, live?.mods ?? NO_MODS) };
       }).filter(Boolean),
       // ...and a counter every Magic hit climbs on the target: its pop is the
       // status's scripted step, priced like a detonation's.

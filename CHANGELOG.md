@@ -854,6 +854,36 @@ and judged by `bench update`.
 
 ### Fixed
 
+- **The rest of Ice-infused Blades is played: its debuff, its bonus at low
+  health, and what Circle of Cold does while a charge stands.** All of it is
+  read off the scripts (skills.mjs `attackChargesOf`).
+  - From rank 3, each of its hits lays a stack of a debuff on what it hit
+    (MagicArmor −4% a stack, up to 3, for 6 s). The fight lays it after the
+    hit, one stack a hit. On Emsay's Ripper window (#20) the rows show the
+    debuff on the dummy, stacked to 3 and refreshed there 39 times.
+  - From rank 2, its hits take +0.3 to their bracket at or below 35% of the
+    target's health, wherever the evaluation states one below that. A
+    training dummy never drops that low, so her windows cannot check it.
+  - From rank 3, Circle of Cold, the Ripper's finisher, is a certain crit
+    while a charge stands. Its hit also hands Spinning Crescent back then.
+    That reset had been read as a mark the passive supplied, banked off a
+    passive that never lands, so it never fired. It now rides the fight's
+    own count of charges.
+  - On her rows a charge stood at 1 of her 17 finishers; in her own fight,
+    at 0.5 of 19.7.
+
+  On that window the per-hit error goes from 3.35% to 3.22% and refusals
+  from 12 to 10. The damage-weighted line rate goes from 17.96% to 19.73%,
+  and the net rate from +3.7% to +6.2%. Taken one at a time:
+  - the debuff alone gives 3.21% per hit, with the line rate unchanged;
+  - the crit alone moves nothing;
+  - the reset alone takes Spinning Crescent's rate from −15.7% to −8.8%,
+    and the Snowballs' from +160.8% to +182.9%.
+
+  The Snowballs are the line-rate cost. That window already throws 2.6
+  times the Snowballs she did, at the catch and landing shares measured on
+  her Winterwaker window (#21). Emsay's #21, Emsai's, Emsey's and Emsei's
+  verifies do not change.
 - **Ice-infused Blades is played.** Stalagmite Ripper's passive lays a
   charge of its buff on each use of a weapon skill, to the buff's cap (2).
   Each damage instance of an attack that finds a charge, a base attack or

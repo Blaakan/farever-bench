@@ -602,7 +602,7 @@ export const FIGHT_STORES = {
   fedStatuses: 'fixed', fedMu: 'fixed', fedRegs: 'fixed', fedRecasts: 'fixed', statusFeedAt: 'hero', feedOffs: 'hero', fedShards: 'fixed', feedLastUp: 'hero', FEED_LEAD: 'fixed', rowSpans: 'fixed', spanAt: 'hero',
   dotTicks: 'scratch', meanState: 'scratch',
   shardSt: { side: 'hero', line: ['fires', 'shards', 'damage', 'pillars', 'pillarDamage', 'capped', 'ss', 'ps'] },
-  acSt: { side: 'hero', line: ['fires', 'laid', 'lost', 'damage', 'ss'] },
+  acSt: { side: 'hero', line: ['fires', 'laid', 'lost', 'crits', 'damage', 'ss'] },
 };
 export const FIGHT_FIELDS = {
   actives: {
@@ -3104,15 +3104,18 @@ function runFight(spec) {
     // that finds one plays the status's step on the target, priced at the
     // state it lands in, and spends it. From a cold start.
     const acSt = (attackCharges ?? []).filter((b) => b.prof && b.out)
-      .map((b) => ({ b, stacks: 0, fires: 0, laid: 0, lost: 0, damage: 0, ss: {} }));
-    const acSpend = (st, hits) => {
+      .map((b) => ({ b, stacks: 0, fires: 0, laid: 0, lost: 0, crits: 0, damage: 0, ss: {} }));
+    const acSpend = (st, hits, at) => {
       for (const s of acSt) {
         const k = Math.min(s.stacks, Math.max(0, Math.round(hits)));
         if (!(k > 0)) continue;
-        const o = hit(s.b.prof, st);
         s.stacks -= k; s.fires += k;
+        // Priced at what stands at the swing's hit; the debuff its hits lay
+        // (onInflictHit) goes on after them, one application a hit.
+        const o = s.b.add ? hit(s.b.prof, st, { add: s.b.add }) : hit(s.b.prof, st);
         s.damage += o.damage * k;
         splitTally(s.ss, o, k);
+        if (s.b.debuff) for (const fs of foeStacks) if (fs.fd.on.includes(`charge:${s.b.status}`)) for (let i = 0; i < k; i++) applyFoeStack(fs, at);
       }
     };
     // A COUNTER EVERY MAGIC HIT CLIMBS ON THE TARGET (`magicCounters`, skills.mjs
@@ -4186,7 +4189,9 @@ function runFight(spec) {
     // 153-156 refresh the window on every positive application; nothing
     // decrements a stack on a timer). The fight holds it as ONE object per
     // stack count, so the pricing cache keys on how many are up.
-    const foeStacks = (rotation.foeDebuffs ?? []).map((fd) => ({
+    // (...and the debuff a charge's hits lay, `acSt`: each spend one application.)
+    const foeStacks = [...(rotation.foeDebuffs ?? []), ...(attackCharges ?? []).filter((b) => b.debuff)
+      .map((b) => ({ status: b.debuff.status, name: b.debuff.name, affixes: b.debuff.affixes, cap: b.debuff.cap, duration: b.debuff.duration, on: [`charge:${b.status}`] }))].map((fd) => ({
       fd, stacks: 0, obj: null, expires: -Infinity, credit: 0, since: 0,
       applied: 0, consumed: 0, stackSeconds: 0, upSeconds: 0,
       byStacks: Array.from({ length: fd.cap + 1 }, (_, k) => (k
@@ -5639,6 +5644,10 @@ function runFight(spec) {
         if (mu.except && mu.except.includes(skillId)) continue;
         // (A roll the log's own rows say the outcome of is not rolled: `statusFeeds`.)
         if (fedMu.has(mu)) continue;
+        // (A clause behind a charge an attack spends - Circle of Cold's reset
+        // while Ice-infused Blades stands - rides the fight's own count of it,
+        // read before the hit spends one.)
+        if (mu.charge && !acSt.some((x) => x.b.status === mu.charge && x.stacks > 0)) continue;
         const hit = mu.on === 'spend' || mu.on === 'conduit' ? false
           : mu.on === 'host' ? (skillId === mu.host)
             : mu.on === 'skill-hit' ? ((wasCast || ev.subUse === true) && skillId === mu.of && (ev.hits ?? 1) > 0)
@@ -7641,10 +7650,15 @@ function runFight(spec) {
       // all `+=` into the one scalar, so they are one sum and one re-pricing.
       const swingAdd = (struck ? cs.amount : 0) + bankAdd + markAdd + gateAdd + tyS.add + fbAdd + swAdd + bkAdd;
       const swingCrit = tyS.critAdd + swCrit;
-      let swingOut = swingAdd || swingCrit || tyS.critAddBy
+      // (A finisher made a certain crit while a charge an attack spends
+      // stands: Circle of Cold under Ice-infused Blades, `acSt`.)
+      const acCrit = acSt.length > 0 && acSt.some((x) => x.stacks > 0 && x.b.crits?.includes(link.prof.id));
+      let swingOut = swingAdd || swingCrit || tyS.critAddBy || acCrit
         ? hit(link.prof, linkState, swingCrit || tyS.critAddBy
-          ? { add: swingAdd, critAdd: swingCrit, ...(tyS.critAddBy ? { critAddBy: tyS.critAddBy } : {}) } : { add: swingAdd })
+          ? { add: swingAdd, critAdd: swingCrit, ...(tyS.critAddBy ? { critAddBy: tyS.critAddBy } : {}), ...(acCrit ? { crit: true } : {}) }
+          : { add: swingAdd, ...(acCrit ? { crit: true } : {}) })
         : hit(link.prof, linkState);
+      if (acCrit) for (const x of acSt) if (x.b.crits?.includes(link.prof.id)) x.crits++;
       // The combo registers spend HERE: the finisher's own cast is the
       // consumer (onUseSkill isFinalAttack -> critChance += 1, consume). Same
       // expectation blend the active-cast registers use, cleared either way.
@@ -7698,7 +7712,7 @@ function runFight(spec) {
       });
       if (shardSt.length && link.prof.isCombo && (swingOut.hits ?? 0) > 0) shardFire(link.prof.id, linkState, struck ? cs.amount : 0);
       // ...and each of its damage instances spends a charge an attack spends.
-      if (acSt.length && (swingOut.hits ?? 0) > 0) acSpend(linkState, swingOut.hits);
+      if (acSt.length && (swingOut.hits ?? 0) > 0) acSpend(linkState, swingOut.hits, linkHitAt);
       // ...and a gate this swing shortens (`gateRelief`): once per swing, the
       // critical amount at the swing's own crit chance. After the trigger
       // loop, because the script tests its cooldown before it reduces it -
@@ -8013,7 +8027,7 @@ function runFight(spec) {
       })),
       comboMarkFires: comboMark ? comboMark.fires : 0,
       detonations: detoState.map((s) => ({ status: s.d.status, fires: s.fires, stacks: s.stacks, damage: s.damage })),
-      attackCharges: acSt.map((s) => ({ status: s.b.status, fires: s.fires, laid: s.laid, lost: s.lost, damage: s.damage, split: s.ss.split ?? null })),
+      attackCharges: acSt.map((s) => ({ status: s.b.status, fires: s.fires, laid: s.laid, lost: s.lost, crits: s.crits, damage: s.damage, split: s.ss.split ?? null })),
       shardBanks: shardSt.map((s) => ({ host: s.b.host, fires: s.fires, shards: s.shards, damage: s.damage, pillars: s.pillars, pillarDamage: s.pillarDamage, capped: s.capped, split: s.ss.split ?? null, pillarSplit: s.ps.split ?? null })),
       magicCounters: mcState.map((s) => ({ status: s.c.status, fires: s.fires, fed: s.fed, damage: s.damage, hits: s.hits })),
       // What the object bank laid, threw and paid (the dot settled at the
@@ -8383,8 +8397,8 @@ function runFight(spec) {
     }
     for (const ac of last.attackCharges ?? []) {
       damage += ac.damage;
-      const e = (acc.ac ??= new Map()).get(ac.status) ?? { fires: 0, laid: 0, lost: 0, damage: 0, split: null };
-      for (const k of ['fires', 'laid', 'lost', 'damage']) e[k] += ac[k];
+      const e = (acc.ac ??= new Map()).get(ac.status) ?? { fires: 0, laid: 0, lost: 0, crits: 0, damage: 0, split: null };
+      for (const k of ['fires', 'laid', 'lost', 'crits', 'damage']) e[k] += ac[k];
       if (ac.split) { const t = (e.split ??= { ncDamage: 0, ncHits: 0, cDamage: 0, cHits: 0 }); for (const f of Object.keys(t)) t[f] += ac.split[f] ?? 0; }
       acc.ac.set(ac.status, e);
     }
@@ -8874,7 +8888,9 @@ function runFight(spec) {
       hits: fires, interval: elapsed / fires, share: 0, affinity: affinitiesOf(b.prof),
       ...splitOf({ split: avgSplit(e.split) }, e.damage / rolls, fightsRolled),
       why: `one charge laid by each use of your weapon skills, up to ${b.cap}, and spent by the next damage instance of an attack: `
-        + `${+(e.laid / rolls).toFixed(1)} laid, ${+fires.toFixed(1)} spent${e.lost > 0 ? `, ${+(e.lost / rolls).toFixed(1)} uses at the cap` : ''}`,
+        + `${+(e.laid / rolls).toFixed(1)} laid, ${+fires.toFixed(1)} spent${e.lost > 0 ? `, ${+(e.lost / rolls).toFixed(1)} uses at the cap` : ''}`
+        + (b.crits?.length ? `; ${+(e.crits / rolls).toFixed(1)} finishers found one standing and were certain critical strikes` : '')
+        + (b.debuff ? `; each hit lays ${b.debuff.name}'s debuff on the target (${b.debuff.affixes.map((a) => `${a.target.attribute} ${+(a.val * 100).toFixed(1)}%`).join(', ')} a stack, up to ${b.debuff.cap}, ${b.debuff.duration}s)` : ''),
     });
   }
   for (const b of shardBanks ?? []) {

@@ -9083,6 +9083,25 @@ export function buildSkillPlan(cdb, ctx, cat, combat, { classSkillSlots = CLASS_
         // The mark itself, off its own row: how long it stands on the target
         // and how many of it the target can hold (one, unless the row stacks).
         let mark = null;
+        // ...but a status that is a CHARGE your next attack spends
+        // (`attackChargesOf`: Ice-infused Blades) is not a mark another cast
+        // supplies: it stands while a weapon-skill use has laid one and no
+        // attack has spent it, and the fight keeps that count (sim.mjs
+        // `acSt`), so the clause rides it. Circle of Cold's reset of Spinning
+        // Crescent is the row: read as a mark its passive supplied, it was
+        // banked off a passive that never lands and never fired.
+        let chargeGate = null;
+        {
+          const charged = new Set(attackChargesOf([...seen], { rank }).map((b) => b.status));
+          const HAS_C = /hasStatus\s*\(\s*owner\s*,\s*(?:Skill\.)?([A-Za-z_][\w]*)\s*\)/g;
+          for (let hm; (hm = HAS_C.exec(scope));) {
+            const stId = aliases.get(hm[1]) ?? hm[1];
+            if (!charged.has(stId)) continue;
+            chargeGate = stId;
+            scope = scope.replace(hm[0], ' ');
+            scope2 = scope2.replace(hm[0], ' ');
+          }
+        }
         {
           const aliases = new Map();
           SKILL_ALIAS.lastIndex = 0;
@@ -9229,6 +9248,7 @@ export function buildSkillPlan(cdb, ctx, cat, combat, { classSkillSlots = CLASS_
           // finisher is one when its hit carries the mark (Demonic Bite), and
           // it is not a press.
           mark: markSuppliers.size ? mark : null,
+          ...(chargeGate ? { charge: chargeGate } : {}),
           chance, critGated,
           kind: call === 'resetCooldown' ? 'reset' : 'reduce',
           seconds: seconds ?? 0,
@@ -17150,7 +17170,37 @@ export function buildSkillPlan(cdb, ctx, cat, combat, { classSkillSlots = CLASS_
       if (!step || !(step.effects ?? []).some((e) => effKinds[e.effect ?? -1] === 'Damage' && (e.scaling ?? []).length)) continue;
       const cap = maxStacksOf(m[1], rank);
       if (!Number.isFinite(cap) || cap < 1) continue;
-      out.push({ host: id, hostName: skills.get(id)?.texts?.name ?? id, status: m[1], name: skillNameOf(skills, m[1]) ?? m[1], step: s[1], cap });
+      const hv = varsOf(id, rank) ?? skills.get(id)?.vars ?? {};
+      const B = `(?:Skill\\.)?${m[1]}`;
+      // ...the host's bonus on the charge's own hits below a share of the
+      // target's health (rank 2: `hit.skillId == B && rank >= 2 &&
+      // hit.targetUnit.healthRatio <= vars.threshold` -> dmgMult += vars.damage),
+      const ev = stateHook(body, 'onInflictDamageEval');
+      const bm = ev?.params[0] && new RegExp(`^if\\(${ev.params[0]}\\.skillId==${B}\\)\\{if\\(rank>=(\\d+)&&${ev.params[0]}\\.targetUnit!=null&&${ev.params[0]}\\.targetUnit\\.healthRatio<=vars\\.(\\w+)\\)\\{${ev.params[0]}\\.dmgMult\\+=vars\\.(\\w+);\\}\\}$`).exec(C(ev.text));
+      const bonus = bm && typeof hv[bm[2]] === 'number' && typeof hv[bm[3]] === 'number' && rank >= Number(bm[1])
+        ? { below: hv[bm[2]], add: hv[bm[3]], minRank: Number(bm[1]) } : null;
+      // ...the debuff its hits lay on what they hit (rank 3: `if (rank >= 3)
+      // { if (hit.skillId == B) { addStatus(hit.target, D); } }`),
+      const ih = stateHook(body, 'onInflictHit');
+      const dm = ih?.params[0] && new RegExp(`^if\\(rank>=(\\d+)\\)\\{if\\(${ih.params[0]}\\.skillId==${B}\\)\\{addStatus\\(${ih.params[0]}\\.target,(?:Skill\\.)?(\\w+)\\);\\}\\}$`).exec(C(ih.text));
+      const dRow = dm ? skills.get(dm[2]) : null;
+      const debuff = dRow && rank >= Number(dm[1]) && dRow.duration > 0 && (dRow.affixes ?? []).length
+        ? { status: dm[2], name: skillNameOf(skills, dm[2]) ?? dm[2], cap: maxStacksOf(dm[2], rank), duration: dRow.duration,
+          affixes: (dRow.affixes ?? []).filter((a) => a.target?.attribute && typeof a.val === 'number'), minRank: Number(dm[1]) }
+        : null;
+      // ...and a finisher made a certain crit while a charge stands (Circle of
+      // Cold, rank 3: `onDamageEval(hit) { if (rank >= 3) { if
+      // (hasStatus(owner, B)) { hit.critChance = 1; } } }`).
+      const crits = [];
+      for (const r of cdb.lines('skill')) {
+        if (r.type == null || !/Combo/.test(T[r.type] ?? '')) continue;
+        const rb = liveScript(r.script ?? '');
+        const de = rb ? stateHook(rb, 'onDamageEval') : null;
+        const cm = de?.params[0] && new RegExp(`^if\\(rank>=(\\d+)\\)\\{if\\(hasStatus\\(owner,${B}\\)\\)\\{${de.params[0]}\\.critChance=1;\\}\\}$`).exec(C(de.text));
+        if (cm && rank >= Number(cm[1])) crits.push(r.id);
+      }
+      out.push({ host: id, hostName: skills.get(id)?.texts?.name ?? id, status: m[1], name: skillNameOf(skills, m[1]) ?? m[1], step: s[1], cap,
+        bonus, debuff, crits });
     }
     return out;
   }

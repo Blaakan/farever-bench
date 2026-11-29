@@ -2741,6 +2741,16 @@ export function createEngine({ game, assume = {}, fight = {}, quiet = false, cla
         }
       }
     }
+    // What a charge your next attack spends plays besides its own hit
+    // (`attackCharges`: Ice-infused Blades' rank-3 debuff on what it hits,
+    // Circle of Cold's certain crit while one stands) is in the fight now,
+    // and not said as unread.
+    if (attackCharges.length) {
+      const played = (u) => attackCharges.some((b) => (b.debuff && u.id === b.host && u.kind === 'debuff')
+        || ((b.crits ?? []).includes(u.id) && u.kind === 'rider not read' && String(u.why ?? '').includes(b.status)));
+      tp.unmodelled = tp.unmodelled.filter((u) => !played(u));
+      for (let i = extraGaps.length - 1; i >= 0; i--) if (played(extraGaps[i])) extraGaps.splice(i, 1);
+    }
     // LAST, A PAYLOAD NOTHING ABOVE PRICES OR NAMES (plan.silentPayloadsOf):
     // a row the build hands out - a status a step or a script puts up, a row
     // a script starts - that carries damage, a heal or a shield and has
