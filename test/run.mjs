@@ -3053,6 +3053,74 @@ if (on) await (async () => { try {
     && /declares only a description|onRegUpdate/.test(u.why ?? '')), JSON.stringify(alac.throughput.unmodelled.filter((u) => u.id === J)));
 } catch (e) { crashed(e); } })();
 
+// Potent Fortitude lays its +15 PhysicalMastery when Prayer: Virtue's shield
+// lands on you and takes it off when the shield ends; its status authors no
+// life. It was folded onto the sheet for the whole fight. On Emsei's
+// Cleodora rows of 2026-11-28 it stood on 59.5% of her hits, on exactly the
+// hits the shield did. The shield is Virtue's hit's (`onHit(hit) {
+// addStatus(hit.target, ...) }`), and Virtue's area admits its caster, so a
+// release that finds Virtue ready lays it on the hero for the shield row's
+// life (skills.mjs companionsOf `laid-ended` and hitStatusOf, engine.mjs, and
+// sim.mjs `stateUp` with a route that names the prayer).
+group('Potent Fortitude stands while Prayer: Virtue\'s shield does, the shield a release lays when it finds Virtue ready, and not on the sheet');
+if (on) await (async () => { try {
+  const eng = createEngine({ quiet: true });
+  const skills = eng.cdb.byId('skill');
+  const PF = 'Priest_Talent_PotentFortitude', PFS = 'Priest_Talent_PotentFortitude_Status', V = 'Priest_Prayer_Shield', VS = 'Priest_Prayer_Shield_Status';
+  const [c] = eng.plan.companionsOf(PF, 1).filter((x) => x.how === 'laid-ended');
+  ok('read: Potent Fortitude\'s status is laid when Virtue\'s shield lands on its owner and taken off when the shield ends',
+    c?.status === PFS && c.while === VS && c.affixes.some((a) => a.target?.attribute === 'PhysicalMastery' && a.val > 0), JSON.stringify(c ?? null));
+  ok('...a status that authors no life of its own', !(skills.get(PFS).duration > 0));
+  const h = eng.plan.hitStatusOf(V);
+  ok('read: Virtue\'s hit lays its shield on what it hits, for the shield row\'s own life', h?.status === VS && h.duration === skills.get(VS).duration && h.duration > 0, JSON.stringify(h));
+  const laidEnded = eng.cdb.lines('skill').filter((r) => eng.plan.companionsOf(r.id, 3).some((x) => x.how === 'laid-ended')).map((r) => r.id);
+  const hitLays = eng.cdb.lines('skill').filter((r) => eng.plan.hitStatusOf(r.id)).map((r) => r.id);
+  ok('...and no other row reads either way', laidEnded.join() === PF && hitLays.join() === V, `${laidEnded} / ${hitLays}`);
+
+  // On a controlled schedule: a route that names a prayer puts its status up
+  // only on a release that finds that prayer ready.
+  const Pr = (id, cooldown, extra = {}) => ({ id, name: id, cooldown, occupancy: 1, charges: 1, isCombo: false, type: 'ClassSkill', ...extra });
+  const opens = [{ combo: true }, { sources: ['Slot_Weapon1'] }, { sources: ['Slot_Weapon2'] }];
+  const rot = {
+    active: [
+      { prof: Pr('Release', 12), source: 'class', applies: { self: [], target: [] }, releases: true },
+      { prof: Pr('WS2', 25, { type: 'WeaponSkill' }), source: 'Slot_Weapon2', applies: { self: [], target: [] } },
+    ],
+    filler: [
+      { prof: { ...Pr('Swing', 0), type: 'Attack', isFiller: true }, applies: { self: [], target: [] } },
+      { prof: { ...Pr('Finish', 0), type: 'AttackCombo', isFiller: true, isCombo: true }, applies: { self: [], target: [] } },
+    ],
+    triggered: ['A', 'B', 'C'].map((x, i) => ({ prof: Pr(x, 0), source: 't', rule: { kind: 'per-parent-cast', parent: 'Release', chance: 1, divisor: 1,
+      window: { opensOn: opens[i], duration: Infinity, charges: 1 } } })),
+    cdMutations: [], passive: [], dots: [], unmodelled: [], runes: [], rank: 3,
+  };
+  const run = (prayer) => simulate({
+    rotation: rot, cast: () => ({ damage: 1, heal: 0, shield: 0, hits: 1 }), dotOutput: () => ({ damage: 0, heal: 0 }), fight: 200, timedBuffs: [],
+    stateBuffs: { routes: [{ cast: 'Release', buff: { status: 'Shield', duration: 10, affixes: [], stacks: 1 }, trigger: { on: 'release', prayer } }], gains: [], resets: [], extends: [] },
+  });
+  const entries = (r) => (r.selfBuffs ?? []).find((s) => s.status === 'Shield')?.casts ?? 0;
+  const line = (r, id) => r.lines.find((x) => x.id === id);
+  const byC = run('C'), byA = run('A'), never = run('X');
+  ok('a release lays the shield only when it finds that prayer ready: as often as the prayer fires, and never for a prayer nothing readies',
+    entries(byC) > 0 && Math.abs(entries(byC) - (line(byC, 'C')?.hits ?? 0)) < 1e-9 && entries(byA) > entries(byC) && entries(never) === 0,
+    `C ${entries(byC)} of ${line(byC, 'C')?.hits} fires, A ${entries(byA)}, none ${entries(never)}; ${line(byC, 'Release')?.casts} releases`);
+
+  // ...and in the fight the build plays.
+  const P = (talents) => {
+    const l = emptyLoadout(eng.cat, 'Priest', 35);
+    l.gear.Slot_Weapon1 = { item: 'Scepter_Flamie', rarity: 'Rare', stars: 3, level: 35 };
+    l.gear.Slot_Weapon2 = { item: 'Mace_Benediction', rarity: 'Rare', stars: 3, level: 35 };
+    l.talents = talents;
+    return eng.evaluate(l, { target: eng.combat.foe('none', 35), rank: 3 });
+  };
+  const bare = P({ Priest_Talent_Ascendancy: 1 }), held = P({ Priest_Talent_Ascendancy: 1, [PF]: 1 });
+  const pm = (e) => e.sheet.get('PhysicalMastery') ?? 0;
+  const shield = (e) => (e.throughput.selfBuffs ?? []).find((s) => s.status === VS);
+  ok('Potent Fortitude\'s PhysicalMastery is no longer on the sheet', pm(held) === pm(bare), `${pm(bare)} / ${pm(held)}`);
+  ok('...it rides the shield, which the fight now holds, between its releases, and holds only where a status rides it',
+    shield(held)?.uptime > 0 && shield(held).uptime < 1 && !shield(bare), JSON.stringify(shield(held) ?? null));
+} catch (e) { crashed(e); } })();
+
 // --- "a skill lands on an ally" is a hit, of a skill, on the hero ----------------------
 // The window was opened by any press that healed, shielded or put a status on
 // you. The hook behind it is onInflictHit: a status a script hands the owner

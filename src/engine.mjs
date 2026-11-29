@@ -1070,9 +1070,19 @@ export function createEngine({ game, assume = {}, fight = {}, quiet = false, cla
         stateGaps.push({ id, kind: 'off in this build', why: `${rowName(id)} enters ${stName(rc.status)} on a release of ${rc.trigger.readyPrayers.n} prayers at once, and nothing in this build releases prayers` });
       }
     }
+    // A STATUS THAT STANDS ONLY WHILE A PRAYER'S SHIELD DOES (skills.mjs
+    // companionsOf, `laid-ended`: Potent Fortitude on Prayer: Virtue's
+    // shield). Its rows ride the shield, which the fight holds below - laid
+    // by a release of that prayer on you, for its row's own life - so they
+    // are not folded onto the sheet for the whole fight, as they were: the
+    // +15 PhysicalMastery stood on every hit, where on Emsei's Cleodora rows
+    // of 2026-11-28 it stood on 56% of them.
+    const shieldRiders = new Set(Object.entries(loadout.talents ?? {})
+      .flatMap(([id, rank]) => plan.companionsOf(id, rank).filter((c) => c.how === 'laid-ended').map((c) => c.status)));
     for (const [id, rank] of Object.entries(loadout.talents ?? {})) {
       const v = talents.readableValue(id, rank, { have: allocated });
       for (const n of v.needs ?? []) talentDepGaps.push({ ...n, from: id });
+      if (shieldRiders.size) v.buffs = v.buffs.filter((b) => !shieldRiders.has(b.status));
       for (const a of v.affixes) {
         // A dynVal affix's number is its script's, not its `val`: read where
         // the script's shape is one `regDynVal` reads, left out otherwise (its
@@ -1111,6 +1121,27 @@ export function createEngine({ game, assume = {}, fight = {}, quiet = false, cla
         }
         for (const a of b.affixes) applyAffix(a, b.stacks);
         if (b.affixes.length) talentFolded.add(b.status);
+      }
+    }
+    // THE SHIELD A RELEASED PRAYER LAYS ON YOU, where a status rides it: the
+    // prayer's own hit lays it on what it hits (skills.mjs hitStatusOf:
+    // `onHit(hit) { addStatus(hit.target, Skill.X); }`), and its area admits
+    // its caster (`landsOnCaster`), so a release that finds that prayer ready
+    // puts X up on the hero for X's row's life (sim.mjs `stateUp`, a route
+    // whose trigger names the prayer). The fight's foe never strikes, so the
+    // shield is never broken early and lives its full life here; on her
+    // Cleodora rows it was broken on 9 of 11, after 5.6 s on the mean.
+    if (shieldRiders.size) {
+      for (const a of (rot.active ?? []).filter((x) => x.releases)) {
+        for (const t of rot.triggered ?? []) {
+          if (t.rule?.parent !== a.prof.id || !t.rule?.window?.charges || !t.landsOnCaster) continue;
+          const row = t.via ?? String(t.prof.id).split('#')[0];
+          const lay = plan.hitStatusOf(row);
+          if (!lay || stateHeld.has(lay.status)) continue;
+          const buff = heldState({ status: lay.status, from: row, name: rowName(row), duration: lay.duration, affixes: [], to: 'Self',
+            trigger: { on: 'release', prayer: row, why: `laid on you by ${rowName(row)}'s hit, each release that finds it ready` } });
+          stateBuffs.routes.push({ cast: a.prof.id, buff, trigger: buff.trigger, from: row });
+        }
       }
     }
     // ...and what rides a state the fight now holds, read off the nodes held:

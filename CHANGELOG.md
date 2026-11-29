@@ -685,6 +685,38 @@ and judged by `bench update`.
 
 ### Fixed
 
+- **Potent Fortitude stands while Prayer: Virtue's shield does.** Its
+  script lays its +15 PhysicalMastery when the shield lands on you
+  (onInflictStatus) and takes it off when the shield ends (onStatusEnd).
+  Its status authors no life of its own. The bench folded it onto the
+  sheet for the whole fight. Emsei's 2026-11-28 snapshots carry no
+  attribute sheet, so nothing came from them; the fold was the bench's.
+  - On her rows it stood on exactly the hits the shield did: 93.1% on
+    Crabgantua, 48.7% to 68.7% on the five Cleodora and Lost City windows,
+    and 59.5% on Cleodora.
+  - Virtue's own hit lays the shield (`onHit(hit) { addStatus(hit.target,
+    ...) }`) for the shield row's 10 s, and its area admits its caster. So
+    the fight now holds the shield as a state, put up by a Judgment that
+    finds Virtue ready (skills.mjs companionsOf `laid-ended` and
+    hitStatusOf, sim.mjs `stateUp`), and Potent Fortitude rides it.
+  - The fight's foe never strikes, so the shield always lives its full
+    10 s. On Cleodora it was broken on 9 of 11 lives, after 5.6 s on the
+    mean. A replay that ends the hero's statuses at the log's status_off
+    would end it there; that mechanism is not in the bench yet.
+
+  In her free fights Potent Fortitude now stands on 76% to 84% of the
+  fight, where it stood on all of it. Cleodora's per-hit error goes from
+  9.77% to 8.84%, its swings from +6.1% to +4.1% a hit, and its hit-size
+  share of the gap from +9.5% to +8.7%. Crabgantua's free fight goes from
+  4.48% to 4.31%.
+
+  Her six replayed boss windows read worse, 6.33% to 7.01% weighed by
+  hits. The replay holds the shield on 22.5% to 80.7% of her hits there,
+  against her 48.7% to 93.1%. It plays fewer Judgments that find Virtue
+  ready: the replay refuses 9 to 19 of her Judgment presses, because the
+  prayers she readied on the other units of those fights are not in it.
+  The permanent fold had been making up for that. Emsai's, Emsay's and
+  Emsey's verifies do not change.
 - **Blizzard fires its Ice Stakes and its Frost Pillar.** Winterwaker's
   finisher lays an Ice Stake on each critical hit of your weapon skills, up
   to the stack's cap (5, 10 from rank 2). Its ShootShards step fires every
