@@ -1715,6 +1715,103 @@ export const liveScript = (src) => {
   return live;
 };
 
+/**
+ * THE ROW A CAST RUNS, WITH THE SKILL IT STARTS. A `CastSkill` step starts
+ * another skill row: SkillStep.doApply@48499 case 5 (ops 13-111, server side
+ * only) hands `props.targetSkill` to BaseSkill.startSkill@12063 on the step's
+ * own skill, at the target it aimed or at its position. Deceiver Trick is
+ * that shape from build 26954612: its press is an animation, a CastSkill step
+ * naming Halos_Demon_Skill2_Area (`on: Start`, delay 0.2) and an effect, and
+ * everything the skill does sits in the row it starts -
+ *
+ *   function onAreaExited(a, u) {
+ *     playStep(Steps.Damage, u); playStep(Steps.Unleash, u);
+ *     if (rank >= 3) { resetCooldown(Skill.Halos_Demon_Skill1); } }
+ *   function onAreaEntered(a, u) { playStep(Steps.Leash, u); }
+ *
+ * (script.skills.Halos_Demon_Skill2_Area.onAreaExited@39762 ops 0-14), its
+ * `Damage` step `on: Code`, 1.5 x Intellect + 1.5 x Faith Magic carrying a
+ * Stun for `dur2`, a var of that row. On 26297974 the host carried the same
+ * script and step itself. Read off the host alone, the stun, the damage and
+ * the reset were nowhere.
+ *
+ * So every reader of a skill row reads it through this view: a host whose
+ * cast plays a CastSkill step carries the started row's script, the steps
+ * that script plays (`on: Code` / `Trigger`, tagged `castSkill`) and its vars
+ * beside its own. The rank the started row's `rank` reads is not in the
+ * client - BaseSkill.startSkill@12063 is a server-only stub whose body throws
+ * - and it is read at the host's, which is what the host's own rank-3 line
+ * says ("If this deals damage to an enemy, it resets the cooldown of
+ * [Halos_Demon_Skill1]").
+ *
+ * Followed only where nothing is lost or mixed up by it, else the host is
+ * left as written and `castSkillFollowsOf` says why: a CastSkill step with a
+ * condition of its own (the view has no rank); a started row whose own cast
+ * steps carry a payload, a status or a CastSkill (they are its hits, on its
+ * clock, which this view does not time), or which restates props by rank or
+ * rune (the view would read them at the host's); and a step id, a function,
+ * a script-level var or a var key two rows both write differently.
+ */
+const castViews = new WeakMap();
+export function castSkillView(cdb) {
+  const had = castViews.get(cdb);
+  if (had) return had.view;
+  const raw = cdb.byId('skill');
+  const typeNames = cdb.enumValues('skill@steps', 'type');
+  const onNames = cdb.enumValues('skill@steps', 'on');
+  const byScript = (st) => ['Code', 'Trigger'].includes(onNames[st?.on ?? -1]);
+  const fns = (text) => new Set([...liveScript(text ?? '').matchAll(/\bfunction\s+(\w+)\s*\(/g)].map((m) => m[1]));
+  const topVars = (text) => new Set([...liveScript(text ?? '').replace(/function\s+\w+\s*\([^)]*\)[^{]*\{[\s\S]*?\n\}/g, '')
+    .matchAll(/(?:^|\n)\s*(?:var|final)\s+(\w+)\b/g)].map((m) => m[1]));
+  const view = new Map(raw);
+  const follows = [];
+  for (const r of raw.values()) {
+    const starts = (r.steps ?? []).filter((st) => typeNames[st.type ?? -1] === 'CastSkill' && !byScript(st));
+    if (!starts.length) continue;
+    let row = r;
+    for (const targetId of [...new Set(starts.map((st) => st.props?.targetSkill))]) {
+      const t = typeof targetId === 'string' ? raw.get(targetId) : null;
+      const why = (() => {
+        if (!t || t.id === r.id) return 'the step names no other row of the sheet';
+        if (starts.some((st) => st.props?.targetSkill === targetId && st.cond && Object.keys(st.cond).length)) {
+          return 'the CastSkill step carries a condition of its own';
+        }
+        const own = (t.steps ?? []).filter((st) => !byScript(st));
+        if (own.some((st) => (st.effects ?? []).length || st.props?.status || typeNames[st.type ?? -1] === 'CastSkill')) {
+          return 'the started row\'s own cast steps carry a payload, a status or a CastSkill';
+        }
+        if ((t.props?.rankOverride ?? []).length || (t.mastery ?? []).length) return 'the started row restates its props by rank or rune';
+        const ids = new Set((row.steps ?? []).map((st) => st.id).filter(Boolean));
+        if ((t.steps ?? []).some((st) => st.id && ids.has(st.id))) return 'a step id is written on both rows';
+        const f = fns(row.script);
+        if ([...fns(t.script)].some((n) => f.has(n))) return 'a function is written in both scripts';
+        const v = topVars(row.script);
+        if ([...topVars(t.script)].some((n) => v.has(n))) return 'a script-level var is declared in both scripts';
+        if (Object.keys(t.vars ?? {}).some((k) => k in (row.vars ?? {}) && row.vars[k] !== t.vars[k])) {
+          return 'a var key is written on both rows with different values';
+        }
+        return null;
+      })();
+      follows.push({ host: r.id, target: targetId ?? null, followed: !why, why });
+      if (why) continue;
+      row = {
+        ...row,
+        script: [row.script, t.script].filter((x) => typeof x === 'string' && x.trim()).join('\n\n'),
+        steps: [...(row.steps ?? []), ...(t.steps ?? []).filter(byScript).map((st) => ({ ...st, castSkill: t.id }))],
+        vars: { ...(t.vars ?? {}), ...(row.vars ?? {}) },
+      };
+    }
+    if (row !== r) view.set(r.id, row);
+  }
+  castViews.set(cdb, { view, follows });
+  return view;
+}
+// What `castSkillView` followed and what it left, with why.
+export function castSkillFollowsOf(cdb) {
+  castSkillView(cdb);
+  return castViews.get(cdb).follows;
+}
+
 // A script can give an expression a name of its own. Expulse's recast read
 // `var orbCount = getStatusCount(owner, Skill.Book_WaterOrbs_Orb_Charge);` up
 // to build 25782799 and reads `var orbCount = getOrbCount();` beside
@@ -2560,10 +2657,26 @@ function comboPointCap(cdb, runes = null, sources = null, misses = null) {
 }
 
 export function buildSkillPlan(cdb, ctx, cat, combat, { classSkillSlots = CLASS_SKILL_SLOTS } = {}) {
-  const skills = cdb.byId('skill');
+  // Each row as its cast runs it: with the row a CastSkill step starts
+  // (`castSkillView`).
+  const skills = castSkillView(cdb);
   const T = cdb.enumValues('skill', 'type');
   const stepOnNames = cdb.enumValues('skill@steps', 'on');
   const stepTypeNames = cdb.enumValues('skill@steps', 'type');
+  // Whom an area's sweep may land on: `skill@steps@props@area.hitFilter`, the
+  // flag set `cond.alignment` declares, read as damage.mjs reads it - an
+  // ABSENT filter is enemies only (BaseSkill.checkAlignment, ops 10-13 on the
+  // accepted build). By name; with no Enemies case nothing is read as one.
+  const areaHitNames = (() => {
+    try {
+      const col = cdb.column('skill@steps@props@area', 'hitFilter');
+      const at = String(col.structRef ?? '').lastIndexOf('@');
+      return col.typeStr ? cdb.enumValues('skill@steps@props@area', 'hitFilter')
+        : at > 0 ? cdb.enumValues(col.structRef.slice(0, at), col.structRef.slice(at + 1)) : [];
+    } catch { return []; }
+  })();
+  const areaAdmitsFoe = (bits) => areaHitNames.includes('Enemies')
+    && (bits == null || !!((bits >> areaHitNames.indexOf('Enemies')) & 1));
 
   // What KIND of thing a status is, stated outright. `statusType.flags` is
   // `DoT | CrowdControl | HardCC | HoT` and nothing read it, so the model's own
@@ -13382,9 +13495,19 @@ export function buildSkillPlan(cdb, ctx, cat, combat, { classSkillSlots = CLASS_
         // falls to the step's natural subject like an absent one, not to
         // whichever name used to sit at its index.
         const declaredName = declared == null ? null : (statusTargetNames[declared] ?? null);
+        // ...and an AREA that carries a status has its target whatever event
+        // plays it: what stands in it. A step whose props name a status is a
+        // presence area (st.skill.SkillArea.detectPresence@48306 ops 20-37:
+        // `props.area.detectPresence || props.status != null`), and its sweep
+        // lands on what its hitFilter admits. Fermentation's Cheese is the
+        // row: on 26297974 its effect carried the debuff, flagged
+        // StatusLinkedToArea; on 26954612 the step's props carry it - "reducing
+        // the [MagicArmor] and [Armor] of enemies within", its rank-3 text -
+        // and it was filed as landing on its owner.
+        const areaFoe = stepTypeNames[st.type ?? -1] === 'Area' && areaAdmitsFoe(st.props?.area?.hitFilter);
         const to = STATUS_TARGETS.includes(declaredName) ? declaredName
               : buffOnly ? 'Self'
-                : (on === 'Hit' || on === 'ProjectileHit') ? 'Target' : 'Self';
+                : (on === 'Hit' || on === 'ProjectileHit' || areaFoe) ? 'Target' : 'Self';
         // A Status step can also carry the lifetime for a status that declares
         // none of its own - Scepter_Flamie_S2 gives its flame `dur2` = 8s while
         // Scepter_Flamie_P gives the same status -1, i.e. forever.

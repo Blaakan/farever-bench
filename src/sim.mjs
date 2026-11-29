@@ -990,6 +990,29 @@ function runFight(spec) {
   const cloneMemory = (memory) => new Map([...memory].map(([g, v]) => [g, v instanceof Map ? new Map(v) : v]));
   // The skill an event is OF: a recast entry is its row's second press.
   const kindOf = (id) => String(id).split('#')[0];
+  // WHERE A `distinct` GAIN IS ASKED, and under which skill. Combo Points'
+  // script asks at two sites, against one memory: the use
+  // (`onSkillProc(ctx)`, the used skill's kind) and the use's first hit
+  // (`onInflictDamage(dmg)` behind `dmg.isFirstHit`, the kind of the row the
+  // damage is OF), the critical lane at the first hit alone
+  // (Rogue_ComboPoints.tryGetComboPoint@45222). For most events the two
+  // kinds are one and the hit finds its own use there, so one ask was all.
+  // They part on a throw whose damage is its parent's (`dealtBy`, skills.mjs:
+  // each Shoot of Void Fangs throws a fang Void Fangs laid, and the rows log
+  // its hit under Daggers_Demondash_Skill2): the Shoot pays at its use, and
+  // its fang's first hit pays again where Void Fangs is not the last that
+  // paid. MEASURED on Emsey's two Crabgantua sessions of 2026-11-29 (build
+  // 26297974, v16 rows that name each hit's skill): the script's rules
+  // replayed over the rows give 4.78 and 4.86 points a Finisher, where
+  // Acidic Splatter (20% a point) came up on 173 of 182 and 181 of 193; the
+  // fang's first hit, after its Shoot, paid 95 and 104 of those points, and
+  // without it the same rules give 4.57 and 4.64. Returns the kinds asked,
+  // in order.
+  const distinctAsks = (g, kind, dealtBy, landed) => {
+    const hitKind = dealtBy ?? kind;
+    if (g.critGated) return hitKind === kind ? [kind] : landed ? [hitKind] : [];
+    return hitKind !== kind && landed ? [kind, hitKind] : [kind];
+  };
   // What is up right now, for the gain factor below. The fight sets this to
   // its live state as it runs; the rollout deliberately does not - it is a
   // bounded heuristic and keeps the frozen resting factor.
@@ -2048,13 +2071,14 @@ function runFight(spec) {
       if (!p || !(amount > 0)) return;
       bank.set(atb, Math.min(p.max, (bank.get(atb) ?? 0) + amount * p.factor));
     };
-    const awardTo = (list, isSig, skillId) => {
+    const awardTo = (list, isSig, skillId, dealtBy = null) => {
       for (const g of list) {
         if (g.excludeSignature && isSig) continue;
         // (A gain behind a self-buff's life is left out of the estimate.)
         if (g.whileStatus) continue;
         gain(g.atb, g.amount * (g.chance ?? 1)
-          * (g.distinct ? distinctShare(memory, g, kindOf(skillId), critChance) : g.critGated ? critChance : 1));
+          * (g.distinct ? distinctAsks(g, kindOf(skillId), dealtBy, true).reduce((x, k) => x + distinctShare(memory, g, k, critChance), 0)
+            : g.critGated ? critChance : 1));
       }
     };
     const self = new Map(self0), foe = new Map(foe0);
@@ -2214,7 +2238,7 @@ function runFight(spec) {
         for (const g of out.gains ?? []) gain(g.atb, g.amount);
         if (hasIncome) {
           const isSig = a.prof.type === 'SignatureSkill';
-          if (weaponSkillIds.has(a.prof.id)) awardTo(income['weapon-skill'], isSig, a.prof.id);
+          if (weaponSkillIds.has(a.prof.id)) awardTo(income['weapon-skill'], isSig, a.prof.id, a.prof.dealtBy ?? null);
           awardTo(onCastGain.get(a.prof.id) ?? [], isSig, a.prof.id);
         }
         putUp(a.applies);
@@ -5716,9 +5740,10 @@ function runFight(spec) {
             // `distinct` one pays a skill other than the last it paid.
             let share = g.critGated ? critChance : 1;
             if (g.distinct) {
-              share = distinctShare(incomeMemory, g, kindOf(skillId), critChance);
+              const asks = distinctAsks(g, kindOf(skillId), ev.dealtBy ?? null, ev.landed !== false);
+              share = asks.reduce((s, k) => s + distinctShare(incomeMemory, g, k, critChance), 0);
               const tl = incomeTally.get(g) ?? { asked: 0, paid: 0 };
-              tl.asked++; tl.paid += share;
+              tl.asked += asks.length; tl.paid += share;
               incomeTally.set(g, tl);
             }
             earn(g.atb, g.amount * (g.chance ?? 1) * share, g.liveFactor !== false);
@@ -7456,6 +7481,9 @@ function runFight(spec) {
         applyDots(a.prof.id, t, {
           cast: true,
           weaponSkill: weaponSkillIds.has(a.prof.id),
+          // The row its hits are OF, where that is not the pressed one (a
+          // throw of its parent's fang: `distinctAsks`).
+          dealtBy: a.prof.dealtBy ?? null,
           classSkill: a.prof.type === 'ClassSkill',
           signature: a.prof.type === 'SignatureSkill',
           hits: out.hits ?? 1,
