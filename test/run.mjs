@@ -59488,6 +59488,38 @@ if (on) await (async () => { try {
   }
 } catch (e) { crashed(e); } })();
 
+// Sharpen Fangs' rank-3 bonus, in the spelling each build writes its walk:
+// build 26954612 hands a closure to owner.forAllInstigatedStatuses, build
+// 26297974 loops over owner.instigatedStatuses and tests each one's kind,
+// behind one guard more. Read only in the first spelling, the bonus was never
+// priced on 26297974, where Emsey's rows of 2026-11-29 put
+// Daggers_DuplicatePoison_Passive_Bonus up 32 and 33 times in her two
+// sessions; with it, her Crabgantua windows' per-hit error went 4.98% to
+// 4.66% and 7.20% to 6.44%.
+group('build by build: Sharpen Fangs keeps Gash\'s bonus on you in either spelling of its walk over the statuses you laid');
+if (on) await (async () => { try {
+  const PUBLIC_26297974 = '5133f32393ca94ba401e0396fc067eff5a6d2a63e16b66c5bf8658c75ab8fa3c';
+  const eng = createEngine({ quiet: true });
+  const row = (id) => eng.cdb.byId('skill').get(id);
+  const GASH = 'Daggers_DuplicatePoison_PassiveStatus', BONUS = 'Daggers_DuplicatePoison_Passive_Bonus';
+  const script = row('Daggers_DuplicatePoison_Passive')?.script ?? '';
+  const closure = /forAllInstigatedStatuses\(Skill\.Daggers_DuplicatePoison_PassiveStatus/.test(script);
+  const loop = /for\s*\(\s*(\w+)\s+in\s+owner\.instigatedStatuses\s*\)\s*\{\s*if\s*\(\s*\1\.kind\s*==\s*Skill\.Daggers_DuplicatePoison_PassiveStatus\s*\)/.test(script);
+  ok('premise: this build walks the statuses its owner laid in one of the two spellings, and adds and removes the bonus',
+    (closure || loop) && /owner\.addStatus\(Skill\.Daggers_DuplicatePoison_Passive_Bonus\)/.test(script)
+      && /removeStatus\(owner, Skill\.Daggers_DuplicatePoison_Passive_Bonus\)/.test(script), closure ? 'closure' : loop ? 'loop' : 'neither');
+  if (eng.cdb.meta.bootSha === PUBLIC_26297974) ok('build 26297974 writes it as the loop', loop && !closure);
+  const l = emptyLoadout(eng.cat, 'Rogue', 25);
+  l.gear.Slot_Weapon1 = { item: 'Daggers_DuplicatePoison', rarity: 'Epic', stars: 3, level: 25 };
+  eng.plan.pruneSelection(l);
+  const at = (rank) => eng.plan.resolve(l, rank).dots.find((d) => d.status === GASH);
+  const g3 = at(3);
+  const pen = g3?.atCap?.affixes?.find((a) => a.target.attribute === 'ArmorPenetration');
+  ok(`at rank 3 the Gash the fight lays carries the bonus for its cap, in this build's spelling (${closure ? 'the closure' : 'the loop'})`,
+    g3?.atCap?.status === BONUS && g3.stacks > 1 && pen?.val > 0, JSON.stringify(g3?.atCap && { s: g3.atCap.status, pen: pen?.val, cap: g3.stacks }));
+  ok('...and below rank 3 it carries none', !at(2)?.atCap, JSON.stringify(at(2)?.atCap ?? null));
+} catch (e) { crashed(e); } })();
+
 // --- the Send a fight dialog's own steps ------------------------------------------
 // What the page does with /api/submit/*'s answers is exchange.js's alone,
 // and ui/lib/check-exchange.mjs drives it under a stand-in DOM, with the

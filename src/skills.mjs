@@ -4999,15 +4999,31 @@ export function buildSkillPlan(cdb, ctx, cat, combat, { classSkillSlots = CLASS_
     // on 48.5% of her hits there, and Infernal Plunge, Gaping Wound,
     // Shadowstep and Envenom read within 0.1-0.9% of the game's own numbers
     // with it priced in and the rest of what stood on each hit.
+    //
+    // Build 26297974 writes the same walk out by hand, behind one guard more
+    // (`if (owner == null || owner.instigatedStatuses == null) return;`):
+    //
+    //     for (s in owner.instigatedStatuses) {
+    //       if (s.kind == Skill.<dot>) {
+    //         if (hasStatusMaxStacked(s.owner, Skill.<dot>)) { any = true; } } }
+    //
+    // - every status the hero instigated, of the dot's kind: what the closure
+    // is handed. It is read as that closure. Unread there, the buff was
+    // never priced on that build and every physical line of Emsey's public
+    // windows read a few percent low.
     const keptAtCapOf = (id, d, rank) => {
       const body = liveScript(skills.get(id)?.script ?? '');
       const upd = hookBody(body, 'onUpdate') || hookBody(body, 'onRegUpdate');
       if (!upd) return null;
       const D = d.status;
+      const flat = upd.replace(/\s+/g, '')
+        .replace(/^if\(owner==null(?:\|\|owner\.instigatedStatuses==null)?\)\{return;\}/, '')
+        .replace(new RegExp(String.raw`for\((\w+)inowner\.instigatedStatuses\)\{if\(\1\.kind==Skill\.${D}\)\{`
+          + String.raw`(if\(hasStatusMaxStacked\(\1\.owner,Skill\.${D}\)\)\{\w+=true;\})\}\}`), `owner.forAllInstigatedStatuses(Skill.${D},$1->{$2});`);
       const m = new RegExp(String.raw`^if\(rank>=(\d+)\)\{var(\w+)=false;owner\.forAllInstigatedStatuses\(Skill\.${D},(\w+)->\{`
         + String.raw`if\(hasStatusMaxStacked\(\3\.owner,Skill\.${D}\)\)\{\2=true;\}\}\);var(\w+)=owner\??\.getStatusCount\(Skill\.(\w+)\)>0;`
         + String.raw`if\(\2\)\{if\(!\4\)\{owner\.addStatus\(Skill\.\5\);\}\}else\{if\(\4\)\{removeStatus\(owner,Skill\.\5\);\}\}\}$`)
-        .exec(upd.replace(/\s+/g, '').replace(/^if\(owner==null\)\{return;\}/, ''));
+        .exec(flat);
       if (!m || rank < Number(m[1]) || !(d.stacks > 1)) return null;
       const row = skills.get(m[5]);
       if (!row) return null;
