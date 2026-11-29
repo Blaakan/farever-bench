@@ -4873,8 +4873,9 @@ if (on) await (async () => { try {
   const one = (id, rank = 1) => mod(id, rank)[0] ?? null;
 
   const sever = one('Warrior_Talent_Sever');
-  ok('Sever is +20% critical damage on weapon skills only',
-    sever && sever.field === 'critDmgMult' && sever.scope === 'weaponSkill' && Math.abs(sever.amount - 0.2) < 1e-9,
+  // (Its row's vars.damage: 0.2 up to build 26790459, 0.3 since 26954612.)
+  ok('Sever is +30% critical damage on weapon skills only',
+    sever && sever.field === 'critDmgMult' && sever.scope === 'weaponSkill' && Math.abs(sever.amount - 0.3) < 1e-9,
     JSON.stringify(sever));
   const maa = one('Warrior_Talent_MasterAtArms', 2);
   // Its guard names BOTH halves - isBaseAttack || isFinalCombo - and the scope
@@ -8520,9 +8521,14 @@ if (on) await (async () => { try {
     const foe = byFamily.get('a foe\'s own') ?? [];
     ok('a rank-gated plain Skill row is a foe\'s, never something a build is granted',
       foe.every((id) => !granted.has(id)), foe.filter((id) => granted.has(id)).join(', '));
-    ok('the rows outside weapon, talent and infusion rank stay a handful',
-      rankedElsewhere - infusionRows.length <= 3,
-      `${[...foe, ...(byFamily.get('a consumable\'s') ?? [])].join(', ')}`);
+    // Named, so the next one is seen: three foe rows and the flask since
+    // build 26790459 added the Bagon King's Frozen Cyclone, rank-gated (two
+    // foe rows and the flask before).
+    const elsewhere = [...foe, ...(byFamily.get('a consumable\'s') ?? [])].sort();
+    ok('the rows outside weapon, talent and infusion rank stay a handful: three foe rows and the flask',
+      rankedElsewhere - infusionRows.length === elsewhere.length
+        && elsewhere.join() === 'BagonKing_FrozenCyclone,ConsumeFlask,Ratsar_GreatSlam,Spongeblob_Skill2',
+      elsewhere.join(', '));
   }
   ok('runes live only on class and signature skills',
     runed > 20 && runedElsewhere === 0, `${runedElsewhere} elsewhere of ${runed}`);
@@ -12787,12 +12793,14 @@ if (on) await (async () => { try {
   const at = (socketed) => eng.cat.effectiveLevel(censer, {
     charLevel: 25, stars: 3, rarity: 'Epic', level: 25, socketed,
   });
-  // Twelve items in the game declare an iLevel among the augments, and they are
-  // all Epic Corrupted Gifts. Assert that, so a patch that adds one is noticed.
+  // Twenty-four items in the game declare an iLevel among the augments, and they
+  // are all Epic Corrupted Gifts: twelve up to build 26790459, and build
+  // 26954612 added a second twelve (DemonGearUpgrade_<from>To<to>_2), iLevel 10
+  // each. Assert that, so a patch that adds one is noticed.
   const withILevel = eng.cdb.lines('item')
     .filter((it) => /^Augment/.test(String(it.type)) && it.iLevel != null);
   ok('exactly the Epic Corrupted Gifts carry an iLevel',
-    withILevel.length === 12 && withILevel.every((it) => it.type === 'AugmentDemon' && it.iLevel === 10),
+    withILevel.length === 24 && withILevel.every((it) => it.type === 'AugmentDemon' && it.rarity === 'Epic' && it.iLevel === 10),
     withILevel.map((it) => `${it.id}=${it.iLevel}`).join(', '));
 
   near('an Epic gift is worth a whole effective level',
@@ -30113,9 +30121,17 @@ if (on) await (async () => { try {
   const mono = steps.filter((x) => STEP[x.st.type] === 'Mono' && x.st.props?.area != null);
   const hitCounts = steps.filter((x) => x.st.props?.hitCount != null).map((x) => x.st.props.hitCount);
   const monoEntry = entry(/a `Mono` step never cleaves/);
-  ok('premise: every authored hitCount is 1', hitCounts.length > 0 && hitCounts.every((v) => v === 1), hitCounts.join(','));
-  ok('the Mono entry counts the hitCount occurrences and the Mono steps that carry an area', monoEntry?.why.includes(`all ${hitCounts.length} of its occurrences in data.cdb hold the value 1`)
-    && monoEntry.why.includes(`all ${mono.length} Mono steps that carry an area (in ${new Set(mono.map((x) => x.s.id)).size} rows)`), `${hitCounts.length} / ${mono.length}`);
+  // Every authored hitCount is 1 on a Mono step. Since build 26790459 one
+  // occurrence is not 1 at all - BagonKing_BlazingArm's Area step, a foe's,
+  // 100 - and the entry counts it apart, as it is written to.
+  const others = steps.filter((x) => x.st.props?.hitCount != null && x.st.props.hitCount !== 1);
+  ok('premise: every authored hitCount on a Mono step is 1, and the one other value is a foe\'s Area step',
+    hitCounts.length > 0 && steps.filter((x) => STEP[x.st.type] === 'Mono' && x.st.props?.hitCount != null).every((x) => x.st.props.hitCount === 1)
+      && others.map((x) => `${x.s.id}:${STEP[x.st.type]}`).join() === 'BagonKing_BlazingArm:Area', hitCounts.join(','));
+  ok('the Mono entry counts the hitCount occurrences and the Mono steps that carry an area', (others.length
+    ? monoEntry?.why.includes(`${hitCounts.length - others.length} of its ${hitCounts.length} occurrences in data.cdb hold the value 1 and ${others.length} another`)
+    : monoEntry?.why.includes(`all ${hitCounts.length} of its occurrences in data.cdb hold the value 1`))
+    && monoEntry.why.includes(`${mono.length} Mono steps that carry an area (in ${new Set(mono.map((x) => x.s.id)).size} rows)`), `${hitCounts.length} / ${mono.length}`);
 
   // The health clauses: every `<who>.healthRatio <op> vars.<x>` of the sheet.
   const clauses = { target: [], owner: [] };
