@@ -4282,8 +4282,8 @@ if (on) try {
 
   // 4d. A tree the walk will not enter for its root's gate is said, not left
   //     to read as points nothing was worth: on the installed data the walk
-  //     names exactly the trees whose root's gate is not open; and where the
-  //     first tree's root carries a status nobody read checkStatus for (an
+  //     names exactly the trees whose root's gate is not open; and where
+  //     every tree's root carries a status nobody read checkStatus for (an
   //     index the column does not name), every tree is closed to the walk,
   //     which spends nothing, and the talent table gives each gate as the
   //     reason in place of "nothing in this tree declares a value".
@@ -4301,9 +4301,14 @@ if (on) try {
     const cols4 = raw4.sheets.find((s) => s.name === 'skill@props@talent')?.columns;
     if (cols4 && !cols4.some((c) => c.name === 'feature')) cols4.push({ name: 'feature', structRef: 'types@props@releaseStatus', opt: true });
     const war4 = raw4.sheets.find((s) => s.name === 'unit').lines.find((u) => u.id === 'Warrior');
-    const root4 = raw4.sheets.find((s) => s.name === 'skill').lines.find((s) => s.id === war4.talentTrees[0].root);
-    root4.props ??= {};
-    root4.props.talent = { ...(root4.props.talent ?? { maxPoints: 1 }), feature: statuses4.length + 5 };
+    // On every root: up to build 26790459 the other tree's root was shut
+    // (Warrior_Talent_Enrage, props.talent.feature Development), and build
+    // 26954612 took that gate off, so the first root alone leaves a tree open.
+    for (const t of war4.talentTrees) {
+      const root4 = raw4.sheets.find((s) => s.name === 'skill').lines.find((s) => s.id === t.root);
+      root4.props ??= {};
+      root4.props.talent = { ...(root4.props.talent ?? { maxPoints: 1 }), feature: statuses4.length + 5 };
+    }
     const synth4 = new Cdb(raw4, { ...cdb.meta });
     const TP4 = buildTalentPlan(synth4, engine.ctx, engine.cat, engine.combat, engine.plan);
     const trees4 = TP4.treeFor('Warrior').trees;
@@ -4450,6 +4455,23 @@ if (on) try {
     war.talentTrees = [first, { root: `Copy_${first.root}`, desc: '', talents: first.talents.map((x) => ({ ...x, skill: `Copy_${x.skill}` })) }];
     data = new Cdb(raw, { ...cdb.meta });
     units.push('Warrior');
+  } else if (units.every((u) => R.treeFor(u).trees.every((t) => t.gate.open === true))) {
+    // Every tree open: build 26954612 took props.talent.feature (Development
+    // on build 26790459) off the four roots that shut one tree a class -
+    // Warrior_Talent_Enrage, Rogue_Talent_Shadow_Blades, Mage_Talent_SparkGolem,
+    // Priest_Talent_Ascendancy. The gate is put back on each class's last
+    // tree's root, as a patch would write it.
+    const raw = JSON.parse(JSON.stringify(cdb.raw));
+    const sheetOf = (name) => raw.sheets.find((s) => s.name === name);
+    const cols = sheetOf('skill@props@talent')?.columns;
+    if (cols && !cols.some((c) => c.name === 'feature')) cols.push({ name: 'feature', structRef: 'types@props@releaseStatus', opt: true });
+    const dev = (/^5:(.*)$/.exec(sheetOf('types@props')?.columns.find((c) => c.name === 'releaseStatus')?.typeStr ?? '')?.[1].split(',') ?? []).indexOf('Development');
+    for (const unit of units) {
+      const trees = R.treeFor(unit).trees;
+      const row = sheetOf('skill').lines.find((s) => s.id === trees[trees.length - 1].root);
+      row.props = { ...(row.props ?? {}), talent: { ...(row.props?.talent ?? { maxPoints: 1 }), feature: dev } };
+    }
+    data = new Cdb(raw, { ...cdb.meta });
   }
   const Rd = talentRules(data);
   for (const unit of units) {
