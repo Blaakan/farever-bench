@@ -1031,11 +1031,12 @@ export function buildCatalog(cdb, ctx, { levelFiles = null } = {}) {
     //   2. THE APTITUDE DIVISOR. Every row is divided by the number of
     //      aptitudes the ITEM names. A dual-aptitude item therefore pays the
     //      MEAN of its two aptitudes rather than their sum, and the model was
-    //      reading exactly double on every one of them. Except a PRIMARY row
-    //      on an item that names exactly two: that one is scaled by
-    //      GearStats_BiAptitudesScale instead (0.75 from build 26790459 on),
-    //      so each primary of a two-aptitude piece pays three quarters of a
-    //      one-aptitude piece's, not half.
+    //      reading exactly double on every one of them. Except, on a build
+    //      whose code reads it, a PRIMARY row on an item that names exactly
+    //      two: that one is scaled by GearStats_BiAptitudesScale instead (0.75
+    //      on build 26954612), so each primary of a two-aptitude piece pays
+    //      three quarters of a one-aptitude piece's, not half. Build 26297974
+    //      authors the same constant and halves (codefacts.mjs).
     //   3. ARMOUR TAKES THE ITEM'S APTITUDE MEAN, not the wearer's. A
     //      Fighter+Cleric belt resolves 0.325, not the Warrior's 0.4 - the
     //      difference between 219 Armor and the measured 158.
@@ -1083,7 +1084,10 @@ export function buildCatalog(cdb, ctx, { levelFiles = null } = {}) {
         // GearStats_BiAptitudesScale; any other line, or any other count, is
         // divided by the count. Measured too: the bake log of 2026-11-28
         // (899 signatures) read every two-aptitude primary 1.5x the halved
-        // figure and every other line as before.
+        // figure and every other line as before. Build 26297974's
+        // $HItem.computeAtbScaling@21931 (HItem.hx L486-487) divides every line,
+        // and Emsey's snapshot on it paid half a primary on each of her
+        // three two-aptitude pieces: there biAptitudesScale is null.
         if (aptCount === 2 && (e.statGroup ?? 0) === 0 && ctx.consts.biAptitudesScale != null) {
           total *= ctx.consts.biAptitudesScale;
         } else {

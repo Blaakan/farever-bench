@@ -4164,7 +4164,10 @@ export function createEngine({ game, assume = {}, fight = {}, quiet = false, cla
             + '. No change: the rule here stands.'; },
         },
         {
-          severity: 'assumption',
+          // Measured on build 26297974 (below), and found there by its
+          // hlboot.dat: on another build the same bodies run on that build's
+          // item levels, which nothing has measured.
+          severity: cdb.meta.bootSha === '5133f32393ca94ba401e0396fc067eff5a6d2a63e16b66c5bf8658c75ab8fa3c' ? 'verified' : 'assumption',
           what: 'an infused piece pays a bonus rating only while it is lit, and only when its roll is stated',
           get why() { const { perSlot, bonusValues } = I(); return 'Read: st.item.Gear.getInfusionBonusAffix@9767 = round(Item_InfusionBonusRatio x '
             + '$HItem.computeAtbScaling@21737 of the InfusionBonus row for the rolled stat, at the piece\'s own item '
@@ -4187,10 +4190,15 @@ export function createEngine({ game, assume = {}, fight = {}, quiet = false, cla
             + `${perSlot.reduce((s, v) => s + v, 0)} rating over ${perSlot.length} lit pieces. The stat is rolled when the `
             + 'piece is looted ($HInfusion.pickInfusionBonusStat@21694, from the ratings the piece does not already '
             + 'pay), so a build nobody owns has no stat to price: it is 0 unless a pin, a dump or --infusion-stat '
-            + 'states one, and the build table says how much that leaves out. NOT measured in game - the server '
-            + 'applies affixes (st.Item.applyAffixes is a server stub in this client). Hover one infused piece and read '
-            + `the number in its infusion bonus block: ${bonusValues[0] ?? '?'} on a chest at the level cap confirms both `
-            + 'the formula and the item level this bench gives the piece.'; },
+            + 'states one, and the build table says how much that leaves out. MEASURED on build 26297974 (Emsey\'s '
+            + 'snapshot of 2026-11-29, bench-probe v16 - the server applies affixes, st.Item.applyAffixes is a stub '
+            + 'in this client, and the probe reads the rows it applied): Head_EBee_AssWiz, infused with Hive Venom of '
+            + 'its own faction and CritChanceRating rolled, +14 CritChanceRating beside its own FervorRating 35; '
+            + 'Chest_EBee_AssCle +14 ArmorPenetrationRating beside its SpellPenetrationRating 17 and FervorRating 17; '
+            + 'and an un-infused Feet_EManfish_Ass\'s tooltip, +25 Critical and a greyed "Infusion bonus (Nepsids) +10 '
+            + 'Magic Penetration". Each is 0.4 of the piece\'s own rating, which is this formula at the item level the '
+            + 'bench gives a level-25 Epic piece on that build (300). Build 26954612 runs the same two bodies on its '
+            + 'own item levels (an Epic piece\'s bonus is its rarity row\'s), unmeasured there.'; },
         },
         {
           severity: 'assumption',
