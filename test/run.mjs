@@ -10922,7 +10922,19 @@ if (on) await (async () => { try {
   const meets = (need, k) => (need.op === '==' ? k === need.n : need.op === '!=' ? k !== need.n
     : need.op === '>=' ? k >= need.n : need.op === '<=' ? k <= need.n : need.op === '>' ? k > need.n : k < need.n);
   let unreachable = 0, reachable = 0, asked = 0;
+  // A rune the cooldown reader takes - Alacrity, the time a prayer readied
+  // hands back (skills.mjs `prayerReadyGiftOf`) - is a press more, not a
+  // status: it is held to that, with each prayer alone.
+  const gift = eng.plan.prayerReadyGiftOf(J);
   for (const rune of runes) {
+    if (gift?.rune === rune) {
+      for (const prayer of pool.options.filter(isPrayer)) {
+        const bare = fight(prayer, null, 'dps'), with_ = fight(prayer, rune, 'dps');
+        ok(`${rune} with ${eng.cdb.byId('skill').get(prayer).texts.name} alone: the time back brings no fewer presses, and costs no damage`,
+          castsOf(with_) >= castsOf(bare) && with_.dps >= bare.dps - 1e-9, `${castsOf(bare)} -> ${castsOf(with_)}; ${bare.dps.toFixed(2)} -> ${with_.dps.toFixed(2)}`);
+      }
+      continue;
+    }
     const st = eng.plan.statusesOf(J, { rank: 3, runes: new Set([rune]) });
     const hung = [...st.self, ...st.onTarget];
     const dead = hung.filter((b) => b.trigger?.readyPrayers && !meets(b.trigger.readyPrayers, 1));
@@ -12209,9 +12221,12 @@ if (on) await (async () => { try {
     }
     return { runs: out, blind };
   };
+  // (Every budget of the list is asked: once Swift Justice was played on
+  // Sunlight's line the Priest no longer handed two points back at six, and
+  // no search did at four, six or eight.)
   const EXTRA = [4, 6, 8, 10, 12];
   let more = 0, moreRuns = [];
-  for (const extra of EXTRA.slice(0, 3)) {
+  for (const extra of EXTRA) {
     more = T.pointsAt(25, null) + extra;
     ({ runs: moreRuns, blind: walkedBlind } = searchAt(more));
     if (moreRuns.some((r) => handedBackOf(r) > 0)) break;
