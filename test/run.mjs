@@ -57109,7 +57109,13 @@ if (on) await (async () => { try {
   ok('verify on the example log and an imported sheet runs end to end', run.status === 0, tail(run));
   ok('...the header names the imported sheet as the build', run.stdout.includes(`Tester - Warrior 25  1 slots from the imported sheet ${sheet}`), run.stdout.split('\n').find((x) => /slots from/.test(x)) ?? '');
   ok('...the window is the log\'s own span, and the ledger says so', /window: .* - the combat log's own span, first row to last/.test(run.stdout));
-  ok('...and the log is placed on this build by the hash its header names', /capture: recorded on this build \(the farever-combat-log header names the installed hlboot\.dat/.test(run.stdout), tail(run));
+  // The example log names build 25959898's hlboot.dat, so it is on this
+  // build only on that one: the same log with its header naming the
+  // installed one is what the next two hold.
+  const here = file('here.jsonl', [JSON.stringify({ ...head, source: { ...head.source, bootSha256: engine.meta.bootSha } }), ...lines.slice(1)].join('\n') + '\n');
+  const runHere = verify('--capture', here, '--import', sheet);
+  ok('...and the log is placed on this build by the hash its header names', /capture: recorded on this build \(the farever-combat-log header names the installed hlboot\.dat/.test(runHere.stdout), tail(runHere));
+  const jHere = asJson(verify('--capture', here, '--import', sheet, '--json'));
   const j = asJson(verify('--capture', LOG, '--import', sheet, '--json'));
   const damage = events.filter((e) => e.kind === 'damage');
   ok('--json: the character is the log\'s own, the build the import, no snapshot chosen', j?.character === 'Tester' && j.build?.from === 'import' && j.build.file === sheet
@@ -57119,7 +57125,8 @@ if (on) await (async () => { try {
   ok('...it reads the rows the log holds: every damage skill, the uses as presses', sheetCanon(j?.rows?.filter((r) => r.liveHits > 0).map((r) => r.id).sort() ?? [])
     === sheetCanon([...new Set(damage.map((e) => e.skill))].sort()) && sheetCanon([...(j?.pressed ?? [])].sort()) === sheetCanon(['GA_Craft_Skill1', 'Warrior_Charge']),
     JSON.stringify({ rows: j?.rows?.map((r) => r.id), pressed: j?.pressed }));
-  ok('...on this build, by the hash', j?.captureEra?.onThisBuild === true && j.captureEra.sessions.length === 1 && j.captureEra.sessions[0].build === engine.meta.bootSha);
+  ok('...on this build, by the hash', jHere?.captureEra?.onThisBuild === true && jHere.captureEra.sessions.length === 1 && jHere.captureEra.sessions[0].build === engine.meta.bootSha,
+    JSON.stringify(jHere?.captureEra ?? null).slice(0, 300));
 
   // A log that never writes a press is not a window in which nothing was pressed.
   const noPress = events.filter((e) => e.kind !== 'skill_use' && e.kind !== 'skill_context');
@@ -57213,8 +57220,10 @@ if (on) await (async () => { try {
 
   // bin/capture.mjs info names the log's build, not a probe boot of unknown size.
   const info = spawnSync(process.execPath, [fileURLToPath(new URL('../bin/capture.mjs', import.meta.url)), 'info', '--file', LOG], { encoding: 'utf8' });
+  // (The build it names, build 25959898's hlboot.dat - the installed one only
+  // on that build.)
   ok('capture.mjs info calls the log\'s session row the build it names', info.status === 0
-    && info.stdout.includes(`a farever-combat-log file, naming its build as ${engine.meta.bootSha}; \`bench verify\` says whether that is the installed one`)
+    && info.stdout.includes(`a farever-combat-log file, naming its build as ${head.source.bootSha256}; \`bench verify\` says whether that is the installed one`)
     && !/\? bytes/.test(info.stdout), tail(info));
   // ...and a log that names none is not sent to verify to ask.
   const nameless = file('nameless.jsonl', [JSON.stringify((({ source, ...rest }) => rest)(head)), ...events.map((e) => JSON.stringify(e))].join('\n') + '\n');
