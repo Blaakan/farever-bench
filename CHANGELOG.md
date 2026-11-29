@@ -519,6 +519,22 @@ and judged by `bench update`.
 
 ### Fixed
 
+- **Blizzard casts its four frost bolts.** Its MainProjectiles step is a
+  Projectile step that carries its own Damage effect and generates four
+  projectiles. The bench read a projectile count only for a step that lands
+  on ProjectileHit, so the finisher was priced as one bolt. A Projectile
+  step with its own effects now lands once per projectile it generates when
+  its base seeks the target: MissileHoming follows its target for its whole
+  life (`followTime` -1) and passes through everything else
+  (IgnoreNonTarget). Blades Maelstrom's fifteen kunais fly straight
+  (MissileStraight) and stay one hit at one target. On Emsay's dummy rows
+  of 2026-11-28 the step landed 15 bursts of 4. Her replayed window's
+  Blizzard RATE goes from -72.9% to +8.4%, and her model from 1180.6 to
+  1253.9 a second against 1413.6 (-16.5% to -11.3%). Ice Stakes (82 hits)
+  and Frost Pillars (5) are still not priced. The replay also swings more
+  finishers than she did (about 41 against 19 in 300 s), so the line's
+  rate agreement is partly those two cancelling. Emsai's, Emsey's and
+  Emsei's verifies do not change.
 - **Judgment's Alacrity is played, and Judgment waits for its three
   prayers.** The rune's script counts the charged prayers in Judgment's
   onRegUpdate and gives Judgment 2 s back for each one gained. The bench

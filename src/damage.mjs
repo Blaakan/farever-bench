@@ -99,6 +99,8 @@ export function buildCombat(cdb, ctx, assume = {}) {
   const skillTypeNames = cdb.enumValues('skill', 'type');
   const skillNatureNames = cdb.enumValues('skill', 'nature');
   const stepTypeNames = cdb.enumValues('skill@steps', 'type');
+  // The projectile bases a Projectile step names (`props.projectile.base`).
+  const projectileBases = (() => { try { return cdb.byId('projectile'); } catch { return new Map(); } })();
   const stepOnNames = cdb.enumValues('skill@steps', 'on');
 
   // Does a statusType carry the DoT (bit 0) or HoT (bit 3) flag, its parent
@@ -1283,6 +1285,21 @@ export function buildCombat(cdb, ctx, assume = {}) {
         if (g?.count > 0) n += g.count;
       }
       if (n > 0) projectiles = n;
+    } else if (stepTypeName === 'Projectile' && (step.effects ?? []).some((e) => effectNames[e.effect ?? -1] === 'Damage')) {
+      // ...and a Projectile step that carries its OWN effects lands them once
+      // per projectile it generates, where each of those seeks the target: a
+      // projectile base that follows its target for its whole life
+      // (`props.followTime` -1) and passes through everything else
+      // (IgnoreNonTarget). Blizzard (Staff_Magefrost_Combo) is the row: four
+      // MissileHoming frost bolts, "each dealing" its damage, and it was priced
+      // as one. MEASURED 2026-11-28 (Emsay, the dummy): 15 bursts of its
+      // MainProjectiles step, 4 projectile hits each. A base that flies
+      // straight (Blades Maelstrom's fifteen kunais, MissileStraight, thrown
+      // all around you) is not read as landing them all on one target.
+      const g = step.props?.projectile?.generation;
+      const base = step.props?.projectile?.base ? projectileBases.get(step.props.projectile.base) : null;
+      if (g?.count > 1 && base && base.props?.followTime === -1
+        && cdb.flagNames('projectile', 'flags', base.flags ?? 0).includes('IgnoreNonTarget')) projectiles = g.count;
     }
     return { ticks, spread, projectiles, mult: (spread ? spreadMult : ticks) * projectiles };
   }

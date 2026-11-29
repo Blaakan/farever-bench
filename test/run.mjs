@@ -1630,6 +1630,34 @@ if (on) await (async () => { try {
   rmSync(empty, { recursive: true, force: true });
 } catch (e) { crashed(e); } })();
 
+// Blizzard (Staff_Magefrost_Combo) casts four frost bolts, "each dealing" its
+// damage, from a Projectile step that carries its own effects - and the count
+// was read only for a step that lands on ProjectileHit, so the finisher was
+// one bolt. On Emsay's dummy rows of 2026-11-28 its MainProjectiles step
+// landed 15 bursts of 4. A projectile base that follows its target for its
+// whole life and passes through everything else (MissileHoming) lands each
+// one; one that flies straight (Blades Maelstrom's kunais) is not read so.
+group('a Projectile step carrying its own effects lands once per projectile where each seeks the target: Blizzard\'s four bolts');
+if (on) await (async () => { try {
+  const eng = createEngine({ quiet: true });
+  const skills = eng.cdb.byId('skill');
+  const TYPES = eng.cdb.enumValues('skill@steps', 'type');
+  const bases = eng.cdb.byId('projectile');
+  const stepOf = (id, sid) => (skills.get(id)?.steps ?? []).find((s) => s.id === sid);
+  const bolt = stepOf('Staff_Magefrost_Combo', 'MainProjectiles');
+  const homing = bases.get(bolt?.props?.projectile?.base);
+  ok('premise: Blizzard\'s bolts are a Projectile step with its own Damage effect, four generated, on a base that follows its target and ignores the rest',
+    TYPES[bolt?.type] === 'Projectile' && (bolt.effects ?? []).length > 0 && bolt.props.projectile.generation.count === 4
+      && homing?.props?.followTime === -1 && eng.cdb.flagNames('projectile', 'flags', homing.flags ?? 0).includes('IgnoreNonTarget'),
+    JSON.stringify({ gen: bolt?.props?.projectile?.generation, base: homing }));
+  const eff = (id, sid) => eng.combat.profile(id, 3).effects.find((e) => e.stepId === sid);
+  ok('...so its bolt lands four times a cast', eff('Staff_Magefrost_Combo', 'MainProjectiles')?.hits === 4, JSON.stringify(eff('Staff_Magefrost_Combo', 'MainProjectiles')));
+  const kunai = stepOf('Thrown_Thunderlink_Skill2', 'Projectile');
+  ok('Blades Maelstrom\'s fifteen kunais fly straight, and land once on the one target', bases.get(kunai?.props?.projectile?.base)?.props?.followTime == null
+    && kunai.props.projectile.generation.count === 15 && eff('Thrown_Thunderlink_Skill2', 'Projectile')?.hits === 1);
+  ok('...and a ProjectileHit step still counts the projectiles its row generates', eff('Staff_Censer_Combo', 'Hit')?.hits === 4);
+} catch (e) { crashed(e); } })();
+
 // --- hit counts, areas and the fight ---------------------------------------
 // Everything in this group used to read as exactly one hit on exactly one
 // target, which is why the tool's dps sat at a third of what a meter shows.
