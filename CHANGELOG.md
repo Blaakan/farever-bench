@@ -519,6 +519,33 @@ and judged by `bench update`.
 
 ### Fixed
 
+- **Blizzard fires its Ice Stakes and its Frost Pillar.** Winterwaker's
+  finisher lays an Ice Stake on each critical hit of your weapon skills, up
+  to the stack's cap (5, 10 from rank 2). Its ShootShards step fires every
+  one held. From rank 3, each 15 fired lay a Frost Pillar, fired by the
+  next Blizzard. Both steps were named "not read" and priced at nothing.
+  The script's shape is read whole (skills.mjs `shardBanksOf`). The fight
+  lays the expected crits of each weapon-skill event and fires them where
+  the chain plays the finisher. Each stake is priced at the foe's state
+  then, with Chain Strike where it strikes the finisher: a stake is a hit of
+  the finisher's own step, so `hit.skill.isBaseAttack()` holds for it.
+  - On Emsay's 2026-11-28 rows, 117 stacks were added, each in the
+    millisecond of a weapon skill's crit. None came from the Snowballs' 205
+    crits or the finisher's own.
+  - Her 17 releases held 2 to 10 stakes, and each was followed by as many
+    stake hits where the bolts hit the dummy.
+  - Each Frost Pillar laid at a release was fired by the next one.
+  - Stakes read 0.918 of a bolt on their crits, against 0.909 for
+    0.3 / 0.33 x WeaponPower.
+
+  Her replayed window now prices 109 stakes over 41 finishers against the
+  107 she released over 19. The ordinary stake reads 97.8 against 99.8 and
+  the critical one 182.2 against 186.3. The model goes from 1253.9 to
+  1305.1 a second against 1413.6 (-11.3% to -7.7%), and her own model fight
+  from 1503.5 to 1572.2. The pillar's crit is not read: all 5 of hers
+  critted, and it rolls the sheet's chance. Blizzard's row still over-counts
+  because the replay swings 41 finishers where she swung 19, so its RATE
+  reads +81.9%. Emsai's, Emsey's and Emsei's verifies do not change.
 - **A projectile's number is named by its own projectile row.** The client
   writes a `proj_hit` row just after a projectile's number, before the next
   number of that source on that target. On the 2026-11-28 rows that holds
@@ -565,7 +592,8 @@ and judged by `bench update`.
   of 2026-11-28 the step landed 15 bursts of 4. Her replayed window's
   Blizzard RATE goes from -72.9% to +8.4%, and her model from 1180.6 to
   1253.9 a second against 1413.6 (-16.5% to -11.3%). Ice Stakes (82 hits)
-  and Frost Pillars (5) are still not priced. The replay also swings more
+  and Frost Pillars (5) were left unpriced here; the entry above prices
+  them. The replay also swings more
   finishers than she did (about 41 against 19 in 300 s), so the line's
   rate agreement is partly those two cancelling. Emsai's, Emsey's and
   Emsei's verifies do not change.

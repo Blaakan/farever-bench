@@ -3636,6 +3636,9 @@ export function buildCombat(cdb, ctx, assume = {}) {
     // of them crits AND passes its roll" needs: 1 - (1 - q x c)^n is not
     // 1 - (1 - c)^(n x q) unless q is 1.
     let magicCritHits = 0;
+    // ...and how many of its damage events of any root (`dmg.critical` alone:
+    // Blizzard's Ice Stake, one a weapon-skill crit).
+    let crits = 0;
     let totalPhysical = 0, totalMagic = 0;
     // The crit decomposition, so a rolled fight can roll the crit instead of
     // taking its mean. `damage` above stays the EXPECTED value, which is what
@@ -4106,6 +4109,7 @@ export function buildCombat(cdb, ctx, assume = {}) {
           magicCrits += events * pLocal;
           magicCritHits += events;
         }
+        if (localCrit > 1 && !statusTick) crits += (e.spread ? Math.max(1, e.ticks ?? 1) : (e.hits ?? 1)) * landed * share * pLocal;
         // Split this effect into the part a die can move and the part it
         // cannot. `localCrit` is 1 for a status tick, which is exactly the
         // "cannot" case, so the test is the multiplier itself.
@@ -4193,7 +4197,7 @@ export function buildCombat(cdb, ctx, assume = {}) {
     return {
       damage, heal, shield, singleTargetDamage, gains,
       hits: hitCount, hitsPhysical: hitCountPhysical, hitsMagic: hitCountMagic,
-      critPhysical, critMagic, totalPhysical, totalMagic, magicCrits, magicCritHits,
+      critPhysical, critMagic, totalPhysical, totalMagic, magicCrits, magicCritHits, crits,
       // (`partsP`: the `p` the parts were kept beside, so a roll can tell a
       // reader that raised `p` afterwards - a register's forced crit.)
       critRoll: critRoll.hits > 0
@@ -4951,6 +4955,24 @@ export function buildCombat(cdb, ctx, assume = {}) {
         };
         return { ...dt, prof, out: castOutput(prof, sheet, target, opts, NO_DEBUFF, live?.mods ?? NO_MODS) };
       }).filter((dt) => dt.prof),
+      // ...and the projectiles a finisher holds (Blizzard's Ice Stakes, and
+      // its Frost Pillar): each is a hit of the finisher's own scripted step,
+      // priced once here as one projectile; the fight counts how many fly.
+      shardBanks: (opts.shardBanks ?? []).map((b) => {
+        const hp = profile(b.host, opts.rank ?? 1);
+        const priced = (stepId) => {
+          const step = (hp?.scripted ?? []).find((x) => x.stepId === stepId);
+          if (!hp || !step?.effects?.length) return null;
+          const prof = {
+            ...hp, effects: step.effects,
+            occupancy: 0, cooldown: 0, charges: 1, costs: [], isFiller: false, isCombo: false,
+            scripted: [],
+          };
+          return { prof, out: castOutput(prof, sheet, target, opts, NO_DEBUFF, live?.mods ?? NO_MODS) };
+        };
+        const shard = priced(b.step);
+        return shard ? { ...b, shard, pillarPriced: b.pillar ? priced(b.pillar.step) : null } : null;
+      }).filter(Boolean),
       // ...and a counter every Magic hit climbs on the target: its pop is the
       // status's scripted step, priced like a detonation's.
       magicCounters: (opts.magicCounters ?? []).map((mc) => {
