@@ -767,8 +767,8 @@ and judged by `bench update`.
     hitStatusOf, sim.mjs `stateUp`), and Potent Fortitude rides it.
   - The fight's foe never strikes, so the shield always lives its full
     10 s. On Cleodora it was broken on 9 of 11 lives, after 5.6 s on the
-    mean. A replay that ends the hero's statuses at the log's status_off
-    would end it there; that mechanism is not in the bench yet.
+    mean. A replay that reads the hero's status rows (`statusFeeds`) now
+    ends it there where the rows end it early.
 
   In her free fights Potent Fortitude now stands on 76% to 84% of the
   fight, where it stood on all of it. Cleodora's per-hit error goes from
@@ -781,8 +781,16 @@ and judged by `bench update`.
   against her 48.7% to 93.1%. It plays fewer Judgments that find Virtue
   ready: the replay refuses 9 to 19 of her Judgment presses, because the
   prayers she readied on the other units of those fights are not in it.
-  The permanent fold had been making up for that. Emsai's, Emsay's and
-  Emsey's verifies do not change.
+  The permanent fold had been making up for that. With the replay ending
+  the shield where the rows broke it early, the six windows read 7.15%,
+  against 6.34% folded. Held exactly as the rows had it (the shield put up
+  and ended at its own rows, measured only), they read 6.67%. Her swings
+  then read -3.8% a hit on Crabgantua, -6.7% on Princess Beeatrice and
+  -8.8% on Prince Beelliams, where the fold showed -3.1%, +0.1% and
+  -5.1%. So the swings carry a shortfall of their own, which the fold hid:
+  the replay holds Ascendancy on 8.5% to 22.7% of her hits on those
+  windows, against her 61% to 66%. Emsai's, Emsay's and Emsey's verifies
+  do not change.
 - **Blizzard fires its Ice Stakes and its Frost Pillar.** Winterwaker's
   finisher lays an Ice Stake on each critical hit of your weapon skills, up
   to the stack's cap (5, 10 from rank 2). Its ShootShards step fires every
