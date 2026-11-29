@@ -3883,6 +3883,56 @@ export function buildSkillPlan(cdb, ctx, cat, combat, { classSkillSlots = CLASS_
    * rank). Returns { ws: [...], combo: [...] }: weapon-skill registers in the
    * shape the fight's `wsRiders` carry, and finisher banks.
    */
+  /**
+   * A REGISTER ONE NAMED SKILL SPENDS, laid by a step its armer plays on a
+   * roll. Glacial Sash and Freezing Blast are the shape (GM_Winter, build
+   * 26954612):
+   *
+   *   GM_Winter_Skill2.onDamageEval(hit) {
+   *     ... if (hit.isFirstHit) { if (checkProba(vars.chance)) playStep(Steps.Buff); } }
+   *   (its Buff step a SelfEffect laying GM_Winter_Skill2_Buff)
+   *   GM_Winter_Skill2_Buff.onUseSkill(ctx)  { if (ctx.skillId == Skill.GM_Winter_Skill1) ctx.dmgMult += vars.damage; }
+   *   GM_Winter_Skill2_Buff.onSkillProc(ctx) { if (ctx.skillId == Skill.GM_Winter_Skill1) stop(); }
+   *
+   * "a chance to increase the damage of your next Freezing Blast". The next
+   * press of that one skill takes the amount in its context's dmgMult and
+   * spends it; no other press touches it, and it runs out with its row's
+   * life. MEASURED on Emsai's 2026-11-28 rows: 7 of her 15 Freezing Blasts
+   * found it (630-703 against 287-410), each the first after a Glacial Sash
+   * whose Buff step was logged, and its status came off with that press.
+   * Returns the registers in the shape `wsRiders` carries, with the spender
+   * (`spentBy`) and the arm's roll (`armChance`).
+   */
+  function namedSpendRegisters(actives, { rank = 1, runes = null } = {}) {
+    const out = [];
+    const statusKind = cdb.enumValues('skill@steps@effects', 'effect').indexOf('Status');
+    for (const armer of new Set(actives)) {
+      const c = compactScript(armer);
+      if (!c) continue;
+      for (const m of c.matchAll(/if\((\w+)\.isFirstHit\)\{if\(checkProba\(vars\.(\w+)\)\)\{playStep\(Steps\.(\w+)\);\}\}/g)) {
+        if (!/^on(?:DamageEval|Hit|FirstHit|InflictDamageEval)$/.test(compactHookAt(c, m.index))) continue;
+        const chance = varsOf(armer, rank, runes)[m[2]];
+        if (!(typeof chance === 'number' && chance > 0 && chance <= 1)) continue;
+        const step = (skills.get(armer)?.steps ?? []).find((st) => st.id === m[3]);
+        for (const status of (step?.effects ?? []).filter((e) => e.effect === statusKind && e.status).map((e) => e.status)) {
+          const sc = compactScript(status);
+          const use = sc ? compactFn(sc, 'onUseSkill') : null;
+          const proc = sc ? compactFn(sc, 'onSkillProc') : null;
+          if (!use || !proc) continue;
+          const u = new RegExp(`^if\\(${use.param}\\.skillId==Skill\\.(\\w+)\\)\\{${use.param}\\.dmgMult\\+=vars\\.(\\w+);\\}$`).exec(use.body);
+          const p = new RegExp(`^if\\(${proc.param}\\.skillId==Skill\\.(\\w+)\\)\\{stop\\(\\);\\}$`).exec(proc.body);
+          if (!u || !p || u[1] !== p[1] || !skills.has(u[1])) continue;
+          const amount = varsOf(status, rank, runes)[u[2]];
+          if (!(typeof amount === 'number' && amount > 0)) continue;
+          out.push({
+            amount, level: 'ctx', forcedCrit: false, status, from: armer, armedBy: new Set([armer]), spentBy: new Set([u[1]]),
+            armChance: chance, otherSpend: null, ...(lifeOf(status) > 0 ? { life: lifeOf(status) } : {}),
+          });
+        }
+      }
+    }
+    return out;
+  }
   function talentArmedRegisters(loadout) {
     const ws = [], combo = [];
     for (const [tid, pts] of Object.entries(loadout?.talents ?? {})) {
@@ -3940,12 +3990,15 @@ export function buildSkillPlan(cdb, ctx, cat, combat, { classSkillSlots = CLASS_
       if (!f || !amt) continue;
       const m = new RegExp(`^if\\(${k}==Attribute\\.(\\w+)\\)\\{(\\w+)-=${amt};if\\(\\2>=vars\\.(\\w+)\\)\\{\\2-=vars\\.\\3;`
         + 'owner\\.doAllSkills\\((\\w+)->if\\(\\4\\.isActiveSkill\\(\\)\\)reduceCooldown\\(\\4\\.kind,vars\\.(\\w+)\\)\\);\\}'
-        + `setStatus\\(owner,Skill\\.\\w+,\\2\\);\\}$`).exec(f.body);
+        + `setStatus\\(owner,Skill\\.(\\w+),\\2\\);\\}$`).exec(f.body);
       if (!m || !new RegExp(`(?:^|[;}])var${m[2]}=0\\.?;`).test(c)) continue;
       const v = varsOf(tid, pts);
       const every = v[m[3]], seconds = v[m[5]];
       if (!(every > 0) || !(seconds > 0)) continue;
-      out.push({ from: tid, fromName: nameOfRow(tid), atb: m[1], every, seconds, types: ['WeaponSkill', 'ClassSkill', 'SignatureSkill'] });
+      // (`status`: the counter the script writes the count into - a status on
+      // the hero whose rows a replay reads; it goes off where the count drops
+      // to nothing, which is the hand-back.)
+      out.push({ from: tid, fromName: nameOfRow(tid), atb: m[1], every, seconds, types: ['WeaponSkill', 'ClassSkill', 'SignatureSkill'], status: m[6] });
     }
     return out;
   }
@@ -5074,6 +5127,26 @@ export function buildSkillPlan(cdb, ctx, cat, combat, { classSkillSlots = CLASS_
         for (const id of it?.skills ?? []) noteGains(id);
       }
       for (const [id, pts] of Object.entries(loadout.talents ?? {})) noteGains(id, pts);
+      // ...and what a SELF-BUFF a class cast puts up pays from its own
+      // script, while it stands (`whileStatus`). Berserk is the row (build
+      // 26954612): its status's onInflictHit is the Rage passive's own line,
+      // `hit.isFirstHit && (isBaseAttack || isFinalCombo || isWeaponSkill) &&
+      // !isSignature -> addAtb(owner, Rage, vars.var1)`, so under it such a
+      // hit pays twice ("Rage generated from [Skill]s and [Attack]s by 1").
+      // The row carries no RageGainFactor affix any more, and the income was
+      // read nowhere. MEASURED on Emsai's 2026-11-28 dummy window: 19 such
+      // first hits stood under her two Berserks.
+      for (const s of unit0?.skills ?? []) {
+        const id = s.skill ?? s.ref;
+        if (!id || (s.level ?? 0) > loadout.level) continue;
+        for (const ap of statusesOf(id, { runes, rank, talents }).applied ?? []) {
+          if (ap.to !== 'Self' || ap.trigger?.on !== 'cast') continue;
+          for (const g of resourceGainsOf(ap.status, { rank, runes, talents })) {
+            if (g.on === 'time') continue;
+            gains.push({ ...g, whileStatus: ap.status, why: `${g.why}, while ${nameOfRow(ap.status)} stands` });
+          }
+        }
+      }
     }
     // A pool is tracked when something declares income for it AND the sheet
     // gives it a cap.
@@ -7985,6 +8058,14 @@ export function buildSkillPlan(cdb, ctx, cat, combat, { classSkillSlots = CLASS_
       }
       wsRiders.push({ amount: r.per, level: 'ctx', forcedCrit: false, status: r.status, from: r.from, armedBy: new Set([r.armedBy]),
         otherSpend: null, ...(r.life > 0 ? { life: r.life } : {}) });
+    }
+    // THE FIFTH: a register one named skill spends, laid by a step its armer
+    // plays on a roll (`namedSpendRegisters`: Glacial Sash's buff on the
+    // next Freezing Blast). Only a spender the build presses can spend it.
+    for (const r of namedSpendRegisters(active.map((a) => a.prof.id), { rank, runes })) {
+      if (wsRiders.some((w) => w.status === r.status)) continue;
+      if (![...r.spentBy].every((id) => active.some((a) => a.prof.id === id))) continue;
+      wsRiders.push(r);
     }
     // THE MIRROR IMAGE: a mark a weapon skill's hit puts on the TARGET, which
     // the next finisher's hit spends. Thrill of the Hunter (Horns of the

@@ -7021,7 +7021,13 @@ if (on) await (async () => { try {
   const eng = createEngine({ quiet: true });
   const st = eng.cdb.byId('skill').get('Warrior_BerserkStatus');
   const aff = (st?.affixes ?? []).find((a) => a.target?.attribute === 'RageGainFactor');
-  ok('Warrior_BerserkStatus declares the doubling', !!aff && aff.val === 1 && /ARatio/.test(aff.ref),
+  // Since build 26954612 the row carries no affix: its own onInflictHit pays
+  // the Rage passive's line again (read as a gain while it stands, in the
+  // group on Seasoned Soldier and Berserk). The factor path stays for a row
+  // that declares one.
+  ok('Warrior_BerserkStatus declares the doubling: a RageGainFactor affix, or its own script paying the Rage passive\'s line',
+    (!!aff && aff.val === 1 && /ARatio/.test(aff.ref))
+      || (!aff && /function\s+onInflictHit[\s\S]*addAtb\s*\(\s*owner\s*,\s*Attribute\.Rage\s*,\s*vars\.var1\s*\)/.test(st?.script ?? '')),
     JSON.stringify(aff ?? null));
 
   const prof = (id, cooldown, occ, extra = {}) => ({
@@ -21056,6 +21062,200 @@ if (on) await (async () => { try {
   }
   const stone = T.readableValue('Warrior_Talent_Stonewall_Stance', 1);
   ok('...and says Stonewall Stance answers a block the foe never makes', !stone.readable && /block/.test(stone.kind), stone.kind);
+} catch (e) { crashed(e); } })();
+
+// The Rage a build earns beyond the passive's: Seasoned Soldier on each
+// Physical critical strike, wherever the fight books it, and Berserk's
+// status paying the passive's line again while it stands (sim.mjs
+// `critEarn`, a gain's `whileStatus`; skills.mjs where the gains are read).
+group('Rage the build earns: Seasoned Soldier on each Physical critical strike, and what Berserk\'s status pays while it stands');
+if (on) await (async () => { try {
+  const e = createEngine({ quiet: true });
+  const sk = e.cdb.byId('skill');
+  const l = emptyLoadout(e.cat, 'Warrior', 35);
+  l.gear.Slot_Weapon1 = { item: 'GM_Winter', rarity: 'Rare', stars: 0, level: 35 };
+  e.plan.pruneSelection(l);
+  l.talents = { Warrior_Talent_SeasonedSoldier: 1 };
+  const rot = e.plan.resolve(l, 3);
+  const gains = rot.resources?.gains ?? [];
+  const BZ = 'Warrior_BerserkStatus';
+  ok('premise: Berserk\'s status writes the Rage passive\'s own line in its onInflictHit, and carries no affix',
+    /function\s+onInflictHit\s*\(\s*hit\s*\)\s*\{\s*if\s*\(\s*hit\.isFirstHit\s*&&\s*\(\s*hit\.isBaseAttack\s*\|\|\s*hit\.isFinalCombo\s*\|\|\s*hit\.isWeaponSkill\s*\)\s*&&\s*!\s*\(\s*hit\.skill\?\.isSignature\(\)\s*\?\?\s*false\s*\)\s*\)\s*addAtb\s*\(\s*owner\s*,\s*Attribute\.Rage\s*,\s*vars\.var1\s*\)/.test(sk.get(BZ).script)
+      && !(sk.get(BZ).affixes ?? []).length, sk.get(BZ).script);
+  const bz = gains.find((g) => g.from === BZ);
+  ok('Berserk\'s status is income while it stands: vars.var1 Rage on attacks, finishers and weapon skills, the signature left out',
+    bz?.whileStatus === BZ && bz.atb === 'Rage' && bz.amount === sk.get(BZ).vars.var1 && bz.excludeSignature === true
+      && ['attack', 'combo', 'weapon-skill'].every((x) => bz.on.includes(x)), JSON.stringify(bz));
+  const ss = gains.find((g) => g.from === 'Warrior_Talent_SeasonedSoldier');
+  ok('Seasoned Soldier is a crit-gated gain of an onInflictDamage script, on Physical hits',
+    ss?.critGated === true && ss.hook === 'onInflictDamage' && ss.affinity === 'Physical' && !ss.needsSkill, JSON.stringify(ss));
+  // A cast says how many of its Physical damage instances are expected to crit.
+  const target = e.combat.foe('dummy', 35);
+  const sheet = e.evaluate(l, { target, rank: 3 }).sheet;
+  const A = { assume: { ...e.opts.assume }, targets: 1 };
+  const out = (prof) => e.combat.castOutput(prof, sheet, target, A);
+  const rs = out(e.combat.profile('Warrior_Rage_Strike', 3));
+  near('Raging Smash, a class cast, expects its Physical hits at its crit chance', rs.physicalCrits, rs.hitsPhysical * rs.critRoll.p, 1e-9);
+  const fb = out(e.combat.profile('GM_Winter_Skill1', 3));
+  ok('...and Freezing Blast, all Magic, none', fb.physicalCrits === 0 && fb.magicCrits > 0, `${fb.physicalCrits} ${fb.magicCrits}`);
+  const k = emptyLoadout(e.cat, 'Warrior', 35);
+  k.gear.Slot_Weapon1 = { item: 'Katana_Hasaki', rarity: 'Rare', stars: 0, level: 35 };
+  e.plan.pruneSelection(k);
+  const bolt = (e.plan.resolve(k, 3).stackBolts ?? []).find((b) => b.status === 'Katana_Hasaki_EnergyAccumulation');
+  const bo = bolt?.prof ? out(bolt.prof) : null;
+  ok('...and Energy Accumulation\'s strike, a status\'s own loop that crits, one at its crit chance',
+    bolt?.prof?.isStatusTick === true && bo?.hitsPhysical === 0 && bo.physicalCrits > 0 && Math.abs(bo.physicalCrits - bo.critRoll.p) < 1e-9,
+    JSON.stringify({ tick: bolt?.prof?.isStatusTick, hp: bo?.hitsPhysical, pc: bo?.physicalCrits, p: bo?.critRoll?.p }));
+  // A fight by hand: a class cast every 2 s whose one Physical hit crits half
+  // the time, a Rage spender of 10, and no other income. Paid per event as it
+  // was, the class cast paid nothing and the spender never went off; per
+  // critical strike, 30 casts pay 15 Rage: one spend.
+  const P = (id, cooldown, extra = {}) => ({ id, name: id, cooldown, occupancy: 0.5, charges: 1, isCombo: false, type: 'ClassSkill', costs: [], ...extra });
+  const play = (gain) => simulate({
+    rotation: {
+      active: [
+        { prof: P('Spend', 0, { costs: [{ atb: 'Rage', amount: 10 }] }), source: 't', applies: { self: [], target: [] } },
+        { prof: P('Cut', 2), source: 't', applies: { self: [], target: [] } },
+      ],
+      filler: [], triggered: [], passive: [], dots: [], unmodelled: [], runes: [], rank: 3,
+      resources: { tracked: ['Rage'], gains: [gain] },
+    },
+    cast: (p) => (p.id === 'Spend' ? { damage: 1000, heal: 0, shield: 0, hits: 1, hitsPhysical: 1, physicalCrits: 0 }
+      : { damage: 1, heal: 0, shield: 0, hits: 1, hitsPhysical: 1, physicalCrits: 0.5 }),
+    dotOutput: () => ({ damage: 0, heal: 0 }), fight: 60,
+    resources: { Rage: { max: 30, start: 0, factor: 1 } },
+  });
+  const spends = (r) => r.lines.find((x) => x.id === 'Spend')?.casts ?? 0;
+  const soldier = { atb: 'Rage', amount: 1, chance: 1, critGated: true, affinity: 'Physical', hook: 'onInflictDamage', on: ['attack', 'combo', 'weapon-skill'], from: 'soldier' };
+  ok('a crit-gated gain of an onInflictDamage script pays on a class cast\'s critical strikes, where a per-event one pays nothing there',
+    spends(play(soldier)) === 1 && spends(play({ ...soldier, hook: 'onInflictHit' })) === 0, `${spends(play(soldier))} ${spends(play({ ...soldier, hook: 'onInflictHit' }))}`);
+} catch (e) { crashed(e); } })();
+
+// Glacial Sash's Buff step, played on its first hit at vars.chance, lays a
+// status the next Freezing Blast alone spends for vars.damage in its
+// context (skills.mjs namedSpendRegisters, sim.mjs `spentBy`, `armChance`).
+group('a register one named skill spends: Glacial Sash\'s buff on the next Freezing Blast, armed on its roll or by the rows');
+if (on) await (async () => { try {
+  const e = createEngine({ quiet: true });
+  const sk = e.cdb.byId('skill');
+  const GS = 'GM_Winter_Skill2', FB = 'GM_Winter_Skill1', BUFF = 'GM_Winter_Skill2_Buff';
+  ok('premise: Glacial Sash plays its Buff step on its first hit behind checkProba(vars.chance), and the step lays the buff on its caster',
+    /if\s*\(\s*hit\.isFirstHit\s*\)\s*\{\s*if\s*\(\s*checkProba\s*\(\s*vars\.chance\s*\)\s*\)\s*\{\s*playStep\s*\(\s*Steps\.Buff\s*\)/.test(sk.get(GS).script)
+      && sk.get(GS).steps.some((st) => st.id === 'Buff' && (st.effects ?? []).some((x) => x.status === BUFF)), sk.get(GS).script);
+  ok('premise: the buff adds vars.damage to the context of a press of Freezing Blast, and stops on one',
+    /onUseSkill\s*\(\s*ctx\s*\)\s*\{\s*if\s*\(\s*ctx\.skillId\s*==\s*Skill\.GM_Winter_Skill1\s*\)\s*\{\s*ctx\.dmgMult\s*\+=\s*vars\.damage/.test(sk.get(BUFF).script)
+      && /onSkillProc\s*\(\s*ctx\s*\)\s*\{\s*if\s*\(\s*ctx\.skillId\s*==\s*Skill\.GM_Winter_Skill1\s*\)\s*\{\s*stop\s*\(\s*\)/.test(sk.get(BUFF).script), sk.get(BUFF).script);
+  const l = emptyLoadout(e.cat, 'Warrior', 35);
+  l.gear.Slot_Weapon1 = { item: 'GM_Winter', rarity: 'Rare', stars: 0, level: 35 };
+  e.plan.pruneSelection(l);
+  const w = (e.plan.resolve(l, 3).wsRiders ?? []).find((x) => x.status === BUFF);
+  ok('the register is read: Glacial Sash arms it at its roll, Freezing Blast alone spends it, for the buff\'s vars.damage in its context, within the row\'s life',
+    w && w.armedBy.has(GS) && w.armedBy.size === 1 && w.spentBy?.has(FB) && w.spentBy.size === 1 && w.level === 'ctx'
+      && w.amount === sk.get(BUFF).vars.damage && w.armChance === sk.get(GS).vars.chance && w.life === sk.get(BUFF).duration,
+    JSON.stringify(w && { ...w, armedBy: [...w.armedBy], spentBy: [...(w.spentBy ?? [])] }));
+  // A fight by hand: A arms it every 4 s, B spends it, C - another weapon
+  // skill pressed between them - does not; B is worth 100, and 100 more
+  // with the register in its context.
+  const P = (id, cooldown) => ({ id, name: id, cooldown, occupancy: 0.5, charges: 1, isCombo: false, type: 'WeaponSkill', costs: [] });
+  const reg = { amount: 1, level: 'ctx', forcedCrit: false, status: 'R', from: 'A', armedBy: new Set(['A']), spentBy: new Set(['B']), otherSpend: null, life: 10 };
+  const play = (r, opts = {}) => simulate({
+    rotation: {
+      active: ['A', 'C', 'B'].map((id) => ({ prof: P(id, 4), source: 't', applies: { self: [], target: [] } })),
+      filler: [], triggered: [], passive: [], dots: [], unmodelled: [], runes: [], rank: 3, wsRiders: [r],
+    },
+    cast: (p, st, xr) => ({ damage: p.id === 'B' ? 100 * (1 + (xr?.add ?? 0)) : 1, heal: 0, shield: 0, hits: 1 }),
+    dotOutput: () => ({ damage: 0, heal: 0 }), fight: 40, ...opts,
+  });
+  // How many presses of B found it, and how many A made before B's last.
+  const found = (r) => { const b = r.lines.find((x) => x.id === 'B'); return b ? Math.round((b.total.damage - 100 * b.casts) / 100) : 0; };
+  const casts = (r, id) => r.lines.find((x) => x.id === id)?.casts ?? 0;
+  const all = play({ ...reg, armChance: 1 });
+  ok('armed on every press of its armer, B finds it after each, whatever C pressed between',
+    casts(all, 'B') >= 8 && casts(all, 'C') >= 8 && found(all) >= casts(all, 'B') - 1 && found(all) <= casts(all, 'A'), `${found(all)} of ${casts(all, 'B')}`);
+  const half = play({ ...reg, armChance: 0.5 });
+  ok('...and on a roll of one in two, half as often', Math.abs(found(half) - found(all) / 2) <= 1, `${found(half)} against ${found(all)}`);
+  ok('a register any weapon skill spends goes to C between, and B finds none', found(play({ ...reg, spentBy: undefined, armChance: 1 })) === 0);
+  // The rows put it up and take it down: armed by them, not by the roll.
+  const fed = play({ ...reg, armChance: 1 }, { statusFeeds: [{ t: 0.5, status: 'R', ev: 'on' }] });
+  ok('where the replay\'s rows hold its status, they arm it and the roll arms nothing: one press of B finds it', found(fed) === 1, String(found(fed)));
+} catch (e) { crashed(e); } })();
+
+// Freezing Blast resets Glacial Sash on a roll from rank 3, and no row says
+// when it did: the window's own press of Glacial Sash before its cooldown
+// was back does (sim.mjs `pressReads`, verify.mjs replaySchedule `presses`).
+group('a reset on a roll is read off the replay\'s presses: Freezing Blast\'s of Glacial Sash');
+if (on) await (async () => { try {
+  const e = createEngine({ quiet: true });
+  const sk = e.cdb.byId('skill');
+  const l = emptyLoadout(e.cat, 'Warrior', 35);
+  l.gear.Slot_Weapon1 = { item: 'GM_Winter', rarity: 'Rare', stars: 0, level: 35 };
+  e.plan.pruneSelection(l);
+  const mus = (e.plan.resolve(l, 3).cdMutations ?? []).filter((m) => m.target === 'GM_Winter_Skill2');
+  const fb = mus.find((m) => m.host === 'GM_Winter_Skill1');
+  ok('premise: Freezing Blast resets Glacial Sash at vars.chance from rank 3, and Ice Smash on its first hit for certain',
+    fb?.kind === 'reset' && fb.chance === sk.get('GM_Winter_Skill1').vars.chance && fb.chance < 1
+      && mus.some((m) => m.host === 'GM_Winter_Combo' && m.chance === 1), JSON.stringify(mus));
+  // By hand: T cools 20 s, H resets it at 0.5. The window pressed T at 0, H
+  // at 1 and T again at 3: the reset came.
+  const P = (id, cooldown) => ({ id, name: id, cooldown, occupancy: 0.5, charges: 1, isCombo: false, isFiller: false, type: 'WeaponSkill', costs: [] });
+  const entry = (prof) => ({ prof, source: 't', applies: { self: [], target: [] } });
+  const run = (presses, keep = true) => {
+    const s = replaySchedule(presses, { fight: 12 });
+    if (!keep) delete s.policy.presses;
+    simulate({
+      rotation: {
+        active: [entry(P('T', 20)), entry(P('H', 2))], filler: [], triggered: [], passive: [], dots: [], unmodelled: [], runes: [], rank: 3,
+        cdMutations: [{ host: 'H', target: 'T', on: 'host', per: null, supply: null, chance: 0.5, critGated: false, kind: 'reset', seconds: 0, alt: null, via: null, instant: null, why: '' }],
+      },
+      cast: () => ({ damage: 1, heal: 0, shield: 0, hits: 1 }), dotOutput: () => ({ damage: 0, heal: 0 }), fight: 12, policy: s.policy,
+    });
+    return s.tally;
+  };
+  const early = [{ t: 0, id: 'T' }, { t: 1, id: 'H' }, { t: 3, id: 'T' }];
+  ok('control: rolled, the credit of one roll at 0.5 gives nothing back, and the early press is refused', run(early, false).notReady === 1, JSON.stringify(run(early, false).notReadyBy));
+  ok('read off the presses, the early press says the reset came, and it is played', run(early).notReady === 0 && run(early).replayed === 3, JSON.stringify(run(early)));
+  ok('...but not with no roll owed since its last use: T pressed early with no H between is refused',
+    run([{ t: 0, id: 'T' }, { t: 3, id: 'T' }, { t: 4, id: 'H' }]).notReady === 1);
+  ok('...and a press of T spends what was owed: H, T back on its own, T early again is refused',
+    run([{ t: 0, id: 'T' }, { t: 1, id: 'H' }, { t: 3, id: 'T' }, { t: 5, id: 'T' }]).notReady === 1);
+} catch (e) { crashed(e); } })();
+
+// Combat Focus writes its count into a status of the hero's, which goes off
+// where the count drops to nothing: the hand-back. A replay holding those
+// rows hands back there and keeps no count of its own (sim.mjs `sbState`,
+// skills.mjs spendBanksOf `status`).
+group('a spend bank\'s hand-back is read off its counter\'s rows in a replay: Combat Focus');
+if (on) await (async () => { try {
+  const e = createEngine({ quiet: true });
+  const sk = e.cdb.byId('skill');
+  const CF = 'Warrior_Talent_Combat_Focus';
+  const l = emptyLoadout(e.cat, 'Warrior', 35);
+  l.gear.Slot_Weapon1 = { item: 'GM_Winter', rarity: 'Rare', stars: 0, level: 35 };
+  e.plan.pruneSelection(l);
+  l.talents = { [CF]: 2 };
+  const sb = (e.plan.resolve(l, 3).spendBanks ?? []).find((b) => b.from === CF);
+  const counter = /setStatus\s*\(\s*owner\s*,\s*Skill\.(\w+)\s*,\s*accum\s*\)/.exec(sk.get(CF).script)?.[1];
+  ok('the counter is read: the status its script writes the count into', !!counter && sb?.status === counter, JSON.stringify(sb));
+  // By hand: S spends 10 a press and every 30 spent hands 5 s back; T cools
+  // 20 s. The window's rows put the counter off at 2 s and 4 s, where the
+  // fight's own count would have handed back once (three presses of S).
+  const P = (id, cooldown, extra = {}) => ({ id, name: id, cooldown, occupancy: 0.5, charges: 1, isCombo: false, isFiller: false, type: 'WeaponSkill', costs: [], ...extra });
+  const entry = (prof) => ({ prof, source: 't', applies: { self: [], target: [] } });
+  const run = (feeds) => {
+    const s = replaySchedule([{ t: 0, id: 'T' }, { t: 0.5, id: 'S' }, { t: 1, id: 'S' }, { t: 1.5, id: 'S' }, { t: 11, id: 'T' }], { fight: 14 });
+    simulate({
+      rotation: {
+        active: [entry(P('T', 20)), entry(P('S', 0, { costs: [{ atb: 'Rage', amount: 10 }] }))], filler: [], triggered: [], passive: [], dots: [], unmodelled: [], runes: [], rank: 3,
+        spendBanks: [{ from: 'cf', atb: 'Rage', every: 30, seconds: 5, types: ['WeaponSkill'], status: 'CF' }],
+      },
+      cast: () => ({ damage: 1, heal: 0, shield: 0, hits: 1 }), dotOutput: () => ({ damage: 0, heal: 0 }), fight: 14, policy: s.policy,
+      resources: { Rage: { max: 100, start: 100, factor: 1 } }, ...(feeds ? { statusFeeds: feeds } : {}),
+    });
+    return s.tally;
+  };
+  ok('control: its own count hands back 5 s once, and T 10.8 s after its press is refused', run(null).notReady === 1, JSON.stringify(run(null)));
+  const fed = [{ t: 0.6, status: 'CF', ev: 'on' }, { t: 2, status: 'CF', ev: 'off' }, { t: 3, status: 'CF', ev: 'on' }, { t: 4, status: 'CF', ev: 'off' }];
+  ok('fed, it hands back where the counter went off, twice, and T is played', run(fed).notReady === 0 && run(fed).replayed === 5, JSON.stringify(run(fed)));
 } catch (e) { crashed(e); } })();
 
 // Nimble Fingers' walk written in a function of its own that its hook calls -
@@ -42170,6 +42370,89 @@ if (on) await (async () => { try {
   ok('one hit row of Demonic Bite names its Physical number and its Magic one', got[2] === `132:${BITE}:attack` && got[3] === `92:${BITE}:attack`,
     got.slice(2, 4).join(' '));
   ok('...and not a second number of a root it already named', got[4] === '95:-:attack', got[4]);
+  rmSync(dir, { recursive: true, force: true });
+} catch (e) { crashed(e); } })();
+
+// A number is an attack or it is not, and so is what a row deals; two
+// numbers at one instant are the cast's first; and a number its step row
+// names takes the step's own hit row with it. Each case is one of Emsai's
+// 2026-11-28 dummy rows, re-timed (capture.mjs hitAttributor, damage.mjs
+// hitAffinities `attacks`).
+group("capture: an attack's number takes an attack's hit row, the first of two numbers at an instant the cast's, and a step's number its own hit row");
+if (on) await (async () => { try {
+  const { streamCapture } = await import('../src/capture.mjs');
+  const eng = createEngine({ quiet: true });
+  const affinities = eng.combat.hitAffinities();
+  const types = eng.cdb.enumValues('skill', 'type');
+  const typeOf = (id) => types[eng.cdb.byId('skill').get(id)?.type ?? -1];
+  const SLAM = 'Warrior_Talent_Slam', AOE = 'Warrior_Talent_Slam_SmashAoe', BA = 'GM_Base_Attack', BA2 = 'GM_Base_Attack2',
+    GS = 'GM_Winter_Skill2', EA = 'Katana_Hasaki_EnergyAccumulation';
+  ok("premise: a base attack is a row of an attack type, and deals nothing else; Slam is a talent's row and deals no attack",
+    typeOf(BA) === 'Attack' && affinities.attacks.has(BA) && affinities.attackOnly.has(BA)
+      && typeOf(SLAM) === 'Talent' && affinities.of.has(SLAM) && !affinities.attacks.has(SLAM), `${typeOf(BA)} ${typeOf(SLAM)}`);
+  ok("...and the one step the data flags BaseAttack makes its row an attack's too, not one of attacks alone",
+    [...affinities.attacks].some((id) => !affinities.attackOnly.has(id)));
+  const dir = mkdtempSync(join(tmpdir(), 'bench-attack-rows-'));
+  const path = join(dir, 'v14.csv');
+  const T = 'Dummy#1';
+  writeFileSync(path, [
+    'ts_ms,event,source,target,skill_id,amount,crit,stacks,max_stacks,extra',
+    // A swing and Slam's hit at one instant, the swing's own row 8 ms behind.
+    `1000,step,Emsai,${T},${SLAM},,,,,k=SlamDamage;i=;g=`,
+    `1000,inflict,Emsai,${T},,199,0,,,affinity=Physical;attack=1`,
+    `1000,inflict,Emsai,${T},,202,0,,,affinity=Physical;attack=0`,
+    `1001,hit,Emsai,${T},${SLAM},,,,,n=2`,
+    `1008,hit,Emsai,${T},${BA2},,,,,n=1`,
+    `1300,skill_end,,Emsai,${BA2},,,,,`,
+    // Glacial Sash's number and the area's tick at one instant, the area's row older.
+    `2900,press,Emsai,T:${T},${GS},,,,,kind=${GS}`,
+    `2975,hit,Emsai,${T},${AOE},,,,,n=3`,
+    `2995,inflict,Emsai,${T},,479,0,,,affinity=Physical;attack=0`,
+    `2995,inflict,Emsai,${T},,63,0,,,affinity=Physical;attack=0`,
+    `2996,hit,Emsai,${T},${GS},,,,,n=2`,
+    `3300,skill_end,,Emsai,${GS},,,,,`,
+    // ...and the same pair with no press around it.
+    `4075,hit,Emsai,${T},${AOE},,,,,n=4`,
+    `4095,inflict,Emsai,${T},,480,0,,,affinity=Physical;attack=0`,
+    `4095,inflict,Emsai,${T},,64,0,,,affinity=Physical;attack=0`,
+    `4096,hit,Emsai,${T},${GS},,,,,n=3`,
+    // Energy Accumulation's strike named by its step, its hit row 10 ms behind, and a number after it.
+    `6961,step,Emsai,${T},${EA},,,,,k=;i=2;g=`,
+    `6961,inflict,Emsai,${T},,87,0,,,affinity=Physical;attack=0`,
+    `6971,hit,Emsai,${T},${EA},,,,,n=13`,
+    `7010,inflict,Emsai,${T},,61,0,,,affinity=Physical;attack=0`,
+    // A strike's number at a base attack's hit row, and the swing's own number after it.
+    `9000,step,Emsai,${T},${EA},,,,,k=;i=2;g=`,
+    `9000,inflict,Emsai,${T},,83,0,,,affinity=Physical;attack=0`,
+    `9001,hit,Emsai,${T},${BA},,,,,n=1`,
+    `9001,hit,Emsai,${T},${EA},,,,,n=14`,
+    `9035,step,Emsai,${T},${SLAM},,,,,k=SlamDamage;i=;g=`,
+    `9035,inflict,Emsai,${T},,177,0,,,affinity=Physical;attack=1`,
+    `9035,inflict,Emsai,${T},,168,0,,,affinity=Physical;attack=0`,
+    `9035,hit,Emsai,${T},${SLAM},,,,,n=25`,
+    `9400,skill_end,,Emsai,${BA},,,,,`,
+    '',
+  ].join('\n'));
+  const read = async (opts) => {
+    const got = [];
+    await streamCapture(path, (r) => { if (r.event === 'inflict') got.push(`${r.amount}:${r.skill || '-'}:${r.by ?? '-'}`); }, opts);
+    return got;
+  };
+  const { attacks, attackOnly, ...rest } = affinities;
+  const before = await read({ affinities: rest });
+  ok("control: read without what an attack is, the swing takes Slam's row, and the base attack's row the strike that comes with it, which leaves the swing after it the strike's",
+    before[0] === `199:${SLAM}:attack` && before[8] === `83:${BA}:hit` && before[9] === `177:${EA}:attack`, before.join(' '));
+  const got = await read({ affinities });
+  ok("a swing's number takes no row of Slam's: the link that ends after it names it, and Slam's step its own",
+    got[0] === `199:${BA2}:attack` && got[1] === `202:${SLAM}:step`, got.slice(0, 2).join(' '));
+  ok('the first of two numbers at one instant takes the row of the cast it falls in, the second the older row',
+    got[2] === `479:${GS}:hit` && got[3] === `63:${AOE}:hit`, got.slice(2, 4).join(' '));
+  ok('...and where no cast holds them, the older row takes the first, as before',
+    got[4] === `480:${AOE}:hit` && got[5] === `64:${GS}:hit`, got.slice(4, 6).join(' '));
+  ok("a number its step row names takes the step's hit row 10 ms behind it, which then names nothing else",
+    got[6] === `87:${EA}:step` && got[7] === '61:-:-', got.slice(6, 8).join(' '));
+  ok("a number that is no attack takes no base attack's row, and the swing after it takes that row",
+    got[8] === `83:${EA}:hit` && got[9] === `177:${BA}:attack` && got[10] === `168:${SLAM}:step`, got.slice(8).join(' '));
   rmSync(dir, { recursive: true, force: true });
 } catch (e) { crashed(e); } })();
 

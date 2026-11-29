@@ -606,6 +606,9 @@ export function replaySchedule(presses = [], { silence = 120, tail = 15, fight: 
     }
     return -1;
   };
+  // Every skill the schedule presses (sim.mjs `pressReads`: a reset on a
+  // roll of one of them is read off its presses).
+  policy.presses = () => new Set(seq.map((p) => p.id));
   // When the next recorded press is due, for a fight with nothing to do until
   // then (sim.mjs, where it stands still).
   policy.nextAt = () => (cursor < seq.length ? seq[cursor].t : Infinity);

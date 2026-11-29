@@ -599,7 +599,7 @@ export const FIGHT_STORES = {
   surge: 'fixed', surgeGauge: 'hero', surgeUntil: 'hero', surgeFrom: 'hero', surgeBank0: 'hero', surgeOut: 'report',
   groundHosts: 'fixed', groundsUp: 'foe', throwsOut: 'foe', FIRST_TICK: 'fixed', boltSt: 'hero',
   landingTally: 'report', swapNext: 'hero', foeNow: 'hero', foeBags: 'hero', FRESH_MARK: 'fixed', FRESH_POOL: 'fixed',
-  fedStatuses: 'fixed', fedMu: 'fixed', fedRegs: 'fixed', fedRecasts: 'fixed', statusFeedAt: 'hero', feedOffs: 'hero', fedShards: 'fixed', chargeExt: 'hero', feedLastUp: 'hero', FEED_LEAD: 'fixed', rowSpans: 'fixed', spanAt: 'hero',
+  fedStatuses: 'fixed', fedMu: 'fixed', scheduled: 'fixed', pressReads: 'fixed', pendingReset: 'hero', resetsRead: 'report', fedRegs: 'fixed', fedRecasts: 'fixed', statusFeedAt: 'hero', feedOffs: 'hero', fedShards: 'fixed', chargeExt: 'hero', feedLastUp: 'hero', FEED_LEAD: 'fixed', rowSpans: 'fixed', spanAt: 'hero',
   dotTicks: 'scratch', meanState: 'scratch',
   shardSt: { side: 'hero', line: ['fires', 'shards', 'damage', 'pillars', 'pillarDamage', 'capped', 'ss', 'ps'] },
   acSt: { side: 'hero', line: ['fires', 'laid', 'lost', 'damage', 'ss'] },
@@ -1008,6 +1008,11 @@ function runFight(spec) {
   // Charge - pooling it paid 5 Rage per cast of anything and filled a 20-point
   // bar roughly nine times faster than the game does.
   const income = { attack: [], combo: [], 'weapon-skill': [], time: [] };
+  // A crit-gated gain of an onInflictDamage script is income on a critical
+  // damage instance, not on an event: the fight pays it where it books each
+  // hit (`critEarn` in `runOne`), and the events below carry it only for the
+  // lookahead's estimate.
+  const paidPerCrit = (g) => g.critGated === true && g.hook === 'onInflictDamage' && !g.needsSkill;
   const onCastGain = new Map();
   for (const g of rotation.resources?.gains ?? []) {
     if (!tracked(g.atb)) continue;
@@ -2035,6 +2040,8 @@ function runFight(spec) {
     const awardTo = (list, isSig, skillId) => {
       for (const g of list) {
         if (g.excludeSignature && isSig) continue;
+        // (A gain behind a self-buff's life is left out of the estimate.)
+        if (g.whileStatus) continue;
         gain(g.atb, g.amount * (g.chance ?? 1)
           * (g.distinct ? distinctShare(memory, g, kindOf(skillId), critChance) : g.critGated ? critChance : 1));
       }
@@ -2837,6 +2844,23 @@ function runFight(spec) {
     // (What the hero's own status rows answer, when a replay read them: `statusFeeds`, below.)
     const fedStatuses = new Set((statusFeeds ?? []).map((f) => f.status));
     const fedMu = new Set(cdMutations.filter((mu) => mu.arms && fedStatuses.has(mu.arms)));
+    // A RESET ON A ROLL THE WINDOW'S OWN PRESSES SAY CAME. A replay plays the
+    // presses the window made, and a press the game took before the skill's
+    // own cooldown was back says a reset came - here, a roll's (no row of its
+    // own says so). So a plain reset at a chance, of a skill the replay
+    // presses (`policy.presses`), is not rolled: an event that would roll it
+    // while its target is cooling leaves it owed (`pendingReset`), and the
+    // target's next recorded press, found not ready, takes it then. A press
+    // of the target spends what was owed, taken or not. MEASURED on Emsai's
+    // 2026-11-28 window: Freezing Blast's rank-3 reset of Glacial Sash (0.5)
+    // refused six of her Glacial Sashes on half the timelines each, every one
+    // 9 to 13 s short of the cooldown, each after a Freezing Blast.
+    const scheduled = typeof policy?.presses === 'function' ? policy.presses() : null;
+    const pressReads = new Set(scheduled ? cdMutations.filter((mu) => mu.kind === 'reset' && !fedMu.has(mu)
+      && !mu.supply && !mu.instant && !mu.arms && !mu.group && mu.on !== 'spend' && mu.on !== 'conduit'
+      && mu.chance * (mu.critGated ? critChance : 1) < 1 && scheduled.has(actives[mu.targetIdx]?.prof.id)) : []);
+    const pendingReset = new Set();
+    let resetsRead = 0;
     const fedRegs = new Set(comboRegs.filter((r) => r.chainSpend?.status && fedStatuses.has(r.chainSpend.status)));
     const fedRecasts = new Map();
     actives.forEach((x, i) => { if (x.recast?.status && fedStatuses.has(x.recast.status)) fedRecasts.set(x.recast.status, [...(fedRecasts.get(x.recast.status) ?? []), i]); });
@@ -3026,7 +3050,14 @@ function runFight(spec) {
     // its own armer, so each keeps its own flag. A press spends every one
     // that is armed: they are separate scripts answering the same hook.
     const wsRegs = (rotation.wsRiders ?? (rotation.wsRider ? [rotation.wsRider] : []))
-      .map((r) => ({ r, armed: false, fires: 0 }));
+      .map((r) => ({ r, armed: false, fires: 0, credit: 0 }));
+    // Who spends one: the next weapon-skill press, or the one skill it names
+    // (`spentBy`, skills.mjs namedSpendRegisters: Glacial Sash's buff, spent
+    // and paid by the next Freezing Blast alone).
+    const wsSpends = (w, id) => (w.r.spentBy ? w.r.spentBy.has(id) : weaponSkillIds.has(id));
+    // ...and one whose status the replay's own rows put up and take down
+    // (`statusFeeds`) is armed by them, not by its armer's roll.
+    const wsFed = (w) => !!w.r.armChance && fedStatuses.has(w.r.status);
     // A register with a SECOND SPENDER and a count (`otherSpend`, skills.mjs
     // otherSpendOf: Royal Severance's Bladeleaf) keeps its stacks and its
     // status's life: each arm adds `perArm` (and the armer's per-hit roll,
@@ -3045,6 +3076,19 @@ function runFight(spec) {
     const armWs = (id, isCombo = false, at = 0, hits = 1) => {
       for (const w of wsRegs) {
         if ((isCombo && w.r.armedBy === 'combo') || (w.r.armedBy instanceof Set && w.r.armedBy.has(id))) {
+          // An arm on a roll (`armChance`: the armer's checkProba in front of
+          // the step that lays it) is rolled on the timelines' die, or
+          // credited; one the rows feed is theirs.
+          if (w.r.armChance != null) {
+            if (wsFed(w) || !(hits > 0)) continue;
+            const q = w.r.armChance;
+            let won;
+            if (q >= 1) won = true;
+            else if (rand) won = rand() < q;
+            else if (back) won = back(`register:${w.r.status}`) < q;
+            else { w.credit += q; won = w.credit >= 1 - 1e-9; if (won) w.credit -= 1; }
+            if (!won) continue;
+          }
           if (w.until !== undefined) {
             const os = w.r.otherSpend?.prof ? w.r.otherSpend : null;
             if (os) w.stacks = Math.min(os.cap, (w.armed && w.until > at ? w.stacks : 0) + os.perArm + os.perHit * Math.max(0, hits));
@@ -3194,6 +3238,7 @@ function runFight(spec) {
         damageEvents += (o.hits ?? 1) * n;
         if (o.damage > 0) landed((o.hits ?? 1) * n);
         mcFeed(o, n, at);
+        critEarn(o, n);
         noteCrits(at, o.magicCrits ?? 0, o.magicCritHits ?? 0, n);
       }
     };
@@ -3967,7 +4012,24 @@ function runFight(spec) {
     // what counts instances - every damage event, the physical ones a stack
     // counter or an ultimate's counter arms on, and a Magic counter's.
     const critGains = (rotation.resources?.gains ?? [])
-      .filter((g) => g.critGated && g.hook === 'onInflictDamage' && !g.needsSkill && pools.has(g.atb));
+      .filter((g) => paidPerCrit(g) && pools.has(g.atb));
+    // ...paid on each critical damage instance of its root that the hero's
+    // own hits make (`hit.isPhysical && hit.critical`: Seasoned Soldier), at
+    // every place the fight books one - a press, a swing, a proc, a sub-use,
+    // a pass, a strike - `n` times what `o` prices. It was paid once a press
+    // or a swing at the crit chance, whatever the cast's root or count of
+    // hits: so Raging Smash, a class cast, and Energy Accumulation's strikes
+    // paid none, and Freezing Blast, all Magic, paid one. MEASURED on
+    // Emsai's 2026-11-28 dummy window (snapshot 18): 60 Physical critical
+    // strikes in the rows, where the replay paid 38.6 Rage for them.
+    const critEarn = (o, n = 1) => {
+      if (!critGains.length || !o || !(n > 0)) return;
+      for (const g of critGains) {
+        const k = g.affinity === 'Physical' ? (o.physicalCrits ?? 0)
+          : g.affinity === 'Magic' ? (o.magicCrits ?? 0) : (o.crits ?? 0);
+        if (k > 0) earn(g.atb, g.amount * (g.chance ?? 1) * k * n, g.liveFactor !== false);
+      }
+    };
     const swBook = (line, o, at, share = 1) => {
       line.fires += share;
       line.damage += o.damage * share;
@@ -3982,11 +4044,7 @@ function runFight(spec) {
       noteCrits(at, o.magicCrits ?? 0, o.magicCritHits ?? 0, share);
       splitAdd(line, o, share);
       feedPools(o, at, line.prof.id, share);
-      for (const g of critGains) {
-        if (g.affinity === 'Physical' && !((o.hitsPhysical ?? 0) > 0)) continue;
-        const n = g.affinity === 'Physical' ? (o.hitsPhysical ?? 0) : (o.hits ?? 1);
-        earn(g.atb, g.amount * (g.chance ?? 1) * (o.critRoll?.p ?? critChance) * n * share, g.liveFactor !== false);
-      }
+      critEarn(o, share);
     };
     // A USE - a press, or a sub-skill a press fires: what puts the window up
     // on a use, and the proc's spend.
@@ -4071,21 +4129,33 @@ function runFight(spec) {
     // `spendBanksOf`: Combat Focus). The points the pool LOST climb a count;
     // at `every` the count drops by it - once a spend - and every active of
     // the types it names gets `seconds` off what is left of its recharge.
-    const sbState = spendBanks.map((b) => ({ b, accum: 0, fires: 0, given: 0 }));
+    // In a replay whose rows hold the counter's status (`b.status`, the
+    // count the script writes with setStatus), the rows say where each
+    // hand-back came: the status goes off where the count drops to nothing.
+    // There the fight hands back, and keeps no count of its own: one spend
+    // the replay refused or paid late put every hand-back after it a press
+    // out. MEASURED on Emsai's 2026-11-28 window: the counter went off 16
+    // times, three times between each pair of Electrified Grounds 17.2 s
+    // apart, where the replay's count, a Raging Smash short on some
+    // timelines, gave two and refused the second ground on all of them.
+    const sbState = spendBanks.map((b) => ({ b, accum: 0, fires: 0, given: 0, fed: !!b.status && fedStatuses.has(b.status) }));
+    const sbGive = (s) => {
+      s.fires++;
+      for (let i = 0; i < actives.length; i++) {
+        if (!s.b.types.includes(actives[i].prof.type) || !(actives[i].cooldown > 0)) continue;
+        if (state[i].charges >= actives[i].maxCharges) continue;
+        state[i].nextCharge -= s.b.seconds;
+        s.given += s.b.seconds;
+      }
+    };
     const sbSpent = (atb, lost) => {
       if (!(lost > 0)) return;
       for (const s of sbState) {
-        if (s.b.atb !== atb) continue;
+        if (s.b.atb !== atb || s.fed) continue;
         s.accum += lost;
         if (s.accum < s.b.every - 1e-9) continue;
         s.accum -= s.b.every;
-        s.fires++;
-        for (let i = 0; i < actives.length; i++) {
-          if (!s.b.types.includes(actives[i].prof.type) || !(actives[i].cooldown > 0)) continue;
-          if (state[i].charges >= actives[i].maxCharges) continue;
-          state[i].nextCharge -= s.b.seconds;
-          s.given += s.b.seconds;
-        }
+        sbGive(s);
       }
     };
     // A DEBUFF A CAST LANDS AT A CHANCE - a roll in its script, or a crit of
@@ -4251,6 +4321,7 @@ function runFight(spec) {
         damageEvents += (out.hits ?? 0) * share;
         if (out.damage > 0) landed((out.hits ?? 0) * share);
         mcFeed(out, share, at, g.prof.id);
+        critEarn(out, share);
         g.damage += out.damage * share;
         splitAdd(g, out, share);
         g.heal += out.heal * share;
@@ -4655,6 +4726,7 @@ function runFight(spec) {
           noteCrits(at, out.magicCrits ?? 0, out.magicCritHits ?? 0);
           if (out.damage > 0) landed(out.hits ?? 0);
           mcFeed(out, 1, at, g.prof.id);
+          critEarn(out);
           g.damage += out.damage;
           if (surge && (out.hits ?? 0) > 0) surgeGain(at);
           splitAdd(g, out);
@@ -4781,6 +4853,7 @@ function runFight(spec) {
         damageEvents += (out.hits ?? 0) * share;
         if (out.damage > 0) landed((out.hits ?? 0) * share);
         mcFeed(out, share, t, g.prof.id);
+        critEarn(out, share);
         g.damage += out.damage * share;
         splitAdd(g, out, share);
         g.heal += out.heal * share;
@@ -4806,6 +4879,7 @@ function runFight(spec) {
         damageEvents += (out.hits ?? 0) * share;
         if (out.damage > 0) landed((out.hits ?? 0) * share);
         mcFeed(out, share, t, g.prof.id);
+        critEarn(out, share);
         g.damage += out.damage * share;
         splitAdd(g, out, share);
         g.heal += out.heal * share;
@@ -5583,6 +5657,10 @@ function runFight(spec) {
         const award = (list) => {
           for (const g of list) {
             if (g.excludeSignature && isSig) continue;
+            if (paidPerCrit(g)) continue;
+            // A gain a self-buff's own script pays (`whileStatus`: Berserk's
+            // status) pays only while that status stands.
+            if (g.whileStatus && !(upUntil(g.whileStatus) > at)) continue;
             // A crit-gated gain pays on the fraction of hits that crit; a
             // `distinct` one pays a skill other than the last it paid.
             let share = g.critGated ? critChance : 1;
@@ -5639,6 +5717,8 @@ function runFight(spec) {
         if (mu.except && mu.except.includes(skillId)) continue;
         // (A roll the log's own rows say the outcome of is not rolled: `statusFeeds`.)
         if (fedMu.has(mu)) continue;
+        // (...nor one its presses do: `pressReads`, below.)
+        const readOff = pressReads.has(mu);
         const hit = mu.on === 'spend' || mu.on === 'conduit' ? false
           : mu.on === 'host' ? (skillId === mu.host)
             : mu.on === 'skill-hit' ? ((wasCast || ev.subUse === true) && skillId === mu.of && (ev.hits ?? 1) > 0)
@@ -5648,6 +5728,10 @@ function runFight(spec) {
                     : mu.on === 'attack-or-combo' ? (attack || combo)
                       : weaponSkill;
         if (!hit) continue;
+        if (readOff) {
+          if (state[mu.targetIdx].charges < actives[mu.targetIdx].maxCharges) pendingReset.add(mu.targetIdx);
+          continue;
+        }
         const q = mu.chance * (mu.critGated ? critChance : 1);
         // HOW MANY ROLLS THE EVENT IS. 'skill-hit' rolls on each damage
         // instance of the named cast; any other shape rolls as often as the
@@ -5845,7 +5929,7 @@ function runFight(spec) {
         // recast throws, so the play is worth (share + amount) orbs - and a
         // use that lands no hit leaves it waiting.
         const subUse = g.on === 'parent' && share >= 1 && g.prof.type === 'WeaponSubSkill';
-        const wsSub = subUse ? wsRegs.filter((w) => w.armed && (w.r.level === 'ctx' || (g.out?.damage ?? 0) > 0)) : [];
+        const wsSub = subUse ? wsRegs.filter((w) => w.armed && (!w.r.spentBy || w.r.spentBy.has(g.prof.id)) && (w.r.level === 'ctx' || (g.out?.damage ?? 0) > 0)) : [];
         for (const w of wsSub) { w.armed = false; w.fires++; }
         const subAdd = wsSub.reduce((sum, w) => sum + (w.r.level === 'ctx' ? w.r.amount : 0), 0);
         const subCrit = wsSub.some((w) => w.r.level === 'ctx' && w.r.forcedCrit === true);
@@ -5882,6 +5966,7 @@ function runFight(spec) {
         // (Its rows are damage instances of the owner's, like the press's.)
         if (out.damage > 0) landed((out.hits ?? 1) * share);
         mcFeed(out, share, at, g.prof.id);
+        critEarn(out, share);
         g.damage += out.damage * share;
         // A weapon sub-skill's damage marks the target for the golem as a
         // press's does (Magic Burn Mark's `dmg.isWeaponSkill`: type 7 or 8,
@@ -6112,11 +6197,7 @@ function runFight(spec) {
       if (out.damage > 0) landed((out.hits ?? 0) * n);
       mcFeed(out, n, at, a.prof.id);
       feedPools(out, at, a.prof.id, n);
-      for (const g of critGains) {
-        if (g.affinity === 'Physical' && !((out.hitsPhysical ?? 0) > 0)) continue;
-        const k = g.affinity === 'Physical' ? (out.hitsPhysical ?? 0) : (out.hits ?? 1);
-        earn(g.atb, g.amount * (g.chance ?? 1) * (out.critRoll?.p ?? critChance) * k * n, g.liveFactor !== false);
-      }
+      critEarn(out, n);
       boltKnock(a.prof, at, n);
       a.reHits += n;
       a.latched++;
@@ -6176,11 +6257,7 @@ function runFight(spec) {
       if (o.damage > 0) landed(o.hits ?? 1);
       splitAdd(L, o, 1, k);
       feedPools(o, at, bs.b.status, k);
-      for (const g of critGains) {
-        if (g.affinity === 'Physical' && !((o.hitsPhysical ?? 0) > 0)) continue;
-        const n = g.affinity === 'Physical' ? (o.hitsPhysical ?? 0) : (o.hits ?? 1);
-        earn(g.atb, g.amount * (g.chance ?? 1) * (o.critRoll?.p ?? critChance) * n, g.liveFactor !== false);
-      }
+      critEarn(o);
     };
     const boltAdd = (bs, at, by) => {
       const { b, L } = bs;
@@ -6393,6 +6470,8 @@ function runFight(spec) {
             if (statusFeeds[j].status === f.status && statusFeeds[j].ev !== 'off') { again = true; break; }
           }
           if (!again) feedOffs.push({ t: f.t + 0.1, status: f.status, up: feedLastUp.get(f.status) ?? -Infinity });
+          // (A spend bank's counter going off is its hand-back: `sbState`.)
+          if (!again) for (const sb of sbState) if (sb.fed && sb.b.status === f.status) sbGive(sb);
           continue;
         }
         feedLastUp.set(f.status, f.t);
@@ -6414,6 +6493,12 @@ function runFight(spec) {
         // (...and a finisher's bank of projectiles, Blizzard's Ice Stakes, holds
         // what the rows count: the crits that laid them are the game's.)
         if (f.stacks > 0) for (const s of fedShards) if (s.b.bank === f.status) s.value = Math.min(s.b.cap, f.stacks);
+        // (...and a register laid on a roll, its life from the row.)
+        for (const w of wsRegs) {
+          if (!wsFed(w) || w.r.status !== f.status) continue;
+          w.armed = true;
+          if (w.until !== undefined) w.until = f.t + (w.r.life ?? Infinity);
+        }
         if (f.ev === 'on') {
           for (const ci of fedRecasts.get(f.status) ?? []) {
             const rc = actives[ci].recast;
@@ -6442,6 +6527,7 @@ function runFight(spec) {
         const o = feedOffs.shift();
         const at = o.t - 0.1;
         for (const r of fedRegs) if (r.chainSpend.status === o.status && r.armed && r.armedAt <= at + 1e-9) r.armed = false;
+        for (const w of wsRegs) if (wsFed(w) && w.r.status === o.status) w.armed = false;
         // (...and the register a reset's status opens - Hand of Frost's on Ice Lance - is gone with it.)
         if (tBank?.register && tBank.register.status === o.status && [...fedMu].some((mu) => mu.arms === o.status) && tBank.procUntil > at) tBank.procUntil = at;
         // (Only an end the rows have come early - before the status's own life
@@ -6493,6 +6579,17 @@ function runFight(spec) {
       if (ults.length) ultClock(t);
       // (A counted register whose status ran out is gone, both its spenders with it.)
       for (const w of wsRegs) if (w.until !== undefined && w.armed && !(w.until > t)) { w.armed = false; w.stacks = 0; }
+      // A recorded press due now of a skill a roll was owed for, not ready:
+      // the roll came (`pressReads`).
+      if (pendingReset.size && policy?.peek) {
+        const nx = policy.peek();
+        const i = nx && nx.t <= t + 0.05 ? actives.findIndex((x) => x.prof.id === nx.id || x.via === nx.id) : -1;
+        if (i >= 0 && pendingReset.has(i) && state[i].charges < 1 && state[i].nextCharge > t) {
+          state[i].nextCharge = t;
+          pendingReset.delete(i);
+          resetsRead++;
+        }
+      }
       // Recharge anything whose timer has come round.
       for (let i = 0; i < actives.length; i++) {
         const a = actives[i], st = state[i];
@@ -6704,6 +6801,8 @@ function runFight(spec) {
         const instantAdd = instants.reduce((sum, mu) => sum + (mu.instant.rider?.amount ?? 0), 0);
         for (const mu of instants) if (mu.instant.consumed) mu.instantUntil = -Infinity;
         if (isInstant) { a.instantCasts = (a.instantCasts ?? 0) + 1; a.instantSaved = (a.instantSaved ?? 0) + (held - occupancy); }
+        // (A press spends a reset its roll owed it, taken or not.)
+        if (pendingReset.size) pendingReset.delete(pressed);
         if (a.recast?.uses > 1) {
           // One use of several: the next waits out the sub-skill's own
           // cooldown, latched at this press, and the window closes with the
@@ -6900,8 +6999,7 @@ function runFight(spec) {
         // One written on a HIT (level 'hit', onInflictDamageEval) waits for a
         // press that lands one: Expulse's press deals nothing, and its
         // recast's first orb is the next weapon-skill hit.
-        const wsSpent = weaponSkillIds.has(a.prof.id)
-          ? wsRegs.filter((w) => w.armed && (w.r.level === 'ctx' || (a.out?.damage ?? 0) > 0)) : [];
+        const wsSpent = wsRegs.filter((w) => w.armed && wsSpends(w, a.prof.id) && (w.r.level === 'ctx' || (a.out?.damage ?? 0) > 0));
         for (const w of wsSpent) { w.armed = false; w.fires++; }
         // A context-level register joins the bank in the press's own rider, so
         // the two share the bracket the game puts them both in.
@@ -7133,6 +7231,7 @@ function runFight(spec) {
         damageEvents += out.hits ?? 0;
         if (out.damage > 0) landed(out.hits ?? 0);
         mcFeed(out, 1, t, a.prof.id);
+        critEarn(out);
         a.damage += out.damage;
         // (Its first hit fills the gauge after it lands: not banked by a
         // window it opens. A press whose hits are all its throws' lands none
@@ -7155,6 +7254,7 @@ function runFight(spec) {
             damageEvents += (o.hits ?? 1) * n;
             if (o.damage > 0) landed((o.hits ?? 1) * n);
             mcFeed(o, n, t);
+            critEarn(o, n);
             noteCrits(t, o.magicCrits ?? 0, o.magicCritHits ?? 0, n);
             w.armed = false; w.stacks = 0;
           }
@@ -7701,6 +7801,7 @@ function runFight(spec) {
       damageEvents += swingOut.hits ?? 0;
       if (swingOut.damage > 0) landed(swingOut.hits ?? 0);
       mcFeed(swingOut, 1, t, link.prof.id);
+      critEarn(swingOut);
       link.fires = (link.fires ?? 0) + 1;
       link.damage = (link.damage ?? 0) + swingOut.damage * roll;
       if (surge && (swingOut.hits ?? 0) > 0) surgeGain(t);

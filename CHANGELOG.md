@@ -968,6 +968,137 @@ and judged by `bench update`.
   the replay holds Ascendancy on 8.5% to 22.7% of her hits on those
   windows, against her 61% to 66%. Emsai's, Emsay's and Emsey's verifies
   do not change.
+- **`bench verify` names a hit after the row it came with.** Three rules
+  of the capture reader filed numbers of Emsai's 2026-11-28 dummy window
+  under another skill:
+  - **An attack's number and another's.** A number is an attack
+    (`attack=1`) or it is not, and so is what a row deals: a row of the
+    five attack types deals attacks only, and nothing else does but the one
+    step the data flags BaseAttack (damage.mjs `hitAffinities`, `attacks`).
+    A swing's number had taken Slam's hit row at its instant (an Ice Smash
+    644 and a base attack's 199 filed under Slam, whose hits are 168-202),
+    and a strike's number a base attack's row (83 among swings of 128-308).
+  - **Two numbers at one instant.** The cast's own number comes first and
+    what stood beside it after, whatever order the client wrote their hit
+    rows in. The oldest row took the first number: Glacial Sash's 479 went
+    to Slam's area and the area's 63 to Glacial Sash, and so with Raging
+    Smash's 336 and the area's 53, and Freezing Blast's 630 and the
+    passive's 58. The first number of a group now takes the row of the cast
+    it falls in.
+  - **A step's own hit row.** A number its step row names takes the step's
+    hit row, up to 10 ms behind it, as a step a script plays at once
+    already did. Left unused, Energy Accumulation's took Raging Smash's 349
+    40 ms later, and Raging Smash took a tornado pass's 996.
+
+  On build 26954612 (snapshot 18), per-hit error weighed by hits and the
+  rate error of the lines weighed by their damage:
+
+  | | per-hit | line rate | net rate |
+  | --- | --- | --- | --- |
+  | Emsai (#18) | 8.46% to 8.12% | 12.86% to 12.15% | -5.6%, unchanged |
+  | Emsey (Crabgantua) | 3.57% to 3.06% | 15.13% to 14.96% | +2.7%, unchanged |
+
+  Slam's area goes from -17.0% to +7.6% a hit (its ordinary hits -23.6% to
+  +4.2%), Slam's ordinary hits from -9.9% to +0.6%, Glacial Sash's from
+  +9.9% to +1.2%, Raging Smash's critical hits from -7.7% to -1.8%, and
+  Energy Accumulation's ordinary hits from -25.3% to -13.6%. Freezing
+  Blast goes the other way, -20.7% to -26.0%: its 630 is its own, and the
+  fight does not play the Glacial Sash buff that doubles it. Emsey's base
+  attacks go from -1.0..-4.5% to -1.2..+1.3% a hit. Emsay's and Emsei's
+  verifies do not change.
+- **The Warrior earns the Rage her rows say.** Every press row carries the
+  Rage the hero held, and between Emsai's presses of 2026-11-28 she earned
+  487 where the replay earned 430, so it refused Raging Smash six times
+  with its cooldown ready. Two incomes were short:
+  - **Seasoned Soldier pays on every Physical critical strike.** Its
+    `onInflictDamage` gives 1 Rage when `hit.isPhysical && hit.critical`.
+    The fight paid it once a press or a swing at the crit chance, whatever
+    the cast's root or count of hits, so Raging Smash (a class cast) and
+    Energy Accumulation's strikes paid nothing and Freezing Blast (all
+    Magic) paid. It is now paid where the fight books each hit, on the
+    cast's expected Physical crits (damage.mjs `physicalCrits`, a tick that
+    can crit among them). The rows hold 60 such crits; the replay paid
+    38.6 Rage for them, and pays 61.3.
+  - **Berserk's status pays its own Rage.** Its `onInflictHit` is the Rage
+    passive's line again: +1 on the first hit of a swing, a finisher or a
+    weapon skill, not the signature's. The row carries no RageGainFactor
+    affix any more, and the income was read nowhere. A self-buff a class
+    cast puts up now has its script's income read, paid while it stands
+    (`whileStatus`). The rows hold 19 such first hits under her two
+    Berserks; the replay pays 22.5.
+
+  The replay earns 471 Rage between the presses against 487. On Emsai's
+  window (snapshot 18), with the naming above:
+
+  | | per-hit | line rate | net rate | refused |
+  | --- | --- | --- | --- | --- |
+  | before | 8.12% | 12.15% | -5.6% | 11 |
+  | now | 8.08% | 9.94% | -2.5% | 7 |
+
+  Raging Smash is refused twice where it was six times, and its rate goes
+  from -16.0% to -7.3%. Freezing Blast's rate goes from -6.7% to -3.3%,
+  Glacial Sash's from -18.5% to -16.5%. Emsay's, Emsey's and Emsei's
+  verifies do not change.
+- **Glacial Sash's buff doubles the next Freezing Blast.** Glacial Sash
+  plays its Buff step on its first hit at `vars.chance` (0.5), and the step
+  lays a status whose `onUseSkill` adds `vars.damage` (1) to the context of
+  a press of Freezing Blast and whose `onSkillProc` stops it there. Nothing
+  read it, and nothing said so. It is now a register one named skill spends
+  (skills.mjs `namedSpendRegisters`): the armer's roll arms it, the next
+  Freezing Blast alone spends it for its amount in the cast's dmgMult
+  bracket, and it runs out with the status's 10 s. In a replay the hero's
+  own status rows arm and end it, not the roll. On Emsai's 2026-11-28
+  window 7 of her 15 Freezing Blasts found it (630-703 against 287-410),
+  each the first after a Glacial Sash whose Buff step the rows logged.
+  Freezing Blast goes from -24.8% to +7.5% a hit (its ordinary hits -24.4%
+  to +8.0%: two of the seven buffed casts crit, which the mix of the
+  ordinary half does not hold), and Emsai's per-hit error from 8.08% to
+  7.54%; the line rate (9.94%) does not move, nor does any other line.
+  Emsay's, Emsey's and Emsei's verifies do not change.
+- **A reset on a roll is read off the replay's own presses.** From rank 3
+  Freezing Blast resets Glacial Sash at `vars.chance` (0.5), and no row
+  says when it did. The replay rolled it on each timeline, so six of
+  Emsai's Glacial Sashes of 2026-11-28 were refused on half the timelines
+  each, every one 9 to 13 s short of its 15 s cooldown and each after a
+  Freezing Blast: the game had taken the press, so the reset had come. A
+  plain reset at a chance, of a skill the replay presses, is now not rolled
+  there. An event that would roll it while its target cools leaves it owed,
+  and the target's next recorded press, found not ready, takes it; a press
+  of the target spends what was owed (sim.mjs `pressReads`). A free fight
+  rolls it as before. On Emsai's window:
+
+  | | per-hit | line rate | net rate | refused |
+  | --- | --- | --- | --- | --- |
+  | before | 7.54% | 9.94% | -0.3% | 7 |
+  | now | 7.62% | 8.91% | +1.0% | 2 |
+
+  Glacial Sash's rate goes from -16.5% to 0.0%, and its per-hit from +17.2%
+  to +15.3% (its ordinary hits +2.1% to +0.8%). Freezing Blast's one
+  refusal goes too. The per-hit error rises by 0.08: Energy Accumulation's
+  strikes read 1.3% lower a hit (-17.3% to -18.5%, 57 hits) with the
+  presses played after the accepted Glacial Sashes. Emsay's, Emsey's and
+  Emsei's verifies do not change.
+- **A replay hands Combat Focus's seconds back where its counter's rows
+  say.** Combat Focus writes the Rage spent into a status of the hero's
+  (`setStatus(owner, Combat_Focus_AccumStatus, accum)`), and the status
+  goes off where the count drops past 30: the hand-back of 1 s to every
+  active skill. A replay whose rows hold that status now hands back there
+  and keeps no count of its own. Its own count ran a Raging Smash out of
+  step on the timelines where one was refused or played late, and every
+  hand-back after it with it. On Emsai's 2026-11-28 window the counter went
+  off 16 times; on one timeline the replay's gave two of the three between
+  her Electrified Grounds at 61.3 s and 78.9 s, and two of three after the
+  one at 99.9 s:
+
+  | | per-hit | line rate | net rate |
+  | --- | --- | --- | --- |
+  | before | 7.62% | 8.91% | +1.0% |
+  | now | 6.98% | 7.30% | +2.4% |
+
+  Energy Accumulation goes from -18.5% to -14.3% a hit and from -20.6% to
+  -15.8% in rate, Steel Storm's passes from -16.5% to -11.5% in rate,
+  Electrified Ground from -21.7% to -16.7%, and Freezing Blast's rate from
+  -3.3% to 0.0%. Emsay's, Emsey's and Emsei's verifies do not change.
 - **Blizzard fires its Ice Stakes and its Frost Pillar.** Winterwaker's
   finisher lays an Ice Stake on each critical hit of your weapon skills, up
   to the stack's cap (5, 10 from rank 2). Its ShootShards step fires every
@@ -1467,12 +1598,22 @@ and judged by `bench update`.
   raises the hook is server-only, and no capture holds the passive. That
   Tense Slash lays one on the ground. With the Katana in the main hand,
   that knock-up reading puts most of the passive's bolts at the cap.
-- **Electrified Ground comes back late in Emsai's replay**: 0.2 to 0.6 s
-  after she pressed it, twice in the window. Combat Focus hands back 1 s
-  for every 30 Rage spent, three times between each pair of presses in the
-  rows. The replay spends less Rage there, and refuses Raging Smash as not
-  ready. Fewer grounds mean fewer stacks and passes, and Energy
-  Accumulation and Steel Storm read low in rate over the whole window.
+  Emsai's 2026-11-28 window does not test it: every rise of the stacks
+  there (30 of 30) is the ground's 2 s tick, and her arsenal holds the
+  Katana's two weapon skills, not its passive. A dummy sitting with the
+  Katana in the main hand, Steel Storm pressed with no ground down, would
+  show it: a stack coming up at each tornado hit says the hook fires on a
+  dummy.
+- **Electrified Ground's sixth press is refused in Emsai's replay by 7 ms.**
+  With Combat Focus's hand-backs where the rows put them, the ground of
+  99.9 s comes back at 117.103 s and she pressed the next at 117.096 s.
+  The replay pressed that one 42 ms late: Glacial Sash, pressed before it,
+  holds the hero 0.555 s (its 0.53 s and a frame and a half), where she
+  pressed the ground 0.513 s after it. That ground's ten strikes of 6 to 10
+  stacks are then missing, which is most of what Energy Accumulation reads
+  low: let the replay wait 50 ms for a press whose skill is about to come
+  back, and it goes from -14.3% to +2.2% a hit and from -15.8% to +3.5% in
+  rate (not done: a rule of the replay's, not the class's).
 - **A pass that lands beside another skill's number can swap names with
   it.** A pass and another skill's hit can land within about 60 ms of each
   other, with one hit row between them. The row then goes to whichever
@@ -1504,7 +1645,10 @@ and judged by `bench update`.
   an attack.
 - **Slam's area reads 7 to 25 points further below the game** than the
   other lines of the same window, on its ordinary hits. The rule behind the
-  gap was not found.
+  gap was not found. On Emsai's 2026-11-28 window it was the capture's
+  names: two of the area's hit rows took Glacial Sash's 479 and Raging
+  Smash's 336, and with each number named after the row it came with
+  (Fixed, above) its ordinary hits read +4.2%.
 - **The sheet cannot be checked on a build-26954612 capture of probe v13**:
   its affix rows name no target. Its hits read 13 to 29% low on most lines
   of Emsai's and Emsay's windows, crits lower still. A v14 capture is what
