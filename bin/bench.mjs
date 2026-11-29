@@ -7023,6 +7023,7 @@ const commands = {
       })();
       const bands = healthBands(healthCuts.map((c) => c.threshold));
       const lines = [], tallies = [], bandTime = bands.map(() => 0);
+      let windowSelfBuffs = null;
       let seconds = 0, damage = 0, swung = 0;
       // WHEN THE HERO SWUNG: the chain is swung where the window's own link
       // hits say it was (sim.mjs `policy.swingsAt`), and between them the
@@ -7064,6 +7065,9 @@ const commands = {
           const e = engine.evaluate(built.loadout, { ...fightOpts, fight: wf.seconds, policy: schedule.policy, chainFeeds: feeds.chainFeeds, useFeeds: feeds.useFeeds,
             foeSwaps: wf.swaps, statusFeeds: wfFeeds, ...(b.rep < 1 ? { targetHealth: b.rep } : {}) });
           if (k === 0) tallies.push({ ...schedule.tally, cut: { ...schedule.tally.cut }, notReadyBy: { ...schedule.tally.notReadyBy }, unknownBy: { ...schedule.tally.unknownBy } });
+          // (...and the self-buffs of the fight its lines come from: the
+          // ledger's PRESSED SELF-BUFFS read the free fight's before.)
+          if (k === 0) windowSelfBuffs = e.throughput?.selfBuffs ?? null;
           bandTime[k] += w * wf.seconds;
           if (!(w > 0)) return;
           for (const l of e.throughput.lines ?? []) { const sl = scaleLine(l, w); lines.push(sl); damage += sl.total?.damage ?? 0; }
@@ -7086,7 +7090,7 @@ const commands = {
         spentBy.set(l.id, e);
       }
       const merged = lines.map((l) => (spentBy.has(l.id) ? { ...l, poolSpent: spentBy.get(l.id).s / spentBy.get(l.id).h } : l));
-      ev = { ...ev, throughput: { ...ev.throughput, lines: merged, fight: seconds, dps: seconds > 0 ? damage / seconds : 0 } };
+      ev = { ...ev, throughput: { ...ev.throughput, lines: merged, fight: seconds, dps: seconds > 0 ? damage / seconds : 0, ...(windowSelfBuffs ? { selfBuffs: windowSelfBuffs } : {}) } };
       fightLen = seconds;
       divergence = tally;
     }

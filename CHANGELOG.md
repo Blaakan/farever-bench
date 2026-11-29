@@ -349,6 +349,12 @@ and judged by `bench update`.
   rows had them run out, and took her error from 6.33% to 7.08%. Emsai's
   ten refusals (Raging Smash 5, Glacial Sash 3, Freezing Blast 1,
   Electrified Ground 1) do not move: none waits on a status this reads.
+- **A window of many instances says the self-buff uptimes of the fight its
+  lines come from.** Its lines are the replay's, and PRESSED SELF-BUFFS
+  printed the free fight's uptimes beside them. On Princess Beeatrice it
+  read Ascendant Crusader at 69.3% of the model's fight; the replayed fight
+  that priced the lines holds it 18.5%, against 62.6% of the window's
+  hits. No number moves.
 - **Mystic Empowerment's first mastery counts a weapon sub-skill getting
   its charge, and an early end is read against the copy's life as
   extended.** The mastery extends the status 0.5 s each time a weapon skill

@@ -42281,7 +42281,9 @@ if (on) await (async () => { try {
   ok('...and a replayed window swings at each instance\'s own, its RATE on the window\'s clock, as is a window replayed whole whose swings were gated',
     src2.includes('const wf = windowFight(fights, { swingHits: cap.swingHits ?? {} });')
       && src2.includes('Object.assign(schedule.policy, swingGate(wf.swings));')
-      && src2.includes('if ((perInstance || swungAt?.length) && clocks.liveSeconds > 0) clocks.modelSeconds = clocks.liveSeconds;'));
+      && src2.includes('if ((perInstance || swungAt?.length) && clocks.liveSeconds > 0) clocks.modelSeconds = clocks.liveSeconds;')
+      && src2.includes('if (k === 0) windowSelfBuffs = e.throughput?.selfBuffs ?? null;')
+      && src2.includes('...(windowSelfBuffs ? { selfBuffs: windowSelfBuffs } : {})'));
   rmSync(dir, { recursive: true, force: true });
 } catch (e) { crashed(e); } })();
 
