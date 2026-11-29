@@ -16598,6 +16598,36 @@ if (on) await (async () => { try {
   // Finisher's fourth point, and the second finds three.
   const every = play([{ ...BASE, distinct: false }]);
   near('income that does not ask what paid last hands it four and three', every.F?.total?.damage ?? 0, 220 + 190, 1e-6);
+  // A THROW WHOSE DAMAGE IS ITS PARENT'S is asked twice: at its use, under its
+  // own kind, and at its first hit, under the parent's (`dealtBy`: each Shoot
+  // of Void Fangs throws a fang Void Fangs laid, and the rows log the fang's
+  // hit under Daggers_Demondash_Skill2). With no chain swinging, S throws
+  // W's fang:
+  //   0.0 W  pays                                                  1
+  //   1.0 S  pays at its use (S), and again at its fang's hit (W)  3
+  //   2.0 F  finds 3: 190
+  // and an S that lands no hit of its own (`hits: 0`) pays at its use alone:
+  // F finds 2, 160.
+  const shoot = (landed) => {
+    const S = P('S', { type: 'WeaponSubSkill', dealtBy: 'W' });
+    const r = {
+      active: [W0, { prof: S, source: 'weapon', applies: { self: [], target: [] } }, { prof: F, source: 'class', applies: { self: [], target: [] } }],
+      filler: [], triggered: [], passive: [], dots: [], unmodelled: [], runes: [], rank: 3,
+      resources: { tracked: ['CP'], gains: [BASE] },
+    };
+    const castS = (prof, st, xr) => (prof.id === 'S' ? { damage: 10, heal: 0, shield: 0, hits: landed ? 1 : 0 } : cast(prof, st, xr));
+    const s = replaySchedule([{ t: 0, id: 'W' }, { t: 1, id: 'S' }, { t: 2, id: 'F' }], { fight: 4 });
+    const out = simulate({ rotation: r, cast: castS, dotOutput: () => ({ damage: 0, heal: 0 }), fight: 4, resources: { CP: { max: 5, start: 0 } }, policy: s.policy });
+    return { F: out.lines.find((x) => x.id === 'F'), income: out.incomeTally, tally: s.tally };
+  };
+  const W0 = { prof: P('W'), source: 'weapon', applies: { self: [], target: [] } };
+  const thrown = shoot(true), missed = shoot(false);
+  ok("a throw of its parent's fang pays at its use and again at the fang's first hit",
+    thrown.tally.replayed === 3 && Math.abs((thrown.F?.total?.damage ?? 0) - 190) < 1e-6 && thrown.income[0]?.asked === 3 && thrown.income[0].paid === 3,
+    JSON.stringify([thrown.tally, thrown.F?.total, thrown.income]));
+  ok('...and one that lands no hit pays at its use alone', Math.abs((missed.F?.total?.damage ?? 0) - 160) < 1e-6 && missed.income[0]?.asked === 2,
+    JSON.stringify([missed.F?.total, missed.income]));
+
   // The pool is spent whatever it holds - none at all, at the bell's first second.
   const empty = play([BASE], { presses: [{ t: 0, id: 'F' }], fight: 1 });
   ok('a Finisher pressed on an empty pool goes off, at its bare hit', empty.tally.replayed === 1 && Math.abs((empty.F?.total?.damage ?? 0) - 100) < 1e-6, JSON.stringify([empty.tally, empty.F?.total]));
