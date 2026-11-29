@@ -1492,7 +1492,9 @@ if (on) await (async () => { try {
   ok('premise: a Mage can wear one of the level-1 leg rows, one no source holds up', !!legs);
   if (legs) {
     const rowOf = (text) => text.split('\n').find((x) => x.startsWith(legs.id + ' ')) ?? '';
-    const scaled = bench('items', '--class', 'Mage', '--slot', 'legs');
+    // (At L: the command's own default is the cap, MaxLevel, 35 since build
+    // 26954612 and 25 when L was written.)
+    const scaled = bench('items', '--class', 'Mage', '--slot', 'legs', '--level', String(L));
     ok('bench items prints the level it is priced at, with the row\'s beside it', new RegExp(`\\s${L} \\(row ${legs.level}\\)\\s`).test(rowOf(scaled)), rowOf(scaled));
     ok('...and says what that means under the table', /LVL: the level an unpinned piece is priced at/.test(scaled));
     const authored = bench('items', '--class', 'Mage', '--slot', 'legs', '--drops', 'authored');
@@ -54428,13 +54430,16 @@ if (on) await (async () => { try {
   says('a newer version with a fraction', { ...full, version: 1.5 }, /^this character sheet is version 1\.5, and this bench reads version 1/);
   const asText = readSheet(engine, { ...full, version: '1' });
   ok('...while "1" as text is read as version 1 and named', asText.version === 1 && asText.dropped.some((d) => d.field === 'version' && d.id === '"1"'));
+  // The top is the constant MaxLevel: 25 up to build 25959898, 28 on build
+  // 26790459, 35 on build 26954612.
+  const cap = Math.floor(engine.cdb.constant('MaxLevel'));
   says('a level given beside a sheet that has none, and is no level', { ...full, character: { class: 'Rogue' } },
-    /^the sheet has no level of its own, and the level given for it must be a whole number from 1 to 25, not 30$/, { level: 30 });
+    new RegExp(`^the sheet has no level of its own, and the level given for it must be a whole number from 1 to ${cap}, not ${cap + 5}$`), { level: cap + 5 });
   says('an unknown class', { ...full, character: { class: 'Paladin', level: 25 } }, /^unknown class "Paladin" - a sheet names the unit id \(Warrior, Rogue, Mage, Priest\) or the aptitude id \(Fighter, Assassin, Wizard, Cleric\), in any case$/);
   says('no class', { ...full, character: { level: 25 } }, /^the sheet does not say the character's class - character\.class is required/);
-  says('no level', { ...full, character: { class: 'Rogue' } }, /^the sheet does not say the character's level - character\.level is required, a whole number from 1 to 25$/);
-  for (const bad of [0, 26, 24.5, '25', -1]) {
-    says(`level ${JSON.stringify(bad)}`, { ...full, character: { class: 'Rogue', level: bad } }, /^character\.level must be a whole number from 1 to 25, not /);
+  says('no level', { ...full, character: { class: 'Rogue' } }, new RegExp(`^the sheet does not say the character's level - character\\.level is required, a whole number from 1 to ${cap}$`));
+  for (const bad of [0, cap + 1, 24.5, '25', -1]) {
+    says(`level ${JSON.stringify(bad)}`, { ...full, character: { class: 'Rogue', level: bad } }, new RegExp(`^character\\.level must be a whole number from 1 to ${cap}, not `));
   }
   says('a saved build whose build has no class', { build: { level: 25, gear: {} } }, /^the saved build does not say the character's class - build\.class is required/);
   says('a bare loadout with no level', { class: 'Rogue', gear: {} }, /^the loadout does not say the character's level - level is required/);
@@ -56961,8 +56966,11 @@ if (on) await (async () => { try {
   // The difficulty the header names prices the model; --price-as still wins.
   const boss = 'Ratsar';
   ok('premise: the boss the variant names is a unit with a heroic mode', engine.cdb.byId('unit').has(boss) && !!engine.combat.foe(`${boss}@heroic`, 25));
+  // (The boss's hits are logged at MaxLevel, where a Veteran or Heroic boss
+  // stands: 25 when this was written, 35 since build 26954612.)
+  const maxLevel = Math.floor(engine.cdb.constant('MaxLevel'));
   const onBoss = (difficulty) => [JSON.stringify({ ...head, encounter: { bossKind: boss, difficulty, targetDummy: false, partySize: 1 } }),
-    ...events.map((e) => JSON.stringify(e.targetKind === 'Dummy' ? { ...e, targetKind: boss, targetLevel: 25 } : e))].join('\n') + '\n';
+    ...events.map((e) => JSON.stringify(e.targetKind === 'Dummy' ? { ...e, targetKind: boss, targetLevel: maxLevel } : e))].join('\n') + '\n';
   const heroic = file('heroic.jsonl', onBoss(2));
   const h = asJson(verify('--capture', heroic, '--import', sheet, '--json'));
   ok('a log that says Heroic is priced as its boss @heroic, and says the log decided it', h?.target?.pricedAs === `${boss}@heroic` && h.combatLog?.pricedByLog === true
@@ -57216,8 +57224,10 @@ if (on) await (async () => { try {
     && /but Dummy is the training dummy, so it was not one/.test(heroicNoFlag.combatLog.note ?? '') && heroicNoFlag.target.level === 1, JSON.stringify(heroicNoFlag?.combatLog));
   const lowBoss = asJson(run('verify', '--capture', file('heroic-low.jsonl', logOf({ ...head, encounter: { bossKind: 'Ratsar', difficulty: 2, targetDummy: false, partySize: 1 } },
     events.map((e) => (e.targetKind === 'Dummy' ? { ...e, targetKind: 'Ratsar', targetLevel: 20 } : e)))), '--import', sheet, '--json'));
+  // (MaxLevel is the constant's: 25 up to build 25959898, 35 on 26954612.)
   ok('...nor one whose hits on its boss were logged below MaxLevel', lowBoss?.combatLog?.pricedByLog === false
-    && /but the hits on Ratsar were logged at level 20, below MaxLevel 25, so it was not one/.test(lowBoss.combatLog.note ?? ''), JSON.stringify(lowBoss?.combatLog));
+    && new RegExp(`but the hits on Ratsar were logged at level 20, below MaxLevel ${Math.floor(engine.cdb.constant('MaxLevel'))}, so it was not one`).test(lowBoss.combatLog.note ?? ''),
+    JSON.stringify(lowBoss?.combatLog));
 
   // WHAT THE READER SAID: problems and notes, in the ledger and in --json.
   const damageAt = events.findIndex((e) => e.kind === 'damage');
