@@ -11329,8 +11329,9 @@ if (on) await (async () => { try {
     const area = listing('st.skill.AreaStep.getExpectedTicks');
     ok('...and an instantiated area\'s are round(duration / tick), which falls back to the step\'s own when it is not one',
       /this\.isInstantiated/.test(area) && /std\.math_round/.test(area) && /SkillStep\.getExpectedTicks@/.test(area));
+    // (Decided in AreaStep.init since build 26790459, in the constructor before.)
     ok('...an area being instantiated only when its step is of type Area',
-      new RegExp(`= ${stepTypes.indexOf('Area')} ;`).test(listing('st.skill.$AreaStep.__constructor__').split('this.isInstantiated').slice(0, 2).join('')));
+      new RegExp(`= ${stepTypes.indexOf('Area')} ;`).test(listing('st.skill.AreaStep.init').split('this.isInstantiated').slice(0, 2).join('')));
     const val = listing('$HSkill.getStepEffectVal');
     ok('the value is divided by the step\'s expected ticks when it spreads', /\.proto\d+\(\)/.test(val) && / \/ /.test(val));
 
@@ -11519,10 +11520,17 @@ if (on) await (async () => { try {
   const code = readHlb(requireBoot([]));
   const { disasm } = await import('../src/lib/hl.mjs');
   const listing = (name) => disasm(code, [...code.fnNames].find(([, n]) => n === name)?.[0]);
-  const ctor = listing('st.skill.$AreaStep.__constructor__');
-  ok('the constructor decides it once', /this\.isInstantiated = r\d+/.test(ctor.split('\n').slice(-3).join('\n')));
-  ok('...from the telegraph, the travel time, what the area follows, the loop and the blocking flag',
-    ['.telegraph', '.travelTime', '.follow', '.multi', '.loop', '.blocking'].every((f) => ctor.includes(f)));
+  // The rule sat in the constructor up to build 25959898. Since build
+  // 26790459 the constructor only clears the flag (st.skill.$AreaStep.
+  // __constructor__ ops 0-1) and AreaStep.init decides it, with one case more:
+  // a step that lays a status (`props.status.ref`, ops 49-54 and 126).
+  const cleared = listing('st.skill.$AreaStep.__constructor__');
+  const ctor = listing('st.skill.AreaStep.init');
+  ok('the constructor only clears the flag, and init decides it once',
+    /r(\d+) = false[^\n]*\n\s*\d+: this\.isInstantiated = r\1/.test(cleared) && (cleared.match(/this\.isInstantiated = /g) ?? []).length === 1
+      && /this\.isInstantiated = r\d+/.test(ctor) && (ctor.match(/this\.isInstantiated = /g) ?? []).length === 1);
+  ok('...from the telegraph, the travel time, what the area follows, the loop, the blocking flag and the status it lays',
+    ['.telegraph', '.travelTime', '.follow', '.multi', '.loop', '.blocking', '.status'].every((f) => ctor.includes(f)));
   ok('...asking follow for its first two cases', FOLLOW[0] === 'Target' && FOLLOW[1] === 'Self'
     && /r\d+ = 0 ;[^\n]*\n\s*\d+: if r\d+ != r\d+/.test(ctor) && /r\d+ = 1 ;[^\n]*\n\s*\d+: if r\d+ != r\d+/.test(ctor), FOLLOW.join(','));
   ok('...and the step\'s duration for its sign', /get_duration@/.test(ctor));
@@ -11535,7 +11543,8 @@ if (on) await (async () => { try {
     const a = st.props?.area ?? {};
     const follow = a.follow != null ? FOLLOW[a.follow] : null;
     const dur = st.duration == null ? 0 : typeof st.duration === 'string' ? (s.vars?.[st.duration] ?? 0) : st.duration;
-    if (a.telegraph != null || (typeof a.travelTime === 'number' && a.travelTime > 0) || follow === 'Target' || st.props?.multi != null) return true;
+    if (a.telegraph != null || (typeof a.travelTime === 'number' && a.travelTime > 0) || follow === 'Target' || st.props?.multi != null
+      || st.props?.status?.ref != null) return true;
     return st.props?.loop?.tick != null && dur !== 0 && !(follow === 'Self' && (a.blocking === true || dur < 0));
   };
   // Every looping, non-spread, single-effect status aura a hero can wear:
@@ -11613,7 +11622,7 @@ if (on) await (async () => { try {
   // The list the sentence closes on, cut into its three clauses.
   const loses = /lose the spawn hit by it: ([^.]*)\./.exec(why)?.[1] ?? '';
   const unmoved = /\. ([^.]*) does not move: its area row already says skipFirstTick/.exec(why)?.[1] ?? '';
-  const gains = /One row GAINS a hit: ([^.]*)\./.exec(why)?.[1] ?? '';
+  const gains = /Rows GAIN a hit: ([^.]*)\./.exec(why)?.[1] ?? '';
   const tickOf = (s, st) => (typeof st.props.loop.tick === 'string' ? s.vars[st.props.loop.tick] : st.props.loop.tick);
   const dmg = (st) => (st.effects ?? []).some((e) => e.effect === 0 && (e.scaling ?? []).length);
   // Status rows that wrap their wearer in a looping aura for the row's life.
@@ -11647,10 +11656,11 @@ if (on) await (async () => { try {
     const st = s.steps.find((x) => STEP[x.type ?? -1] === 'Area' && x.props?.loop?.tick > 0 && x.props.area == null && dmg(x));
     const span = typeof st.duration === 'string' ? s.vars[st.duration] : st.duration;
     const n = Math.floor(span / st.props.loop.tick + 1e-9);
-    const e = eng.combat.profile(s.id, 3).effects.find((x) => x.stepId === st.id && x.kind === 'Damage');
+    // (A step may carry no id: Dazzling Storm's floor, build 26790459 on.)
+    const e = eng.combat.profile(s.id, 3).effects.find((x) => (x.stepId ?? null) === (st.id ?? null) && x.kind === 'Damage');
     ok(`${s.texts.name}'s floor is instantiated: one event at spawn beside the loop's`, e?.ticks === n + 1, `${e?.ticks} for ${n} + 1`);
-    ok('...and the audit names it as the row that gains one, and as unmeasured', gains.includes(s.texts.name)
-      && new RegExp(n + ' events to ' + (n + 1)).test(gains) && /That one is unmeasured/.test(why), gains);
+    ok('...and the audit names it as a row that gains one, and as unmeasured', gains.includes(s.texts.name)
+      && new RegExp(n + ' events to ' + (n + 1)).test(gains) && /None of the three is measured for its spawn hit/.test(why), gains);
   }
 } catch (e) { crashed(e); } })();
 
