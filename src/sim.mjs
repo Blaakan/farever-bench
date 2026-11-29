@@ -599,6 +599,7 @@ export const FIGHT_STORES = {
   surge: 'fixed', surgeGauge: 'hero', surgeUntil: 'hero', surgeFrom: 'hero', surgeBank0: 'hero', surgeOut: 'report',
   groundHosts: 'fixed', groundsUp: 'foe', throwsOut: 'foe', FIRST_TICK: 'fixed', boltSt: 'hero',
   landingTally: 'report', swapNext: 'hero', foeNow: 'hero', foeBags: 'hero', FRESH_MARK: 'fixed', FRESH_POOL: 'fixed',
+  fedStatuses: 'fixed', fedMu: 'fixed', fedRegs: 'fixed', fedRecasts: 'fixed', statusFeedAt: 'hero', feedOffs: 'hero', feedLastUp: 'hero',
   dotTicks: 'scratch', meanState: 'scratch',
   shardSt: { side: 'hero', line: ['fires', 'shards', 'damage', 'pillars', 'pillarDamage', 'capped', 'ss', 'ps'] },
 };
@@ -643,6 +644,9 @@ function runFight(spec) {
     swingVariance = 0, comboWindow = 0.6, empowerments = [], stackProcs = [], markProcs = [], chainFeeds = [], useFeeds = [],
     // When the fight's foe changes, and to which ({ at, key, ready }, in order): FIGHT_STORES.
     foeSwaps = [],
+    // The hero's own status rows a replay read ({ t, status, ev: 'on' | 'refresh' | 'off' }, in order):
+    // `statusFeeds` in runOne.
+    statusFeeds = [],
     holdChain = false,
     statusHitScale = null, whileTyped = [],
     detonations = [],
@@ -2827,6 +2831,12 @@ function runFight(spec) {
       } else emp.set(e.skill, { chance: e.chance, p: 0 });
     }
     const armAll = () => { for (const r of emp.values()) r.p += (1 - r.p) * r.chance; };
+    // (What the hero's own status rows answer, when a replay read them: `statusFeeds`, below.)
+    const fedStatuses = new Set((statusFeeds ?? []).map((f) => f.status));
+    const fedMu = new Set(cdMutations.filter((mu) => mu.arms && fedStatuses.has(mu.arms)));
+    const fedRegs = new Set(comboRegs.filter((r) => r.chainSpend?.status && fedStatuses.has(r.chainSpend.status)));
+    const fedRecasts = new Map();
+    actives.forEach((x, i) => { if (x.recast?.status && fedStatuses.has(x.recast.status)) fedRecasts.set(x.recast.status, [...(fedRecasts.get(x.recast.status) ?? []), i]); });
     let activeCasts = 0;
     let chainFeedAt = 0;
     let useFeedAt = 0;
@@ -2849,6 +2859,8 @@ function runFight(spec) {
       activeCasts++;
       for (const r of comboRegs) {
         if (!(r.every > 0)) continue;
+        // (An arm the log's rows put up and take down is theirs: `statusFeeds`.)
+        if (fedRegs.has(r)) continue;
         if (r.chainSpend) {
           if (r.armed && !chainUp(r, at)) r.armed = false;
           if (r.armed) continue;
@@ -4635,7 +4647,7 @@ function runFight(spec) {
       // (`on: 'conduit'`: Rekindle, a second off Chrono Reset).
       if (conduitTriggers.length) {
         for (const mu of cdMutations) {
-          if (mu.on !== 'conduit') continue;
+          if (mu.on !== 'conduit' || fedMu.has(mu)) continue;
           const stT = state[mu.targetIdx];
           if (stT.charges >= actives[mu.targetIdx].maxCharges) continue;   // nothing to give back
           noteGiven(mu);
@@ -5591,6 +5603,8 @@ function runFight(spec) {
         // A skill the guard leaves out (`except`: Freezing Cold's
         // `dmg.skillId != Skill.Staff_Magefrost_Skill1`) raises nothing here.
         if (mu.except && mu.except.includes(skillId)) continue;
+        // (A roll the log's own rows say the outcome of is not rolled: `statusFeeds`.)
+        if (fedMu.has(mu)) continue;
         const hit = mu.on === 'spend' || mu.on === 'conduit' ? false
           : mu.on === 'host' ? (skillId === mu.host)
             : mu.on === 'skill-hit' ? ((wasCast || ev.subUse === true) && skillId === mu.of && (ev.hits ?? 1) > 0)
@@ -6277,7 +6291,93 @@ function runFight(spec) {
       if (ready) actives.forEach((x, i) => { if (!x.recast && !x.ult) state[i].charges = x.maxCharges; });
       foeNow = key;
     }
+    // THE HERO'S OWN STATUS ROWS (spec `statusFeeds`, a replay's: { t,
+    // status, ev }). Where the log says a status of the hero's went up or
+    // came off, the fight does what that status's data says, at that
+    // instant, and does not roll it itself:
+    //   * the status a cooldown roll lays with its reset (`mu.arms`: Hand of
+    //     Frost, laid by the Freezing Cold roll that hands Ice Lance back)
+    //     going up, or up again, is that roll come up: the cooldown is handed
+    //     back, and the status's register opens. A roll whose status the
+    //     window has rows of is never rolled by the fight: no row, no reset;
+    //   * a recast's status (`recast.status`: Snow Dance 2's and 3's) going up
+    //     opens that recast, as its parent's press would;
+    //   * the chain's arm (`chainSpend.status`: Chaincast's) going up arms it,
+    //     and coming off ends it - spent or run out; the counter does not arm
+    //     it on its own;
+    //   * any status of the hero's coming off early - before its own life
+    //     from where the rows last put it up: a shield the hits broke, a buff
+    //     a press spent - ends the fight's own copy there, where that copy
+    //     would stand longer. One that ran its life out ends nothing (the
+    //     fight's copy has its own clock), and neither does one the rows put
+    //     straight back up (a refresh written as two rows).
+    // A status coming off is read a tenth of a second late: the press that
+    // spends it is logged at the same instant, and is played first.
+    // MEASURED on Emsay's 2026-11-28 window: Ice Lance was refused 22 times
+    // where Hand of Frost stood in the rows at 45 of the 58 refusals its
+    // timelines made; Snow Dance 2 and 3 at all of theirs with their own
+    // recast status up. The refusals went from 48 to 27. An end read at
+    // every off, not only the early ones, cut Ascendancy, Blessing of Fervor
+    // and the Swarm on Emsei's windows where the rows had them run out, and
+    // took her per-hit error from 6.33% to 7.08%.
+    let statusFeedAt = 0;
+    const feedOffs = [];
+    // (When each status of the hero's last went up in the rows, to tell an early end from a run-out one.)
+    const feedLastUp = new Map();
+    function feedStatusesTo(now) {
+      while (statusFeedAt < statusFeeds.length && statusFeeds[statusFeedAt].t <= now) {
+        const f = statusFeeds[statusFeedAt++];
+        if (f.ev === 'off') {
+          // (An off the same status's going up again follows at once is a
+          // refresh the log writes as two rows, and ends nothing.)
+          let again = false;
+          for (let j = statusFeedAt; j < statusFeeds.length && statusFeeds[j].t <= f.t + 0.2; j++) {
+            if (statusFeeds[j].status === f.status && statusFeeds[j].ev !== 'off') { again = true; break; }
+          }
+          if (!again) feedOffs.push({ t: f.t + 0.1, status: f.status, up: feedLastUp.get(f.status) ?? -Infinity });
+          continue;
+        }
+        feedLastUp.set(f.status, f.t);
+        for (const mu of fedMu) {
+          if (mu.arms !== f.status) continue;
+          if (mu.supply) {
+            if (mu.mark && !(mu.markUntil > f.t)) mu.bank = 0;
+            if (mu.bank <= 0) continue;
+            mu.bank--;
+          }
+          if (mu.instant) mu.instantUntil = f.t + mu.instant.window;
+          if (tBank?.register && mu.arms === tBank.register.status) { tBank.procUntil = f.t + tBank.register.life; tBank.armed++; }
+          const stT = state[mu.targetIdx];
+          if (stT.charges >= actives[mu.targetIdx].maxCharges) continue;
+          if (mu.atPress) noteGiven(mu);
+          if (mu.kind === 'reset') { if (stT.nextCharge > f.t) stT.nextCharge = f.t; } else stT.nextCharge -= mu.seconds;
+        }
+        for (const r of fedRegs) if (r.chainSpend.status === f.status) { r.armed = true; r.armedAt = f.t; }
+        if (f.ev === 'on') {
+          for (const ci of fedRecasts.get(f.status) ?? []) {
+            const rc = actives[ci].recast;
+            state[ci].charges = rc.uses ?? 1;
+            state[ci].useAt = f.t;
+            state[ci].openUntil = f.t + rc.window;
+          }
+        }
+      }
+      while (feedOffs.length && feedOffs[0].t <= now) {
+        const o = feedOffs.shift();
+        const at = o.t - 0.1;
+        for (const r of fedRegs) if (r.chainSpend.status === o.status && r.armed && r.armedAt <= at + 1e-9) r.armed = false;
+        // (...and the register a reset's status opens - Hand of Frost's on Ice Lance - is gone with it.)
+        if (tBank?.register && tBank.register.status === o.status && [...fedMu].some((mu) => mu.arms === o.status) && tBank.procUntil > at) tBank.procUntil = at;
+        // (Only an end the rows have come early - before the status's own life
+        // from where it last went up: a shield the hits broke, a buff spent.)
+        for (const [b, exp] of upSelf) if (b.status === o.status && exp > at + 1e-9 && at - o.up < lifeOf(b) - 0.25) { upSelf.set(b, at); stateDirty = true; }
+        for (const [d, x] of live) if (d.status === o.status && !wornByFoe(d) && x.expires > at + 1e-9 && d.duration > 0 && at - o.up < d.duration - 0.25) x.expires = at;
+      }
+    }
+
     while (t < fight) {
+      // (The hero's own status rows up to here: `statusFeeds`.)
+      if (statusFeeds.length) feedStatusesTo(t);
       // (A swap due at this instant - the fight's first foe's, or one a step
       // ended on.)
       if (swapNext < foeSwaps.length && foeSwaps[swapNext].at <= t) tickTo(t);

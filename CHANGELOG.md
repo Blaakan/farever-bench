@@ -318,6 +318,37 @@ and judged by `bench update`.
   the least on each character and on 10 of the 12 windows, losing Emsei's
   Feeder Bees and Princess Beeatrice. Emsai's and Emsay's replays do not
   change by a digit.
+- **A replay reads the hero's own status rows.** A replay played the
+  presses and the swings the log recorded and rolled the hero's procs
+  itself. On Emsay's 2026-11-28 window Ice Lance was refused as not ready
+  22 times, and at 45 of the 58 refusals its timelines made, the rows had
+  Hand of Frost up: the status Freezing Cold lays with the reset that
+  hands Ice Lance back. Snow Dance 2 and 3 were refused at every one of
+  theirs with their own recast status up. The replay now reads the hero's
+  status rows (sim.mjs `statusFeeds`), each as its data says:
+  - the status a cooldown roll lays with its reset (Hand of Frost) going up
+    is that roll: the cooldown is handed back there, and the fight no
+    longer rolls it - no row, no reset;
+  - a recast's status (Snow Dance 2's and 3's) going up opens the recast;
+  - Chaincast's arm is put up and taken down where the rows say;
+  - a status the rows end early - before its own life from where they last
+    put it up - ends the fight's copy there. One that ran out, or that the
+    rows put straight back up, ends nothing.
+
+  | | per-hit | rate | refused |
+  | --- | --- | --- | --- |
+  | Emsai (#18) | 8.41% to 8.40% | -18.0% to -18.2% | 10 to 10 |
+  | Emsay (#21) | 2.21% to 2.23% | -16.8% to -9.5% | 48 to 27 |
+  | the 12 boss windows | 3.51% to 3.51% | | |
+
+  Emsay's Ice Lance is refused 7 times, Snow Dance 3 once, Snow Dance 2
+  never. The per-hit error does not move: lines that now land more often
+  are priced where the fight used to miss them (Ice Lance +2.1% to +3.7% a
+  hit). Ending every status at its last row, not only the early ends, cut
+  Ascendancy, Blessing of Fervor and the Swarm on Emsei's windows where the
+  rows had them run out, and took her error from 6.33% to 7.08%. Emsai's
+  ten refusals (Raging Smash 5, Glacial Sash 3, Freezing Blast 1,
+  Electrified Ground 1) do not move: none waits on a status this reads.
 - **A replayed window swings its chain where its own link hits were, and
   holds it between them.** A window replayed whole (`--replay`) swung
   whenever nothing was pressed. Emsay's 2026-11-28 window swung 214 times

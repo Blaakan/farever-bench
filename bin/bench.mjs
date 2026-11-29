@@ -6762,6 +6762,8 @@ const commands = {
     };
     // (The link hits a replay swung at, for the line that says so.)
     let swungAt = null;
+    // ...and the hero's own status rows it read (sim.mjs `statusFeeds`).
+    let statusFeeds = null;
     if (args.flags.replay && pressed.size) {
       const presses = [];
       // ...and where the recorded sitting OPENS: the character's first skill
@@ -6776,6 +6778,9 @@ const commands = {
         if (!inWindow(r.ts)) return;
         if (opensTs === null && r.event === 'go_state' && r.target === character && parseExtra(r.extra).state === 'Skill') opensTs = r.ts;
         watch?.see(r);
+        if (r.target === character && r.skill && (r.event === 'status_on' || r.event === 'status_refresh' || r.event === 'status_off')) {
+          (statusFeeds ??= []).push({ t: (r.ts - since) / 1000, status: r.skill, ev: r.event.slice(7) });
+        }
         if (r.source !== character || r.event !== 'press') return;
         presses.push({ t: (r.ts - since) / 1000, id: r.skill });
       });
@@ -6900,7 +6905,7 @@ const commands = {
     }
     // Where a combat log leaves the fight to the model: no press recorded, no gauge carried (logPlayNotes).
     const logPlay = logPlayNotes(engine, combatLog, built, { rank, poolStart, replay: !!args.flags.replay });
-    let ev = engine.evaluate(built.loadout, { rank, mix, target: verifyTarget, policy: authoredPolicy ?? policy, fight: fightLen, chainFeeds, useFeeds, holdChain: holdChain || nothingToPlay, poolStart });
+    let ev = engine.evaluate(built.loadout, { rank, mix, target: verifyTarget, policy: authoredPolicy ?? policy, fight: fightLen, chainFeeds, useFeeds, statusFeeds, holdChain: holdChain || nothingToPlay, poolStart });
     // THE SIDE THE WINDOW'S OWN SWINGS LANDED ON, where the build holds a perk
     // that pays from behind and the window holds the swings to read it from
     // (verify.mjs `sideShare`): the model is priced at that share, and
@@ -6927,7 +6932,7 @@ const commands = {
         if (sideRead) {
           sideRead.was = ev.sidePerks.fraction;
           sideRead.wasFrom = ev.sidePerks.from;
-          ev = engine.evaluate(built.loadout, { rank, mix, target: verifyTarget, policy: authoredPolicy ?? policy, fight: fightLen, chainFeeds, useFeeds, holdChain: holdChain || nothingToPlay, poolStart, behindFraction: sideRead.share });
+          ev = engine.evaluate(built.loadout, { rank, mix, target: verifyTarget, policy: authoredPolicy ?? policy, fight: fightLen, chainFeeds, useFeeds, statusFeeds, holdChain: holdChain || nothingToPlay, poolStart, behindFraction: sideRead.share });
         }
       } catch { sideRead = null; }
     }
@@ -6945,7 +6950,7 @@ const commands = {
     const SEARCH_TIMELINES = 8;
     // (Every fight played again from here is the one above, on the share the
     // window's swings were read at.)
-    const fightOpts = { rank, mix, target: verifyTarget, fight: fightLen, chainFeeds, useFeeds, holdChain: holdChain || nothingToPlay, poolStart,
+    const fightOpts = { rank, mix, target: verifyTarget, fight: fightLen, chainFeeds, useFeeds, statusFeeds, holdChain: holdChain || nothingToPlay, poolStart,
       ...(sideRead ? { behindFraction: sideRead.share } : {}) };
     // THE INSTANCES AS ONE FIGHT, THEIR OWN PRESSES REPLAYED. A window of many
     // instances is the hero walking from one to the next, and the window's
@@ -7015,6 +7020,15 @@ const commands = {
       // was swung for every swing at Crabgantua and its other summons - Gash
       // +35% a hit).
       const wf = windowFight(fights, { swingHits: cap.swingHits ?? {} });
+      // ...and the hero's own status rows over it (sim.mjs `statusFeeds`).
+      let wfFeeds = null;
+      if (wf) {
+        const until = wf.from + wf.seconds * 1000;
+        await streamCapture(capturePath, (r) => {
+          if (r.ts < wf.from || r.ts > until || r.target !== character || !r.skill) return;
+          if (r.event === 'status_on' || r.event === 'status_refresh' || r.event === 'status_off') (wfFeeds ??= []).push({ t: (r.ts - wf.from) / 1000, status: r.skill, ev: r.event.slice(7) });
+        });
+      }
       // (No stretch of play at all: nothing to price.)
       if (wf) {
         const schedule = replaySchedule(wf.presses, { fight: wf.seconds, silence: Infinity });
@@ -7035,7 +7049,7 @@ const commands = {
           const w = pooledOver > 0 ? pooled[k] / pooledOver : (k === 0 ? 1 : 0);
           if (!(w > 0) && k > 0) return;
           const e = engine.evaluate(built.loadout, { ...fightOpts, fight: wf.seconds, policy: schedule.policy, chainFeeds: feeds.chainFeeds, useFeeds: feeds.useFeeds,
-            foeSwaps: wf.swaps, ...(b.rep < 1 ? { targetHealth: b.rep } : {}) });
+            foeSwaps: wf.swaps, statusFeeds: wfFeeds, ...(b.rep < 1 ? { targetHealth: b.rep } : {}) });
           if (k === 0) tallies.push({ ...schedule.tally, cut: { ...schedule.tally.cut }, notReadyBy: { ...schedule.tally.notReadyBy }, unknownBy: { ...schedule.tally.unknownBy } });
           bandTime[k] += w * wf.seconds;
           if (!(w > 0)) return;

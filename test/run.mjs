@@ -42605,6 +42605,50 @@ if (on) await (async () => { try {
   ok('a replay with that gate swings where the links were and stands between them', swings >= 3 && swings <= 5, String(swings));
 } catch (e) { crashed(e); } })();
 
+// A replay read the hero's presses and swings and rolled her procs itself:
+// Ice Lance was refused 22 times on Emsay's 2026-11-28 window where the
+// rows had Hand of Frost up, the status Freezing Cold's reset lays. The
+// replay now reads her own status rows: the status a reset lays going up is
+// that reset, a recast's status going up opens it, the chain's arm is the
+// rows', and a status ending early ends the fight's copy (sim.mjs
+// `statusFeeds`).
+group('sim: a replay reads the hero\'s own status rows - a reset where its status goes up, a status ended where the rows ended it early');
+if (on) await (async () => { try {
+  const P = (id, cooldown) => ({ id, name: id, cooldown, occupancy: 0.5, charges: 1, isCombo: false, isFiller: false, type: 'WeaponSkill', costs: [] });
+  const entry = (prof, self = []) => ({ prof, source: 't', applies: { self, target: [] } });
+  // H resets S every time it lands, laying P (`arms`): Freezing Cold's shape at certainty.
+  const mu = { host: 'H', target: 'S', on: 'host', supply: null, mark: null, chance: 1, critGated: false, kind: 'reset', seconds: 0, alt: null, via: null, instant: null, why: '', arms: 'P' };
+  const run = (presses, statusFeeds = []) => {
+    const s = replaySchedule(presses, { fight: 10 });
+    const r = simulate({ rotation: { active: [entry(P('S', 10)), entry(P('H', 1))], filler: [], triggered: [], passive: [], dots: [], unmodelled: [], runes: [], rank: 3, cdMutations: [mu] },
+      cast: () => ({ damage: 1, heal: 0, shield: 0, hits: 1 }), dotOutput: () => ({ damage: 0, heal: 0 }), fight: 10, policy: s.policy, statusFeeds });
+    return { casts: r.lines.find((l) => l.id === 'S')?.casts ?? 0, refused: s.tally.notReady };
+  };
+  const rolled = run([{ t: 0, id: 'S' }, { t: 1, id: 'H' }, { t: 2, id: 'S' }]);
+  ok('premise: with no rows the fight rolls the reset itself, and the second S lands', rolled.casts === 2 && rolled.refused === 0, JSON.stringify(rolled));
+  const rows = run([{ t: 0, id: 'S' }, { t: 1, id: 'H' }, { t: 2, id: 'S' }, { t: 6, id: 'S' }], [{ t: 5, status: 'P', ev: 'on' }]);
+  ok('with the rows, the reset is where its status went up and nowhere else: the S before it is refused, the one after lands',
+    rows.casts === 2 && rows.refused === 1, JSON.stringify(rows));
+  // S lays B on the hero for 10 s; H deals 10 under it, 1 without.
+  const B = { status: 'B', name: 'B', duration: 10, types: ['Buff'] };
+  const under = (statusFeeds) => {
+    const s = replaySchedule([{ t: 0, id: 'S' }, { t: 3, id: 'H' }], { fight: 10 });
+    const r = simulate({ rotation: { active: [entry(P('S', 10), [B]), entry(P('H', 1))], filler: [], triggered: [], passive: [], dots: [], unmodelled: [], runes: [], rank: 3 },
+      cast: (prof, st) => ({ damage: prof.id === 'H' && (st?.self ?? []).some((b) => b.status === 'B') ? 10 : 1, heal: 0, shield: 0, hits: 1 }),
+      dotOutput: () => ({ damage: 0, heal: 0 }), fight: 10, policy: s.policy, statusFeeds, timedBuffs: [B] });
+    return r.lines.find((l) => l.id === 'H')?.total?.damage;
+  };
+  ok('premise: H lands under B', under([]) === 10, String(under([])));
+  ok('a status the rows ended early ends there: H after it lands without B', under([{ t: 0, status: 'B', ev: 'on' }, { t: 2, status: 'B', ev: 'off' }]) === 1);
+  ok('...and one the rows put straight back up was a refresh, and ends nothing',
+    under([{ t: 0, status: 'B', ev: 'on' }, { t: 2, status: 'B', ev: 'off' }, { t: 2.05, status: 'B', ev: 'on' }]) === 10);
+  const src = readFileSync(fileURLToPath(new URL('../bin/bench.mjs', import.meta.url)), 'utf8');
+  ok('verify reads the hero\'s own status rows for a replayed window and for a window of many instances, and hands them to the fight',
+    (src.match(/r\.target === character && r\.skill && \(r\.event === 'status_on' \|\| r\.event === 'status_refresh' \|\| r\.event === 'status_off'\)/g) ?? []).length === 1
+      && src.includes("if (r.event === 'status_on' || r.event === 'status_refresh' || r.event === 'status_off') (wfFeeds ??= []).push(")
+      && /chainFeeds, useFeeds, statusFeeds, holdChain/.test(src) && /foeSwaps: wf\.swaps, statusFeeds: wfFeeds,/.test(src));
+} catch (e) { crashed(e); } })();
+
 // A MISSING row the model leaves out on purpose - Toxic Miasmas explodes when
 // a poisoned enemy dies, a death the one-target fight never produces - was
 // as silent as a hole the model does not know of. It keeps its status and
