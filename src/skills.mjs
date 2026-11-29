@@ -13636,10 +13636,14 @@ export function buildSkillPlan(cdb, ctx, cat, combat, { classSkillSlots = CLASS_
         // (`whileApplied`), and engine.mjs keeps the buff only when the
         // rotation really applies T - then credited for the whole fight (the
         // reading every always-on status gets, and here an over-read by
-        // however long the first application takes to land).
+        // however long the first application takes to land). Since build
+        // 26790459 the condition is spelled `hasInstigatedStatus(Skill.T)`:
+        // the same question by its name - a status T this owner instigated
+        // stands on somebody (the script's call defaults the unit to the
+        // skill's owner; the body that answers is server-only on the client).
         const whileApplied = (() => {
           if (tail !== ',' || !live.startsWith('enforceStatus', m.index)) return null;
-          const cm = /^\s*hasStatusApplied\s*\(\s*owner\s*,\s*(?:Skill\.)?(\w+)\s*\)\s*\)/
+          const cm = /^\s*(?:hasStatusApplied\s*\(\s*owner\s*,|hasInstigatedStatus\s*\()\s*(?:Skill\.)?(\w+)\s*\)\s*\)/
             .exec(live.slice(m.index + m[0].length));
           const dep = cm ? (skills.has(cm[1]) ? cm[1] : alias.get(cm[1]) ?? null) : null;
           return dep && skills.has(dep) ? dep : null;
