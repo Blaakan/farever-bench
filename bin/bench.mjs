@@ -7102,8 +7102,14 @@ const commands = {
     // A window replayed instance by instance is the window: its one fight
     // runs from its first stretch to its last, through the breaks between
     // them that the window's time in play leaves out, so its RATE is taken
-    // on the window's own clock, its lines against the window's.
-    if (perInstance && clocks.liveSeconds > 0) clocks.modelSeconds = clocks.liveSeconds;
+    // on the window's own clock, its lines against the window's. So is a
+    // window replayed whole whose chain swung only where its own link hits
+    // were (`swungAt`): it plays the same presses at the same instants and
+    // holds the chain through the same breaks, so the two totals are read
+    // on one clock. Read on its own 147.1 s fight against the 126.8 s
+    // Emsai's 2026-11-28 dummy window was in play, every line read 13-33%
+    // low and the total -18.2% where the totals differ by -5.1%.
+    if ((perInstance || swungAt?.length) && clocks.liveSeconds > 0) clocks.modelSeconds = clocks.liveSeconds;
     let cmp = compare({ modelLines: ev.throughput.lines, captureGroups: cap.groups, pressed, ...clocks });
     // WHAT WAS CARRIED INTO A WINDOW THAT PRESSED NOTHING. Such a window is
     // played with the chain alone, and that is right: nothing WAS pressed in

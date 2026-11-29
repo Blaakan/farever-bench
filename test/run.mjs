@@ -42278,10 +42278,10 @@ if (on) await (async () => { try {
   ok('the read keeps the source\'s own link hits by the instance they struck, and no other skill\'s or player\'s',
     JSON.stringify(cap.swingHits) === '{"Dummy#1":[1500,2600],"Dummy#2":[2100]}', JSON.stringify(cap.swingHits));
   const src2 = readFileSync(fileURLToPath(new URL('../bin/bench.mjs', import.meta.url)), 'utf8');
-  ok('...and a replayed window swings at each instance\'s own, its RATE on the window\'s clock',
+  ok('...and a replayed window swings at each instance\'s own, its RATE on the window\'s clock, as is a window replayed whole whose swings were gated',
     src2.includes('const wf = windowFight(fights, { swingHits: cap.swingHits ?? {} });')
       && src2.includes('Object.assign(schedule.policy, swingGate(wf.swings));')
-      && src2.includes('if (perInstance && clocks.liveSeconds > 0) clocks.modelSeconds = clocks.liveSeconds;'));
+      && src2.includes('if ((perInstance || swungAt?.length) && clocks.liveSeconds > 0) clocks.modelSeconds = clocks.liveSeconds;'));
   rmSync(dir, { recursive: true, force: true });
 } catch (e) { crashed(e); } })();
 

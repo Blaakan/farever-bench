@@ -349,6 +349,15 @@ and judged by `bench update`.
   rows had them run out, and took her error from 6.33% to 7.08%. Emsai's
   ten refusals (Raging Smash 5, Glacial Sash 3, Freezing Blast 1,
   Electrified Ground 1) do not move: none waits on a status this reads.
+- **A window replayed whole reads its RATE on the window's clock.** Once
+  its chain swings only where its own link hits were (below), it plays the
+  same presses at the same instants as the window and holds the chain
+  through the same breaks, as a window of many instances does. Its rate
+  was still taken on its own fight's length against the window's time in
+  play. Emsai's 2026-11-28 dummy window was replayed over 147.1 s and was
+  in play 126.8 s, so every line read 13-33% low. The two totals are now
+  read on one clock: Emsai's rate goes from -18.2% to -5.1%, Emsay's
+  (302.2 s against 287.0 s) from -9.5% to -4.7%. Per-hit does not move.
 - **A replayed window swings its chain where its own link hits were, and
   holds it between them.** A window replayed whole (`--replay`) swung
   whenever nothing was pressed. Emsay's 2026-11-28 window swung 214 times
