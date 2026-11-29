@@ -121,13 +121,46 @@ far more often than the window did, on the window's clock:
   7.47 to 5.12. Either the model's own presses at the boss lay fewer doses
   than the game's (with the presses at adds standing in for them), or
   putting the foe back after such a press undoes more than that press did.
-- **What would settle it.** Log the model's doses, conversions and Blasts on
-  the boss, each with its time and the press or hit that laid it, with
-  those presses played for the hero alone. Compare them with the rows'
-  doses traced above, cause by cause. The first source the model lays
-  fewer of is the fix, and the hits no press makes (Acidic Splatter's area,
-  Shadow Blades) are the first to check. Inflict rows carry no skill id,
-  so the rows' Blasts need the hit attributor (950 on the instance fought).
+- **Logged cause by cause (round 12).** The model's doses on the boss are
+  now logged by what laid them, with the add-named presses played for the
+  hero alone. Crabgantua #6, whole window, every instance of the boss:
+
+  | Dose | Laid by | Rows | Model, all presses | Model, those for the hero alone |
+  | --- | --- | --- | --- | --- |
+  | Finisher | the Finisher | 691 | 868 | 784 |
+  | Finisher | Acidic Splatter's area | 96 | none | none |
+  | Finisher-combo | the chain's finisher (swings) | 661 | 682 | 679 |
+  | Finisher-combo | Shadow Blades | 27 | none | none |
+  | Weapon skill | Infernal Plunge | 415 | 390 | 342 |
+  | Weapon skill | Void Fangs | 261 | 299 | 292 |
+  | Weapon skill | Gaping Wound | 212 | 282 | 219 |
+  | Class skill | Knives Tempest | 196 | 277 | 172 |
+  | Class skill | Shadowstep | 156 | 217 | 160 |
+  | any | Infernal Plunge's status | 33 | none | none |
+  | Lethal Poison laid by its doses | | about 920 | 975 (830 on a standing poison) | 854 (695) |
+
+  With those presses played for the hero alone, the model lays fewer than
+  the rows from two sources:
+  - **The hits no press makes:** Acidic Splatter's area 96, Infernal
+    Plunge's status 33, Shadow Blades 27. The model lays a dose only for a
+    press or a swing.
+  - **Infernal Plunge's own hits:** 342 against 415. The model refuses
+    Infernal Plunge presses the game made: its cooldown comes back on a hit
+    on a target carrying Chaos Mark, which Void Fangs' hits lay.
+
+  The excess where every press is played on the boss (Knives Tempest 277,
+  Shadowstep 217, Gaping Wound 282, Finisher 868) is what those presses
+  laid on the boss and did not in game.
+- **What would settle it.** Lay the doses those procs' hits lay, from their
+  scripts:
+  - Acidic Splatter plays its area at the Finisher's target, and a hit of a
+    context new to that target lays a dose of the context's category.
+  - Read the same for Shadow Blades and Infernal Plunge's status.
+
+  Then count Chaos Mark on the boss against the rows (1 706 status_on in
+  window #6) to see why Infernal Plunge waits. Re-measure the hero-side-only
+  presses after both. Inflict rows carry no skill id, so the rows' Blasts
+  need the hit attributor (950 on the instance fought).
 
 ## Open, where the model and the 2026-10-13 rows disagree
 
