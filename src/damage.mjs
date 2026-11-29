@@ -1188,16 +1188,24 @@ export function buildCombat(cdb, ctx, assume = {}) {
 
   // WHICH AREA STEPS ARE INSTANTIATED - given an object of their own in the
   // world (a SkillArea), which is what lands a hit at spawn and counts its
-  // expected ticks by rounding. $AreaStep.__constructor__@15276, whole:
+  // expected ticks by rounding. AreaStep.init@48576, whole (the rule sat in
+  // the constructor up to build 25959898; since build 26790459 the
+  // constructor only clears the flag and init decides it, with one case
+  // more - a step that lays a status):
   //
-  //   canInstantiate  = type == Area                               (ops 5-13)
-  //   isTicking       = loop.tick != null && duration != 0         (ops 47-69)
+  //   canInstantiate  = type == Area                               (ops 0-9)
+  //   isTicking       = loop.tick != null && duration != 0         (ops 55-81)
   //   avoidInstance   = area.follow == Self
-  //                     && (area.blocking || duration < 0)         (ops 70-102)
+  //                     && (area.blocking || duration < 0)         (ops 82-114)
   //   isInstantiated  = canInstantiate && (area.telegraph != null
   //                     || area.travelTime > 0 || area.follow == Target
-  //                     || props.multi != null
-  //                     || (isTicking && !avoidInstance))          (ops 103-119)
+  //                     || props.multi != null || props.status.ref != null
+  //                     || (isTicking && !avoidInstance))          (ops 115-132)
+  //
+  // (The status case moves no number: on build 26954612 the five Area steps
+  // it alone instantiates - Beacon of Hope's two auras, Divine Aura's,
+  // Infusion_Kobold_Tank_Status's and Axe_Boomerang_Skill_Passive's - carry
+  // no effect.)
   //
   // So a looping area that follows its owner for as long as the row lives
   // (duration -1) is NOT one: it is the step's own loop, which lands
@@ -1224,7 +1232,7 @@ export function buildCombat(cdb, ctx, assume = {}) {
     const area = step.props?.area ?? {};
     const follow = area.follow != null ? followNames[area.follow] ?? null : null;
     if (area.telegraph != null || skillVal(area.travelTime, skill, 0) > 0) return true;
-    if (follow === 'Target' || step.props?.multi != null) return true;
+    if (follow === 'Target' || step.props?.multi != null || step.props?.status?.ref != null) return true;
     const duration = step.duration == null ? 0 : skillVal(step.duration, skill, 0);
     const ticking = step.props?.loop?.tick != null && duration !== 0;
     return ticking && !(follow === 'Self' && (area.blocking === true || duration < 0));
@@ -1283,8 +1291,8 @@ export function buildCombat(cdb, ctx, assume = {}) {
         //                          std.math_floor, and AreaStep.initTicks@6070
         //                          leaves that to it unless the area is
         //                          instantiated, which only a type-Area step
-        //                          can be ($AreaStep.__constructor__@15276 ops
-        //                          5-13). The same N the loop lands, so the
+        //                          can be (AreaStep.init@48576 ops
+        //                          0-9). The same N the loop lands, so the
         //                          declared total is paid exactly once.
         //
         // One rounding for both used to stand here, and it is a different
@@ -5969,7 +5977,7 @@ export function buildCombat(cdb, ctx, assume = {}) {
            'step.getExpectedTicks()). That count is the step class\'s own. SkillStep.initTicks@5985 ops ' +
            '31-35 store floor(duration / tick); AreaStep.getExpectedTicks@6076 answers round(duration / ' +
            'tick) instead, but only for an instantiated area, which only a step of type Area can be ' +
-           '($AreaStep.__constructor__@15276 ops 5-13). The bench rounded for both, which is a ' +
+           '(AreaStep.init@48576 ops 0-9). The bench rounded for both, which is a ' +
            `different number wherever duration / tick ends in a half - ${census.count(census.halfLoops.length, 'step')} of the sheet ` +
            'that deal something, two of them a player\'s: Gash (9 s on a 2 s tick) and Sharpen Arrow\'s status. Gash lands four ' +
            'ticks and was priced at four fifths of its 0.35 x Dexterity. MEASURED 2026-10-13 (Rogue, ' +
@@ -6444,8 +6452,9 @@ export function buildCombat(cdb, ctx, assume = {}) {
            'THIS BUILD: Radiance at rank 3 on the dummy - count the Magic rows between two Flame Bomb rows: ten, a ' +
            'critical one counting twice.' },
     { severity: 'verified', what: 'a looping area lands a hit at spawn only when it is instantiated, and an aura that follows its wearer for the row\'s life is not',
-      why: 'READ: $AreaStep.__constructor__@15276 - isInstantiated = type Area && (telegraph || travelTime > 0 || ' +
-           'follow == Target || multi || (a loop with a duration && !(follow == Self && (blocking || duration < ' +
+      why: 'READ: AreaStep.init@48576 (the constructor\'s up to build 25959898) - isInstantiated = type Area && ' +
+           '(telegraph || travelTime > 0 || follow == Target || multi || a status it lays (since build 26790459) || ' +
+           '(a loop with a duration && !(follow == Self && (blocking || duration < ' +
            '0)))). The spawn hit is the instantiated area\'s (SkillArea.startHit__impl@5263 ops 58-59) and so is ' +
            'the rounded tick count (AreaStep.getExpectedTicks@6076); a loop that is not instantiated is the ' +
            'step\'s own and lands floor(duration / tick) events, none at the start. The bench gave the spawn hit ' +
@@ -6462,10 +6471,11 @@ export function buildCombat(cdb, ctx, assume = {}) {
            'to 10), Swirling Embers (9 to 8) and the Infusion aura Pestilential Aura (7 to 6). Cinder Coat ' +
            'does not move: its area row already says skipFirstTick, so it never had that hit. Pyrh Blessed ' +
            'loses it too (41 to 40) and is in no build: it is the status an affixed gathering node puts on ' +
-           'whoever gathers it (OreAffix_Fire, onOwnerGathered). One row GAINS a hit: Brood Leap\'s floor ' +
-           '(Pocket Hive), 6 events to 7 - an Area step with a loop and a duration and no area props, ' +
-           'which the constructor instantiates and the old "carries area props" test passed over. That ' +
-           'one is unmeasured; it is the shape of Radiant Verdict\'s floor, which is.' },
+           'whoever gathers it (OreAffix_Fire, onOwnerGathered). Rows GAIN a hit: Brood Leap\'s floor ' +
+           '(Pocket Hive), 6 events to 7; and since build 26790459 Dazzling Storm\'s floor, 10 events to 11, and ' +
+           'since build 26954612 Frozen Orb\'s ball, 6 events to 7 - each an Area step with a loop and a duration ' +
+           'and no area props, which the rule instantiates and the old "carries area props" test passed over. ' +
+           'None of the three is measured for its spawn hit; they are the shape of Radiant Verdict\'s floor, which is.' },
     { severity: 'verified', what: 'a slotted rune restates the row\'s vars, and a step that reads one reads the rune\'s',
       why: 'READ: $HSkill.updateSkillInf@21787 ops 62-106 walk the slotted masteries and apply each one\'s props ' +
            '(op 102) and vars (op 105) on top of the rank overrides, before a step\'s duration, range or tick ' +

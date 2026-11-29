@@ -1492,7 +1492,9 @@ if (on) await (async () => { try {
   ok('premise: a Mage can wear one of the level-1 leg rows, one no source holds up', !!legs);
   if (legs) {
     const rowOf = (text) => text.split('\n').find((x) => x.startsWith(legs.id + ' ')) ?? '';
-    const scaled = bench('items', '--class', 'Mage', '--slot', 'legs');
+    // (At L: the command's own default is the cap, MaxLevel, 35 since build
+    // 26954612 and 25 when L was written.)
+    const scaled = bench('items', '--class', 'Mage', '--slot', 'legs', '--level', String(L));
     ok('bench items prints the level it is priced at, with the row\'s beside it', new RegExp(`\\s${L} \\(row ${legs.level}\\)\\s`).test(rowOf(scaled)), rowOf(scaled));
     ok('...and says what that means under the table', /LVL: the level an unpinned piece is priced at/.test(scaled));
     const authored = bench('items', '--class', 'Mage', '--slot', 'legs', '--drops', 'authored');
@@ -4280,8 +4282,8 @@ if (on) try {
 
   // 4d. A tree the walk will not enter for its root's gate is said, not left
   //     to read as points nothing was worth: on the installed data the walk
-  //     names exactly the trees whose root's gate is not open; and where the
-  //     first tree's root carries a status nobody read checkStatus for (an
+  //     names exactly the trees whose root's gate is not open; and where
+  //     every tree's root carries a status nobody read checkStatus for (an
   //     index the column does not name), every tree is closed to the walk,
   //     which spends nothing, and the talent table gives each gate as the
   //     reason in place of "nothing in this tree declares a value".
@@ -4299,9 +4301,14 @@ if (on) try {
     const cols4 = raw4.sheets.find((s) => s.name === 'skill@props@talent')?.columns;
     if (cols4 && !cols4.some((c) => c.name === 'feature')) cols4.push({ name: 'feature', structRef: 'types@props@releaseStatus', opt: true });
     const war4 = raw4.sheets.find((s) => s.name === 'unit').lines.find((u) => u.id === 'Warrior');
-    const root4 = raw4.sheets.find((s) => s.name === 'skill').lines.find((s) => s.id === war4.talentTrees[0].root);
-    root4.props ??= {};
-    root4.props.talent = { ...(root4.props.talent ?? { maxPoints: 1 }), feature: statuses4.length + 5 };
+    // On every root: up to build 26790459 the other tree's root was shut
+    // (Warrior_Talent_Enrage, props.talent.feature Development), and build
+    // 26954612 took that gate off, so the first root alone leaves a tree open.
+    for (const t of war4.talentTrees) {
+      const root4 = raw4.sheets.find((s) => s.name === 'skill').lines.find((s) => s.id === t.root);
+      root4.props ??= {};
+      root4.props.talent = { ...(root4.props.talent ?? { maxPoints: 1 }), feature: statuses4.length + 5 };
+    }
     const synth4 = new Cdb(raw4, { ...cdb.meta });
     const TP4 = buildTalentPlan(synth4, engine.ctx, engine.cat, engine.combat, engine.plan);
     const trees4 = TP4.treeFor('Warrior').trees;
@@ -4448,6 +4455,23 @@ if (on) try {
     war.talentTrees = [first, { root: `Copy_${first.root}`, desc: '', talents: first.talents.map((x) => ({ ...x, skill: `Copy_${x.skill}` })) }];
     data = new Cdb(raw, { ...cdb.meta });
     units.push('Warrior');
+  } else if (units.every((u) => R.treeFor(u).trees.every((t) => t.gate.open === true))) {
+    // Every tree open: build 26954612 took props.talent.feature (Development
+    // on build 26790459) off the four roots that shut one tree a class -
+    // Warrior_Talent_Enrage, Rogue_Talent_Shadow_Blades, Mage_Talent_SparkGolem,
+    // Priest_Talent_Ascendancy. The gate is put back on each class's last
+    // tree's root, as a patch would write it.
+    const raw = JSON.parse(JSON.stringify(cdb.raw));
+    const sheetOf = (name) => raw.sheets.find((s) => s.name === name);
+    const cols = sheetOf('skill@props@talent')?.columns;
+    if (cols && !cols.some((c) => c.name === 'feature')) cols.push({ name: 'feature', structRef: 'types@props@releaseStatus', opt: true });
+    const dev = (/^5:(.*)$/.exec(sheetOf('types@props')?.columns.find((c) => c.name === 'releaseStatus')?.typeStr ?? '')?.[1].split(',') ?? []).indexOf('Development');
+    for (const unit of units) {
+      const trees = R.treeFor(unit).trees;
+      const row = sheetOf('skill').lines.find((s) => s.id === trees[trees.length - 1].root);
+      row.props = { ...(row.props ?? {}), talent: { ...(row.props?.talent ?? { maxPoints: 1 }), feature: dev } };
+    }
+    data = new Cdb(raw, { ...cdb.meta });
   }
   const Rd = talentRules(data);
   for (const unit of units) {
@@ -4705,7 +4729,11 @@ if (on) try {
   const READ = {
     'st.player.HeroSpecialization.getTotalTalentPoints': '6a737e344605',
     'st.player.HeroSpecialization.checkTalentsValidity': '88d391094bef',
-    'st.player.HeroSpecialization.implSetTalentRank': '47b32be4f430',
+    // Re-read on build 26954612 (47b32be4f430 on 26790459): the one change is
+    // a refusal while the hero is in combat, admins aside (ops 5-14), ahead of
+    // everything src/talents.mjs transcribes - when an edit may be made, not
+    // which allocation is legal - so the transcription stands.
+    'st.player.HeroSpecialization.implSetTalentRank': 'b0bcf69bf6c0',
     'st.player.HeroSpecialization.canHaveTalents': 'a7eabfde9638',
     '$HData.checkStatus': '5faf7cd128ae',
   };
@@ -4796,11 +4824,15 @@ group('class skills are chosen, not given');
 if (on) await (async () => { try {
   const eng = createEngine({ quiet: true });
   const T = eng.cdb.enumValues('skill', 'type');
-  // Every class declares six, at the same six levels.
+  // Every class declares five, at the same five levels. (Six up to build
+  // 26790459: build 26954612 took the level-30 one off each unit row's
+  // `skills` - Warrior_BurstOfAnger, Rogue_Darkness, Mage_Overload,
+  // Priest_Miracle - and left the other five where they were.)
   for (const cls of ['Warrior', 'Rogue', 'Mage', 'Priest']) {
     const rows = (eng.cdb.byId('unit').get(cls).skills ?? [])
       .filter((s) => T[eng.cdb.byId('skill').get(s.skill ?? s.ref)?.type ?? -1] === 'ClassSkill');
-    ok(`${cls} declares six class skills`, rows.length === 6, String(rows.length));
+    ok(`${cls} declares five class skills, at 3, 5, 10, 15 and 20`,
+      rows.length === 5 && rows.map((s) => s.level ?? 0).join() === '3,5,10,15,20', rows.map((s) => `${s.skill ?? s.ref}@${s.level}`).join(' '));
     ok(`${cls}: five of them are learned by level 25`,
       rows.filter((s) => (s.level ?? 0) <= 25).length === 5);
   }
@@ -4841,8 +4873,9 @@ if (on) await (async () => { try {
   const one = (id, rank = 1) => mod(id, rank)[0] ?? null;
 
   const sever = one('Warrior_Talent_Sever');
-  ok('Sever is +20% critical damage on weapon skills only',
-    sever && sever.field === 'critDmgMult' && sever.scope === 'weaponSkill' && Math.abs(sever.amount - 0.2) < 1e-9,
+  // (Its row's vars.damage: 0.2 up to build 26790459, 0.3 since 26954612.)
+  ok('Sever is +30% critical damage on weapon skills only',
+    sever && sever.field === 'critDmgMult' && sever.scope === 'weaponSkill' && Math.abs(sever.amount - 0.3) < 1e-9,
     JSON.stringify(sever));
   const maa = one('Warrior_Talent_MasterAtArms', 2);
   // Its guard names BOTH halves - isBaseAttack || isFinalCombo - and the scope
@@ -6106,8 +6139,13 @@ if (on) await (async () => { try {
   const slotName = call ? code.types[init.regs[call.extra[0]]]?.protos?.find((p) => p.pindex === call.args[1])?.name : null;
   ok('initVars seeds the context from skill.getSourceObject()', slotName === 'getSourceObject', String(slotName));
   ok('...and no longer reads the owner anywhere', !/\.owner\b/.test(listing('st.skill.SkillContext.initVars')));
-  ok('a Status answers with its instigator', /this\.instigator/.test(listing('st.skill.Status.getSourceObject'))
-    && fn('st.skill.Status.getSourceObject').ops.length === 2);
+  // (Since build 26790459 a Status holds its instigator twice - the server's
+  // own reference while the client simulates the server, a weak one
+  // otherwise - and answers with one or the other; before, with `instigator`.)
+  const src = listing('st.skill.Status.getSourceObject');
+  const rets = fn('st.skill.Status.getSourceObject')?.ops.filter((o) => o.op === 'Ret').length;
+  ok('a Status answers with its instigator', (/this\.instigator/.test(src) && fn('st.skill.Status.getSourceObject').ops.length === 2)
+    || (/this\.serverInstigator/.test(src) && /this\.weakInstigator/.test(src) && rets === 2 && !/this\.owner/.test(src)), src);
   ok('any other skill answers with its owner', /this\.owner/.test(listing('st.skill.BaseSkill.getSourceObject')));
   ok('the DoT / HoT test that zeroes the crit chance is still in it',
     /isDoT/.test(listing('st.skill.SkillContext.initVars')) && /isHoT/.test(listing('st.skill.SkillContext.initVars')));
@@ -6541,8 +6579,12 @@ if (on) await (async () => { try {
       eng.combat.weaponPowerFor(eng.cat, wl, cls), itemRatio * curve(sameCurve.aptitudes[0]), 1e-9);
   }
 
-  // WHO reads WeaponPower. The fight hands the mainhand's aptitude attributes
-  // to every cast, on the claim that only a base attack scales on the stat.
+  // WHO reads WeaponPower. Up to build 25959898 only a base attack scaled on
+  // the stat. Since build 26790459 weapon skills, their combos, sub-skills and
+  // the statuses they lay do too (Mace_Ice_Skill1, Katana_Hasaki_Skill1,
+  // Scepter_Storm_Combo, Book_Frozenground_Skill2_Dot, ... scaling atb
+  // WeaponPower), and each is priced off the weapon that grants it, not the
+  // main hand's - the next group holds that.
   const typeNames = cdb.enumValues('skill', 'type');
   const readers = new Set();
   for (const s of cdb.lines('skill')) {
@@ -6550,8 +6592,8 @@ if (on) await (async () => { try {
       if ((e.scaling ?? []).some((sc) => sc.atb === 'WeaponPower')) readers.add(typeNames[s.type ?? -1] ?? '(untyped)');
     }
   }
-  ok('only base attacks scale on WeaponPower',
-    readers.size > 0 && [...readers].every((t) => /^Attack[234]?$/.test(t)), [...readers].join(', '));
+  ok('base attacks scale on WeaponPower, and since build 26790459 weapon skills and their combos too',
+    ['Attack', 'Attack2', 'Attack3', 'WeaponSkill', 'AttackCombo'].every((t) => readers.has(t)), [...readers].join(', '));
   // ...and every attribute a skill can mix on has a curve to mix with: an
   // ItemScaling attribute outside the aptitude primaries would keep its 60%
   // and silently lose the 40%.
@@ -7806,10 +7848,24 @@ if (on) await (async () => { try {
   ok('Riptide refunds its own cooldown by a bare `kind`, from a rank, in onHitNewTarget', !!rip, row('Halos_Totem_Skill2').script);
   ok('the compiled hook passes its own skill\'s kind', /= r\d+\.kind/.test(listing('script.skills.Halos_Totem_Skill2.onHitNewTarget'))
     && /SkillScript\.reduceCooldown@/.test(listing('script.skills.Halos_Totem_Skill2.onHitNewTarget')));
-  const onHit = listing('st.skill.BaseSkill.onHit');
+  // Up to build 25959898 onHit called BaseSkill.onHitNewTarget; since build
+  // 26790459 it raises the script's hook itself, through the method slot
+  // (`rN.protoK(hit)`), which is named here off the register's class.
+  const virtual = (text) => {
+    const regs = new Map([...(/\/\/ \d+ regs: ([^\n]*)/.exec(text)?.[1] ?? '').matchAll(/r(\d+):(\S+)/g)].map((m) => [m[1], m[2]]));
+    return text.replace(/r(\d+)\.proto(\d+)\(/g, (all, r, k) => {
+      for (let t = code.types.find((x) => x.name === regs.get(r)); t; t = t.super >= 0 ? code.types[t.super] : null) {
+        const p = (t.protos ?? []).find((q) => q.pindex === Number(k));
+        if (p) return `r${r}.${t.name}.${p.name}@(`;
+      }
+      return all;
+    });
+  };
+  const onHit = virtual(listing('st.skill.BaseSkill.onHit'));
+  const raise = /(?:BaseSkill|SkillScript)\.onHitNewTarget@/;
   ok('onHitNewTarget is raised only for a target the cast had not hit yet',
-    onHit.search(/ArrayObj\.contains@/) > 0 && onHit.search(/BaseSkill\.onHitNewTarget@/) > onHit.search(/ArrayObj\.contains@/)
-      && (onHit.match(/BaseSkill\.onHitNewTarget@/g) ?? []).length === 1);
+    onHit.search(/ArrayObj\.contains@/) > 0 && onHit.search(raise) > onHit.search(/ArrayObj\.contains@/)
+      && (onHit.match(new RegExp(raise.source, 'g')) ?? []).length === 1);
   const priest = build('Priest', 'Halos_Totem');
   const ripRank = Number(rip[1]), ripMu = muOf(priest, ripRank, 'Halos_Totem_Skill2');
   ok('the refund is read at that rank: its own cooldown, on its own landing, by the row\'s var',
@@ -8028,10 +8084,11 @@ if (on) await (async () => { try {
     && viaTicks.every((x) => x.lead === 'own damage IS scored'), JSON.stringify(leads.filter((x) => x.type === 'WeaponPassive')));
 
   // Castigate: the Splash is played when the cast's last bolt ends, and what
-  // it deals is a number the script computes.
+  // it deals is a number the script computes. (The hook takes a second
+  // argument since build 26790459, `onProjectileEnd(proj, wasHit)`.)
   const cast = row('Staff_Censer_Combo');
   ok('Castigate plays its Splash from onProjectileEnd, behind the last-projectile test, with a script-set amount',
-    /function\s+onProjectileEnd\s*\(\s*(\w+)\s*\)\s*\{\s*if\s*\(\s*\1\.skillContext\.projectiles\.length\s*<=\s*1\s*\)\s*\{\s*setDynVal\s*\(\s*1\s*,\s*totalDmg\s*\*\s*vars\.\w+\s*\)\s*;\s*playStep\s*\(\s*Steps\.Splash\b/.test(cast.script), cast.script);
+    /function\s+onProjectileEnd\s*\(\s*(\w+)\s*(?:,\s*\w+\s*)?\)\s*\{\s*if\s*\(\s*\1\.skillContext\.projectiles\.length\s*<=\s*1\s*\)\s*\{\s*setDynVal\s*\(\s*1\s*,\s*totalDmg\s*\*\s*vars\.\w+\s*\)\s*;\s*playStep\s*\(\s*Steps\.Splash\b/.test(cast.script), cast.script);
   const end = (() => {
     const code = readHlb(requireBoot([]));
     return [...code.fnNames].some(([, n]) => n === 'ent.Projectile.onProjectileEnd');
@@ -8141,19 +8198,21 @@ if (on) await (async () => { try {
   }
   ok('every weapon with a moveSet was resolved', checked > 20, `${checked} checked`);
   ok('every weapon swings its own rows and only those', padded.length === 0, padded.slice(0, 6).join(', '));
-  // The weapons whose own rows are fewer than the dead column says - the two
+  // The weapons whose own rows are fewer than the dead column says - the one
   // the old client padded, and a capture net that has one Net_Capture step.
-  // A patch that authors the missing rows, or a fourth weapon that joins
-  // them, changes this list by name.
-  ok('three weapons list fewer links than their moveSet\'s comboLength',
+  // A patch that authors the missing rows, or a third weapon that joins
+  // them, changes this list by name. (Flame of Argol was the third up to
+  // build 25959898: build 26790459 added Scepter_Base_Attack2 and
+  // Scepter_Base_Attack3 to its item's skills, the whole chain.)
+  ok('two weapons list fewer links than their moveSet\'s comboLength',
     JSON.stringify(differ.map((x) => x.split(' ')[0]).sort())
-      === JSON.stringify(['DM_Multispin', 'Net_Basic', 'Scepter_Flamie']), differ.join(', '));
+      === JSON.stringify(['DM_Multispin', 'Net_Basic']), differ.join(', '));
 
   // The two a player swings, by what their rows say.
   const flamie = eng.cat.itemById.get('Scepter_Flamie');
   const fc = eng.plan.baseChain(flamie);
-  ok('Flame of Argol is one swing and its finisher - the two rows its item lists',
-    fc.links.length === 2 && typeOf(fc.links[0]) === 'Attack' && typeOf(fc.links[1]) === 'AttackCombo'
+  ok('Flame of Argol is three swings and its finisher - the four rows its item lists (one swing and the finisher up to build 25959898)',
+    fc.links.length === 4 && fc.links.map(typeOf).join() === 'Attack,Attack2,Attack3,AttackCombo'
       && fc.links.every((id) => flamie.skills.includes(id)), fc.links.join(','));
   const dm = eng.cat.itemById.get('DM_Multispin');
   const dc = eng.plan.baseChain(dm);
@@ -8172,7 +8231,7 @@ if (on) await (async () => { try {
   ok('...the audit entry is verified, with the capture\'s counts', entry?.severity === 'verified'
     && /86 of 87 chains/.test(entry.why) && /113 of the 167 chains/.test(entry.why) && /none of them\s+A1 A2 A3 A3/.test(entry.why) && !/NOT\s+MEASURED on this build/.test(entry.why), entry?.severity ?? 'none');
   const swing = pev.throughput.lines.find((x) => x.id === fc.links[0]);
-  const fin = pev.throughput.lines.find((x) => x.id === fc.links[1]);
+  const fin = pev.throughput.lines.find((x) => x.id === fc.links[fc.links.length - 1]);
   ok('in the fight the finisher lands once per swing', Math.abs(fin.hits / swing.hits - 1) < 0.05,
     `${swing.hits} swings, ${fin.hits} finishers`);
   // The sentence is about the FINISHER, so it is said only of a chain that
@@ -8465,9 +8524,14 @@ if (on) await (async () => { try {
     const foe = byFamily.get('a foe\'s own') ?? [];
     ok('a rank-gated plain Skill row is a foe\'s, never something a build is granted',
       foe.every((id) => !granted.has(id)), foe.filter((id) => granted.has(id)).join(', '));
-    ok('the rows outside weapon, talent and infusion rank stay a handful',
-      rankedElsewhere - infusionRows.length <= 3,
-      `${[...foe, ...(byFamily.get('a consumable\'s') ?? [])].join(', ')}`);
+    // Named, so the next one is seen: three foe rows and the flask since
+    // build 26790459 added the Bagon King's Frozen Cyclone, rank-gated (two
+    // foe rows and the flask before).
+    const elsewhere = [...foe, ...(byFamily.get('a consumable\'s') ?? [])].sort();
+    ok('the rows outside weapon, talent and infusion rank stay a handful: three foe rows and the flask',
+      rankedElsewhere - infusionRows.length === elsewhere.length
+        && elsewhere.join() === 'BagonKing_FrozenCyclone,ConsumeFlask,Ratsar_GreatSlam,Spongeblob_Skill2',
+      elsewhere.join(', '));
   }
   ok('runes live only on class and signature skills',
     runed > 20 && runedElsewhere === 0, `${runedElsewhere} elsewhere of ${runed}`);
@@ -8598,13 +8662,25 @@ if (on) await (async () => { try {
   // with (props.flags & 2 || isSkillExecutionStep) && checkStaticConds.
   // isSkillExecutionStep@21769: `on` 13 or 8 -> false; any rank/mastery
   // condition -> false (hasSkillConds@21767); then the type switch at op 16 -
-  // true for 0, 1, 4, 5, 6, 7, 17, 18, 19, 26 and 22, and for 3 only with
-  // castFlags & 4.
-  const EXEC_IX = new Set([0, 1, 4, 5, 6, 7, 17, 18, 19, 22, 26]);
+  // true for some indexes, and for one (Cast) only with castFlags & 4. The
+  // indexes are the switch's own, read off the listing: build 26790459 took
+  // Aura (19) out of the type column and every later case moved down one, so
+  // the 0, 1, 4, 5, 6, 7, 17, 18, 19, 26 and 22 written here when the test was
+  // are 0, 1, 4, 5, 6, 7, 17, 18, 25 and 21 since.
+  const { readHlb: readHlb2, disasm: disasm2 } = await import('../src/lib/hl.mjs');
+  const code2 = readHlb2(requireBoot([]));
+  const isExec = disasm2(code2, [...code2.fnNames].find(([, n]) => n === '$HSkill.isSkillExecutionStep')?.[0]) ?? '';
+  const cases = (/switch r\d+ \[([^\]]*)\]/.exec(isExec)?.[1] ?? '').trim().split(/\s+/).map((x) => x.split(':').map(Number));
+  const opAt = (n) => new RegExp(`^\\s*${n}: ([^;\\n]*)`, 'm').exec(isExec)?.[1].trim() ?? '';
+  const EXEC_IX = new Set(cases.filter(([, at]) => /^r\d+ = true$/.test(opAt(at))).map(([c]) => c));
+  const CAST_IX = new Set(cases.filter(([, at]) => /\.props$/.test(opAt(at))).map(([c]) => c));
+  ok('premise: the switch reads as cases that are an exec step, and one that is with castFlags & 4',
+    EXEC_IX.size >= 8 && CAST_IX.size === 1 && [...CAST_IX][0] === eng.cdb.enumValues('skill@steps', 'type').indexOf('Cast'),
+    `${[...EXEC_IX].join(',')} / ${[...CAST_IX].join(',')}`);
   const skillConds = (c) => c != null && (c.minRank != null || c.maxRank != null || c.equalRank != null
     || c.mastery != null || c.masteryExclude != null);
   const typed = (st) => st.on !== 13 && st.on !== 8 && !skillConds(st.cond)
-    && (EXEC_IX.has(st.type) || (st.type === 3 && ((st.props?.castFlags ?? 0) & 4) !== 0));
+    && (EXEC_IX.has(st.type) || (CAST_IX.has(st.type) && ((st.props?.castFlags ?? 0) & 4) !== 0));
   const staticOk = (st, rank, ranged) => {
     const c = st.cond ?? {};
     return !(c.minRank != null && rank < c.minRank) && !(c.maxRank != null && rank > c.maxRank)
@@ -9137,7 +9213,20 @@ if (on) await (async () => { try {
     const T = eng.cdb.enumValues('skill', 'type');
     ok('...and isFinalAttack is the AttackCombo type, which is the chain\'s last link',
       new RegExp(`= ${T.indexOf('AttackCombo')} ;`).test(listing('st.skill.BaseSkill.isFinalAttack')), String(T.indexOf('AttackCombo')));
-    const onHit = listing('st.skill.BaseSkill.onHit');
+    // Since build 26790459 onHit raises the script hooks through the
+    // script's method slots (`rN.protoK(hit)`), named here off the
+    // register's class; up to build 25959898 it called BaseSkill.onHitNewTarget.
+    const virtual = (text) => {
+      const regs = new Map([...(/\/\/ \d+ regs: ([^\n]*)/.exec(text)?.[1] ?? '').matchAll(/r(\d+):(\S+)/g)].map((m) => [m[1], m[2]]));
+      return text.replace(/r(\d+)\.proto(\d+)\(/g, (all, r, k) => {
+        for (let t = code.types.find((x) => x.name === regs.get(r)); t; t = t.super >= 0 ? code.types[t.super] : null) {
+          const p = (t.protos ?? []).find((q) => q.pindex === Number(k));
+          if (p) return `r${r}.${t.name}.${p.name}@(`;
+        }
+        return all;
+      });
+    };
+    const onHit = virtual(listing('st.skill.BaseSkill.onHit'));
     ok('onHit raises the new-target hooks before the instigator\'s onInflictHit',
       onHit.indexOf('onHitNewTarget@') > 0 && onHit.indexOf('onHitNewTarget@') < onHit.indexOf('get_instigator@'));
     // The hook Improved Mixture banks on. onInflictStatus has one raise site
@@ -9159,13 +9248,25 @@ if (on) await (async () => { try {
         }
       }
       const names = (fx) => [...(refs.get(fx) ?? [])].join(',');
-      ok('onInflictStatus is raised from exactly one place', slot != null && raisers.size === 1, [...raisers].join(','));
-      ok('...a closure only GameObject.onApplyStatus hands out', names([...raisers][0]) === 'ent.GameObject.onApplyStatus', names([...raisers][0]));
-      ok('...which only Status.start calls: once per status that starts',
-        names(findexOf('ent.GameObject.onApplyStatus')) === 'st.skill.Status.start', names(findexOf('ent.GameObject.onApplyStatus')));
-      const stacks = listing('ent.GameObject.addStacks');
-      ok('addStacks - all a dose already held gets - starts nothing: it refreshes, and raises no apply hook',
-        /Status\.refresh@/.test(stacks) && !/onApplyStatus@|Status\.start@|&fn@/.test(stacks));
+      // Since build 26790459 the client carries neither GameObject.onApplyStatus
+      // nor GameObject.addStacks - each a server-only stub that throws - and
+      // nothing on it raises onInflictStatus: what follows was read on the
+      // builds before (on 25632706: onApplyStatus's closure, called by Status.start alone;
+      // addStacks refreshing), and is held here where the client still
+      // carries the bodies, and said to be server-only where it does not.
+      const stub = (n) => findexOf(n) != null && !!drift.throwOnly(code, findexOf(n));
+      if (stub('ent.GameObject.onApplyStatus') || stub('ent.GameObject.addStacks')) {
+        ok('onInflictStatus\'s raise and addStacks are server-only on this client: both stubs, and no raiser left',
+          stub('ent.GameObject.onApplyStatus') && stub('ent.GameObject.addStacks') && slot != null && raisers.size === 0, [...raisers].join(','));
+      } else {
+        ok('onInflictStatus is raised from exactly one place', slot != null && raisers.size === 1, [...raisers].join(','));
+        ok('...a closure only GameObject.onApplyStatus hands out', names([...raisers][0]) === 'ent.GameObject.onApplyStatus', names([...raisers][0]));
+        ok('...which only Status.start calls: once per status that starts',
+          names(findexOf('ent.GameObject.onApplyStatus')) === 'st.skill.Status.start', names(findexOf('ent.GameObject.onApplyStatus')));
+        const stacks = listing('ent.GameObject.addStacks');
+        ok('addStacks - all a dose already held gets - starts nothing: it refreshes, and raises no apply hook',
+          /Status\.refresh@/.test(stacks) && !/onApplyStatus@|Status\.start@|&fn@/.test(stacks));
+      }
       // (That a status found on the target is not created again is
       // GameObject.addStatus, read on the 2026-08-11 build and a server-only
       // stub on this client - nothing to pin here.)
@@ -11321,8 +11422,9 @@ if (on) await (async () => { try {
     const area = listing('st.skill.AreaStep.getExpectedTicks');
     ok('...and an instantiated area\'s are round(duration / tick), which falls back to the step\'s own when it is not one',
       /this\.isInstantiated/.test(area) && /std\.math_round/.test(area) && /SkillStep\.getExpectedTicks@/.test(area));
+    // (Decided in AreaStep.init since build 26790459, in the constructor before.)
     ok('...an area being instantiated only when its step is of type Area',
-      new RegExp(`= ${stepTypes.indexOf('Area')} ;`).test(listing('st.skill.$AreaStep.__constructor__').split('this.isInstantiated').slice(0, 2).join('')));
+      new RegExp(`= ${stepTypes.indexOf('Area')} ;`).test(listing('st.skill.AreaStep.init').split('this.isInstantiated').slice(0, 2).join('')));
     const val = listing('$HSkill.getStepEffectVal');
     ok('the value is divided by the step\'s expected ticks when it spreads', /\.proto\d+\(\)/.test(val) && / \/ /.test(val));
 
@@ -11511,10 +11613,17 @@ if (on) await (async () => { try {
   const code = readHlb(requireBoot([]));
   const { disasm } = await import('../src/lib/hl.mjs');
   const listing = (name) => disasm(code, [...code.fnNames].find(([, n]) => n === name)?.[0]);
-  const ctor = listing('st.skill.$AreaStep.__constructor__');
-  ok('the constructor decides it once', /this\.isInstantiated = r\d+/.test(ctor.split('\n').slice(-3).join('\n')));
-  ok('...from the telegraph, the travel time, what the area follows, the loop and the blocking flag',
-    ['.telegraph', '.travelTime', '.follow', '.multi', '.loop', '.blocking'].every((f) => ctor.includes(f)));
+  // The rule sat in the constructor up to build 25959898. Since build
+  // 26790459 the constructor only clears the flag (st.skill.$AreaStep.
+  // __constructor__ ops 0-1) and AreaStep.init decides it, with one case more:
+  // a step that lays a status (`props.status.ref`, ops 49-54 and 126).
+  const cleared = listing('st.skill.$AreaStep.__constructor__');
+  const ctor = listing('st.skill.AreaStep.init');
+  ok('the constructor only clears the flag, and init decides it once',
+    /r(\d+) = false[^\n]*\n\s*\d+: this\.isInstantiated = r\1/.test(cleared) && (cleared.match(/this\.isInstantiated = /g) ?? []).length === 1
+      && /this\.isInstantiated = r\d+/.test(ctor) && (ctor.match(/this\.isInstantiated = /g) ?? []).length === 1);
+  ok('...from the telegraph, the travel time, what the area follows, the loop, the blocking flag and the status it lays',
+    ['.telegraph', '.travelTime', '.follow', '.multi', '.loop', '.blocking', '.status'].every((f) => ctor.includes(f)));
   ok('...asking follow for its first two cases', FOLLOW[0] === 'Target' && FOLLOW[1] === 'Self'
     && /r\d+ = 0 ;[^\n]*\n\s*\d+: if r\d+ != r\d+/.test(ctor) && /r\d+ = 1 ;[^\n]*\n\s*\d+: if r\d+ != r\d+/.test(ctor), FOLLOW.join(','));
   ok('...and the step\'s duration for its sign', /get_duration@/.test(ctor));
@@ -11527,7 +11636,8 @@ if (on) await (async () => { try {
     const a = st.props?.area ?? {};
     const follow = a.follow != null ? FOLLOW[a.follow] : null;
     const dur = st.duration == null ? 0 : typeof st.duration === 'string' ? (s.vars?.[st.duration] ?? 0) : st.duration;
-    if (a.telegraph != null || (typeof a.travelTime === 'number' && a.travelTime > 0) || follow === 'Target' || st.props?.multi != null) return true;
+    if (a.telegraph != null || (typeof a.travelTime === 'number' && a.travelTime > 0) || follow === 'Target' || st.props?.multi != null
+      || st.props?.status?.ref != null) return true;
     return st.props?.loop?.tick != null && dur !== 0 && !(follow === 'Self' && (a.blocking === true || dur < 0));
   };
   // Every looping, non-spread, single-effect status aura a hero can wear:
@@ -11605,7 +11715,7 @@ if (on) await (async () => { try {
   // The list the sentence closes on, cut into its three clauses.
   const loses = /lose the spawn hit by it: ([^.]*)\./.exec(why)?.[1] ?? '';
   const unmoved = /\. ([^.]*) does not move: its area row already says skipFirstTick/.exec(why)?.[1] ?? '';
-  const gains = /One row GAINS a hit: ([^.]*)\./.exec(why)?.[1] ?? '';
+  const gains = /Rows GAIN a hit: ([^.]*)\./.exec(why)?.[1] ?? '';
   const tickOf = (s, st) => (typeof st.props.loop.tick === 'string' ? s.vars[st.props.loop.tick] : st.props.loop.tick);
   const dmg = (st) => (st.effects ?? []).some((e) => e.effect === 0 && (e.scaling ?? []).length);
   // Status rows that wrap their wearer in a looping aura for the row's life.
@@ -11639,10 +11749,11 @@ if (on) await (async () => { try {
     const st = s.steps.find((x) => STEP[x.type ?? -1] === 'Area' && x.props?.loop?.tick > 0 && x.props.area == null && dmg(x));
     const span = typeof st.duration === 'string' ? s.vars[st.duration] : st.duration;
     const n = Math.floor(span / st.props.loop.tick + 1e-9);
-    const e = eng.combat.profile(s.id, 3).effects.find((x) => x.stepId === st.id && x.kind === 'Damage');
+    // (A step may carry no id: Dazzling Storm's floor, build 26790459 on.)
+    const e = eng.combat.profile(s.id, 3).effects.find((x) => (x.stepId ?? null) === (st.id ?? null) && x.kind === 'Damage');
     ok(`${s.texts.name}'s floor is instantiated: one event at spawn beside the loop's`, e?.ticks === n + 1, `${e?.ticks} for ${n} + 1`);
-    ok('...and the audit names it as the row that gains one, and as unmeasured', gains.includes(s.texts.name)
-      && new RegExp(n + ' events to ' + (n + 1)).test(gains) && /That one is unmeasured/.test(why), gains);
+    ok('...and the audit names it as a row that gains one, and as unmeasured', gains.includes(s.texts.name)
+      && new RegExp(n + ' events to ' + (n + 1)).test(gains) && /None of the three is measured for its spawn hit/.test(why), gains);
   }
 } catch (e) { crashed(e); } })();
 
@@ -12685,12 +12796,14 @@ if (on) await (async () => { try {
   const at = (socketed) => eng.cat.effectiveLevel(censer, {
     charLevel: 25, stars: 3, rarity: 'Epic', level: 25, socketed,
   });
-  // Twelve items in the game declare an iLevel among the augments, and they are
-  // all Epic Corrupted Gifts. Assert that, so a patch that adds one is noticed.
+  // Twenty-four items in the game declare an iLevel among the augments, and they
+  // are all Epic Corrupted Gifts: twelve up to build 26790459, and build
+  // 26954612 added a second twelve (DemonGearUpgrade_<from>To<to>_2), iLevel 10
+  // each. Assert that, so a patch that adds one is noticed.
   const withILevel = eng.cdb.lines('item')
     .filter((it) => /^Augment/.test(String(it.type)) && it.iLevel != null);
   ok('exactly the Epic Corrupted Gifts carry an iLevel',
-    withILevel.length === 12 && withILevel.every((it) => it.type === 'AugmentDemon' && it.iLevel === 10),
+    withILevel.length === 24 && withILevel.every((it) => it.type === 'AugmentDemon' && it.rarity === 'Epic' && it.iLevel === 10),
     withILevel.map((it) => `${it.id}=${it.iLevel}`).join(', '));
 
   near('an Epic gift is worth a whole effective level',
@@ -14046,8 +14159,12 @@ if (on) await (async () => { try {
   // and what stands toward the next).
   const hits = ev.throughput.lines.reduce((s, x) => s + (x.hits ?? 0), 0);
   const u = line?.ultimate;
+  // (The counter's figures are the mean over the fight's rolled timelines -
+  // sim.mjs divides each by `rolls` - so its fills are floor(taken / cap) a
+  // timeline, and their mean lies within one fill under the mean's.)
   ok('it is a press of the fight, armed by its counter: each cast is one the counter filled',
-    line?.kind === 'active' && u?.cap === p.cap && line.casts === u.arms - u.lost - u.open && u.arms === Math.floor(u.taken / p.cap + 1e-9),
+    line?.kind === 'active' && u?.cap === p.cap && Math.abs(line.casts - (u.arms - u.lost - u.open)) < 1e-9
+      && u.arms <= u.taken / p.cap + 1e-9 && u.arms > u.taken / p.cap - 1,
     JSON.stringify({ kind: line?.kind, casts: line?.casts, u }));
   ok('...and the line says the start was cold', /cold start/.test(line.why ?? ''), line.why ?? '');
   near('its line closes on the headline with the rest',
@@ -14101,7 +14218,11 @@ if (on) await (async () => { try {
       // or still standing when the fight ends).
       const fires = mine[0].casts ?? mine[0].total.damage / mine[0].perCast.damage;
       const u = mine[0].ultimate;
-      near(`${tag}: ...fired as often as one counter fills`, fires, Math.floor((u?.taken ?? NaN) / p.cap + 1e-9) - (u?.lost ?? 0) - (u?.open ?? 0), 1e-9);
+      // (Means over the fight's rolled timelines: the fills a timeline,
+      // floor(taken / cap), averaged - within one of the mean's own.)
+      near(`${tag}: ...fired as often as one counter fills`, fires, (u?.arms ?? NaN) - (u?.lost ?? 0) - (u?.open ?? 0), 1e-9);
+      ok(`${tag}: ...and the fills are what it took over its cap`, u.arms <= u.taken / p.cap + 1e-9 && u.arms > u.taken / p.cap - 1,
+        `${u.arms} fills for ${u.taken} taken over ${p.cap}`);
       const ids = t.lines.map((x) => `${x.id}|${x.kind}|${x.source ?? ''}`);
       ok(`${tag}: no line of the build is there twice`, new Set(ids).size === ids.length,
         ids.filter((x, i) => ids.indexOf(x) !== i).join(', '));
@@ -14587,10 +14708,14 @@ if (on) await (async () => { try {
     `onProc ${slot('onProc')} / onSkillProc ${slot('onSkillProc')}`);
 
   const heat = row('Scepter_Flamie_Skill1'), flamie = row('Scepter_Flamie_Flamie');
-  const fanRe = /getInflictedStatuses\s*\(\s*Skill\.(\w+)\s*\)/;
-  const fanned = fanRe.exec(heat.script)?.[1];
+  // The fan, as a loop over getInflictedStatuses up to build 25959898 and,
+  // since build 26790459, as a closure handed to
+  // `owner.forAllInstigatedStatuses(Skill.<status>, s -> { ... })`.
+  const fanRe = /getInflictedStatuses\s*\(\s*Skill\.(\w+)\s*\)|\bowner\.forAllInstigatedStatuses\s*\(\s*Skill\.(\w+)\s*,\s*\w+\s*->/;
+  const fanM = fanRe.exec(heat.script);
+  const fanned = fanM?.[1] ?? fanM?.[2];
   ok('Heat Emission still plays its Burst from onProc, once per status it fans over',
-    /function\s+onProc\b[\s\S]*for\s*\(\s*\w+\s+in\s+\w+\s*\)[\s\S]*playStep\s*\(\s*Steps\.Burst\b/.test(heat.script)
+    /function\s+onProc\b[\s\S]*(?:for\s*\(\s*\w+\s+in\s+\w+\s*\)|forAllInstigatedStatuses\s*\([^,]*,\s*\w+\s*->\s*\{)[\s\S]*playStep\s*\(\s*Steps\.Burst\b/.test(heat.script)
       && fanned === 'Scepter_Flamie_Flamie', heat.script);
   // The keeper is found by shape: a WeaponPassive of the same item whose own
   // Status step - on Refresh, duration -1 - is that status.
@@ -22476,8 +22601,11 @@ if (on) await (async () => { try {
   // with its reason instead of left out, Fire Blast's stun - raised from
   // onHitNewTarget, on a Burning target - and Luon flame's rank-3 stun on a
   // critical hit: the same scripts on 25632706 and 26790459.)
-  ok('...and the ones with a reason are the two that wait on the foe moving, and two whose hook or test this reader does not take',
-    JSON.stringify([...excused].sort()) === JSON.stringify(['Book_Start_Skill2', 'Halos_Demon_Skill2', 'Scepter_Start_Skill1', 'Staff_Censer_Skill2']),
+  // (Since build 26790459 the Snowball toy's two throws, Activity_Snowball and
+  // Activity_Snowball_Big, hold their target in a status with no duration of
+  // its own, which its onTouchGround stops: no seconds, and said so.)
+  ok('...and the ones with a reason are the two that wait on the foe moving, two whose hook or test this reader does not take, and the Snowball toy\'s two, which have no duration',
+    JSON.stringify([...excused].sort()) === JSON.stringify(['Activity_Snowball', 'Activity_Snowball_Big', 'Book_Start_Skill2', 'Halos_Demon_Skill2', 'Scepter_Start_Skill1', 'Staff_Censer_Skill2']),
     [...excused].sort().join(', '));
 
   // --- which of a cast's own hits land inside its own control -----------------------
@@ -23905,9 +24033,11 @@ group('a bug net is not a weapon');
 if (on) await (async () => { try {
   const eng = createEngine({ quiet: true });
   const net = eng.cat.itemById.get('Net_Basic');
-  ok('the net is the only aptitude-less item that fits a weapon slot',
+  // (Beside the dev/test rows the catalog holds back: build 26790459 added
+  // S_Test, a nameless sword row with no aptitudes.)
+  ok('the net is the only aptitude-less item that fits a weapon slot, dev/test rows aside',
     eng.cat.items.filter((i) => (i.slots ?? []).some((s) => /Slot_Weapon1|Slot_Weapon2|Slot_OffhandWeapon/.test(s))
-      && !(i.aptitudes ?? []).length).map((i) => i.id).join(',') === 'Net_Basic');
+      && !(i.aptitudes ?? []).length && eng.cat.withheld(i)?.kind !== 'dev').map((i) => i.id).join(',') === 'Net_Basic');
   ok('...so it inherits no upgrade perk', eng.cat.upgradeSkillFor(net) === null);
   ok('...and no sockets', eng.cat.socketsFor(net).length === 0);
   ok('...while a real weapon keeps both',
@@ -24050,12 +24180,20 @@ if (on) await (async () => { try {
     for (const t of tables) for (const l of t.loot ?? []) if (l.lootTable) namedOtherwise.add(l.lootTable);
     const heroicShut = (u) => { const h = src.heroicOf(u); return h.known && h.open === false; };
     const shutTable = (t) => !namedOtherwise.has(t) && (heroicOwners.get(t) ?? []).every(heroicShut);
-    ok('every withheld row sits in a loot table, and only in tables nothing names or a shut Heroic names',
-      gone.length > 0 && gone.every((x) => tablesOf(x.item.id).length > 0 && tablesOf(x.item.id).every(shutTable)),
-      gone.filter((x) => !tablesOf(x.item.id).every(shutTable)).map((x) => x.item.id).join(', '));
+    // A row is held back by a shut table, or by a merchant whose gate is
+    // shut on the live server. Since build 26790459 the level files release
+    // every dungeon's Heroic, and on build 26954612 what is held back is the
+    // two rows a Beta-gated debug merchant alone sells (Chest_RSwarowl_AssWiz,
+    // Waist_RBagon_Ass): a shut table holds none.
+    const byTable = gone.filter((x) => /loot table/.test(x.why));
+    const byMerchant = gone.filter((x) => /merchant is \w+-gated/.test(x.why));
+    ok('every withheld row sits in a shut loot table - one nothing names or a shut Heroic names - or is sold by a gated merchant alone',
+      gone.length > 0 && byTable.length + byMerchant.length === gone.length
+        && byTable.every((x) => tablesOf(x.item.id).length > 0 && tablesOf(x.item.id).every(shutTable)),
+      gone.filter((x) => !byMerchant.includes(x) && !tablesOf(x.item.id).every(shutTable)).map((x) => x.item.id).join(', '));
     ok('...and the compiled code names none of those tables either',
-      gone.every((x) => tablesOf(x.item.id).every((t) => src.code.namedBy(t).length === 0)));
-    ok('every withheld row says why in a sentence', gone.every((x) => /loot table/.test(x.why)));
+      byTable.every((x) => tablesOf(x.item.id).every((t) => src.code.namedBy(t).length === 0)));
+    ok('every withheld row says why in a sentence', gone.every((x) => /loot table|merchant/.test(x.why)), gone.map((x) => x.why).join(' | '));
     // A heroic table whose boss's Heroic IS released withholds nothing: the two
     // dungeons build 25959898 released (Cheese Station, Crimson Barracks) gave
     // back every row of MunsterChuck_HM and RobinHoof_HM.
@@ -24091,12 +24229,19 @@ if (on) await (async () => { try {
       `${cat.augmentCandidates('AugmentDemonSigil').length} of ${sigils.length}`);
     ok('...because a shop sells it, at a price', sigils.every((s) => cat.release(s).sources.some((x) => x.kind === 'shop' && x.cost.length)));
 
-    // AN INSTANCE THAT ONLY EXISTS AT THE CAP. Every source of an Epic chest
-    // is a Heroic boss table or a container whose levelRange is the cap.
+    // AN INSTANCE THAT ONLY EXISTS FROM A LEVEL. Every source of an Epic chest
+    // is a Heroic boss table or a container whose levelRange is 25 -
+    // HM_Gear_Cache_25 and HM_Demon_Cache_25 - which was the cap up to build
+    // 25959898; the cap is 35 since build 26954612 (28 on 26790459), and the
+    // containers kept 25. So it is offered from the lowest level a source
+    // makes it at, and not one level below.
     const epicAt = (lvl) => cat.candidates('Slot_Chest', { aptitude: 'Fighter', charLevel: lvl })
       .filter((c) => c.rarity === 'Epic').length;
+    const epicFrom = Math.min(...cat.candidates('Slot_Chest', { aptitude: 'Fighter', charLevel: maxLevel })
+      .filter((c) => c.rarity === 'Epic').map((c) => Math.min(...cat.release(c.item).sources.map((s) => s.floor ?? maxLevel))));
     ok('an Epic chest is offered at the level cap', epicAt(maxLevel) > 0);
-    ok('...and not one level below it', epicAt(maxLevel - 1) === 0, String(epicAt(maxLevel - 1)));
+    ok('...and from the lowest level a source makes it at, not one level below it', epicFrom <= maxLevel && epicAt(epicFrom) > 0
+      && epicAt(epicFrom - 1) === 0, `${epicFrom}: ${epicAt(epicFrom)} / ${epicAt(epicFrom - 1)}`);
     // The shared catalog prices drops as authored, which is where an Epic
     // Demon row (authored level 1, iLevel 1) used to read 1 + 50 = iLevel 51.
     const demon = cat.items.find((i) => i.rarity === 'Epic' && i.level === 1 && cat.canInfuse(i));
@@ -24115,8 +24260,11 @@ if (on) await (async () => { try {
     const state = (id) => cat.infusionSource(id);
     const shut = ids.filter((id) => state(id).state === 'unreleased');
     const inNoTable = ids.filter((id) => tablesOf(cat.infusions.get(id).pattern).length === 0);
-    ok('a pattern in no loot table at all is still learnable when a merchant sells it',
-      inNoTable.length > 0 && inNoTable.every((id) => state(id).state === 'live' && /sells it for/.test(state(id).why)),
+    // (Build 26790459 added the Swarowl infusion, whose three patterns no
+    // source row names at all: neither live nor withheld, and said so.)
+    const sold = inNoTable.filter((id) => state(id).state === 'live' && /sells it for/.test(state(id).why));
+    ok('a pattern in no loot table at all is still learnable when a merchant sells it, and unjudged where nothing names it',
+      sold.length > 0 && inNoTable.every((id) => sold.includes(id) || (state(id).state === 'unknown' && /no source row names it/.test(state(id).why))),
       inNoTable.map((id) => `${id}: ${state(id).state}`).join(', '));
     ok('every unobtainable pattern names the Heroic that is shut',
       shut.every((id) => /Heroic is not released for/.test(state(id).why) && /heroicReleaseStatus/.test(state(id).why)),
@@ -24797,11 +24945,20 @@ if (on) try {
   {
     const src = eng.cat.sources();
     const statRows = eng.cat.items.filter((it) => it.aptitudes.length && !eng.cat.withheld(it));
-    const lonely = statRows.find((it) => src.release(it.id).noSource);
+    let lonely = statRows.find((it) => src.release(it.id).noSource);
     const named = statRows.find((it) => src.release(it.id).state === 'live');
+    // On build 26954612 the only stat-bearing row nothing names is a dev/test
+    // row (Snowball_Test, added by build 26790459), held back for its id: it
+    // is taken under one that does not read as a test row.
+    let devId = null;
+    if (!lonely) {
+      const dev = eng.cat.items.find((it) => it.aptitudes.length && src.release(it.id).noSource && eng.cat.withheld(it)?.kind === 'dev');
+      if (dev) { devId = dev.id; lonely = { id: 'SynthLonelyRow' }; }
+    }
     if (lonely && named) {
       const itemSheet = eng.cdb.sheets.get('item');
-      const renamed = itemSheet.lines.map((l) => ([lonely.id, named.id].includes(l.id) ? { ...l, texts: { ...l.texts, name: 'TODO' } } : l));
+      const renamed = itemSheet.lines.map((l) => (l.id === devId ? { ...l, id: lonely.id } : l))
+        .map((l) => ([lonely.id, named.id].includes(l.id) ? { ...l, texts: { ...l.texts, name: 'TODO' } } : l));
       const todo = Object.create(eng.cdb, {
         sheets: { value: new Map([...eng.cdb.sheets].map(([k, v]) => [k, k === 'item' ? { ...itemSheet, lines: renamed } : v])) },
         raw: { value: { ...eng.cdb.raw, sheets: eng.cdb.raw.sheets.map((s) => (s.name === 'item' ? { ...s, lines: renamed } : s)) } },
@@ -24919,12 +25076,30 @@ if (on) try {
     atRow ? `${atRow.id} at ${atRow.level}: ${cat.sourceLabel(atRow, { charLevel: atRow.level }).text}` : 'none');
   // A row sold by a merchant and by nothing else is priced at the level the
   // merchant makes it at, and names the merchant - a synthetic merchant
-  // selling a row with a level that nothing in the install names.
-  const lonely = cat.items.find((it) => it.aptitudes.length && (it.level ?? 0) > 0 && src.release(it.id).noSource);
+  // selling a row with a level that nothing in the install names. Not a
+  // dev/test row: that one is held back for its id whoever sells it. On build
+  // 26954612 the only row of this shape is one, Snowball_Test (a level-1
+  // sword added by build 26790459, which nothing names), so it is taken under
+  // an id that does not read as a test row, the data moved under the reader.
+  const unnamed = (it) => it.aptitudes.length && (it.level ?? 0) > 0 && src.release(it.id).noSource;
+  let lonely = cat.items.find((it) => unnamed(it) && cat.withheld(it)?.kind !== 'dev');
+  let rowsCdb = cdb;
+  if (!lonely) {
+    const dev = cat.items.find(unnamed);
+    if (dev) {
+      const id = 'SynthLonelyRow';
+      rowsCdb = Object.create(cdb, {
+        sheets: { value: new Map([...cdb.sheets].map(([k, v]) => [k, k === 'item' ? { ...v, lines: v.lines.map((r) => (r.id === dev.id ? { ...r, id } : r)) } : v])) },
+        _byId: { value: new Map() },
+        meta: { value: { ...cdb.meta, cdbSha: `${cdb.meta.cdbSha}-lonely` } },
+      });
+      lonely = { id, level: dev.level };
+    }
+  }
   if (lonely) {
     const asRead = (await import('../src/sources.mjs')).readPrefabRows(cdb.meta.game, { named: src.code.paks });
     const currency = [...cdb.byId('item').values()].find((i) => i.props?.currency);
-    const only = buildCatalog(cdb, eng.ctx, {
+    const only = buildCatalog(rowsCdb, eng.ctx, {
       levelFiles: {
         ...asRead,
         rows: [...asRead.rows, {
@@ -25271,9 +25446,13 @@ if (on) await (async () => { try {
       })),
     }));
     const lowest = moved('min-0', { sheets: remin(0) });
+    // ...the withheld ones included, where the install withholds any: since
+    // build 26790459 the level files release every dungeon's Heroic, and none
+    // of these is withheld to begin with.
     const wasShut = gated.filter((id) => real.release(id).state === 'unreleased');
+    const allReleased = gated.every((id) => real.release(id).state === 'live');
     ok('a line whose minimum is the first case is as live as its table - the withheld ones included',
-      wasShut.length > 0 && gated.every((id) => lowest.release(id).state === 'live'),
+      (wasShut.length > 0 || allReleased) && gated.every((id) => lowest.release(id).state === 'live'),
       gated.filter((id) => lowest.release(id).state !== 'live').slice(0, 3).map((id) => `${id}: ${lowest.release(id).why}`).join(', '));
     if (heroic > 1) {
       const between = moved('min-1', { sheets: remin(1) });
@@ -25450,6 +25629,9 @@ if (on) await (async () => { try {
   // THE BONUS LINE. The row, the level, the type's ratings ratio and the
   // constant - and nothing else: no aptitude divisor (the divide flag is passed
   // false at op 31), no gear ratio (the InfusionBonus rows are gearOnly).
+  // Held on a piece pinned at level 25: since build 26954612 the chest's only
+  // sources (Heroic boss tables) make it at MaxLevel 35, so unpinned on a
+  // level-25 character it stands at 35, not at the 25 the line is worked at.
   const rows = cdb.byId('aptitude').get('InfusionBonus').atbScaling;
   const pool = cat.infusionBonusPool(epic);
   const stat = pool[0];
@@ -25460,17 +25642,17 @@ if (on) await (async () => { try {
     * budget((25 * 10 + epicBonus) / 10, row.start, row.end, K2.earlyMaxLevel) * ratio);
   ok('the bonus rows pay off the gear ratio\'s books', rows.length > 0 && rows.every((e) => e.gearOnly === true));
   near('the line is ratio x the curve at the piece\'s item level x the type\'s ratings ratio, rounded once',
-    cat.infusionBonus(epic, stat, { charLevel: 25 }), want, 1e-9);
+    cat.infusionBonus(epic, stat, { charLevel: 25, level: 25 }), want, 1e-9);
   // By hand on build 25782799: item level 25 x 10 + the Epic bonus 50 = 300, so
   // the curve is read at level 30: budget(30, 150 -> 1000) = 461.0; a Chest's
   // ratings ratio is 0.075 and Item_InfusionBonusRatio 0.4: 13.83, shown as 14.
   if (K2.infusion.bonusRatio === 0.4 && epicBonus === 50 && ratio === 0.075 && row.start === 150 && row.end === 1000) {
-    near('...which is +14 on a level-25 Epic chest', cat.infusionBonus(epic, stat, { charLevel: 25 }), 14, 1e-9);
+    near('...which is +14 on a level-25 Epic chest', cat.infusionBonus(epic, stat, { charLevel: 25, level: 25 }), 14, 1e-9);
   }
   const dual = cat.items.find((i) => i.type === epic.type && cat.canInfuse(i) && i.aptitudes.length === 2
     && cat.release(i).state !== 'unreleased');
   near('a two-aptitude chest pays the same line - no aptitude divisor',
-    cat.infusionBonus(dual, cat.infusionBonusPool(dual)[0], { charLevel: 25 }), want, 1e-9);
+    cat.infusionBonus(dual, cat.infusionBonusPool(dual)[0], { charLevel: 25, level: 25 }), want, 1e-9);
   // An upgraded or socketed piece is a higher item level, and the line rides it.
   ok('the line rides the INSTANCE\'s item level',
     cat.infusionBonus(epic, stat, { charLevel: 25, level: 20 }) < want);
@@ -25492,28 +25674,28 @@ if (on) await (async () => { try {
 
   // THE GATE, on the sheet.
   const rating = (g) => evalChest(g).sheet.get(stat) ?? 0;
-  const base = rating({ item: epic.id });
+  const base = rating({ level: 25, item: epic.id });
   near('lit: an infusion of the piece\'s own faction pays the line - one piece, no set',
-    rating({ item: epic.id, infusion: own, infusionStat: stat }) - base, want, 1e-9);
+    rating({ level: 25, item: epic.id, infusion: own, infusionStat: stat }) - base, want, 1e-9);
   near('dark: another faction\'s infusion pays nothing',
-    rating({ item: epic.id, infusion: other, infusionStat: stat }) - base, 0, 1e-9);
+    rating({ level: 25, item: epic.id, infusion: other, infusionStat: stat }) - base, 0, 1e-9);
   near('lit again when the piece is Prismatic',
-    rating({ item: epic.id, infusion: other, infusionStat: stat, prismatic: true }) - base, want, 1e-9);
-  near('a rolled stat with no infusion pays nothing', rating({ item: epic.id, infusionStat: stat }) - base, 0, 1e-9);
+    rating({ level: 25, item: epic.id, infusion: other, infusionStat: stat, prismatic: true }) - base, want, 1e-9);
+  near('a rolled stat with no infusion pays nothing', rating({ level: 25, item: epic.id, infusionStat: stat }) - base, 0, 1e-9);
   near('an infusion with no stated roll pays nothing - the roll is not guessed',
-    rating({ item: epic.id, infusion: own }) - base, 0, 1e-9);
+    rating({ level: 25, item: epic.id, infusion: own }) - base, 0, 1e-9);
   {
     // ...and the build says what that leaves out, with the ceiling.
-    const ev = evalChest({ item: epic.id, infusion: own });
+    const ev = evalChest({ level: 25, item: epic.id, infusion: own });
     ok('an unstated roll is named, with what it could be worth',
       ev.throughput.unmodelled.some((u) => /state no bonus stat/.test(u.why) && new RegExp(`up to ${want} rating`).test(u.why)),
       JSON.stringify(ev.throughput.unmodelled.filter((u) => u.source === 'infusion').map((u) => u.why)));
     // A stat OUTSIDE the computed pool: a real piece carries whatever the
     // server rolled, so it is priced as stored and named - never refused.
     const paid = [...new Set(rows.map((e) => e.endAtb))].find((a) => !pool.includes(a));
-    const odd = evalChest({ item: epic.id, infusion: own, infusionStat: paid });
+    const odd = evalChest({ level: 25, item: epic.id, infusion: own, infusionStat: paid });
     near('a roll outside the computed pool is priced as stored',
-      (odd.sheet.get(paid) ?? 0) - (evalChest({ item: epic.id }).sheet.get(paid) ?? 0), want, 1e-9);
+      (odd.sheet.get(paid) ?? 0) - (evalChest({ level: 25, item: epic.id }).sheet.get(paid) ?? 0), want, 1e-9);
     ok('...and named as one', odd.throughput.unmodelled.some((u) => /priced as stored/.test(u.why)));
   }
 } catch (e) { crashed(e); } })();
@@ -26514,7 +26696,8 @@ if (on) await (async () => { try {
   const vl = lineOf(wetRun, dotId);
   const dot = ip.read(venom, 1).fight.dots[0];
   ok('a build that lands statuses keeps it ticking', !!vl && vl.hits > 0.5 * wetRun.throughput.elapsed / dot.tick, `${vl?.hits}`);
-  ok('...and never past its own tick clock', vl.hits <= wetRun.throughput.elapsed / dot.tick + 1e-9);
+  ok('...and never past its own tick clock', vl.hits <= wetRun.throughput.elapsed / dot.tick + 1e-9,
+    `${vl?.hits} hits over ${wetRun.throughput.elapsed}s on a ${dot.tick}s tick`);
   // The control a Boss refuses is an attempt and not a status landed: the
   // same Warrior feeds the rider with its stuns on a target that takes them
   // and with nothing on one that does not.
@@ -26893,10 +27076,15 @@ if (on) await (async () => { try {
       held.map((x) => `${x.id}: ${x.u.why}`).join(' | ').slice(0, 300));
   }
   const counted = sitesOf(/addStatus\(\s*owner\s*,\s*(?:Skill\.)?(\w+)\s*,\s*((?:vars\.\w+|\d+))\s*\)\s*;/);
+  // The count is asked of the row's one call that adds the status. Since
+  // build 26790459 Shield_Avalanche_Passive adds its buff from two: with no
+  // count on AttackBlock, and vars.var1 from rank 2 on BlockWellTimed - and
+  // the row's applied entry is the first.
+  const once = (x) => (flat(cdb.byId('skill').get(x.id).script).match(new RegExp(`addStatus\\(\\s*\\w+\\s*,\\s*(?:Skill\\.)?${x.status}\\b`, 'g')) ?? []).length <= 1;
   ok('a plain stack count is carried as a count, and is not refused for it', new Set(counted.map((x) => x.id)).size >= 2
     && counted.every((x) => !x.u || !['count', 'amount'].includes(x.u.refusal))
-    && counted.filter((x) => x.applied).length >= 2
-    && counted.filter((x) => x.applied).every((x) => x.applied.trigger?.count > 0
+    && counted.filter((x) => x.applied && once(x)).length >= 2
+    && counted.filter((x) => x.applied && once(x)).every((x) => x.applied.trigger?.count > 0
       && (/^\d+$/.test(x.arg) ? x.applied.trigger.count === Number(x.arg) : true)),
     counted.map((x) => `${x.id}@${x.rank}: ${x.applied?.trigger?.count} ${x.u?.refusal ?? ''}`).join(' | ').slice(0, 300));
   // A count the script WORKS OUT - a list's length, a local it kept - is the
@@ -29609,8 +29797,13 @@ if (on) await (async () => { try {
   const fx = [...code.fnNames].find(([, n]) => n === 'ent.Unit.canReceiveStatus')?.[0];
   const text = fx != null ? disasm(code, fx) : '';
   const noStunBit = 1 << cdb.enumValues('unit', 'flags').indexOf('NoStun');
+  // Up to build 26790459 it walked the parents itself; since build 26954612
+  // it reads $DataCache.STATUS_TYPES, the type list of each status that
+  // $DataCache.initSkills builds walking the same parents.
+  const init = (() => { const f = [...code.fnNames].find(([, n]) => n === '$DataCache.initSkills')?.[0]; return f != null ? disasm(code, f) : ''; })();
   ok('Unit.canReceiveStatus tests the NoStun flag and walks the status type\'s parents',
-    new RegExp(`= ${noStunBit} ;`).test(text) && /StatusType_Impl_\.get_parent@/.test(text), text.slice(0, 200));
+    new RegExp(`= ${noStunBit} ;`).test(text) && (/StatusType_Impl_\.get_parent@/.test(text)
+      || (/\.STATUS_TYPES\b/.test(text) && /\.STATUS_TYPES = /.test(init) && /StatusType_Impl_\.get_parent@/.test(init))), text.slice(0, 200));
 
   const eng = createEngine({ quiet: true });
   const skills = eng.cdb.byId('skill');
@@ -29979,9 +30172,17 @@ if (on) await (async () => { try {
   const mono = steps.filter((x) => STEP[x.st.type] === 'Mono' && x.st.props?.area != null);
   const hitCounts = steps.filter((x) => x.st.props?.hitCount != null).map((x) => x.st.props.hitCount);
   const monoEntry = entry(/a `Mono` step never cleaves/);
-  ok('premise: every authored hitCount is 1', hitCounts.length > 0 && hitCounts.every((v) => v === 1), hitCounts.join(','));
-  ok('the Mono entry counts the hitCount occurrences and the Mono steps that carry an area', monoEntry?.why.includes(`all ${hitCounts.length} of its occurrences in data.cdb hold the value 1`)
-    && monoEntry.why.includes(`all ${mono.length} Mono steps that carry an area (in ${new Set(mono.map((x) => x.s.id)).size} rows)`), `${hitCounts.length} / ${mono.length}`);
+  // Every authored hitCount is 1 on a Mono step. Since build 26790459 one
+  // occurrence is not 1 at all - BagonKing_BlazingArm's Area step, a foe's,
+  // 100 - and the entry counts it apart, as it is written to.
+  const others = steps.filter((x) => x.st.props?.hitCount != null && x.st.props.hitCount !== 1);
+  ok('premise: every authored hitCount on a Mono step is 1, and the one other value is a foe\'s Area step',
+    hitCounts.length > 0 && steps.filter((x) => STEP[x.st.type] === 'Mono' && x.st.props?.hitCount != null).every((x) => x.st.props.hitCount === 1)
+      && others.map((x) => `${x.s.id}:${STEP[x.st.type]}`).join() === 'BagonKing_BlazingArm:Area', hitCounts.join(','));
+  ok('the Mono entry counts the hitCount occurrences and the Mono steps that carry an area', (others.length
+    ? monoEntry?.why.includes(`${hitCounts.length - others.length} of its ${hitCounts.length} occurrences in data.cdb hold the value 1 and ${others.length} another`)
+    : monoEntry?.why.includes(`all ${hitCounts.length} of its occurrences in data.cdb hold the value 1`))
+    && monoEntry.why.includes(`${mono.length} Mono steps that carry an area (in ${new Set(mono.map((x) => x.s.id)).size} rows)`), `${hitCounts.length} / ${mono.length}`);
 
   // The health clauses: every `<who>.healthRatio <op> vars.<x>` of the sheet.
   const clauses = { target: [], owner: [] };
@@ -49812,7 +50013,10 @@ if (on) await (async () => { try {
     && trig('GM_MassGrab_Combo', 'GM_MassGrab_Passive_Status')?.count === 2);
   // a switch
   const tide = trig('DA_Water_Passive', 'DA_Water_Passive_Status');
-  ok('Tide Warlord switches its status on a condition', /\?\s*1\s*:\s*0\)/.test(row('DA_Water_Passive').script)
+  // (A ternary handed to setStatus up to build 25959898; since build 26790459
+  // enforceStatus's flag, from onRegUpdate.)
+  ok('Tide Warlord switches its status on a condition', (/\?\s*1\s*:\s*0\)/.test(row('DA_Water_Passive').script)
+    || /enforceStatus\(\s*owner\s*,\s*Skill\.DA_Water_Passive_Status\s*,[^;]*healthRatio[^;]*\)/.test(row('DA_Water_Passive').script))
     && /healthRatio/.test(tide?.toggle ?? ''), JSON.stringify(tide));
   ok('...enforceStatus\'s third argument is one too',
     /isInCooldown/.test(trig('DS_Bladeleaf_Passive', 'DS_Bladeleaf_Passive_Status')?.toggle ?? ''));
@@ -49893,16 +50097,25 @@ if (on) await (async () => { try {
   for (const s of cdb.lines('skill')) {
     const body = strip(s.script);
     const alias = new Map([...body.matchAll(/\bvar\s+(\w+)\s*=\s*Skill\.(\w+)\s*;/g)].map((m) => [m[1], m[2]]));
-    for (const m of body.matchAll(/\baddStatus\s*\(\s*([A-Za-z_.]+)\s*,\s*(?:Skill\.)?(\w+)/g)) {
+    // (setStatus as well as addStatus: since build 26790459 the Spark Golem
+    // talents set a count on the golem, `setStatus(golem, Accum, count)`.)
+    for (const m of body.matchAll(/\b(?:addStatus|setStatus)\s*\(\s*([A-Za-z_.]+)\s*,\s*(?:Skill\.)?(\w+)/g)) {
       const status = skills.has(m[2]) ? m[2] : alias.get(m[2]);
       if (!status) continue;
       const fnAt = body.lastIndexOf('function ', m.index);
       const head = /function\s+(\w+)\s*\(([^)]*)\)/.exec(body.slice(fnAt)) ?? [];
       const before = body.slice(fnAt, m.index);
       const who = m[1], params = (head[2] ?? '').split(',').map((x) => x.trim());
+      const whoRe = who.replace(/\./g, '\\.');
+      // A summon is named by its unit (`Unit.Summon_`), by the hook it is
+      // handed in, or - since build 26790459 - by the skill that summoned it,
+      // `var golem = getSummon(Skill.<talent>)`; an ally by a test on the
+      // very unit the call names, `isAlly(hit.target)` (Avalanche's shield).
       const says = /^(?:owner|ownerHero|skill\.owner)$/.test(who) ? 'owner'
-        : new RegExp(`\\b${who.replace(/\./g, '\\.')}\\s*!=\\s*owner\\b`).test(before) ? 'not-owner'
-          : /Unit\.Summon_/.test(before) || (head[1] === 'onSummon' && who === params[0]) ? 'summon'
+        : new RegExp(`\\b${whoRe}\\s*!=\\s*owner\\b`).test(before) ? 'not-owner'
+          : /Unit\.Summon_/.test(before) || (head[1] === 'onSummon' && who === params[0])
+            || new RegExp(`\\bvar\\s+${whoRe}\\s*=\\s*getSummon\\s*\\(`).test(before) ? 'summon'
+          : new RegExp(`(?<![!\\w])isAlly\\s*\\(\\s*${whoRe}\\s*\\)`).test(before) ? 'ally'
             : new RegExp(`for\\s*\\(\\s*${who}\\s+in\\s+getPartyHeroes\\w*\\s*\\(\\s*(?:owner|ownerHero)\\b`).test(before) ? 'party'
               : head[1] === 'onShield' && who === `${params[0]}.owner` ? 'shield-wearer'
                 : /^onAreaEnter(?:ed)?$/.test(head[1] ?? '') && who === params[1] ? 'area-unit' : null;
@@ -49993,8 +50206,8 @@ if (on) await (async () => { try {
       }
     }
   }
-  const unexplained = filed.filter((f) => !sites.some((x) => x.host === f.host && x.status === f.status && (x.says === 'not-owner' || x.says === 'summon')));
-  ok('every status a hero\'s row files as landing on an ally is behind `!= owner` or a summon in its script',
+  const unexplained = filed.filter((f) => !sites.some((x) => x.host === f.host && x.status === f.status && ['not-owner', 'summon', 'ally'].includes(x.says)));
+  ok('every status a hero\'s row files as landing on an ally is behind `!= owner`, an ally test on its recipient or a summon in its script',
     filed.length > 0 && unexplained.length === 0, unexplained.map(label).join(', '));
 
   // A status handed to the WEARER of a status the script names by type goes
@@ -54390,13 +54603,16 @@ if (on) await (async () => { try {
   says('a newer version with a fraction', { ...full, version: 1.5 }, /^this character sheet is version 1\.5, and this bench reads version 1/);
   const asText = readSheet(engine, { ...full, version: '1' });
   ok('...while "1" as text is read as version 1 and named', asText.version === 1 && asText.dropped.some((d) => d.field === 'version' && d.id === '"1"'));
+  // The top is the constant MaxLevel: 25 up to build 25959898, 28 on build
+  // 26790459, 35 on build 26954612.
+  const cap = Math.floor(engine.cdb.constant('MaxLevel'));
   says('a level given beside a sheet that has none, and is no level', { ...full, character: { class: 'Rogue' } },
-    /^the sheet has no level of its own, and the level given for it must be a whole number from 1 to 25, not 30$/, { level: 30 });
+    new RegExp(`^the sheet has no level of its own, and the level given for it must be a whole number from 1 to ${cap}, not ${cap + 5}$`), { level: cap + 5 });
   says('an unknown class', { ...full, character: { class: 'Paladin', level: 25 } }, /^unknown class "Paladin" - a sheet names the unit id \(Warrior, Rogue, Mage, Priest\) or the aptitude id \(Fighter, Assassin, Wizard, Cleric\), in any case$/);
   says('no class', { ...full, character: { level: 25 } }, /^the sheet does not say the character's class - character\.class is required/);
-  says('no level', { ...full, character: { class: 'Rogue' } }, /^the sheet does not say the character's level - character\.level is required, a whole number from 1 to 25$/);
-  for (const bad of [0, 26, 24.5, '25', -1]) {
-    says(`level ${JSON.stringify(bad)}`, { ...full, character: { class: 'Rogue', level: bad } }, /^character\.level must be a whole number from 1 to 25, not /);
+  says('no level', { ...full, character: { class: 'Rogue' } }, new RegExp(`^the sheet does not say the character's level - character\\.level is required, a whole number from 1 to ${cap}$`));
+  for (const bad of [0, cap + 1, 24.5, '25', -1]) {
+    says(`level ${JSON.stringify(bad)}`, { ...full, character: { class: 'Rogue', level: bad } }, new RegExp(`^character\\.level must be a whole number from 1 to ${cap}, not `));
   }
   says('a saved build whose build has no class', { build: { level: 25, gear: {} } }, /^the saved build does not say the character's class - build\.class is required/);
   says('a bare loadout with no level', { class: 'Rogue', gear: {} }, /^the loadout does not say the character's level - level is required/);
@@ -54749,7 +54965,8 @@ if (on) await (async () => { try {
     && lines.includes('Character: Example, Rogue (aptitude Assassin), level 25.') && lines.includes('Weapon-skill rank: 3.'));
   ok('...every drop with its field, id and why', rr.dropped.every((d) => lines.some((l) => l.startsWith(`Dropped ${d.field} (${d.id})`) && l.includes(d.why))));
   ok('...every gap and every unknown key', rr.gaps.every((x) => lines.some((l) => l.includes(x))) && lines.some((l) => /^Unknown key, named and not read: mood\.$/.test(l)));
-  ok('...and an item level the game reported that the bench reads differently', lines.some((l) => /^Item level of Slot_Chest \(Chest_EKobold_AssWiz\): 999 in game, 310 as the bench reads the same piece\.$/.test(l)), lines.join(' | '));
+  // (290: the Epic rarity bonus is 30 since build 26790459, 50 before.)
+  ok('...and an item level the game reported that the bench reads differently', lines.some((l) => /^Item level of Slot_Chest \(Chest_EKobold_AssWiz\): 999 in game, 290 as the bench reads the same piece\.$/.test(l)), lines.join(' | '));
   ok('...while matching ones are summed up in one line', reportLines(readSheet(engine, sheetFull())).includes('Item levels: all 3 the game reported match the bench\'s.'));
 } catch (e) { crashed(e); } })();
 
@@ -55254,14 +55471,20 @@ if (on) await (async () => { try {
   const smite = shown(ev, 'pool', 'class/PriestPrayer Priest_Prayer_Smite');
   const life = shown(ev, 'pool', 'class/PriestPrayer Priest_Prayer_Life');
   const beacon = shown(ev, 'pool', 'class/ClassSkill Priest_BeaconOfHope');
-  ok('the prayers Smite and Life (a healing row), strongly, and the class skill Beacon of Hope from its status - not strongly: the skill puts it on the beacon it summons',
-    smite?.strong === true && life?.strong === true && life.via.join() === 'Priest_Prayer_Life'
+  // The prayers Smite and Life prove nothing on their own since build
+  // 26790459: a talent can start each - Hysterical Prayer's status
+  // `startSkill(Skill.Priest_Prayer_Smite)`, Protective Prayer's buff
+  // `startSkillAtPosition(Skill.Priest_Prayer_Life, ..)` - so either row has a
+  // holder of two kinds, the prayer pool and a talent node, and is evidence of
+  // neither. (Up to build 25959898 the pool alone held them: both strongly.)
+  ok('the prayers Smite and Life are evidence of nothing, a talent starting each as well, and the class skill Beacon of Hope is, from its status - not strongly: the skill puts it on the beacon it summons',
+    smite === null && life === null
       && beacon?.strong === false && beacon.via.join() === 'Priest_BeaconOfHope_Status', says([smite, life, beacon]));
   const bee = shown(ev, 'infusion', 'Infusion_Bee_DPS');
   ok('the infusion Bee (Infusion_Bee_DPS) from its dot - not strongly: the passive puts the dot on the foe',
     bee?.strong === false && bee.via.join() === 'Infusion_Bee_DPS_Dot', says(bee));
   ok('...and nothing else: no entry from the consumables (SparkSurge_Mark, ConsumeFlask, ConsumeFood), Wink\'s own bucket or the other cleric\'s rows',
-    ev.length === 10 && [mace, shield, totem, purging, soothing, sunlight, smite, life, beacon, bee].every(Boolean)
+    ev.length === 8 && [mace, shield, totem, purging, soothing, sunlight, beacon, bee].every(Boolean)
       && !ev.some((e) => e.via.some((id) => ['SparkSurge_Mark', 'ConsumeFlask', 'ConsumeFood', 'Regen / unattributed', 'Sword_Swarm_Skill1', 'Sword_Base_Attack',
         'Enchant_Lifestealing', 'Infusion_Crimson_Support'].includes(id))), says(ev));
 
@@ -56900,7 +57123,13 @@ if (on) await (async () => { try {
   ok('verify on the example log and an imported sheet runs end to end', run.status === 0, tail(run));
   ok('...the header names the imported sheet as the build', run.stdout.includes(`Tester - Warrior 25  1 slots from the imported sheet ${sheet}`), run.stdout.split('\n').find((x) => /slots from/.test(x)) ?? '');
   ok('...the window is the log\'s own span, and the ledger says so', /window: .* - the combat log's own span, first row to last/.test(run.stdout));
-  ok('...and the log is placed on this build by the hash its header names', /capture: recorded on this build \(the farever-combat-log header names the installed hlboot\.dat/.test(run.stdout), tail(run));
+  // The example log names build 25959898's hlboot.dat, so it is on this
+  // build only on that one: the same log with its header naming the
+  // installed one is what the next two hold.
+  const here = file('here.jsonl', [JSON.stringify({ ...head, source: { ...head.source, bootSha256: engine.meta.bootSha } }), ...lines.slice(1)].join('\n') + '\n');
+  const runHere = verify('--capture', here, '--import', sheet);
+  ok('...and the log is placed on this build by the hash its header names', /capture: recorded on this build \(the farever-combat-log header names the installed hlboot\.dat/.test(runHere.stdout), tail(runHere));
+  const jHere = asJson(verify('--capture', here, '--import', sheet, '--json'));
   const j = asJson(verify('--capture', LOG, '--import', sheet, '--json'));
   const damage = events.filter((e) => e.kind === 'damage');
   ok('--json: the character is the log\'s own, the build the import, no snapshot chosen', j?.character === 'Tester' && j.build?.from === 'import' && j.build.file === sheet
@@ -56910,7 +57139,8 @@ if (on) await (async () => { try {
   ok('...it reads the rows the log holds: every damage skill, the uses as presses', sheetCanon(j?.rows?.filter((r) => r.liveHits > 0).map((r) => r.id).sort() ?? [])
     === sheetCanon([...new Set(damage.map((e) => e.skill))].sort()) && sheetCanon([...(j?.pressed ?? [])].sort()) === sheetCanon(['GA_Craft_Skill1', 'Warrior_Charge']),
     JSON.stringify({ rows: j?.rows?.map((r) => r.id), pressed: j?.pressed }));
-  ok('...on this build, by the hash', j?.captureEra?.onThisBuild === true && j.captureEra.sessions.length === 1 && j.captureEra.sessions[0].build === engine.meta.bootSha);
+  ok('...on this build, by the hash', jHere?.captureEra?.onThisBuild === true && jHere.captureEra.sessions.length === 1 && jHere.captureEra.sessions[0].build === engine.meta.bootSha,
+    JSON.stringify(jHere?.captureEra ?? null).slice(0, 300));
 
   // A log that never writes a press is not a window in which nothing was pressed.
   const noPress = events.filter((e) => e.kind !== 'skill_use' && e.kind !== 'skill_context');
@@ -56923,8 +57153,11 @@ if (on) await (async () => { try {
   // The difficulty the header names prices the model; --price-as still wins.
   const boss = 'Ratsar';
   ok('premise: the boss the variant names is a unit with a heroic mode', engine.cdb.byId('unit').has(boss) && !!engine.combat.foe(`${boss}@heroic`, 25));
+  // (The boss's hits are logged at MaxLevel, where a Veteran or Heroic boss
+  // stands: 25 when this was written, 35 since build 26954612.)
+  const maxLevel = Math.floor(engine.cdb.constant('MaxLevel'));
   const onBoss = (difficulty) => [JSON.stringify({ ...head, encounter: { bossKind: boss, difficulty, targetDummy: false, partySize: 1 } }),
-    ...events.map((e) => JSON.stringify(e.targetKind === 'Dummy' ? { ...e, targetKind: boss, targetLevel: 25 } : e))].join('\n') + '\n';
+    ...events.map((e) => JSON.stringify(e.targetKind === 'Dummy' ? { ...e, targetKind: boss, targetLevel: maxLevel } : e))].join('\n') + '\n';
   const heroic = file('heroic.jsonl', onBoss(2));
   const h = asJson(verify('--capture', heroic, '--import', sheet, '--json'));
   ok('a log that says Heroic is priced as its boss @heroic, and says the log decided it', h?.target?.pricedAs === `${boss}@heroic` && h.combatLog?.pricedByLog === true
@@ -57001,8 +57234,10 @@ if (on) await (async () => { try {
 
   // bin/capture.mjs info names the log's build, not a probe boot of unknown size.
   const info = spawnSync(process.execPath, [fileURLToPath(new URL('../bin/capture.mjs', import.meta.url)), 'info', '--file', LOG], { encoding: 'utf8' });
+  // (The build it names, build 25959898's hlboot.dat - the installed one only
+  // on that build.)
   ok('capture.mjs info calls the log\'s session row the build it names', info.status === 0
-    && info.stdout.includes(`a farever-combat-log file, naming its build as ${engine.meta.bootSha}; \`bench verify\` says whether that is the installed one`)
+    && info.stdout.includes(`a farever-combat-log file, naming its build as ${head.source.bootSha256}; \`bench verify\` says whether that is the installed one`)
     && !/\? bytes/.test(info.stdout), tail(info));
   // ...and a log that names none is not sent to verify to ask.
   const nameless = file('nameless.jsonl', [JSON.stringify((({ source, ...rest }) => rest)(head)), ...events.map((e) => JSON.stringify(e))].join('\n') + '\n');
@@ -57178,8 +57413,10 @@ if (on) await (async () => { try {
     && /but Dummy is the training dummy, so it was not one/.test(heroicNoFlag.combatLog.note ?? '') && heroicNoFlag.target.level === 1, JSON.stringify(heroicNoFlag?.combatLog));
   const lowBoss = asJson(run('verify', '--capture', file('heroic-low.jsonl', logOf({ ...head, encounter: { bossKind: 'Ratsar', difficulty: 2, targetDummy: false, partySize: 1 } },
     events.map((e) => (e.targetKind === 'Dummy' ? { ...e, targetKind: 'Ratsar', targetLevel: 20 } : e)))), '--import', sheet, '--json'));
+  // (MaxLevel is the constant's: 25 up to build 25959898, 35 on 26954612.)
   ok('...nor one whose hits on its boss were logged below MaxLevel', lowBoss?.combatLog?.pricedByLog === false
-    && /but the hits on Ratsar were logged at level 20, below MaxLevel 25, so it was not one/.test(lowBoss.combatLog.note ?? ''), JSON.stringify(lowBoss?.combatLog));
+    && new RegExp(`but the hits on Ratsar were logged at level 20, below MaxLevel ${Math.floor(engine.cdb.constant('MaxLevel'))}, so it was not one`).test(lowBoss.combatLog.note ?? ''),
+    JSON.stringify(lowBoss?.combatLog));
 
   // WHAT THE READER SAID: problems and notes, in the ledger and in --json.
   const damageAt = events.findIndex((e) => e.kind === 'damage');

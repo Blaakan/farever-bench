@@ -10926,9 +10926,19 @@ export function buildSkillPlan(cdb, ctx, cat, combat, { classSkillSlots = CLASS_
         // refreshed: Emsay's rows of 2026-11-27 hold at most one on the dummy
         // at a time, 1 143 laid and 1 143 gone), so on one target it is
         // exactly one, and each other marked target adds a play: a floor.
+        //
+        // Since build 26790459 Heat Emission writes its loop as a closure over
+        // the same list, `owner.forAllInstigatedStatuses(Skill.S, s -> {
+        // ... playStep(Steps.Burst, null, s.owner.position) ...
+        // ctx.dmgMult = s.stacks; })` - the statuses S this owner instigated,
+        // by the method's name (its client body is a server-only stub) - and
+        // that is read as the same fan, its parameter the loop's variable.
+        // (The scope holds the open blocks' headers without their braces.)
         let fanNote = null;
         {
-          const fan = /\bvar\s+(\w+)\s*=\s*getInflictedStatuses\s*\(\s*(?:owner\s*,\s*)?(?:Skill\.)?(\w+)\s*\)\s*;[\s\S]*?\bfor\s*\(\s*(\w+)\s+in\s+\1\s*\)/.exec(scope);
+          const closure = /\bowner\.forAllInstigatedStatuses\s*\(\s*(?:Skill\.)?(\w+)\s*,\s*(\w+)\s*->\s*\{?/.exec(scope);
+          const fan = /\bvar\s+(\w+)\s*=\s*getInflictedStatuses\s*\(\s*(?:owner\s*,\s*)?(?:Skill\.)?(\w+)\s*\)\s*;[\s\S]*?\bfor\s*\(\s*(\w+)\s+in\s+\1\s*\)/.exec(scope)
+            ?? (closure ? [closure[0], null, closure[1], closure[2]] : null);
           if (fan) {
             const alias = (n) => new RegExp(`\\bvar\\s+${n}\\s*=\\s*Skill\\.(\\w+)\\s*;`).exec(body)?.[1] ?? n;
             const stId = skills.get(fan[2]) ? fan[2] : alias(fan[2]);
@@ -13642,10 +13652,14 @@ export function buildSkillPlan(cdb, ctx, cat, combat, { classSkillSlots = CLASS_
         // (`whileApplied`), and engine.mjs keeps the buff only when the
         // rotation really applies T - then credited for the whole fight (the
         // reading every always-on status gets, and here an over-read by
-        // however long the first application takes to land).
+        // however long the first application takes to land). Since build
+        // 26790459 the condition is spelled `hasInstigatedStatus(Skill.T)`:
+        // the same question by its name - a status T this owner instigated
+        // stands on somebody (the script's call defaults the unit to the
+        // skill's owner; the body that answers is server-only on the client).
         const whileApplied = (() => {
           if (tail !== ',' || !live.startsWith('enforceStatus', m.index)) return null;
-          const cm = /^\s*hasStatusApplied\s*\(\s*owner\s*,\s*(?:Skill\.)?(\w+)\s*\)\s*\)/
+          const cm = /^\s*(?:hasStatusApplied\s*\(\s*owner\s*,|hasInstigatedStatus\s*\()\s*(?:Skill\.)?(\w+)\s*\)\s*\)/
             .exec(live.slice(m.index + m[0].length));
           const dep = cm ? (skills.has(cm[1]) ? cm[1] : alias.get(cm[1]) ?? null) : null;
           return dep && skills.has(dep) ? dep : null;
@@ -14664,6 +14678,14 @@ export function buildSkillPlan(cdb, ctx, cat, combat, { classSkillSlots = CLASS_
         entry.own = '*';
         entry.step = rowSteps[at?.index]?.id ?? null;
         timed(entry, (instant) => stepAt(rowSteps[at?.index], instant));
+      }
+      // A control with no duration of its own (-1) stands until something
+      // ends it, and has no seconds for the fight to count: the Snowball toy's
+      // Activity_Snowball_Status (build 26790459 on), which its own
+      // onTouchGround stops. Held with that reason rather than as seconds.
+      if (!entry.unpriced && typeof entry.duration === 'number' && entry.duration < 0) {
+        entry.unpriced = 'it has no duration of its own (-1): it stands until something ends it, which this reader does not time';
+        entry.own = null;
       }
       out.push(entry);
     }
@@ -16702,7 +16724,9 @@ export function buildSkillPlan(cdb, ctx, cat, combat, { classSkillSlots = CLASS_
    *   the bank    a status whose `onInflictDamage` and `onProxyDamage` add
    *               `dmg * vars.X` stacks of a mark to the target (any skill but
    *               the mark's own), and whose `onStop` consumes every mark it
-   *               put out: SparkSurge_Status, 0.2, 20 s. The mark's Consume
+   *               put out (`owner.forAllInstigatedStatuses(Skill.<mark>, s ->
+   *               s.consume())` since build 26790459, a loop over
+   *               getInflictedStatuses before): SparkSurge_Status, 0.2, 20 s. The mark's Consume
    *               step is one Damage effect, Raw, ScaleWithStacks |
    *               Unmodifiable: one point per stack, nothing on top.
    *   the gauge   the skill whose `onInflictHit` calls
@@ -16754,9 +16778,17 @@ export function buildSkillPlan(cdb, ctx, cat, combat, { classSkillSlots = CLASS_
         }
         continue;
       }
-      if (!new RegExp(`getInflictedStatuses\\s*\\(\\s*Skill\\.${m[3]}\\s*\\)`).test(stop)) {
+      // Every mark it put out, consumed: `for (s in getInflictedStatuses(
+      // Skill.<mark>)) s.consume()` up to build 25959898, and since build
+      // 26790459 `owner.forAllInstigatedStatuses(Skill.<mark>, s ->
+      // s.consume())` - the same set by its name (the instigated statuses of
+      // that kind; the client's GameObject.forAllInstigatedStatuses is
+      // a stub that throws, the server runs it), as Sharpen Fangs is read.
+      const consumes = new RegExp(`getInflictedStatuses\\s*\\(\\s*Skill\\.${m[3]}\\s*\\)[\\s\\S]*?\\.consume\\s*\\(`).test(stop)
+        || new RegExp(`\\bowner\\.forAllInstigatedStatuses\\s*\\(\\s*Skill\\.${m[3]}\\s*,\\s*(\\w+)\\s*->\\s*\\{?\\s*\\1\\.consume\\s*\\(\\s*\\)`).test(stop);
+      if (!consumes) {
         near ??= `${s.id} banks vars.${m[2]} of the damage dealt as stacks of ${m[3]}, but its onStop does not consume them `
-          + `through getInflictedStatuses(Skill.${m[3]}) - it reads ${quote(stop)}`;
+          + `through getInflictedStatuses(Skill.${m[3]}) or owner.forAllInstigatedStatuses(Skill.${m[3]}, ...) - it reads ${quote(stop)}`;
         continue;
       }
       const share = s.vars?.[m[2]];

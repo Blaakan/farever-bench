@@ -23,7 +23,7 @@
       "prismatic": false,
       "infusion": null,
       "sockets": ["DemonGearUpgradeRare_MPToAP", "FormulaWeaponDevote"],
-      "iLevel": 340
+      "iLevel": 320
     },
     "Slot_Weapon2": {
       "item": "Daggers_DuplicatePoison",
@@ -34,7 +34,7 @@
       "prismatic": false,
       "infusion": null,
       "sockets": ["FormulaWeaponFlamingWeapon"],
-      "iLevel": 370
+      "iLevel": 350
     },
     "Slot_OffhandWeapon": null,
     "Slot_Head": {
@@ -73,7 +73,7 @@
       "infusion": "Infusion_Kobold_DPS",
       "infusionStat": "CritChanceRating",
       "sockets": ["ReinforcedCopperPlate"],
-      "iLevel": 310
+      "iLevel": 290
     },
     "Slot_Back": {
       "item": "Back_EKobold_Ass",
