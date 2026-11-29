@@ -26683,7 +26683,8 @@ if (on) await (async () => { try {
   const vl = lineOf(wetRun, dotId);
   const dot = ip.read(venom, 1).fight.dots[0];
   ok('a build that lands statuses keeps it ticking', !!vl && vl.hits > 0.5 * wetRun.throughput.elapsed / dot.tick, `${vl?.hits}`);
-  ok('...and never past its own tick clock', vl.hits <= wetRun.throughput.elapsed / dot.tick + 1e-9);
+  ok('...and never past its own tick clock', vl.hits <= wetRun.throughput.elapsed / dot.tick + 1e-9,
+    `${vl?.hits} hits over ${wetRun.throughput.elapsed}s on a ${dot.tick}s tick`);
   // The control a Boss refuses is an attempt and not a status landed: the
   // same Warrior feeds the rider with its stuns on a target that takes them
   // and with nothing on one that does not.
