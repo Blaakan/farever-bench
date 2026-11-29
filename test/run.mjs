@@ -6849,6 +6849,51 @@ if (on) await (async () => { try {
     !cdb.raw.sheets.some((sh) => sh.name !== 'attribute' && JSON.stringify(sh.lines ?? []).replace(/"atb":"WeaponPower"/g, '').includes('"WeaponPower"')));
 } catch (e) { crashed(e); } })();
 
+// --- Bitter Cold: a spawn hit once a life, its Pulse from rank 3 -----------------
+// GM_Winter_Passive_Buff is a status on the hero whose area follows it, ticking
+// once a second for as long as the status stands (`duration: -1` on the step)
+// and spending a stack each tick; every weapon skill in combat adds stacks to
+// it and refreshes it (GM_Winter_Passive). Its area is instantiated, so it
+// lands a hit as it goes down - once a LIFE: a refresh plays no step. And its
+// script plays the Pulse from `if (rank >= 3)` in onRegUpdate, every ten
+// seconds of existence. MEASURED on build 26954612 (Emsai's dummy rows of
+// 2026-11-28, snapshot 18): 125 ticks one a second across 60-odd refreshes, 117
+// of them landing (the rest while the hero was out of its 3 m: a dash, the
+// closing Charge), a hit at each of its two status_on rows and none at any
+// refresh, and 11 Pulses over the 123 s it stood. The fight paid the spawn hit
+// once every ten ticks - 147.6 hits against 128, +15.3% - and now pays it at
+// each of its 2 lives: 137 (+7.3%), the ordinary half 84.3 against 84.3.
+group('a status refreshed while it stands lands its area\'s spawn hit once a life, and Bitter Cold\'s Pulse only from rank 3');
+if (on) await (async () => { try {
+  const eng = createEngine({ quiet: true });
+  const BC = 'GM_Winter_Passive_Buff';
+  if (!eng.cdb.byId('skill').has(BC)) { ok('premise: this build has no Bitter Cold (GM_Winter is build 26954612\'s)', true); return; }
+  const at = (r) => eng.combat.profile(BC, r);
+  ok('its script plays the Pulse from rank 3', /if\s*\(\s*rank\s*>=\s*3\s*\)\s*\{[^}]*\{[^}]*playStep\s*\(\s*Steps\.Pulse\s*\)/.test(eng.cdb.byId('skill').get(BC).script));
+  ok('...so the status prices its Pulse at rank 3 and not at ranks 1 and 2',
+    at(3).effects.some((e) => e.stepId === 'Pulse') && !at(2).effects.some((e) => e.stepId === 'Pulse') && !at(1).effects.some((e) => e.stepId === 'Pulse'),
+    [1, 2, 3].map((r) => at(r).effects.map((e) => e.stepId).join('+')).join(' / '));
+  const loop = at(3).effects.find((e) => e.kind === 'Damage' && e.stepId !== 'Pulse');
+  ok('its loop is an instantiated area with one spawn hit, marked on the effect and on its hit times',
+    loop?.spawn === 1 && loop.ticks === Math.floor(eng.cdb.byId('skill').get(BC).duration / 1) + 1 && at(3).hitTimes.filter((h) => h.spawn).length === 1, JSON.stringify(loop));
+  // The share the fight pays once a life: one loop event of the priced status.
+  const sheet = new Map([['WeaponPower', 80], ['Strength', 300], ['Intellect', 120], ['CritChance', 0], ['CritDamage', 150]]);
+  const dummy = { name: 'dummy', level: 35, armor: 0, magicArmor: 0 };
+  const opts = { assume: { fervorScope: 'skills', mastery: true }, targets: 1, swingAttrs: ['Strength', 'Intellect'] };
+  const whole = eng.combat.castOutput(at(3), sheet, dummy, opts);
+  const onlyLoop = eng.combat.castOutput({ ...at(3), effects: [loop] }, sheet, dummy, opts);
+  near('the spawn share is one loop event of the whole', whole.spawnShare, onlyLoop.damage / loop.ticks / whole.damage, 1e-9);
+  // In a fight it is refreshed by every weapon skill: one life, a hit a tick and
+  // a Pulse every ten, and the spawn hit once.
+  const l = emptyLoadout(eng.cat, 'Warrior', 35);
+  l.gear.Slot_Weapon1 = { item: 'GM_Winter', rarity: 'Rare', stars: 0, level: 35 };
+  eng.plan.pruneSelection(l);
+  const ln = eng.evaluate(l, { rank: 3, fight: 60 }).throughput.lines.find((x) => x.id === BC);
+  const ticks = Number(/^(\d+) ticks of/.exec(ln?.why ?? '')?.[1]);
+  ok('premise: a weapon skill refreshes it well inside its life, so it stands as few lives as its ticks allow', ln?.lives >= 1 && ln.lives < ticks / 10, JSON.stringify({ lives: ln?.lives, ticks }));
+  near('its hits are a tick and a tenth of a Pulse a second, and one spawn hit a life', ln.hits, ticks * 1.1 + ln.lives, 0.6);
+} catch (e) { crashed(e); } })();
+
 // --- the base-attack rule, held to a block that was in two states ------------------
 // The audit entry printed the staff as agreement on a block mean: "28.8
 // against 27.5-28.9 over 42", "each in the buff state the block was in". The
@@ -59955,12 +60000,16 @@ if (on) await (async () => { try {
   const eng = createEngine({ quiet: true });
   const { cat, cdb } = eng;
   const DOT = 'Infusion_Bee_DPS_Dot';
-  const times = eng.combat.profile(DOT, 1, new Set())?.hitTimes ?? [];
+  // (At rank 3: its script plays the eruption from `if (rank >= 3 && ...)`,
+  // so below it the status is its ticks alone.)
+  const times = eng.combat.profile(DOT, 3, new Set())?.hitTimes ?? [];
   const area = (cdb.byId('skill').get(DOT)?.steps ?? []).find((s) => s.id === 'Area');
   ok('premise: Hive Venom\'s script plays an Area on the target it ticks on, and the Area ignores the main target',
     area?.props?.area?.ignoreMainTarget === true && /playStep\(Steps\.Area,\s*dmg\.target,/.test(cdb.byId('skill').get(DOT)?.script ?? ''));
   ok('...so its hit is marked as landing on nobody at one target, and the loop\'s ticks are not',
     times.filter((h) => h.off).length === 1 && times.find((h) => h.off).at == null && times.filter((h) => !h.off).length >= 2, JSON.stringify(times));
+  const times1 = eng.combat.profile(DOT, 1, new Set())?.hitTimes ?? [];
+  ok('...and at rank 1, below its script\'s `rank >= 3`, there is no eruption at all', times1.length >= 2 && !times1.some((h) => h.off || h.at == null), JSON.stringify(times1));
   // Two pieces of the Apix faction infused with Hive Venom: its first rank.
   const l = emptyLoadout(cat, 'Rogue', 25);
   l.gear.Slot_Weapon1 = { item: 'Daggers_DuplicatePoison', rarity: 'Epic', stars: 3, level: 25 };

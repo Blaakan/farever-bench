@@ -1243,6 +1243,8 @@ export function buildCombat(cdb, ctx, assume = {}) {
     let ticks = 1;
     let spread = false;
     let spreadMult = 1;
+    // How many of `ticks` are the spawn hit (0 or 1).
+    let spawnHits = 0;
     if (loop && (loop.tick != null)) {
       spread = !!((loop.flags ?? 0) & LOOP_SPREAD) || stepTypeName === 'SelfEffect';
       const tick = skillVal(loop.tick, skill, 0.5); // the column's own default
@@ -1268,6 +1270,7 @@ export function buildCombat(cdb, ctx, assume = {}) {
         // and a loop that is the step's own has no object to land it.
         const instantiated = areaInstantiated(skill, step, stepTypeName);
         const spawnHit = instantiated && !step.props?.area?.skipFirstTick ? 1 : 0;
+        spawnHits = spawnHit;
         ticks = N + spawnHit;
         // targetCooldown gates the SPAWN hit and the re-hits alike: the same
         // target may be touched at t=0 and then once per window, and a window
@@ -1337,7 +1340,7 @@ export function buildCombat(cdb, ctx, assume = {}) {
       if (g?.count > 1 && base && base.props?.followTime === -1
         && cdb.flagNames('projectile', 'flags', base.flags ?? 0).includes('IgnoreNonTarget')) projectiles = g.count;
     }
-    return { ticks, spread, projectiles, mult: (spread ? spreadMult : ticks) * projectiles };
+    return { ticks, spread, projectiles, mult: (spread ? spreadMult : ticks) * projectiles, spawn: spawnHits };
   }
 
   // How long the actor is committed to a cast.
@@ -1643,7 +1646,11 @@ export function buildCombat(cdb, ctx, assume = {}) {
         // targetCooldown that thins the re-hits is spaced a tick apart here
         // (no pressed multi-hit row of this build authors one).
         const spawn = areaInstantiated(skill, st, stepTypeNames[st.type ?? -1] ?? '') && !st.props?.area?.skipFirstTick ? 1 : 0;
-        for (let k = 0; k < n; k++) out.push({ at: k < spawn ? base : base + (0.95 + k - spawn) * tick, w: e.hits / n });
+        // (The spawn hit is marked: a status lands it once a LIFE, where the
+        // loop's other events come once a tick - sim.mjs, "ONCE A LIFE".)
+        for (let k = 0; k < n; k++) {
+          out.push(k < spawn ? { at: base, w: e.hits / n, spawn: true } : { at: base + (0.95 + k - spawn) * tick, w: e.hits / n });
+        }
       }
       if (e.area?.ignoreMainTarget && !e.atPosition) for (let i = from; i < out.length; i++) out[i].off = true;
     }
@@ -1737,6 +1744,41 @@ export function buildCombat(cdb, ctx, assume = {}) {
     // `swingFloor` above. Only the base-attack chain: a weapon skill's cast
     // time is its own business.
     return FILLER_TYPES.has(typeName) ? Math.max(span, swingFloor) : span;
+  }
+
+  // Whether row `s`'s own script plays step `id` at `rank`: some
+  // `playStep(Steps.<id>` in it whose enclosing `if (...)` conditions all hold
+  // at that rank, as far as they test it (`rank OP N`, the ones a condition
+  // with no `||` carries; any other term is not read and holds). The blocks
+  // enclosing a call are `enclosingBlock`'s (skills.mjs), the siblings before
+  // it closed and dropped.
+  function ownScriptPlaysAtRank(s, id, rank) {
+    if (!id) return false;
+    const body = String(s.script ?? '').replace(/\/\*[\s\S]*?\*\//g, ' ').replace(/\/\/[^\n]*/g, ' ');
+    for (const m of body.matchAll(new RegExp('playStep\\s*\\(\\s*Steps\\.' + id + '\\b', 'g'))) {
+      // (enclosingBlock keeps the headers of the blocks that enclose the
+      // call and drops their braces, so each condition is read to its
+      // balancing parenthesis.)
+      const around = enclosingBlock(body.slice(0, m.index));
+      const conds = [];
+      for (const h of around.matchAll(/\bif\s*\(/g)) {
+        let depth = 1, i = h.index + h[0].length;
+        for (; i < around.length && depth > 0; i++) depth += around[i] === '(' ? 1 : around[i] === ')' ? -1 : 0;
+        if (depth === 0) conds.push(around.slice(h.index + h[0].length, i - 1));
+      }
+      let holds = true;
+      for (const c of conds) {
+        if (/\|\||!\s*\(/.test(c)) continue;
+        for (const r of c.matchAll(/(?<![.\w])rank\s*(>=|<=|==|!=|>|<)\s*(\d+)/g)) {
+          const n = Number(r[2]);
+          holds = holds && (r[1] === '>=' ? rank >= n : r[1] === '<=' ? rank <= n
+            : r[1] === '>' ? rank > n : r[1] === '<' ? rank < n
+              : r[1] === '==' ? rank === n : rank !== n);
+        }
+      }
+      if (holds) return true;
+    }
+    return false;
   }
 
   // Flatten a skill into the shape the objective needs. Rank gates on effects
@@ -1981,6 +2023,16 @@ export function buildCombat(cdb, ctx, assume = {}) {
         .test(String(s.script ?? '').replace(/\/\*[\s\S]*?\*\//g, ' ').replace(/\/\/[^\n]*/g, ' '));
       const playedByScript = (stepOnName === 'Code' || stepOnName === 'Trigger')
         && (!s.props?.status || !rowLoops || !ownScriptPlays(st.id));
+      // ...and only at the ranks its script plays it. A looping status's own
+      // Code step folded into its ticks is played from inside the script's
+      // blocks, and a block behind `rank >= N` plays nothing below rank N:
+      // Bitter Cold's Pulse is `if (rank >= 3) { ... playStep(Steps.Pulse) }`
+      // in its onRegUpdate (GM_Winter_Passive_Buff), "from rank 3" in its
+      // weapon's text, and at ranks 1 and 2 the status is its ticks alone.
+      // Every play site is asked; one whose enclosing conditions all hold at
+      // this rank keeps the step (a condition with `||` in it is not read and
+      // holds).
+      if ((stepOnName === 'Code' || stepOnName === 'Trigger') && !playedByScript && !ownScriptPlaysAtRank(s, st.id, rank)) continue;
 
       const stepType = stepTypeNames[st.type ?? -1] ?? null;
       const hits = hitsOf(sv, st, stepType, ownDuration, stepLives);
@@ -2070,6 +2122,9 @@ export function buildCombat(cdb, ctx, assume = {}) {
           // projectiles, unless the loop declares its amount as a total.
           hits: hits.mult,
           ticks: hits.ticks,
+          // ...of which the spawn hit an instantiated area lands as it goes
+          // down: once a life of a status, not once a tick (sim.mjs).
+          ...(hits.spawn ? { spawn: hits.spawn } : {}),
           spread: hits.spread,
           projectiles: hits.projectiles,
           // Whether extra targets standing in the shape also take it.
@@ -3693,6 +3748,7 @@ export function buildCombat(cdb, ctx, assume = {}) {
       };
 
     let damage = 0, heal = 0, shield = 0;
+    let preSum = 0, spawnSum = 0;
     let singleTargetDamage = 0;
     let riderSum;
     let hitCount = 0, hitCountPhysical = 0, hitCountMagic = 0;
@@ -4156,6 +4212,10 @@ export function buildCombat(cdb, ctx, assume = {}) {
         const landed = targets * (1 + again);
         damage += raw * m * landed;
         singleTargetDamage += raw * m * (1 + again);
+        // ...and what of it is the spawn hit of an instantiated area (one
+        // event of `e.ticks`), for a status that lands it once a life.
+        preSum += raw * m * landed;
+        if (e.spawn > 0) spawnSum += raw * m * landed * e.spawn / Math.max(1, e.ticks ?? 1);
         // HOW MANY DAMAGE EVENTS this cast produces, which is what a damage
         // meter counts and what the capture logs a row for. `critRoll.hits` is
         // not it: that one only counts CRITTABLE hits, so a status tick - which
@@ -4288,6 +4348,9 @@ export function buildCombat(cdb, ctx, assume = {}) {
       // How many HITS the cast lands - what onInflictHit is raised for - where
       // `hits` is how many damage instances (onInflictDamage, and the log).
       landings: [...landingsByStep.values()].reduce((n, x) => n + x, 0),
+      // The share of the damage that is an instantiated area's spawn hit,
+      // present only where one is (`spawn` on the effect).
+      ...(spawnSum > 0 && preSum > 0 ? { spawnShare: spawnSum / preSum } : {}),
     };
   }
 
@@ -4539,6 +4602,9 @@ export function buildCombat(cdb, ctx, assume = {}) {
       return {
         damage: whole.damage * per, heal: whole.heal / ticks,
         plain: whole.damage / ticks, riders: whole.riders ?? 0, ownCrit: !!cr,
+        // What share of it is a spawn hit, which the fight pays once a life
+        // (sim.mjs, "ONCE A LIFE").
+        ...(whole.spawnShare > 0 ? { spawnShare: whole.spawnShare } : {}),
         ...(parts.p > 0
           ? (cr ? {} : { critRoll: { p: parts.p, cd: parts.cd, hits: 1, base: whole.damage * parts.mult / ticks, fixed: 0 } })
           : cr ? { critRoll: { ...cr, base: cr.base * per, fixed: cr.fixed * per } }
