@@ -559,7 +559,16 @@ export function buildTalentPlan(cdb, ctx, cat, combat, plan) {
    * from a press, a swing a status replaces, a shield's absorb and what its
    * end sets off. Returns { kind, why } or null.
    */
+  // What a node does on another row's hits that the fight plays: a status
+  // laid on the enemy hit, or time off the weapon skills (skills.mjs
+  // `hitRidersOf`), on a row the fight plays as a line of its own - a status
+  // played on your swings (`swingPlay`: Sunlight) or a chain a swing's hit
+  // sets off (`swingChainOf`: Luminescent Cleave). Labelled by
+  // readableValue, and said by nothing below.
+  const playedHitRiders = (skillId, rank) => plan.hitRidersOf(skillId, rank)
+    .filter((h) => combat.profile(h.on, 1)?.swingPlay || plan.swingChainOf(h.on, 1));
   const stateSaid = (skillId, rank) => {
+    if (playedHitRiders(skillId, rank).length) return null;
     const s = skills.get(skillId);
     const body = liveScript(s?.script ?? '');
     const vars = combat.profile(skillId, rank)?.vars ?? s?.vars ?? {};
@@ -1079,6 +1088,15 @@ export function buildTalentPlan(cdb, ctx, cat, combat, plan) {
         + (chainOwn.by && have?.has(chainOwn.by) ? `, and of a base attack on ${skills.get(chainOwn.by)?.texts?.name ?? chainOwn.by}'s roll,` : '')
         + ` while ${stateName(chainOwn.while)} stands, as a ${chainOwn.affinity ?? 'Physical'} hit on the enemy hit and up to ${chainOwn.count - 1} more within ${chainOwn.range}`] : []),
       ...(chainBy ? [`${pcOf(chainBy.c.byChance)} of your base attacks set off ${skills.get(chainBy.x)?.texts?.name ?? chainBy.x}'s chain while ${stateName(chainBy.c.while)} stands`] : []),
+      // ...and what a node does on such a row's hits, which the fight plays
+      // where that row's line fires (`playedHitRiders`).
+      ...playedHitRiders(skillId, rank).map((h) => {
+        const row = skillNameOf(skills, h.on) ?? h.on;
+        if (h.kind === 'weapon-cooldown') return `${h.seconds}s off your weapon skills each time ${row} deals damage`;
+        const st = skills.get(h.status);
+        return `${skillNameOf(skills, h.status) ?? h.status} (${gives(st?.affixes)}, ${st?.duration}s) on the enemy ${row} hits`
+          + (h.chance < 1 ? `, ${pcOf(h.chance)} of the time` : '');
+      }),
       // ...and the armour a talent takes off one named row's hits, which the
       // fight carries to that row (skills.mjs, Piercing Light on Sunlight).
       ...(s?.type != null && (cdb.enumValues('skill', 'type')[s.type] ?? '') === 'Talent'
