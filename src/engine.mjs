@@ -341,6 +341,9 @@ export function createEngine({ game, assume = {}, fight = {}, quiet = false, cla
     // Projectiles the chain's finisher holds, one a weapon-skill crit, and
     // fires all at once (Blizzard's Ice Stakes) - see plan.shardBanksOf.
     const shardBanks = plan.shardBanksOf(rot.filler.map((x) => x.prof.id), { rank });
+    // A charge each weapon-skill use puts on you and your next attack spends
+    // (Ice-infused Blades) - see plan.attackChargesOf.
+    const attackCharges = plan.attackChargesOf(runable, { rank });
     // A counter every Magic hit of the build climbs on the target, popping at
     // its cap (Flame Bomb) - see plan.magicCountersOf.
     const magicCounters = plan.magicCountersOf(runable,
@@ -636,6 +639,7 @@ export function createEngine({ game, assume = {}, fight = {}, quiet = false, cla
       markProcs,
       detonations,
       shardBanks,
+      attackCharges,
       magicCounters,
       objectBank,
       rank,

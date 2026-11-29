@@ -9469,6 +9469,12 @@ export function buildSkillPlan(cdb, ctx, cat, combat, { classSkillSlots = CLASS_
       };
       break;
     }
+    // ...and a feeder whose stacks the fight lays is read: below the rank its
+    // reset needs (Freezing Cold's `rank >= 3`) the stacks are all it does,
+    // and "everything it does lives in its hscript body" said otherwise.
+    for (let i = unmodelled.length - 1; i >= 0; i--) {
+      if (unmodelled[i].blanket && targetBank?.feeds.some((f) => f.host === unmodelled[i].id)) unmodelled.splice(i, 1);
+    }
 
     // A FOLLOW-UP THAT THROWS ONE PROJECTILE PER CHARGE IT HOLDS. Expulse's
     // recast (Book of Mi'Mizan) is the shape:
@@ -10124,6 +10130,14 @@ export function buildSkillPlan(cdb, ctx, cat, combat, { classSkillSlots = CLASS_
     const golem = sparkGolemOf(loadout, { wield });
     const golemDots = golem?.burn && !liveDots.some((d) => d.status === golem.burn.dot.status)
       ? [{ ...golem.burn.dot, golemBurn: true }] : [];
+    // ...and the burn the golem's hits put up on a marked target is that
+    // dot's rate: "nothing gives Magic Burn Mark a rate" was said beside its
+    // own line (Spark Burn, 275 ticks on Emsay's 2026-11-28 window).
+    if (golemDots.length) {
+      for (let i = unmodelled.length - 1; i >= 0; i--) {
+        if (unmodelled[i].id === golem.burn.dot.status && unmodelled[i].kind === 'no rate') unmodelled.splice(i, 1);
+      }
+    }
     // A status that strikes per stack on its own loop (`stackBoltsOf`): the
     // Katana's Energy Accumulation, stacked by Electrified Ground, a held
     // passive's knock-ups and Tense Slash. The fight keeps its stacks and its
@@ -10485,6 +10499,13 @@ export function buildSkillPlan(cdb, ctx, cat, combat, { classSkillSlots = CLASS_
     for (const step of prof.scripted) {
       const label = `${name}'s ${step.stepId ?? 'unnamed'} step`;
       if (heldBank && (step.stepId === heldBank.step || step.stepId === heldBank.pillar?.step)) continue;
+      // (A pillar the rank has not reached is counted toward behind `rank >=
+      // n` in the release: off at this rank, not a hook this fight lacks.)
+      if (heldBank?.pillarGated && step.stepId === heldBank.pillarGated.step) {
+        refused.push({ step: step.stepId, kind: 'gated off',
+          why: `${label} is laid only from rank ${heldBank.pillarGated.minRank} - the release counts toward it behind \`rank >= ${heldBank.pillarGated.minRank}\` - and this build's is ${opts.rank ?? 1}` });
+        continue;
+      }
       if (!step.stepId) {
         // With no script on the row there is no script to play it from, and
         // saying "played only from script" about it is a reason that is
@@ -17091,6 +17112,50 @@ export function buildSkillPlan(cdb, ctx, cat, combat, { classSkillSlots = CLASS_
   }
 
   /**
+   * A CHARGE EACH WEAPON-SKILL USE PUTS ON YOU AND YOUR NEXT ATTACK SPENDS.
+   * Ice-infused Blades (Stalagmite Ripper's passive) is the shape:
+   *
+   *   passive:  function onSkillProc(ctx) { if (ctx.isWeaponSkill) { addStatus(owner, Skill.B); } }
+   *   status B: function onInflictDamage(dmg) { if (dmg.isAttack) {
+   *               playStep(Steps.S, dmg.target);
+   *               wait(0, () -> { consumeStatus(owner, Skill.B, 1); }); } }
+   *
+   * onSkillProc is raised once a use (Skill.tryConsumeCharge), so each use of
+   * a weapon skill adds a stack, to B's cap at the rank (maxStacks, 2); B
+   * authors no life. Each damage instance of an attack (BaseSkillAccess.
+   * get_isAttack: a base attack or the finisher) that finds a stack plays S,
+   * B's own Damage step, on what it hit, and takes one stack off.
+   * MEASURED 2026-11-28 (Emsay, Stalagmite Ripper in the hand, snapshot #20):
+   * 59 Ice-infused Blades numbers, each named by its step row.
+   * Returned per host: `{ host, hostName, status, name, step, cap }`.
+   */
+  function attackChargesOf(ownedIds, { rank = 1 } = {}) {
+    const out = [];
+    const C = (t) => String(t ?? '').replace(/\s+/g, '');
+    for (const id of new Set(ownedIds)) {
+      const body = liveScript(skills.get(id)?.script ?? '');
+      const fn = body ? stateHook(body, 'onSkillProc') : null;
+      const p = fn?.params[0];
+      if (!p) continue;
+      const m = new RegExp(`^if\\(${p}\\.isWeaponSkill\\)\\{addStatus\\(owner,(?:Skill\\.)?(\\w+)\\);\\}$`).exec(C(fn.text));
+      const b = m ? skills.get(m[1]) : null;
+      if (!b || b.duration > 0) continue;
+      const sb = liveScript(b.script ?? '');
+      const hit = sb ? stateHook(sb, 'onInflictDamage') : null;
+      const q = hit?.params[0];
+      if (!q) continue;
+      const s = new RegExp(`^if\\(${q}\\.isAttack\\)\\{playStep\\(Steps\\.(\\w+),${q}\\.target\\);wait\\(0,\\(\\)->\\{consumeStatus\\(owner,(?:skill\\.kind|Skill\\.${m[1]}),1\\);\\}\\);\\}$`).exec(C(hit.text));
+      const step = s ? (b.steps ?? []).find((x) => x.id === s[1]) : null;
+      const effKinds = cdb.enumValues('skill@steps@effects', 'effect');
+      if (!step || !(step.effects ?? []).some((e) => effKinds[e.effect ?? -1] === 'Damage' && (e.scaling ?? []).length)) continue;
+      const cap = maxStacksOf(m[1], rank);
+      if (!Number.isFinite(cap) || cap < 1) continue;
+      out.push({ host: id, hostName: skills.get(id)?.texts?.name ?? id, status: m[1], name: skillNameOf(skills, m[1]) ?? m[1], step: s[1], cap });
+    }
+    return out;
+  }
+
+  /**
    * A COUNTER ON THE TARGET THAT EVERY MAGIC HIT OF YOURS CLIMBS, and that
    * explodes at its cap. Flame Bomb (Radiance's passive) is the shape:
    *
@@ -18447,7 +18512,7 @@ export function buildSkillPlan(cdb, ctx, cat, combat, { classSkillSlots = CLASS_
     sparkSurgeRefusal,
     weaponSlotsAt, arsenalSlotsAt, typeOf, isBaseAttack, baseChain, resourceGainsOf, talentModifiers, maxStacksOf,
     doseGateOf, hitHooksOf, scriptedRiders, stepIsDead, cooldownGiftsOf, pressCooldownsOf, pressCooldownMissesOf, conduitCooldownOf,
-    empowermentsOf, empowermentIds, empowermentLabel, scriptGapsOf, stackProcsOf, markProcsOf, detonationsOf, shardBanksOf, magicCountersOf,
+    empowermentsOf, empowermentIds, empowermentLabel, scriptGapsOf, stackProcsOf, markProcsOf, detonationsOf, shardBanksOf, attackChargesOf, magicCountersOf,
     silentPayloadsOf,
     objectBankOf,
     slotOpeners, cooldownWindowOf, comboPointGainsOf, selfWindowNodeOf,

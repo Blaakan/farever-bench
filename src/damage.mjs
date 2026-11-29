@@ -4973,6 +4973,20 @@ export function buildCombat(cdb, ctx, assume = {}) {
         const shard = priced(b.step);
         return shard ? { ...b, shard, pillarPriced: b.pillar ? priced(b.pillar.step) : null } : null;
       }).filter(Boolean),
+      // ...and a charge your next attack spends (Ice-infused Blades): the
+      // status row's own Damage step, priced as one hit; the fight counts the
+      // charges spent and prices each at the state it lands in.
+      attackCharges: (opts.attackCharges ?? []).map((b) => {
+        const sp = profile(b.status, opts.rank ?? 1);
+        const step = (sp?.scripted ?? []).find((x) => x.stepId === b.step);
+        if (!sp || !step?.effects?.length) return null;
+        const prof = {
+          ...sp, effects: step.effects,
+          occupancy: 0, cooldown: 0, charges: 1, costs: [], isFiller: false, isCombo: false,
+          scripted: [],
+        };
+        return { ...b, prof, out: castOutput(prof, sheet, target, opts, NO_DEBUFF, live?.mods ?? NO_MODS) };
+      }).filter(Boolean),
       // ...and a counter every Magic hit climbs on the target: its pop is the
       // status's scripted step, priced like a detonation's.
       magicCounters: (opts.magicCounters ?? []).map((mc) => {
