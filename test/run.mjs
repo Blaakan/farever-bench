@@ -41964,6 +41964,79 @@ if (on) await (async () => { try {
   rmSync(dir, { recursive: true, force: true });
 } catch (e) { crashed(e); } })();
 
+// A projectile's number comes with its proj_hit row: the client writes the
+// row just after the number, before the next number of that source on that
+// target (on the 2026-11-28 rows, 5 248 of Shadow Blades' 5 263, 1 932 of the
+// conduit's 1 934, all 288 of Blizzard's), while the hit rows of a projectile
+// come 20-35 ms ahead (the conduit writes two). The oldest unused hit row
+// named the number first, so on Emsay's window Ice Lance's crit took the
+// conduit's hit row 20 ms before it and the conduit's number Ice Lance's: the
+// conduit read 236.7 a crit (its own are 128-142) and Ice Lance 198.4 an
+// ordinary hit. The conduit's second row, and the Snowballs' spare rows, named
+// Frozen Orb's and Snow Dance's numbers. So a proj_hit row just after a number
+// names it first, and takes the projectile's own hit row with it; and the hit
+// row of a row whose every Damage only a projectile lands (a Projectile
+// step's own, or a step played on ProjectileHit) names nothing, once the
+// capture writes that projectile's rows (capture.mjs hitAttributor, damage.mjs
+// hitAffinities `projectile`).
+group('capture: a projectile\'s number is named by the proj_hit row just after it, before an older hit row, and a hit row of a row only a projectile lands names nothing');
+if (on) await (async () => { try {
+  const { streamCapture } = await import('../src/capture.mjs');
+  const eng = createEngine({ quiet: true });
+  const affinities = eng.combat.hitAffinities();
+  const IL = 'Staff_Magefrost_Skill1', CON = 'Mage_Conduit_Projectile', SB = 'Crescent_Dance_Skill2_Buff';
+  const SD2 = 'Crescent_Dance_Skill1_Recast_1', BL = 'Rogue_Talent_Shadow_Blades';
+  ok('premise: the conduit, Ice Lance and the Snowballs deal only where a projectile lands',
+    [IL, CON, SB].every((s) => affinities.projectile.has(s)), [IL, CON, SB].map((s) => affinities.projectile.has(s)).join(' '));
+  ok('...while Shadow Blades (a SkillObject step), Demondash\'s second skill (an Area on Code) and Frozen Orb (an Area) are not held to it',
+    ![BL, 'Daggers_Demondash_Skill2', 'Staff_Magefrost_Skill2'].some((s) => affinities.projectile.has(s)));
+  const dir = mkdtempSync(join(tmpdir(), 'bench-proj-hit-'));
+  const mag = (ts, amount, crit = 0, who = 'Emsay') => `${ts},inflict,${who},Dummy#1,,${amount},${crit},,,affinity=Magic;attack=0`;
+  const phys = (ts, amount) => `${ts},inflict,Emsey,Dummy#1,,${amount},0,,,affinity=Physical;attack=0`;
+  const hit = (ts, skill, who = 'Emsay') => `${ts},hit,${who},Dummy#1,${skill},,,,,n=1`;
+  const proj = (ts, skill, s, who = 'Emsay') => `${ts},proj_hit,${who},Dummy#1,${skill},,,,,step=${s};n=1`;
+  const rows = [
+    // The conduit's two hit rows, then Ice Lance's crit and its rows, then the
+    // conduit's number and its proj_hit.
+    hit(1980, CON), hit(1980, CON),
+    mag(2000, 824, 1), hit(2002, IL), proj(2002, IL, 3),
+    mag(2002, 87), proj(2002, CON, 0),
+    // Snow Dance 2 pressed: its first number takes its hit row; the conduit's
+    // next rows come, then a number of the press with no row of its own, then
+    // the conduit's number.
+    `3960,press,Emsay,T:Dummy#1,${SD2},,,,,kind=${SD2}`,
+    hit(3971, SD2), mag(3975, 460),
+    hit(3979, CON), hit(3980, CON),
+    mag(4000, 496),
+    mag(4033, 142, 1), proj(4033, CON, 0),
+    `4200,skill_end,,Emsay,${SD2},,,,`,
+    // A blade's number with its hit row and proj_hit, and a number after the
+    // proj_hit that no row names.
+    phys(5999, 118), hit(6000, BL, 'Emsey'), proj(6000, BL, 1, 'Emsey'), phys(6000, 66),
+  ];
+  const read = async (lines) => {
+    const path = join(dir, `v14-${lines.length}.csv`);
+    writeFileSync(path, ['ts_ms,event,source,target,skill_id,amount,crit,stacks,max_stacks,extra', ...lines, ''].join('\n'));
+    const got = [];
+    const r = await streamCapture(path, (row) => {
+      if (row.event === 'inflict') got.push(`${row.amount}:${row.skill || '-'}:${row.by ?? '-'}`);
+    }, { affinities });
+    return { got, counts: r.attributed };
+  };
+  const old = await read(rows.filter((l) => !l.includes(',proj_hit,')));
+  ok('control: a capture that writes no proj_hit rows reads the hit rows as before - Ice Lance\'s crit under the conduit\'s first row, the conduit\'s number under its second',
+    old.got[0] === `824:${CON}:hit` && old.got[1] === `87:${CON}:hit`, old.got.slice(0, 2).join(' '));
+  const { got, counts } = await read(rows);
+  ok('Ice Lance\'s crit is Ice Lance\'s and the conduit\'s number the conduit\'s, each by its proj_hit',
+    got[0] === `824:${IL}:proj` && got[1] === `87:${CON}:proj`, got.slice(0, 2).join(' '));
+  ok('the conduit\'s hit rows name nothing else: the press\'s number with no row of its own falls to the press, and the conduit\'s own to its proj_hit',
+    got[2] === `460:${SD2}:hit` && got[3] === `496:${SD2}:cast` && got[4] === `142:${CON}:proj`, got.slice(2, 5).join(' '));
+  ok('a blade lands one number: the one its proj_hit follows, which takes the blade\'s hit row with it, and the number after it is not the blade\'s',
+    got[5] === `118:${BL}:proj` && got[6] === '66:-:-', got.slice(5).join(' '));
+  ok('the reader counts what the projectiles named', counts?.proj === 4 && counts?.cast === 1 && counts?.hit === 1, JSON.stringify(counts));
+  rmSync(dir, { recursive: true, force: true });
+} catch (e) { crashed(e); } })();
+
 // Three rows at one millisecond that named the wrong number on Emsey's
 // Crabgantua fights of 2026-11-28. Acidic Splatter's Area deals nothing (the
 // poison it lays does), and its step and hit rows took the Finisher's own

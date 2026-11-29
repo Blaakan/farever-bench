@@ -306,6 +306,12 @@ export function buildCombat(cdb, ctx, assume = {}) {
   // target's does). A step any call site plays otherwise is left out, and so
   // is named as before (capture.mjs hitAttributor, a step a script plays at
   // once).
+  // And the rows whose every Damage only a projectile lands (`projectile`): a
+  // Projectile step's own effects, or a step played on ProjectileHit (the
+  // conduit's EffectTarget), and no other damaging step - none on a
+  // SkillObject, a Summon or another skill. The client writes such a hit's
+  // proj_hit row just after its number, and its hit rows name none
+  // (capture.mjs hitAttributor, a projectile's own row).
   let hitAffinitiesMemo = null;
   function hitAffinities() {
     if (hitAffinitiesMemo) return hitAffinitiesMemo;
@@ -333,9 +339,11 @@ export function buildCombat(cdb, ctx, assume = {}) {
     }
     const steps = new Map();
     const atOnce = new Map();
+    const projectile = new Set();
     for (const row of cdb.lines('skill')) {
       const roots = new Set();
       let other = false;
+      let landed = 0, unlanded = 0;
       for (const st of row.steps ?? []) {
         let deals = false;
         const own = new Set();
@@ -344,6 +352,10 @@ export function buildCombat(cdb, ctx, assume = {}) {
             deals = true;
             own.add(e.affinity ? affinityOf(e.affinity).root : 'Physical');
           }
+        }
+        if (deals) {
+          if ((stepTypes[st.type] ?? '') === 'Projectile' || stepOnNames[st.on ?? 0] === 'ProjectileHit') landed++;
+          else unlanded++;
         }
         for (const x of own) roots.add(x);
         if (own.size > 1) multi.add(row.id);
@@ -358,6 +370,7 @@ export function buildCombat(cdb, ctx, assume = {}) {
       if (roots.size) of.set(row.id, roots);
       else if ((row.steps ?? []).length && !other
         && !elsewhere.test(String(row.script ?? '').replace(/\/\*[\s\S]*?\*\//g, ' ').replace(/\/\/[^\n]*/g, ' '))) none.add(row.id);
+      if (landed && !unlanded && !other && !elsewhere.test(bare(row.script))) projectile.add(row.id);
       const body = liveScript(row.script ?? '');
       if (!/\b(?:playStep|chainStep)\s*\(/.test(body)) continue;
       const refused = new Set();
@@ -379,7 +392,7 @@ export function buildCombat(cdb, ctx, assume = {}) {
       for (const k of refused) atOnce.delete(k);
     }
     hitAffinitiesMemo = {
-      of, tick, none, multi, steps, atOnce, root: (id) => affinityOf(id).root,
+      of, tick, none, multi, steps, atOnce, projectile, root: (id) => affinityOf(id).root,
       marks: marks.filter((m) => laid.get(m.status) === 1),
     };
     return hitAffinitiesMemo;

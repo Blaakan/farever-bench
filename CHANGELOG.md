@@ -519,6 +519,40 @@ and judged by `bench update`.
 
 ### Fixed
 
+- **A projectile's number is named by its own projectile row.** The client
+  writes a `proj_hit` row just after a projectile's number, before the next
+  number of that source on that target. On the 2026-11-28 rows that holds
+  for 5 248 of Shadow Blades' 5 263 rows, 1 932 of the conduit's 1 934 and
+  all 288 of Blizzard's. A projectile's hit rows come 20-35 ms earlier
+  (the conduit writes two), and the reader took the oldest unused hit row
+  first. So on Emsay's window Ice Lance's crit took the conduit's row from
+  20 ms before it, and the conduit's number took Ice Lance's. The conduit
+  then read 232.8 a crit (its own are 128-142), and Ice Lance 198.4 an
+  ordinary hit against its 165-466. The conduit's spare row and the
+  Snowballs' spare rows named Frozen Orb's, Snow Dance's and the base
+  attacks' numbers.
+  - A `proj_hit` row just after a number now names it first, and the
+    projectile's own hit row is spent with it.
+  - A hit row of a row whose every Damage lands only from a projectile (a
+    Projectile step's own effects, or a step played on ProjectileHit) names
+    nothing (damage.mjs hitAffinities `projectile`). This applies once the
+    capture writes that projectile's rows. A capture without them reads as
+    before.
+
+  Emsay's replayed window goes from per-hit 4 / 8 / 4 to 9 / 7 / 0, and its
+  hit-size share of the gap from -1.4% to +1.1%. Every number now has a
+  line. Per-hit, model against live:
+  - Ice Lance: +20.7% to +2.3%.
+  - the conduit: -18.4% to +3.1%.
+  - the Snowballs: -6.2% to -0.7%.
+  - the first base attack: -18.5% to -0.7%.
+
+  On Emsey's Crabgantua fight, 69 attack-0 numbers that her combo's spare
+  hit rows had named move to Shadow Blades. The combo's only damage is a
+  Mono step, so every number it deals is an attack. Where one blade's hit
+  row and its proj_hit had named two numbers, the second (30 of them) now
+  goes to the poison's clock. No line's figure moves by more than 1.8
+  points. Emsai's and Emsei's verifies do not change.
 - **Blizzard casts its four frost bolts.** Its MainProjectiles step is a
   Projectile step that carries its own Damage effect and generates four
   projectiles. The bench read a projectile count only for a step that lands
