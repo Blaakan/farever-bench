@@ -22522,8 +22522,11 @@ if (on) await (async () => { try {
   // with its reason instead of left out, Fire Blast's stun - raised from
   // onHitNewTarget, on a Burning target - and Luon flame's rank-3 stun on a
   // critical hit: the same scripts on 25632706 and 26790459.)
-  ok('...and the ones with a reason are the two that wait on the foe moving, and two whose hook or test this reader does not take',
-    JSON.stringify([...excused].sort()) === JSON.stringify(['Book_Start_Skill2', 'Halos_Demon_Skill2', 'Scepter_Start_Skill1', 'Staff_Censer_Skill2']),
+  // (Since build 26790459 the Snowball toy's two throws, Activity_Snowball and
+  // Activity_Snowball_Big, hold their target in a status with no duration of
+  // its own, which its onTouchGround stops: no seconds, and said so.)
+  ok('...and the ones with a reason are the two that wait on the foe moving, two whose hook or test this reader does not take, and the Snowball toy\'s two, which have no duration',
+    JSON.stringify([...excused].sort()) === JSON.stringify(['Activity_Snowball', 'Activity_Snowball_Big', 'Book_Start_Skill2', 'Halos_Demon_Skill2', 'Scepter_Start_Skill1', 'Staff_Censer_Skill2']),
     [...excused].sort().join(', '));
 
   // --- which of a cast's own hits land inside its own control -----------------------

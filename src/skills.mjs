@@ -14663,6 +14663,14 @@ export function buildSkillPlan(cdb, ctx, cat, combat, { classSkillSlots = CLASS_
         entry.step = rowSteps[at?.index]?.id ?? null;
         timed(entry, (instant) => stepAt(rowSteps[at?.index], instant));
       }
+      // A control with no duration of its own (-1) stands until something
+      // ends it, and has no seconds for the fight to count: the Snowball toy's
+      // Activity_Snowball_Status (build 26790459 on), which its own
+      // onTouchGround stops. Held with that reason rather than as seconds.
+      if (!entry.unpriced && typeof entry.duration === 'number' && entry.duration < 0) {
+        entry.unpriced = 'it has no duration of its own (-1): it stands until something ends it, which this reader does not time';
+        entry.own = null;
+      }
       out.push(entry);
     }
     const TIMED = /addStatusDuration\s*\(\s*([A-Za-z_.]+)\s*,\s*(?:Skill\.)?([A-Za-z0-9_]+)\s*,\s*(?:vars\.(\w+)|(\d*\.?\d+))\s*[,)]/g;
