@@ -60,7 +60,7 @@ import {
 import {
   compare, eraWarning, modelTarget, parseWindows, chooseSnapshot, INTEGER_STREAM, fillFromEvidence, fillFromPresses, replaySchedule,
   sideShare, swingFactors, sayMissing, pointsSpent, instanceSpan, INSTANCE_SPAN, heldPolicy, nearestHold, instanceFights, addTallies, BOSS_FIGHT,
-  swingGate, healthBands, bandShares, scaleLine,
+  swingGate, healthBands, bandShares, scaleLine, windowFight,
 } from '../src/verify.mjs';
 import { readDump, toLoadout, listCharacters, fromSnapshot, classFromSnapshot } from '../src/inventory.mjs';
 import { skillNameOf } from '../src/skills.mjs';
@@ -6935,22 +6935,23 @@ const commands = {
     // window's swings were read at.)
     const fightOpts = { rank, mix, target: verifyTarget, fight: fightLen, chainFeeds, useFeeds, holdChain: holdChain || nothingToPlay, poolStart,
       ...(sideRead ? { behindFraction: sideRead.share } : {}) };
-    // EACH INSTANCE ITS OWN FIGHT, ITS OWN PRESSES REPLAYED. A window of many
-    // instances fought one after another is that many fights, each from a
-    // fresh target, and the window's rows say which presses went into which
-    // (capture.mjs aggregate, `fought`: every instance's stretches of play,
-    // a break of more than 30 s ending one, and the presses filed to it - a
-    // press that names an instance of the unit names it, an unnamed one or
-    // one cast at another unit is the fought instance's). So each stretch is
-    // played as a fight of its own length,
-    // its presses replayed where they were pressed (verify.mjs
-    // replaySchedule, never cut at a silence), and the ledger compares the
-    // window's rows with every stretch's lines together, over their summed
-    // time. A press filed to an instance after its last row - a Void Fangs
-    // press on the way to the next one, which names no target - opens the
-    // next stretch that starts within the break. The hero's own state
-    // between two instances (cooldowns, the pool) is not carried: each
-    // fight opens cold.
+    // THE INSTANCES AS ONE FIGHT, THEIR OWN PRESSES REPLAYED. A window of many
+    // instances is the hero walking from one to the next, and the window's
+    // rows say which presses went into which (capture.mjs aggregate,
+    // `fought`: every instance's stretches of play, a break of more than
+    // 30 s ending one, and the presses filed to it - a press that names an
+    // instance of the unit names it, an unnamed one or one cast at another
+    // unit is the fought instance's; verify.mjs instanceFights). So the
+    // window is played as one fight from its first stretch to its last, every
+    // press replayed where it was pressed (replaySchedule, never cut at a
+    // silence), and the fight's foe turns from one instance to the next
+    // (verify.mjs windowFight, sim.mjs FIGHT_STORES): the target's side
+    // starts over on an instance the hero had not fought, and hers is
+    // carried - save her cooldowns, which such an instance finds ready, as
+    // a fight of its own did (windowFight says why). A press filed to an
+    // instance after its last row - a Void Fangs press on the way to the
+    // next one, which names no target - goes to the next stretch that starts
+    // within the break.
     let perInstance = null;
     // WHICH FIGHT a window of many instances is priced with: each instance
     // replayed, one free fight, or the searched order (verify.mjs BOSS_FIGHT,
@@ -6993,33 +6994,41 @@ const commands = {
       const bands = healthBands(healthCuts.map((c) => c.threshold));
       const lines = [], tallies = [], bandTime = bands.map(() => 0);
       let seconds = 0, damage = 0, swung = 0;
-      for (const x of fights) {
-        // WHEN THE HERO SWUNG: the chain is swung where the window's own
-        // link ends say it was (sim.mjs `policy.swingsAt`), and between them
-        // the hero stood, walked or dodged. Pressing nothing, the fight swung
-        // about twice the window's links.
-        // ...and the swings that were THIS instance's: the client's hit rows of
-        // a link name the instance struck. The hero's link ends (`skill_end`)
-        // were every swing of hers, the adds' fought at the same moment
-        // among them, and on a Crab Summon a stretch was swung for every
-        // swing at Crabgantua and its other summons - Gash +35% a hit.
-        const ends = (cap.swingHits?.[x.instance] ?? []).filter((e) => e >= x.from - 1000 && e <= x.to + 1000);
-        swung += ends.length;
-        const schedule = replaySchedule(x.presses, { fight: x.seconds, silence: Infinity });
-        Object.assign(schedule.policy, swingGate(ends.map((e) => (e - x.from) / 1000)));
+      // WHEN THE HERO SWUNG: the chain is swung where the window's own link
+      // hits say it was (sim.mjs `policy.swingsAt`), and between them the
+      // hero stood, walked or dodged - pressing nothing, the fight swung
+      // about twice the window's links. Each instance's own: the client's hit
+      // rows of a link name the instance struck (the hero's link ends,
+      // `skill_end`, were every swing of hers, and on a Crab Summon its fight
+      // was swung for every swing at Crabgantua and its other summons - Gash
+      // +35% a hit).
+      const wf = windowFight(fights, { swingHits: cap.swingHits ?? {} });
+      // (No stretch of play at all: nothing to price.)
+      if (wf) {
+        const schedule = replaySchedule(wf.presses, { fight: wf.seconds, silence: Infinity });
+        Object.assign(schedule.policy, swingGate(wf.swings));
         const feeds = replayFeeds(schedule.seq);
-        const shares = bands.length > 1 ? bandShares(cap.damageOn?.[x.instance] ?? [], bands, { from: x.from, to: x.to }) : [1];
+        // (The health bands weighed over every stretch's time: the share each
+        // instance's own damage rows put in each.)
+        const pooled = bands.map(() => 0);
+        let pooledOver = 0;
+        for (const x of fights) {
+          const sh = bands.length > 1 ? bandShares(cap.damageOn?.[x.instance] ?? [], bands, { from: x.from, to: x.to }) : [1];
+          bands.forEach((b, k) => { pooled[k] += (sh[k] ?? 0) * x.seconds; });
+          pooledOver += x.seconds;
+        }
+        swung = wf.swings.length;
+        seconds = wf.seconds;
         bands.forEach((b, k) => {
-          const w = shares[k] ?? 0;
+          const w = pooledOver > 0 ? pooled[k] / pooledOver : (k === 0 ? 1 : 0);
           if (!(w > 0) && k > 0) return;
-          const e = engine.evaluate(built.loadout, { ...fightOpts, fight: x.seconds, policy: schedule.policy, chainFeeds: feeds.chainFeeds, useFeeds: feeds.useFeeds,
-            ...(b.rep < 1 ? { targetHealth: b.rep } : {}) });
+          const e = engine.evaluate(built.loadout, { ...fightOpts, fight: wf.seconds, policy: schedule.policy, chainFeeds: feeds.chainFeeds, useFeeds: feeds.useFeeds,
+            foeSwaps: wf.swaps, ...(b.rep < 1 ? { targetHealth: b.rep } : {}) });
           if (k === 0) tallies.push({ ...schedule.tally, cut: { ...schedule.tally.cut }, notReadyBy: { ...schedule.tally.notReadyBy }, unknownBy: { ...schedule.tally.unknownBy } });
-          bandTime[k] += w * x.seconds;
+          bandTime[k] += w * wf.seconds;
           if (!(w > 0)) return;
-          for (const l of e.throughput.lines ?? []) { const s = scaleLine(l, w); lines.push(s); damage += s.total?.damage ?? 0; }
+          for (const l of e.throughput.lines ?? []) { const sl = scaleLine(l, w); lines.push(sl); damage += sl.total?.damage ?? 0; }
         });
-        seconds += x.seconds;
       }
       const tally = addTallies(tallies);
       perInstance = {
@@ -7064,10 +7073,10 @@ const commands = {
     // Both clocks, for the RATE: the model's fight as it was played, and the
     // capture's time in play over the rows read.
     const clocks = { modelSeconds: ev.throughput.fight ?? fightLen ?? fightSetup.seconds, liveSeconds: cap.activeMs > 0 ? cap.activeMs / 1000 : null };
-    // A window replayed instance by instance is the window: its fights run
-    // side by side where adds were fought at once (the Crab Summons' 59
-    // stretches add up to 2 515 s of a window in play for 961), so its RATE
-    // is taken on the window's own clock, its lines against the window's.
+    // A window replayed instance by instance is the window: its one fight
+    // runs from its first stretch to its last, through the breaks between
+    // them that the window's time in play leaves out, so its RATE is taken
+    // on the window's own clock, its lines against the window's.
     if (perInstance && clocks.liveSeconds > 0) clocks.modelSeconds = clocks.liveSeconds;
     let cmp = compare({ modelLines: ev.throughput.lines, captureGroups: cap.groups, pressed, ...clocks });
     // WHAT WAS CARRIED INTO A WINDOW THAT PRESSED NOTHING. Such a window is
@@ -7702,10 +7711,11 @@ const commands = {
           : `the model's spent ${p.model.toFixed(1)}${p.cap != null ? ` (the pool holds ${p.cap})` : ''}`)));
     }
     if (perInstance) {
-      console.log(f.dim(`  the window holds ${perInstance.instances} instance${perInstance.instances === 1 ? '' : 's'} of ${wantArchetype}: each of its ${perInstance.stretches} stretches of play is a fight of its own, `
-        + `its own ${perInstance.presses.toLocaleString()} presses replayed where they were pressed, ${perInstance.seconds.toFixed(1)}s in all`
+      console.log(f.dim(`  the window holds ${perInstance.instances} instance${perInstance.instances === 1 ? '' : 's'} of ${wantArchetype}: its ${perInstance.stretches} stretches of play are one fight of ${perInstance.seconds.toFixed(1)}s `
+        + `whose target turns from one instance to the next, the hero's side carried and the target's started over on one she had not fought (her cooldowns ready on it), `
+        + `its ${perInstance.presses.toLocaleString()} presses replayed where they were pressed`
         + (perInstance.dropped ? ` (${perInstance.dropped.toLocaleString()} presses filed to its instances that fall in no stretch of play are left out)` : '')
-        + `; the chain is swung where the window's ${perInstance.swings.toLocaleString()} link ends say it was`
+        + `; the chain is swung where the window's ${perInstance.swings.toLocaleString()} link hits on its instances say it was`
         + (perInstance.health ? `, and ${(perInstance.health.below * 100).toFixed(0)}% of the time the target stood under `
           + `${[...new Set(perInstance.health.cuts.map((c) => `${+(c.threshold * 100).toFixed(2)}%`))].join(', ')} health (${[...new Set(perInstance.health.cuts.map((c) => skillNameOf(engine.cdb.byId('skill'), c.row) ?? c.row))].join(', ')}), `
           + 'read off the damage every source dealt it, the instance taken to die at its last row' : '')

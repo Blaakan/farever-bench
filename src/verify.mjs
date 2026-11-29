@@ -1208,11 +1208,12 @@ export function nearestHold(tried = [], { unheld, want }) {
   return best;
 }
 
-// A WINDOW OF MANY INSTANCES, ONE FIGHT EACH. capture.mjs aggregate's
+// A WINDOW OF MANY INSTANCES, ITS STRETCHES OF PLAY. capture.mjs aggregate's
 // `fought` holds every followed instance's stretches of play ([from, to] in
 // ms, a break of more than `breakMs` ending one) and the presses filed to it.
-// Each stretch is a fight: it opens at its first row or the first press
-// filed to it, whichever is earlier, and lasts to its last row. A press goes
+// A stretch opens at its first row or the first press filed to it,
+// whichever is earlier, and lasts to its last row (`windowFight` plays them
+// all as one fight). A press goes
 // to the stretch of its own instance it falls in, from a break before that
 // stretch's first row to its last; one that falls in none of them - filed
 // to an instance after its last row, as an unnamed press on the way to the
@@ -1245,6 +1246,101 @@ export function instanceFights(fought = [], { breakMs = 30_000 } = {}) {
   };
 }
 
+// ...AND THE WHOLE WINDOW AS ONE FIGHT WHOSE FOE CHANGES (sim.mjs
+// FIGHT_STORES, `foeSwaps`): the hero walks from one instance to the next
+// with her resources, the chain's place, the Combo Points and her own
+// statuses, and the target's side starts over on an instance she has not
+// fought and is handed back on one she returns to. Every stretch's presses
+// at their own instant, from the window's first stretch to its last; the
+// chain swung where an instance's own link hits were (`swingHits`, inside
+// one of its stretches, `slackMs` either side). The foe is the instance of
+// the latest press filed to it or link that struck it; when that one's
+// fight is over (its last row) the foe turns to another whose fight runs
+// on, or else to the next one struck; and an instance left while its fight
+// runs on is visited again at its last row, so the statuses on it tick to
+// the end of its fight.
+// AN INSTANCE THE FIGHT HAS NOT FOUGHT FINDS THE HERO'S COOLDOWNS READY
+// (`ready`), as a fight of its own did. MEASURED on the owner's twelve boss
+// windows of build 26954612: carried, they refused the presses the game
+// made - on Emsey's Crabgantua #7 the model refused 709 of 3 987 presses
+// as not ready against 426 fought instance by instance (Death Mark 4 to 34,
+// Urge to Kill 2 to 32, Finisher 71 to 138) - while the window's rows have
+// Death Mark pressed 85 times and Marked put up 85 times, 23 of its gaps
+// under 30 s against its 90 s cooldown (a kill while Marked hands it back:
+// Rogue_AssassinMark_Status onReceiveKill, with mastery M1, a death this
+// fight does not play), and Urge to Kill 83 times for 80 of its statuses,
+// 20 gaps under 30 s against 120 s (what hands that one back is not read).
+// Marked stood at 37.1% of the priced hits where the rows have it at 59.5%
+// (59.8% instance by instance), every line of the window some 3 points
+// lower a hit, and the per-hit error over the twelve was 5.05%; with the
+// cooldowns ready it is 3.58% (see BOSS_FIGHT).
+// Returns { seconds, presses: [{ t, id }], swings: [t], swaps: [{ at, key,
+// ready? }] } in seconds from the window's first stretch, or null.
+export function windowFight(fights = [], { swingHits = {}, slackMs = 1000 } = {}) {
+  if (!fights.length) return null;
+  const t0 = Math.min(...fights.map((x) => x.from));
+  const t1 = Math.max(...fights.map((x) => x.to));
+  const sec = (ms) => (ms - t0) / 1000;
+  const presses = [];
+  for (const x of fights) for (const p of x.presses) presses.push({ t: sec(x.from) + p.t, id: p.id, inst: x.instance });
+  presses.sort((a, b) => a.t - b.t);
+  const swingSet = new Map();
+  for (const x of fights) {
+    for (const ts of swingHits[x.instance] ?? []) {
+      if (ts >= x.from - slackMs && ts <= x.to + slackMs) swingSet.set(`${x.instance}|${ts}`, { t: sec(ts), inst: x.instance });
+    }
+  }
+  const swings = [...swingSet.values()].sort((a, b) => a.t - b.t);
+  const marks = [
+    ...[...presses, ...swings].map((e) => ({ t: e.t, inst: e.inst, ev: 1 })),
+    ...fights.map((x) => ({ t: sec(x.to), inst: x.instance, ev: 0 })),
+  ].sort((a, b) => a.t - b.t || b.ev - a.ev);
+  // (An instance's fight runs at `t` while one of its stretches does.)
+  const runsPast = (inst, t) => fights.some((x) => x.instance === inst && sec(x.from) <= t + 1e-9 && sec(x.to) > t + 1e-9);
+  const endAfter = (inst, t) => fights.reduce((m, x) => (x.instance === inst && sec(x.from) <= t + 1e-9 && sec(x.to) > t + 1e-9 ? Math.max(m, sec(x.to)) : m), t);
+  const last = new Map();
+  const swaps = [];
+  let cur = null;
+  const turn = (at, key) => { if (key !== cur) { swaps.push({ at, key, left: cur }); cur = key; } };
+  marks.forEach((m, i) => {
+    if (m.ev) { last.set(m.inst, m.t); turn(m.t, m.inst); return; }
+    if (m.inst !== cur || runsPast(cur, m.t)) return;
+    // The foe's fight is over: to another whose fight runs on, the one
+    // struck last first, or else to the next one struck.
+    let next = null, at = -Infinity;
+    for (const x of fights) {
+      if (x.instance === cur || !runsPast(x.instance, m.t)) continue;
+      const e = last.get(x.instance) ?? sec(x.from);
+      if (e > at) { next = x.instance; at = e; }
+    }
+    if (next === null) next = marks.slice(i + 1).find((x) => x.ev && x.inst !== cur)?.inst ?? null;
+    if (next !== null) turn(m.t, next);
+  });
+  if (swaps.length) swaps[0].at = 0;
+  const keyAt = (at) => { let k = null; for (const x of swaps) if (x.at <= at + 1e-9) k = x.key; return k; };
+  const visits = [];
+  swaps.forEach((x, i) => {
+    if (x.left === null) return;
+    const end = endAfter(x.left, x.at);
+    if (!(end > x.at + 1e-9)) return;
+    if (swaps.slice(i + 1).some((y) => y.key === x.left && y.at <= end + 1e-9)) return;
+    const now = keyAt(end);
+    if (now !== x.left) visits.push({ at: end, key: x.left, visit: 1 }, { at: end, key: now, visit: 1 });
+  });
+  const seen = new Set();
+  const all = [...swaps.map((x) => ({ at: x.at, key: x.key, visit: 0 })), ...visits].sort((a, b) => a.at - b.at || a.visit - b.visit);
+  return {
+    seconds: Math.max(0.5, sec(t1)),
+    presses: presses.map((p) => ({ t: p.t, id: p.id })),
+    swings: swings.map((x) => x.t),
+    swaps: all.map((x) => {
+      const fresh = !seen.has(x.key);
+      seen.add(x.key);
+      return { at: x.at, key: x.key, ...(fresh ? { ready: true } : {}) };
+    }),
+  };
+}
+
 // ...and the replay tallies of many fights (replaySchedule's `tally`), added.
 export function addTallies(tallies = []) {
   const out = { total: 0, replayed: 0, notReady: 0, unknown: 0, pressedLate: 0, beyond: 0, cut: { voided: 0, kept: 0 }, fights: 0, notReadyBy: {}, unknownBy: {} };
@@ -1259,33 +1355,38 @@ export function addTallies(tallies = []) {
 // THE FIGHT A WINDOW OF MANY INSTANCES IS PRICED WITH (bench verify, a
 // followed window of two or more instances that pressed something, neither
 // replayed whole nor given a rotation, a --fight or --search-rotation):
-// `instances`, each instance's stretches of play a fight of its own with its
-// own presses replayed (`instanceFights`); `free`, one fight of the median
-// time in play on one (`instanceSpan`), pressing what the window pressed
-// whenever it is ready; or `search`, that fight in the order the rotation
-// search finds.
+// `instances`, the window's stretches of play one fight whose target turns
+// from one instance to the next, every press replayed where it was pressed
+// (`instanceFights`, `windowFight`); `free`, one fight of the median time in
+// play on one (`instanceSpan`), pressing what the window pressed whenever
+// it is ready; or `search`, that fight in the order the rotation search
+// finds.
 // THE DEFAULT IS `instances`, by measured error. Over the owner's twelve
 // such windows of build 26954612 (Emsey's Crabgantua, Crab Summons and
 // Crabs of the Lost City on snapshots #6 and #7; Emsei's Crabgantua, Feeder
 // Bees, Crabs of the Lost City and three Champions), on the lines all three
 // price per hit (54 690 of the windows' hits), the per-hit error weighed by
-// hits is 3.60% replayed instance by instance - its chain swung where the
-// rows swung it at that instance and its target's health read off the
-// damage dealt it - 6.61% in the free fight and 7.02% in the searched order;
-// the least on each character (Emsey 3.39, 6.56, 6.88; Emsei 6.43, 7.24,
-// 8.89) and on 10 of the 12 windows, Emsey's two Crabgantuas among them
-// (3.1% and 3.6% against the free fight's 4.1% and 4.8%). It loses Emsei's
-// Feeder Bees (4.9% against 4.4%) and Princess Beeatrice (14.6% against
-// 13.6%). It prices as much of the windows' damage as the free fight or more
-// on all 12 (the Feeder Bees 88.0% against 29.4%). On every line each
-// prices, not the same lines, it is also the least (3.60% against 6.59% and
-// 6.90%). Replayed at first - swinging whenever nothing was pressed, at full
+// hits is 3.56% replayed - its chain swung where the rows swung it at each
+// instance, its target's health read off the damage dealt it - 6.61% in
+// the free fight and 7.02% in the searched order; the least on each
+// character (Emsey 3.37, 6.56, 6.88; Emsei 6.20, 7.24, 8.89) and on 10 of
+// the 12 windows. It loses Emsei's Feeder Bees (5.0% against 4.4%, on the
+// five lines the free fight prices at all: it prices 97.5% of their damage
+// against 29.4%) and her Champion (8.6% against 8.4%). It prices as much of
+// the windows' damage as the free fight or more on all 12.
+// Each stretch played as a fight of its own, cold, was 3.60% on the same
+// lines (Emsey 3.39, Emsei 6.43; on the 60 010 hits the two share, 3.60%
+// against 3.58%, Emsey 3.36 against 3.37 and Emsei 6.85 against 6.34), and
+// priced the Feeder Bees at 88.0% against 97.5%: their stretches are
+// seconds long, and opened cold the chain never reached the finisher that
+// sets Luminescent Cleave off.
+// Replayed at first - swinging whenever nothing was pressed, at full
 // health, Gash rolled on swings alone - it was 6.05%; the whole window
 // replayed as one sequence (--replay) is 11.5%.
 export const BOSS_FIGHT = {
   modes: ['instances', 'free', 'search'],
   mode: 'instances',
-  why: "the least per-hit error of the three over the owner's 12 such windows of build 26954612, on the lines all three price (3.60% against 6.61% free and 7.02% searched)",
+  why: "the least per-hit error of the three over the owner's 12 such windows of build 26954612, on the lines all three price (3.56% against 6.61% free and 7.02% searched)",
 };
 
 // WHEN THE HERO SWUNG, for a replayed fight (sim.mjs `policy.swingsAt`):
