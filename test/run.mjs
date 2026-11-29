@@ -24945,11 +24945,20 @@ if (on) try {
   {
     const src = eng.cat.sources();
     const statRows = eng.cat.items.filter((it) => it.aptitudes.length && !eng.cat.withheld(it));
-    const lonely = statRows.find((it) => src.release(it.id).noSource);
+    let lonely = statRows.find((it) => src.release(it.id).noSource);
     const named = statRows.find((it) => src.release(it.id).state === 'live');
+    // On build 26954612 the only stat-bearing row nothing names is a dev/test
+    // row (Snowball_Test, added by build 26790459), held back for its id: it
+    // is taken under one that does not read as a test row.
+    let devId = null;
+    if (!lonely) {
+      const dev = eng.cat.items.find((it) => it.aptitudes.length && src.release(it.id).noSource && eng.cat.withheld(it)?.kind === 'dev');
+      if (dev) { devId = dev.id; lonely = { id: 'SynthLonelyRow' }; }
+    }
     if (lonely && named) {
       const itemSheet = eng.cdb.sheets.get('item');
-      const renamed = itemSheet.lines.map((l) => ([lonely.id, named.id].includes(l.id) ? { ...l, texts: { ...l.texts, name: 'TODO' } } : l));
+      const renamed = itemSheet.lines.map((l) => (l.id === devId ? { ...l, id: lonely.id } : l))
+        .map((l) => ([lonely.id, named.id].includes(l.id) ? { ...l, texts: { ...l.texts, name: 'TODO' } } : l));
       const todo = Object.create(eng.cdb, {
         sheets: { value: new Map([...eng.cdb.sheets].map(([k, v]) => [k, k === 'item' ? { ...itemSheet, lines: renamed } : v])) },
         raw: { value: { ...eng.cdb.raw, sheets: eng.cdb.raw.sheets.map((s) => (s.name === 'item' ? { ...s, lines: renamed } : s)) } },
