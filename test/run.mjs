@@ -9805,7 +9805,9 @@ if (on) await (async () => { try {
     const off = run({ set: true }), onG = run({ set: true, granting: true });
     const p = (onG.sheet.get('CritChance') ?? 0) / 100;
     ok('the set\'s status never crits where the granting status is not applied', line(off, V).split.cHits === 0, String(line(off, V).split.cHits));
-    const sp = line(onG, V).split, hits = sp.cHits + sp.ncHits, under = sp.cHits / p;
+    // (A tick is one hit, or the hits its step lands over the ticks: `perTickHits`.)
+    const per = line(onG, V).perTickHits ?? 1;
+    const sp = line(onG, V).split, hits = (sp.cHits + sp.ncHits) / per, under = sp.cHits / p / per;
     ok('with it applied the set\'s ticks roll the sheet\'s crit chance on a whole number of ticks',
       p > 0 && Math.abs(under - Math.round(under)) < 1e-6, `${sp.cHits} critical at p ${p}: ${under} ticks`);
     ok('...some of them - the ones that land while it stands - and not all', under > 0.5 && under < hits - 0.5, `${under} of ${hits}`);
@@ -42201,6 +42203,75 @@ if (on) await (async () => { try {
   ok('...plays each band at its health, weighs its lines by the share, and swings each fight where its rows did',
     /\.\.\.\(b\.rep < 1 \? \{ targetHealth: b\.rep \} : \{\}\)/.test(src) && /const s = scaleLine\(l, w\);/.test(src)
       && /Object\.assign\(schedule\.policy, swingGate\(ends\.map\(\(e\) => \(e - x\.from\) \/ 1000\)\)\);/.test(src));
+} catch (e) { crashed(e); } })();
+
+// Sharpen Fangs rolls Gash on every damage instance of a base attack OR a
+// weapon skill (`checkProba(vars.chance) && (dmg.isBaseAttack ||
+// dmg.isWeaponSkill)`), and the fight rolled it on swings and finishers only.
+// On Emsey's Crabgantua rows of 2026-11-28 a Gash tick found 3.98 stacks of
+// it; the replay held 3.53, and with the weapon skills' hits rolling too,
+// 3.92. The hero's other statuses at a tick, which its bonus counts, read
+// 8.3 in the rows and 8.1 in the replay: the count was never the gap.
+group('Gash is rolled on a weapon skill\'s hits as well as a swing\'s, as its roll names them');
+if (on) await (async () => { try {
+  const eng = createEngine({ quiet: true });
+  const row = (id) => eng.cdb.byId('skill').get(id);
+  const GASH = 'Daggers_DuplicatePoison_PassiveStatus';
+  ok('premise: the roll names both', /checkProba\(vars\.chance\)[^\n]*\(dmg\.isBaseAttack \|\| dmg\.isWeaponSkill\)/.test(row('Daggers_DuplicatePoison_Passive').script));
+  const l = emptyLoadout(eng.cat, 'Rogue', 25);
+  l.gear.Slot_Weapon1 = { item: 'Daggers_DuplicatePoison', rarity: 'Epic', stars: 3, level: 25 };
+  eng.plan.pruneSelection(l);
+  const g = eng.plan.resolve(l, 3).dots.find((d) => d.status === GASH);
+  ok('the reader says the swing clock leaves weapon skills out', g?.on === 'attack-or-combo' && (g.trigger?.wider ?? []).includes('weapon-skill'), JSON.stringify(g?.trigger ?? null));
+  ok('...and the status rides a weapon skill\'s hits too, at the same chance', (g?.coAppliers ?? []).some((c) => c.on === 'weapon-skill' && c.chance === g.chance),
+    JSON.stringify(g?.coAppliers ?? null));
+  // By hand: a weapon skill pressed every second, nothing swung. Without the
+  // channel nothing lays G; with it, G stands.
+  const P = (id) => ({ id, name: id, cooldown: 1, occupancy: 0.5, charges: 1, isCombo: false, isFiller: false, type: 'WeaponSkill', costs: [] });
+  const fight = (co) => simulate({
+    rotation: {
+      active: [{ prof: P('S'), source: 't', applies: { self: [], target: [] } }],
+      filler: [], triggered: [], passive: [], unmodelled: [], runes: [], rank: 3,
+      dots: [{ status: 'G', name: 'G', from: 'S', fromName: 'S', to: 'Target', on: 'attack-or-combo', chance: 1, duration: 6, tick: 1, stacks: 1,
+        isDoT: true, types: ['Bleed'], ...(co ? { coAppliers: [{ on: 'weapon-skill', chance: 1, from: 'S' }] } : {}) }],
+    },
+    cast: () => ({ damage: 1, heal: 0, shield: 0, hits: 1 }), dotOutput: () => ({ damage: 1, heal: 0 }), fight: 20, holdChain: true,
+  });
+  const ticks = (r) => r.lines.find((x) => x.id === 'G')?.hits ?? 0;
+  ok('a weapon skill alone lays a status its roll names it for', ticks(fight(false)) === 0 && ticks(fight(true)) > 10, `${ticks(fight(false))} -> ${ticks(fight(true))}`);
+} catch (e) { crashed(e); } })();
+
+// Chaotic Flames is an area loop on its wearer: a hit as it goes down and one
+// every second after, seven over its six seconds (the window's rows: 0, 1 ...
+// 6 s on 169 whole casts). The fight ticks a status once a second over its
+// duration, six ticks, and pays the step's seven hits over them - +12% a hit
+// on Emsey's Crabgantua and 13% fewer of them, the same damage. Its line now
+// counts the step's events.
+group('a status whose step lands more hits than the fight has ticks counts them as hits, and its damage stays');
+if (on) await (async () => { try {
+  const eng = createEngine({ quiet: true });
+  const row = eng.cdb.byId('skill').get('Daggers_Demondash_Skill1_Status');
+  const step = row.steps?.[0];
+  ok('premise: Chaotic Flames is a 6 s status whose area step loops every second from its start',
+    row.duration === 6 && step?.on === 0 && step.props?.loop?.tick === 1 && step.range > 0, JSON.stringify({ d: row.duration, step: step && { on: step.on, loop: step.props?.loop } }));
+  const prof = eng.combat.profile('Daggers_Demondash_Skill1_Status', 3);
+  ok('...and its profile lands seven hits on it', (prof?.hitTimes ?? []).length === 7, JSON.stringify(prof?.hitTimes?.map((h) => h.at)));
+  const P = (id) => ({ id, name: id, cooldown: 30, occupancy: 0.5, charges: 1, isCombo: false, isFiller: false, type: 'WeaponSkill', costs: [] });
+  const fight = (hitTimes) => simulate({
+    rotation: {
+      active: [{ prof: P('S'), source: 't', applies: { self: [], target: [] } }],
+      filler: [], triggered: [], passive: [], unmodelled: [], runes: [], rank: 3,
+      dots: [{ status: 'F', name: 'F', from: 'S', fromName: 'S', to: 'Self', on: 'cast', chance: 1, duration: 6, tick: 1, stacks: 1, isDoT: false, types: ['Buff'],
+        prof: { id: 'F', name: 'F', effects: [], hitTimes } }],
+    },
+    cast: () => ({ damage: 0, heal: 0, shield: 0, hits: 0 }), dotOutput: () => ({ damage: 7, heal: 0, critFree: true }), fight: 10, holdChain: true,
+  });
+  const seven = Array.from({ length: 7 }, (_, i) => ({ at: i, w: 1 / 6 }));
+  const line = (r) => r.lines.find((x) => x.id === 'F');
+  const plain = line(fight(null)), counted = line(fight(seven));
+  ok('a tick is one hit where the step lands as many as the ticks', plain?.hits === 6, JSON.stringify(plain && { hits: plain.hits, dmg: plain.total.damage }));
+  ok('...and seven hits of the same damage where it lands seven over six ticks', Math.abs((counted?.hits ?? 0) - 7) < 1e-9
+    && Math.abs(counted.total.damage - plain.total.damage) < 1e-9, JSON.stringify(counted && { hits: counted.hits, dmg: counted.total.damage }));
 } catch (e) { crashed(e); } })();
 
 // A MISSING row the model leaves out on purpose - Toxic Miasmas explodes when

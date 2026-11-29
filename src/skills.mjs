@@ -6832,6 +6832,21 @@ export function buildSkillPlan(cdb, ctx, cat, combat, { classSkillSlots = CLASS_
         }
       }
     }
+    // ...and a WEAPON SKILL'S HITS where the status's own roll names them
+    // and the applier's event does not (`trigger.wider`). Gash is the case:
+    // Sharpen Fangs rolls `checkProba(vars.chance) && (dmg.isBaseAttack ||
+    // dmg.isWeaponSkill)` on every damage instance, read as the swing and
+    // finisher clock, and every hit of Infernal Plunge, Void Fangs and
+    // Gaping Wound rolled it too. Left out, Emsey's Gash stood at 3.5 stacks
+    // a tick on Crabgantua where the window's rows hold 4.0.
+    for (const d of byStatus.values()) {
+      if (!(d.trigger?.wider ?? []).includes('weapon-skill') || d.trigger?.unread) continue;
+      if (!['attack', 'combo', 'attack-or-combo'].includes(d.on) || !(d.chance > 0)) continue;
+      const co = (d.coAppliers ??= []);
+      if (!co.some((c) => c.on === 'weapon-skill')) {
+        co.push({ on: 'weapon-skill', chance: d.chance, from: d.from, why: 'its roll names a weapon skill\'s hits too' });
+      }
+    }
     const liveDots = [];
     for (const d of byStatus.values()) {
       if (canFire(d)) {

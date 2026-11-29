@@ -8803,6 +8803,23 @@ function runFight(spec) {
     // is enforced where stacks live; the report must not un-enforce it.
     const meanStacks = Math.min(d.stacks ?? 1,
       d.out.damage > 0 ? perTick / d.out.damage : 1);
+    // HOW MANY HITS A TICK IS. A tick is the damage event, except where the
+    // status's own step lands more events than the fight's clock has ticks:
+    // an instantiated area loop hits as it goes down and every tick after,
+    // N + 1 events over a duration of N ticks (damage.mjs, "a spread loop"),
+    // and the fight pays the whole of them over its N ticks. Chaotic Flames
+    // is the case: seven hits over six seconds, the game's rows hitting
+    // Crabgantua at 0, 1 ... 6 s on 169 of the window's whole casts, which
+    // the fight priced as six hits of 7/6 each - +12% a hit and 13% fewer
+    // of them, the same damage. Counted as the events they are, the hits
+    // and the split are the step's (`prof.hitTimes`).
+    const perApp = Number.isFinite(d.duration) && d.tick > 0 ? Math.max(1, Math.floor(d.duration / d.tick + 1e-9)) : 1;
+    const events = d.prof?.hitTimes?.length ?? 0;
+    const perTickHits = events > perApp ? events / perApp : 1;
+    const split = d.splitUnknown ? {} : splitOf(d, e.damage / rolls, fightsRolled);
+    if (perTickHits !== 1 && split.split) {
+      split.split = { ...split.split, ncHits: split.split.ncHits * perTickHits, cHits: split.split.cHits * perTickHits };
+    }
     lines.push({
       id: d.status, name: d.name, kind: 'over time', source: d.from,
       affinity: affinitiesOf(d.prof),
@@ -8810,8 +8827,9 @@ function runFight(spec) {
       // A status's `perCast` IS its whole-fight figure - its interval is the
       // fight - so the two agree here by construction.
       total: { damage: e.damage / rolls, heal: e.heal / rolls, shield: 0 },
-      hits: ticks,   // a tick IS the damage event
-      ...(d.splitUnknown ? {} : splitOf(d, e.damage / rolls, fightsRolled)),
+      hits: ticks * perTickHits,   // a tick IS the damage event (or several: above)
+      ...(perTickHits !== 1 ? { perTickHits } : {}),
+      ...split,
       interval: elapsed, share: 0,
       why: `${ticks.toFixed(0)} ticks of ${perTick.toFixed(0)}${healsOnly ? ' healing' : ''} every ${d.tick}s from ${d.fromName}`
         // One that a shield set on you applies says so: that is its rate.

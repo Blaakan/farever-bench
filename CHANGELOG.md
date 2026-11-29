@@ -210,6 +210,48 @@ and judged by `bench update`.
   Each stretch with a health clause is played twice: Emsey's Crabgantua
   window takes about 110 s. Emsai's and Emsay's replays do not change by a
   digit.
+- **Gash is rolled on a weapon skill's hits as well as a swing's, and
+  Chaotic Flames counts the seven hits its step lands.** These were the two
+  largest lines left on Emsey's Crabgantua. Both were read off the window's
+  rows, tick by tick, against the replay.
+  - **Gash, -20.6% a hit over 2 478 ticks.** Its bonus counts the hero's
+    other statuses on the target. At each Gash tick the rows hold 8.3 of
+    them and the replay held 7.9, so the count was not the gap; Death Marks
+    the probe logged on an unknown instance were placed where their
+    `status_off` puts them. The stacks were the gap: 3.98 a tick in the
+    rows, 3.53 in the replay. Sharpen Fangs rolls Gash on every damage
+    instance of a base attack or a weapon skill (`dmg.isBaseAttack ||
+    dmg.isWeaponSkill`). The reader took it for the swing and finisher
+    clock and said its roll named more (`wider`); the fight never rolled
+    it on Infernal Plunge, Void Fangs or Gaping Wound. Now a status whose
+    roll names a weapon skill's hits rides them too. The replay holds 3.92
+    stacks and Gash reads -9.8%. On the Crab Summons, where it already read
+    high, it goes from +16.6% to +35.0%.
+  - **Chaotic Flames, +12.0% a hit and 13% fewer hits.** At its ticks the
+    rows split Flames by what stood: with Death Mark up it is 16.4% higher,
+    and the model's own split is the same, 16.5%. So no rider the window
+    lacked was the cause. Flames is an area loop on its wearer, a hit as it
+    goes down and one every second after: seven hits over its six seconds,
+    the rows' hits on Crabgantua landing at 0, 1 ... 6 s on 169 whole
+    casts. The fight ticks a status once a second over its duration, six
+    ticks, and paid the step's seven hits over them. A line now counts the
+    events its step lands when they outnumber the ticks; the damage is
+    unchanged. On Emsey's Crabgantua (#6) Flames goes from +12.0% to
+    -3.8% a hit and from -13% to +1% in rate.
+
+  On the lines the free fight and the replay both price (54 566 hits),
+  this takes the replay from 4.85% to 4.06%: Gash alone does all of it,
+  since the free fight prices no Flames. On the replay's own lines (60 084
+  hits, Flames among them) it goes from 5.58% to 4.93% with Gash, 4.99%
+  with Flames and 4.34% with both. The free fight goes the other way, from
+  6.14% to 6.53%: its Gash was already high, from swings the window never
+  made. Against the free fight and the searched order, the replay is now
+  4.21% against 6.60% and 6.41%, the least on all twelve windows. That
+  includes Emsey's two Crabgantuas, 3.6% and 3.7% against the free fight's
+  4.1% and 4.8%. Emsay's replay does not change by a digit. Emsai's dps
+  does not either, but one line of hers is the same kind of area loop:
+  `GM_Winter_Passive_Buff` goes from +20.5% to +0.5% a hit and from -15.1%
+  to +1.8% in rate.
 - **A fight is the mean of 512 timelines.** Each chance the game rolls
   during a fight, where the roll changes what comes next, is rolled over
   512 seeded timelines of the one fight, each roll dealt once in each
