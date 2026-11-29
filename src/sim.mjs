@@ -1006,6 +1006,11 @@ function runFight(spec) {
   // Charge - pooling it paid 5 Rage per cast of anything and filled a 20-point
   // bar roughly nine times faster than the game does.
   const income = { attack: [], combo: [], 'weapon-skill': [], time: [] };
+  // A crit-gated gain of an onInflictDamage script is income on a critical
+  // damage instance, not on an event: the fight pays it where it books each
+  // hit (`critEarn` in `runOne`), and the events below carry it only for the
+  // lookahead's estimate.
+  const paidPerCrit = (g) => g.critGated === true && g.hook === 'onInflictDamage' && !g.needsSkill;
   const onCastGain = new Map();
   for (const g of rotation.resources?.gains ?? []) {
     if (!tracked(g.atb)) continue;
@@ -2033,6 +2038,8 @@ function runFight(spec) {
     const awardTo = (list, isSig, skillId) => {
       for (const g of list) {
         if (g.excludeSignature && isSig) continue;
+        // (A gain behind a self-buff's life is left out of the estimate.)
+        if (g.whileStatus) continue;
         gain(g.atb, g.amount * (g.chance ?? 1)
           * (g.distinct ? distinctShare(memory, g, kindOf(skillId), critChance) : g.critGated ? critChance : 1));
       }
@@ -3174,6 +3181,7 @@ function runFight(spec) {
         damageEvents += (o.hits ?? 1) * n;
         if (o.damage > 0) landed((o.hits ?? 1) * n);
         mcFeed(o, n, at);
+        critEarn(o, n);
         noteCrits(at, o.magicCrits ?? 0, o.magicCritHits ?? 0, n);
       }
     };
@@ -3944,7 +3952,24 @@ function runFight(spec) {
     // what counts instances - every damage event, the physical ones a stack
     // counter or an ultimate's counter arms on, and a Magic counter's.
     const critGains = (rotation.resources?.gains ?? [])
-      .filter((g) => g.critGated && g.hook === 'onInflictDamage' && !g.needsSkill && pools.has(g.atb));
+      .filter((g) => paidPerCrit(g) && pools.has(g.atb));
+    // ...paid on each critical damage instance of its root that the hero's
+    // own hits make (`hit.isPhysical && hit.critical`: Seasoned Soldier), at
+    // every place the fight books one - a press, a swing, a proc, a sub-use,
+    // a pass, a strike - `n` times what `o` prices. It was paid once a press
+    // or a swing at the crit chance, whatever the cast's root or count of
+    // hits: so Raging Smash, a class cast, and Energy Accumulation's strikes
+    // paid none, and Freezing Blast, all Magic, paid one. MEASURED on
+    // Emsai's 2026-11-28 dummy window (snapshot 18): 60 Physical critical
+    // strikes in the rows, where the replay paid 38.6 Rage for them.
+    const critEarn = (o, n = 1) => {
+      if (!critGains.length || !o || !(n > 0)) return;
+      for (const g of critGains) {
+        const k = g.affinity === 'Physical' ? (o.physicalCrits ?? 0)
+          : g.affinity === 'Magic' ? (o.magicCrits ?? 0) : (o.crits ?? 0);
+        if (k > 0) earn(g.atb, g.amount * (g.chance ?? 1) * k * n, g.liveFactor !== false);
+      }
+    };
     const swBook = (line, o, at, share = 1) => {
       line.fires += share;
       line.damage += o.damage * share;
@@ -3959,11 +3984,7 @@ function runFight(spec) {
       noteCrits(at, o.magicCrits ?? 0, o.magicCritHits ?? 0, share);
       splitAdd(line, o, share);
       feedPools(o, at, line.prof.id, share);
-      for (const g of critGains) {
-        if (g.affinity === 'Physical' && !((o.hitsPhysical ?? 0) > 0)) continue;
-        const n = g.affinity === 'Physical' ? (o.hitsPhysical ?? 0) : (o.hits ?? 1);
-        earn(g.atb, g.amount * (g.chance ?? 1) * (o.critRoll?.p ?? critChance) * n * share, g.liveFactor !== false);
-      }
+      critEarn(o, share);
     };
     // A USE - a press, or a sub-skill a press fires: what puts the window up
     // on a use, and the proc's spend.
@@ -4228,6 +4249,7 @@ function runFight(spec) {
         damageEvents += (out.hits ?? 0) * share;
         if (out.damage > 0) landed((out.hits ?? 0) * share);
         mcFeed(out, share, at, g.prof.id);
+        critEarn(out, share);
         g.damage += out.damage * share;
         splitAdd(g, out, share);
         g.heal += out.heal * share;
@@ -4632,6 +4654,7 @@ function runFight(spec) {
           noteCrits(at, out.magicCrits ?? 0, out.magicCritHits ?? 0);
           if (out.damage > 0) landed(out.hits ?? 0);
           mcFeed(out, 1, at, g.prof.id);
+          critEarn(out);
           g.damage += out.damage;
           if (surge && (out.hits ?? 0) > 0) surgeGain(at);
           splitAdd(g, out);
@@ -4758,6 +4781,7 @@ function runFight(spec) {
         damageEvents += (out.hits ?? 0) * share;
         if (out.damage > 0) landed((out.hits ?? 0) * share);
         mcFeed(out, share, t, g.prof.id);
+        critEarn(out, share);
         g.damage += out.damage * share;
         splitAdd(g, out, share);
         g.heal += out.heal * share;
@@ -4783,6 +4807,7 @@ function runFight(spec) {
         damageEvents += (out.hits ?? 0) * share;
         if (out.damage > 0) landed((out.hits ?? 0) * share);
         mcFeed(out, share, t, g.prof.id);
+        critEarn(out, share);
         g.damage += out.damage * share;
         splitAdd(g, out, share);
         g.heal += out.heal * share;
@@ -5550,6 +5575,10 @@ function runFight(spec) {
         const award = (list) => {
           for (const g of list) {
             if (g.excludeSignature && isSig) continue;
+            if (paidPerCrit(g)) continue;
+            // A gain a self-buff's own script pays (`whileStatus`: Berserk's
+            // status) pays only while that status stands.
+            if (g.whileStatus && !(upUntil(g.whileStatus) > at)) continue;
             // A crit-gated gain pays on the fraction of hits that crit; a
             // `distinct` one pays a skill other than the last it paid.
             let share = g.critGated ? critChance : 1;
@@ -5849,6 +5878,7 @@ function runFight(spec) {
         // (Its rows are damage instances of the owner's, like the press's.)
         if (out.damage > 0) landed((out.hits ?? 1) * share);
         mcFeed(out, share, at, g.prof.id);
+        critEarn(out, share);
         g.damage += out.damage * share;
         // A weapon sub-skill's damage marks the target for the golem as a
         // press's does (Magic Burn Mark's `dmg.isWeaponSkill`: type 7 or 8,
@@ -6078,11 +6108,7 @@ function runFight(spec) {
       if (out.damage > 0) landed((out.hits ?? 0) * n);
       mcFeed(out, n, at, a.prof.id);
       feedPools(out, at, a.prof.id, n);
-      for (const g of critGains) {
-        if (g.affinity === 'Physical' && !((out.hitsPhysical ?? 0) > 0)) continue;
-        const k = g.affinity === 'Physical' ? (out.hitsPhysical ?? 0) : (out.hits ?? 1);
-        earn(g.atb, g.amount * (g.chance ?? 1) * (out.critRoll?.p ?? critChance) * k * n, g.liveFactor !== false);
-      }
+      critEarn(out, n);
       boltKnock(a.prof, at, n);
       a.reHits += n;
       a.latched++;
@@ -6142,11 +6168,7 @@ function runFight(spec) {
       if (o.damage > 0) landed(o.hits ?? 1);
       splitAdd(L, o, 1, k);
       feedPools(o, at, bs.b.status, k);
-      for (const g of critGains) {
-        if (g.affinity === 'Physical' && !((o.hitsPhysical ?? 0) > 0)) continue;
-        const n = g.affinity === 'Physical' ? (o.hitsPhysical ?? 0) : (o.hits ?? 1);
-        earn(g.atb, g.amount * (g.chance ?? 1) * (o.critRoll?.p ?? critChance) * n, g.liveFactor !== false);
-      }
+      critEarn(o);
     };
     const boltAdd = (bs, at, by) => {
       const { b, L } = bs;
@@ -7042,6 +7064,7 @@ function runFight(spec) {
         damageEvents += out.hits ?? 0;
         if (out.damage > 0) landed(out.hits ?? 0);
         mcFeed(out, 1, t, a.prof.id);
+        critEarn(out);
         a.damage += out.damage;
         // (Its first hit fills the gauge after it lands: not banked by a
         // window it opens. A press whose hits are all its throws' lands none
@@ -7064,6 +7087,7 @@ function runFight(spec) {
             damageEvents += (o.hits ?? 1) * n;
             if (o.damage > 0) landed((o.hits ?? 1) * n);
             mcFeed(o, n, t);
+            critEarn(o, n);
             noteCrits(t, o.magicCrits ?? 0, o.magicCritHits ?? 0, n);
             w.armed = false; w.stacks = 0;
           }
@@ -7609,6 +7633,7 @@ function runFight(spec) {
       damageEvents += swingOut.hits ?? 0;
       if (swingOut.damage > 0) landed(swingOut.hits ?? 0);
       mcFeed(swingOut, 1, t, link.prof.id);
+      critEarn(swingOut);
       link.fires = (link.fires ?? 0) + 1;
       link.damage = (link.damage ?? 0) + swingOut.damage * roll;
       if (surge && (swingOut.hits ?? 0) > 0) surgeGain(t);

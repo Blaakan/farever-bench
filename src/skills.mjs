@@ -5074,6 +5074,26 @@ export function buildSkillPlan(cdb, ctx, cat, combat, { classSkillSlots = CLASS_
         for (const id of it?.skills ?? []) noteGains(id);
       }
       for (const [id, pts] of Object.entries(loadout.talents ?? {})) noteGains(id, pts);
+      // ...and what a SELF-BUFF a class cast puts up pays from its own
+      // script, while it stands (`whileStatus`). Berserk is the row (build
+      // 26954612): its status's onInflictHit is the Rage passive's own line,
+      // `hit.isFirstHit && (isBaseAttack || isFinalCombo || isWeaponSkill) &&
+      // !isSignature -> addAtb(owner, Rage, vars.var1)`, so under it such a
+      // hit pays twice ("Rage generated from [Skill]s and [Attack]s by 1").
+      // The row carries no RageGainFactor affix any more, and the income was
+      // read nowhere. MEASURED on Emsai's 2026-11-28 dummy window: 19 such
+      // first hits stood under her two Berserks.
+      for (const s of unit0?.skills ?? []) {
+        const id = s.skill ?? s.ref;
+        if (!id || (s.level ?? 0) > loadout.level) continue;
+        for (const ap of statusesOf(id, { runes, rank, talents }).applied ?? []) {
+          if (ap.to !== 'Self' || ap.trigger?.on !== 'cast') continue;
+          for (const g of resourceGainsOf(ap.status, { rank, runes, talents })) {
+            if (g.on === 'time') continue;
+            gains.push({ ...g, whileStatus: ap.status, why: `${g.why}, while ${nameOfRow(ap.status)} stands` });
+          }
+        }
+      }
     }
     // A pool is tracked when something declares income for it AND the sheet
     // gives it a cap.

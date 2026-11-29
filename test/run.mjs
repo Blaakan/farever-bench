@@ -6953,7 +6953,13 @@ if (on) await (async () => { try {
   const eng = createEngine({ quiet: true });
   const st = eng.cdb.byId('skill').get('Warrior_BerserkStatus');
   const aff = (st?.affixes ?? []).find((a) => a.target?.attribute === 'RageGainFactor');
-  ok('Warrior_BerserkStatus declares the doubling', !!aff && aff.val === 1 && /ARatio/.test(aff.ref),
+  // Since build 26954612 the row carries no affix: its own onInflictHit pays
+  // the Rage passive's line again (read as a gain while it stands, in the
+  // group on Seasoned Soldier and Berserk). The factor path stays for a row
+  // that declares one.
+  ok('Warrior_BerserkStatus declares the doubling: a RageGainFactor affix, or its own script paying the Rage passive\'s line',
+    (!!aff && aff.val === 1 && /ARatio/.test(aff.ref))
+      || (!aff && /function\s+onInflictHit[\s\S]*addAtb\s*\(\s*owner\s*,\s*Attribute\.Rage\s*,\s*vars\.var1\s*\)/.test(st?.script ?? '')),
     JSON.stringify(aff ?? null));
 
   const prof = (id, cooldown, occ, extra = {}) => ({
@@ -20988,6 +20994,73 @@ if (on) await (async () => { try {
   }
   const stone = T.readableValue('Warrior_Talent_Stonewall_Stance', 1);
   ok('...and says Stonewall Stance answers a block the foe never makes', !stone.readable && /block/.test(stone.kind), stone.kind);
+} catch (e) { crashed(e); } })();
+
+// The Rage a build earns beyond the passive's: Seasoned Soldier on each
+// Physical critical strike, wherever the fight books it, and Berserk's
+// status paying the passive's line again while it stands (sim.mjs
+// `critEarn`, a gain's `whileStatus`; skills.mjs where the gains are read).
+group('Rage the build earns: Seasoned Soldier on each Physical critical strike, and what Berserk\'s status pays while it stands');
+if (on) await (async () => { try {
+  const e = createEngine({ quiet: true });
+  const sk = e.cdb.byId('skill');
+  const l = emptyLoadout(e.cat, 'Warrior', 35);
+  l.gear.Slot_Weapon1 = { item: 'GM_Winter', rarity: 'Rare', stars: 0, level: 35 };
+  e.plan.pruneSelection(l);
+  l.talents = { Warrior_Talent_SeasonedSoldier: 1 };
+  const rot = e.plan.resolve(l, 3);
+  const gains = rot.resources?.gains ?? [];
+  const BZ = 'Warrior_BerserkStatus';
+  ok('premise: Berserk\'s status writes the Rage passive\'s own line in its onInflictHit, and carries no affix',
+    /function\s+onInflictHit\s*\(\s*hit\s*\)\s*\{\s*if\s*\(\s*hit\.isFirstHit\s*&&\s*\(\s*hit\.isBaseAttack\s*\|\|\s*hit\.isFinalCombo\s*\|\|\s*hit\.isWeaponSkill\s*\)\s*&&\s*!\s*\(\s*hit\.skill\?\.isSignature\(\)\s*\?\?\s*false\s*\)\s*\)\s*addAtb\s*\(\s*owner\s*,\s*Attribute\.Rage\s*,\s*vars\.var1\s*\)/.test(sk.get(BZ).script)
+      && !(sk.get(BZ).affixes ?? []).length, sk.get(BZ).script);
+  const bz = gains.find((g) => g.from === BZ);
+  ok('Berserk\'s status is income while it stands: vars.var1 Rage on attacks, finishers and weapon skills, the signature left out',
+    bz?.whileStatus === BZ && bz.atb === 'Rage' && bz.amount === sk.get(BZ).vars.var1 && bz.excludeSignature === true
+      && ['attack', 'combo', 'weapon-skill'].every((x) => bz.on.includes(x)), JSON.stringify(bz));
+  const ss = gains.find((g) => g.from === 'Warrior_Talent_SeasonedSoldier');
+  ok('Seasoned Soldier is a crit-gated gain of an onInflictDamage script, on Physical hits',
+    ss?.critGated === true && ss.hook === 'onInflictDamage' && ss.affinity === 'Physical' && !ss.needsSkill, JSON.stringify(ss));
+  // A cast says how many of its Physical damage instances are expected to crit.
+  const target = e.combat.foe('dummy', 35);
+  const sheet = e.evaluate(l, { target, rank: 3 }).sheet;
+  const A = { assume: { ...e.opts.assume }, targets: 1 };
+  const out = (prof) => e.combat.castOutput(prof, sheet, target, A);
+  const rs = out(e.combat.profile('Warrior_Rage_Strike', 3));
+  near('Raging Smash, a class cast, expects its Physical hits at its crit chance', rs.physicalCrits, rs.hitsPhysical * rs.critRoll.p, 1e-9);
+  const fb = out(e.combat.profile('GM_Winter_Skill1', 3));
+  ok('...and Freezing Blast, all Magic, none', fb.physicalCrits === 0 && fb.magicCrits > 0, `${fb.physicalCrits} ${fb.magicCrits}`);
+  const k = emptyLoadout(e.cat, 'Warrior', 35);
+  k.gear.Slot_Weapon1 = { item: 'Katana_Hasaki', rarity: 'Rare', stars: 0, level: 35 };
+  e.plan.pruneSelection(k);
+  const bolt = (e.plan.resolve(k, 3).stackBolts ?? []).find((b) => b.status === 'Katana_Hasaki_EnergyAccumulation');
+  const bo = bolt?.prof ? out(bolt.prof) : null;
+  ok('...and Energy Accumulation\'s strike, a status\'s own loop that crits, one at its crit chance',
+    bolt?.prof?.isStatusTick === true && bo?.hitsPhysical === 0 && bo.physicalCrits > 0 && Math.abs(bo.physicalCrits - bo.critRoll.p) < 1e-9,
+    JSON.stringify({ tick: bolt?.prof?.isStatusTick, hp: bo?.hitsPhysical, pc: bo?.physicalCrits, p: bo?.critRoll?.p }));
+  // A fight by hand: a class cast every 2 s whose one Physical hit crits half
+  // the time, a Rage spender of 10, and no other income. Paid per event as it
+  // was, the class cast paid nothing and the spender never went off; per
+  // critical strike, 30 casts pay 15 Rage: one spend.
+  const P = (id, cooldown, extra = {}) => ({ id, name: id, cooldown, occupancy: 0.5, charges: 1, isCombo: false, type: 'ClassSkill', costs: [], ...extra });
+  const play = (gain) => simulate({
+    rotation: {
+      active: [
+        { prof: P('Spend', 0, { costs: [{ atb: 'Rage', amount: 10 }] }), source: 't', applies: { self: [], target: [] } },
+        { prof: P('Cut', 2), source: 't', applies: { self: [], target: [] } },
+      ],
+      filler: [], triggered: [], passive: [], dots: [], unmodelled: [], runes: [], rank: 3,
+      resources: { tracked: ['Rage'], gains: [gain] },
+    },
+    cast: (p) => (p.id === 'Spend' ? { damage: 1000, heal: 0, shield: 0, hits: 1, hitsPhysical: 1, physicalCrits: 0 }
+      : { damage: 1, heal: 0, shield: 0, hits: 1, hitsPhysical: 1, physicalCrits: 0.5 }),
+    dotOutput: () => ({ damage: 0, heal: 0 }), fight: 60,
+    resources: { Rage: { max: 30, start: 0, factor: 1 } },
+  });
+  const spends = (r) => r.lines.find((x) => x.id === 'Spend')?.casts ?? 0;
+  const soldier = { atb: 'Rage', amount: 1, chance: 1, critGated: true, affinity: 'Physical', hook: 'onInflictDamage', on: ['attack', 'combo', 'weapon-skill'], from: 'soldier' };
+  ok('a crit-gated gain of an onInflictDamage script pays on a class cast\'s critical strikes, where a per-event one pays nothing there',
+    spends(play(soldier)) === 1 && spends(play({ ...soldier, hook: 'onInflictHit' })) === 0, `${spends(play(soldier))} ${spends(play({ ...soldier, hook: 'onInflictHit' }))}`);
 } catch (e) { crashed(e); } })();
 
 // Nimble Fingers' walk written in a function of its own that its hook calls -

@@ -849,6 +849,39 @@ and judged by `bench update`.
   fight does not play the Glacial Sash buff that doubles it. Emsey's base
   attacks go from -1.0..-4.5% to -1.2..+1.3% a hit. Emsay's and Emsei's
   verifies do not change.
+- **The Warrior earns the Rage her rows say.** Every press row carries the
+  Rage the hero held, and between Emsai's presses of 2026-11-28 she earned
+  487 where the replay earned 430, so it refused Raging Smash six times
+  with its cooldown ready. Two incomes were short:
+  - **Seasoned Soldier pays on every Physical critical strike.** Its
+    `onInflictDamage` gives 1 Rage when `hit.isPhysical && hit.critical`.
+    The fight paid it once a press or a swing at the crit chance, whatever
+    the cast's root or count of hits, so Raging Smash (a class cast) and
+    Energy Accumulation's strikes paid nothing and Freezing Blast (all
+    Magic) paid. It is now paid where the fight books each hit, on the
+    cast's expected Physical crits (damage.mjs `physicalCrits`, a tick that
+    can crit among them). The rows hold 60 such crits; the replay paid
+    38.6 Rage for them, and pays 61.3.
+  - **Berserk's status pays its own Rage.** Its `onInflictHit` is the Rage
+    passive's line again: +1 on the first hit of a swing, a finisher or a
+    weapon skill, not the signature's. The row carries no RageGainFactor
+    affix any more, and the income was read nowhere. A self-buff a class
+    cast puts up now has its script's income read, paid while it stands
+    (`whileStatus`). The rows hold 19 such first hits under her two
+    Berserks; the replay pays 22.5.
+
+  The replay earns 471 Rage between the presses against 487. On Emsai's
+  window (snapshot 18), with the naming above:
+
+  | | per-hit | line rate | net rate | refused |
+  | --- | --- | --- | --- | --- |
+  | before | 8.12% | 12.15% | -5.6% | 11 |
+  | now | 8.08% | 9.94% | -2.5% | 7 |
+
+  Raging Smash is refused twice where it was six times, and its rate goes
+  from -16.0% to -7.3%. Freezing Blast's rate goes from -6.7% to -3.3%,
+  Glacial Sash's from -18.5% to -16.5%. Emsay's, Emsey's and Emsei's
+  verifies do not change.
 - **Blizzard fires its Ice Stakes and its Frost Pillar.** Winterwaker's
   finisher lays an Ice Stake on each critical hit of your weapon skills, up
   to the stack's cap (5, 10 from rank 2). Its ShootShards step fires every

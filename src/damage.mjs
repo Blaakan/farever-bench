@@ -3654,6 +3654,11 @@ export function buildCombat(cdb, ctx, assume = {}) {
     // ...and how many of its damage events of any root (`dmg.critical` alone:
     // Blizzard's Ice Stake, one a weapon-skill crit).
     let crits = 0;
+    // ...and how many of its Physical ones (`hit.isPhysical && hit.critical`:
+    // Seasoned Soldier's Rage, one a Physical critical strike). A tick that
+    // can crit is one too: the guard asks no `isDoT`, and Energy
+    // Accumulation's strike, a status's own loop, crits.
+    let physicalCrits = 0;
     let totalPhysical = 0, totalMagic = 0;
     // The crit decomposition, so a rolled fight can roll the crit instead of
     // taking its mean. `damage` above stays the EXPECTED value, which is what
@@ -4125,6 +4130,7 @@ export function buildCombat(cdb, ctx, assume = {}) {
           magicCritHits += events;
         }
         if (localCrit > 1 && !statusTick) crits += (e.spread ? Math.max(1, e.ticks ?? 1) : (e.hits ?? 1)) * landed * share * pLocal;
+        if (localCrit > 1 && aff.root === 'Physical') physicalCrits += (e.spread ? Math.max(1, e.ticks ?? 1) : (e.hits ?? 1)) * landed * share * pLocal;
         // Split this effect into the part a die can move and the part it
         // cannot. `localCrit` is 1 for a status tick, which is exactly the
         // "cannot" case, so the test is the multiplier itself.
@@ -4212,7 +4218,7 @@ export function buildCombat(cdb, ctx, assume = {}) {
     return {
       damage, heal, shield, singleTargetDamage, gains,
       hits: hitCount, hitsPhysical: hitCountPhysical, hitsMagic: hitCountMagic,
-      critPhysical, critMagic, totalPhysical, totalMagic, magicCrits, magicCritHits, crits,
+      critPhysical, critMagic, totalPhysical, totalMagic, magicCrits, magicCritHits, crits, physicalCrits,
       // (`partsP`: the `p` the parts were kept beside, so a roll can tell a
       // reader that raised `p` afterwards - a register's forced crit.)
       critRoll: critRoll.hits > 0
