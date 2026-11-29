@@ -4796,11 +4796,15 @@ group('class skills are chosen, not given');
 if (on) await (async () => { try {
   const eng = createEngine({ quiet: true });
   const T = eng.cdb.enumValues('skill', 'type');
-  // Every class declares six, at the same six levels.
+  // Every class declares five, at the same five levels. (Six up to build
+  // 26790459: build 26954612 took the level-30 one off each unit row's
+  // `skills` - Warrior_BurstOfAnger, Rogue_Darkness, Mage_Overload,
+  // Priest_Miracle - and left the other five where they were.)
   for (const cls of ['Warrior', 'Rogue', 'Mage', 'Priest']) {
     const rows = (eng.cdb.byId('unit').get(cls).skills ?? [])
       .filter((s) => T[eng.cdb.byId('skill').get(s.skill ?? s.ref)?.type ?? -1] === 'ClassSkill');
-    ok(`${cls} declares six class skills`, rows.length === 6, String(rows.length));
+    ok(`${cls} declares five class skills, at 3, 5, 10, 15 and 20`,
+      rows.length === 5 && rows.map((s) => s.level ?? 0).join() === '3,5,10,15,20', rows.map((s) => `${s.skill ?? s.ref}@${s.level}`).join(' '));
     ok(`${cls}: five of them are learned by level 25`,
       rows.filter((s) => (s.level ?? 0) <= 25).length === 5);
   }
