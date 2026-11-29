@@ -4729,7 +4729,11 @@ if (on) try {
   const READ = {
     'st.player.HeroSpecialization.getTotalTalentPoints': '6a737e344605',
     'st.player.HeroSpecialization.checkTalentsValidity': '88d391094bef',
-    'st.player.HeroSpecialization.implSetTalentRank': '47b32be4f430',
+    // Re-read on build 26954612 (47b32be4f430 on 26790459): the one change is
+    // a refusal while the hero is in combat, admins aside (ops 5-14), ahead of
+    // everything src/talents.mjs transcribes - when an edit may be made, not
+    // which allocation is legal - so the transcription stands.
+    'st.player.HeroSpecialization.implSetTalentRank': 'b0bcf69bf6c0',
     'st.player.HeroSpecialization.canHaveTalents': 'a7eabfde9638',
     '$HData.checkStatus': '5faf7cd128ae',
   };
