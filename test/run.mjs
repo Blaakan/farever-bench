@@ -42674,6 +42674,9 @@ if (on) await (async () => { try {
   };
   ok('premise: past its own 10 s, H lands without B', late([]) === 1);
   ok('...and with the rows holding B to 14 s, H at 12 s lands under it', late([{ t: 0, status: 'B', ev: 'on' }, { t: 14, status: 'B', ev: 'off' }]) === 10);
+  ok("a finisher's bank of projectiles the rows count holds their count, and the fight lays none of its own there (Blizzard's Ice Stakes)",
+    simSrc.includes('if (fedShards.has(s)) continue;') && simSrc.includes('if (f.stacks > 0) for (const s of fedShards) if (s.b.bank === f.status) s.value = Math.min(s.b.cap, f.stacks);')
+      && (readFileSync(fileURLToPath(new URL('../bin/bench.mjs', import.meta.url)), 'utf8').match(/ev: r\.event\.slice\(7\), \.\.\.\(r\.stacks != null \? \{ stacks: r\.stacks \} : \{\}\) \}\)/g) ?? []).length === 2);
   const src = readFileSync(fileURLToPath(new URL('../bin/bench.mjs', import.meta.url)), 'utf8');
   ok('verify reads the hero\'s own status rows for a replayed window and for a window of many instances, and hands them to the fight',
     (src.match(/r\.target === character && r\.skill && \(r\.event === 'status_on' \|\| r\.event === 'status_refresh' \|\| r\.event === 'status_off'\)/g) ?? []).length === 1

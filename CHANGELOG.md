@@ -349,6 +349,23 @@ and judged by `bench update`.
   rows had them run out, and took her error from 6.33% to 7.08%. Emsai's
   ten refusals (Raging Smash 5, Glacial Sash 3, Freezing Blast 1,
   Electrified Ground 1) do not move: none waits on a status this reads.
+- **A replay counts Blizzard's Ice Stakes from the rows.** Blizzard's script
+  lays an Ice Stake on the hero for every critical hit a weapon skill
+  lands, up to its bank's cap, and its finisher fires every stake it holds.
+  The fight laid the expected share of a crit on every weapon-skill hit,
+  so each finisher fired the mean. Emsay's 15 finishers fired 4 to 15
+  (about 9.8 a finisher), and the rows count the bank stack by stack
+  (Staff_Magefrost_Combo_Stack). A replay now holds the bank at the rows'
+  count and lays none of its own there; the fight's own prediction keeps
+  the expected crits.
+
+  | | per-hit | line rate (by damage) | rate |
+  | --- | --- | --- | --- |
+  | Emsay (#21) | 2.10% to 2.08% | 7.22% to 6.98% | -2.8% to -3.0% |
+  | Emsai (#18) | 8.42% to 8.42% | 13.74% to 13.74% | -5.5% to -5.5% |
+
+  Blizzard's line goes from 165 hits to 159 against the window's 147
+  (+12.0% to +8.1% on rate), and from -5.9% to -5.6% a hit.
 - **A replay holds the hero's statuses as long as the rows hold them.**
   Emsay's refused presses were cooldowns the model held longer than the
   game. Her cooldowns are her rows' at her rank (Snow Dance 16 s, Spinning

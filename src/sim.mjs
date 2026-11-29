@@ -599,7 +599,7 @@ export const FIGHT_STORES = {
   surge: 'fixed', surgeGauge: 'hero', surgeUntil: 'hero', surgeFrom: 'hero', surgeBank0: 'hero', surgeOut: 'report',
   groundHosts: 'fixed', groundsUp: 'foe', throwsOut: 'foe', FIRST_TICK: 'fixed', boltSt: 'hero',
   landingTally: 'report', swapNext: 'hero', foeNow: 'hero', foeBags: 'hero', FRESH_MARK: 'fixed', FRESH_POOL: 'fixed',
-  fedStatuses: 'fixed', fedMu: 'fixed', fedRegs: 'fixed', fedRecasts: 'fixed', statusFeedAt: 'hero', feedOffs: 'hero', feedLastUp: 'hero', FEED_LEAD: 'fixed', rowSpans: 'fixed', spanAt: 'hero',
+  fedStatuses: 'fixed', fedMu: 'fixed', fedRegs: 'fixed', fedRecasts: 'fixed', statusFeedAt: 'hero', feedOffs: 'hero', fedShards: 'fixed', feedLastUp: 'hero', FEED_LEAD: 'fixed', rowSpans: 'fixed', spanAt: 'hero',
   dotTicks: 'scratch', meanState: 'scratch',
   shardSt: { side: 'hero', line: ['fires', 'shards', 'damage', 'pillars', 'pillarDamage', 'capped', 'ss', 'ps'] },
 };
@@ -5446,6 +5446,8 @@ function runFight(spec) {
       // A weapon skill's crits lay the finisher's held projectiles (fired
       // where the chain plays the finisher: `shardFire`).
       for (const s of shardSt) {
+        // (A bank the rows count is theirs: `statusFeeds`.)
+        if (fedShards.has(s)) continue;
         if (weaponSkill && ev.landed !== false && (ev.crits ?? 0) > 0) {
           const held = s.value + ev.crits;
           s.capped += Math.max(0, held - s.b.cap);
@@ -6323,6 +6325,12 @@ function runFight(spec) {
     // took her per-hit error from 6.33% to 7.08%.
     let statusFeedAt = 0;
     const feedOffs = [];
+    // (A finisher's bank of projectiles the rows count, stack by stack - Blizzard's
+    // Ice Stakes, one a critical weapon-skill hit: the rows' crits, not the
+    // fight's expected ones. MEASURED on Emsay's 2026-11-28 window: her 15
+    // finishers fired 4 to 15 stakes; Blizzard's line read 165 hits against
+    // 147 and 159 once the rows count them.)
+    const fedShards = new Set(shardSt.filter((s) => s.b.bank && fedStatuses.has(s.b.bank)));
     // (When each status of the hero's last went up in the rows, to tell an early end from a run-out one.)
     const feedLastUp = new Map();
     // (...and each status's spans in the rows, up to down, for one the rows held longer than the fight's copy.)
@@ -6371,6 +6379,9 @@ function runFight(spec) {
           if (mu.kind === 'reset') { if (stT.nextCharge > f.t) stT.nextCharge = f.t; } else stT.nextCharge -= mu.seconds;
         }
         for (const r of fedRegs) if (r.chainSpend.status === f.status) { r.armed = true; r.armedAt = f.t; }
+        // (...and a finisher's bank of projectiles, Blizzard's Ice Stakes, holds
+        // what the rows count: the crits that laid them are the game's.)
+        if (f.stacks > 0) for (const s of fedShards) if (s.b.bank === f.status) s.value = Math.min(s.b.cap, f.stacks);
         if (f.ev === 'on') {
           for (const ci of fedRecasts.get(f.status) ?? []) {
             const rc = actives[ci].recast;

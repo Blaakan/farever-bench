@@ -6779,7 +6779,7 @@ const commands = {
         if (opensTs === null && r.event === 'go_state' && r.target === character && parseExtra(r.extra).state === 'Skill') opensTs = r.ts;
         watch?.see(r);
         if (r.target === character && r.skill && (r.event === 'status_on' || r.event === 'status_refresh' || r.event === 'status_off')) {
-          (statusFeeds ??= []).push({ t: (r.ts - since) / 1000, status: r.skill, ev: r.event.slice(7) });
+          (statusFeeds ??= []).push({ t: (r.ts - since) / 1000, status: r.skill, ev: r.event.slice(7), ...(r.stacks != null ? { stacks: r.stacks } : {}) });
         }
         if (r.source !== character || r.event !== 'press') return;
         presses.push({ t: (r.ts - since) / 1000, id: r.skill });
@@ -7039,7 +7039,7 @@ const commands = {
         const until = wf.from + wf.seconds * 1000;
         await streamCapture(capturePath, (r) => {
           if (r.ts < wf.from || r.ts > until || r.target !== character || !r.skill) return;
-          if (r.event === 'status_on' || r.event === 'status_refresh' || r.event === 'status_off') (wfFeeds ??= []).push({ t: (r.ts - wf.from) / 1000, status: r.skill, ev: r.event.slice(7) });
+          if (r.event === 'status_on' || r.event === 'status_refresh' || r.event === 'status_off') (wfFeeds ??= []).push({ t: (r.ts - wf.from) / 1000, status: r.skill, ev: r.event.slice(7), ...(r.stacks != null ? { stacks: r.stacks } : {}) });
         });
       }
       // (No stretch of play at all: nothing to price.)
