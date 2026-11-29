@@ -77,6 +77,58 @@ open:
   say which build the capture they read was recorded on, the way
   `bench verify` does.
 
+## Open, the boss windows' adds: their rate (build 26954612)
+
+The owner's twelve boss windows are replayed as one fight per window
+(verify.mjs `windowFight`). Their per-hit error is 3.49%, but the adds land
+far more often than the window did, on the window's clock:
+
+| Window | Rate |
+| --- | --- |
+| Emsey's Crab Summons (#6, #7) | +86%, +80% |
+| Emsey's Crabs of the Lost City (#6, #7) | +185%, +75% |
+| Emsei's Crabs of the Lost City | +88% |
+
+- **Where it comes from.** A press is filed to the instance being followed.
+  On the Crab Summons (#6), 1 239 of the 2 537 presses filed to the adds
+  were named at Crabgantua, the summon still followed while the hero
+  struck the boss.
+- **Playing those presses for the hero's side alone was tried.** Their
+  damage and statuses stay off the window's target. It closes the rates
+  (Emsey -8.6%, Emsei +10.7%) but raises the per-hit error from 3.51% to
+  4.19%. Keeping Lethal Poison's doses, its Venom Infusion counter and the
+  poison itself on the boss after such a press brings it back to 3.79%
+  (Emsey 3.52%). So most of the cost runs through Lethal Poison.
+- **The census, Crabgantua #6 (whole window, every instance of the boss):**
+
+  | | Rows | Model (all presses) |
+  | --- | --- | --- |
+  | Weapon-skill doses | 904 | 971 |
+  | Finisher (signature) doses | 797 | 868 |
+  | Finisher-combo doses | 703 | 682 |
+  | Class-skill doses | 357 | 494 |
+  | Lethal Poison laid by its doses | about 920 | 975 |
+  | Venom Infusion at Lethal Poison's ticks | 7.54 stacks | 7.47 (5.12 with the presses above played for the hero alone) |
+
+  Traced to the hit that laid them (the hero's hit row on that instance
+  within 60 ms of the dose), only 49 of the boss's 2 761 doses came from a
+  press named at an add: Knives Tempest 32, Void Fangs 8, Finisher 8,
+  Gaping Wound 1. The finisher-combo doses come from swings (661), and some
+  doses come from hits no press makes: Acidic Splatter's area 96, Shadow
+  Blades 27, Infernal Plunge's status 33.
+- **The contradiction.** Per the rows, those presses did not feed the boss.
+  Yet taking them off the boss in the model drops its Venom Infusion from
+  7.47 to 5.12. Either the model's own presses at the boss lay fewer doses
+  than the game's (with the presses at adds standing in for them), or
+  putting the foe back after such a press undoes more than that press did.
+- **What would settle it.** Log the model's doses, conversions and Blasts on
+  the boss, each with its time and the press or hit that laid it, with
+  those presses played for the hero alone. Compare them with the rows'
+  doses traced above, cause by cause. The first source the model lays
+  fewer of is the fix, and the hits no press makes (Acidic Splatter's area,
+  Shadow Blades) are the first to check. Inflict rows carry no skill id,
+  so the rows' Blasts need the hit attributor (950 on the instance fought).
+
 ## Open, where the model and the 2026-10-13 rows disagree
 
 Each is in `bench audit` with both numbers; the read stands until the cause
