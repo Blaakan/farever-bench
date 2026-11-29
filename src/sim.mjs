@@ -3724,10 +3724,13 @@ function runFight(spec) {
         selfSpan(a.buff, at);
       }
     };
-    const stateUp = (castId, at, ready) => {
+    const stateUp = (castId, at, ready, readyRows = null) => {
       for (const x of stRoutes.get(castId) ?? []) {
         const { r } = x;
         if (!readyAllows(r, ready)) continue;
+        // (A status a released PRAYER lays on you - Prayer: Virtue's shield -
+        // goes up only on a release that finds that prayer ready.)
+        if (r.trigger?.prayer && !readyRows?.has(r.trigger.prayer)) continue;
         const every = r.trigger?.every;
         if (every) {
           if (!(x.until > at)) x.n = 0;
@@ -7118,12 +7121,13 @@ function runFight(spec) {
         // per payload), so they are counted by the row they are released as;
         // and only a rider that HOLDS a charge is one (a prayer's window), not
         // every rider that happens to ride this press.
-        const readyNow = a.releases
+        const readyRows = a.releases
           ? new Set(triggers.filter((g) => g.on === 'parent' && g.parent === a.prof.id
-            && g.window?.charges && t < g.openUntil).map((g) => g.row)).size
+            && g.window?.charges && t < g.openUntil).map((g) => g.row))
           : null;
+        const readyNow = readyRows ? readyRows.size : null;
         setUp(a.applies, t, readyNow, out.hits ?? 1);
-        if (stRoutes.size) stateUp(a.prof.id, t, readyNow);
+        if (stRoutes.size) stateUp(a.prof.id, t, readyNow, readyRows);
         // (Where its row says the step that lands it plays, else at its hit.)
         ccLand(a.prof.id, hitAt, 1, t, isInstant);
         // ...and a control it lands only where one of a named type already

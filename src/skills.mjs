@@ -17904,7 +17904,41 @@ export function buildSkillPlan(cdb, ctx, cat, combat, { classSkillSlots = CLASS_
         });
       }
     }
+    // ...and a third: laid when X lands on you and taken off when X ends -
+    //   onInflictStatus(s) { if (s.owner == owner && s.kind == Skill.X) { addStatus(owner, Skill.A); } }
+    //   onStatusEnd(s, e) { if (s.kind == Skill.X) { removeStatus(owner, Skill.A); } }
+    // Potent Fortitude on Prayer: Virtue's shield is the row. A authors no
+    // life of its own, so it stands exactly while X does.
+    {
+      const C = (t) => String(t ?? '').replace(/\s+/g, '');
+      const inf = stateHook(body, 'onInflictStatus'), fin = stateHook(body, 'onStatusEnd');
+      const p = inf?.params[0], q = fin?.params[0];
+      if (p && q) {
+        const lay = new RegExp(`^if\\(${p}\\.owner==owner&&${p}\\.kind==((?:Skill\\.)?\\w+)\\)\\{addStatus\\(owner,((?:Skill\\.)?\\w+)\\);\\}$`).exec(C(inf.text));
+        const end = new RegExp(`^if\\(${q}\\.kind==((?:Skill\\.)?\\w+)\\)\\{removeStatus\\(owner,((?:Skill\\.)?\\w+)\\);\\}$`).exec(C(fin.text));
+        const x = lay && stateNamed(alias, lay[1]), a = lay && stateNamed(alias, lay[2]);
+        if (x && a && end && stateNamed(alias, end[1]) === x && stateNamed(alias, end[2]) === a && !(skills.get(a)?.duration > 0)) {
+          out.push({ status: a, while: x, how: 'laid-ended', hook: 'onInflictStatus', affixes: stateAffixes(a, rank), evalGated: false });
+        }
+      }
+    }
     return out;
+  }
+
+  /**
+   * THE STATUS A ROW'S HIT LAYS ON WHAT IT HITS, with a life of its own:
+   *   function onHit(hit) { addStatus(hit.target, Skill.X); }
+   * Prayer: Virtue's shield is the row (Priest_Prayer_Shield_Status, 10 s).
+   * Returns { status, duration } or null.
+   */
+  function hitStatusOf(rowId) {
+    const body = liveScript(skills.get(rowId)?.script ?? '');
+    const fn = body ? stateHook(body, 'onHit') : null;
+    const p = fn?.params[0];
+    if (!p) return null;
+    const m = new RegExp(`^addStatus\\(${p}\\.target,(?:Skill\\.)?(\\w+)\\);$`).exec(fn.text.replace(/\s+/g, ''));
+    const row = m ? skills.get(m[1]) : null;
+    return row && row.duration > 0 ? { status: m[1], duration: row.duration } : null;
   }
 
   /**
@@ -18418,7 +18452,7 @@ export function buildSkillPlan(cdb, ctx, cat, combat, { classSkillSlots = CLASS_
     objectBankOf,
     slotOpeners, cooldownWindowOf, comboPointGainsOf, selfWindowNodeOf,
     ccStepOf, triggerRule, sparkGolemOf, golemNodeOf,
-    releaseCounterOf: memoState('release', releaseCounterOf), companionsOf: memoState('companions', companionsOf),
+    releaseCounterOf: memoState('release', releaseCounterOf), companionsOf: memoState('companions', companionsOf), hitStatusOf,
     gainRidersOf: memoState('gain', gainRidersOf), stateExtendsOf: memoState('extends', stateExtendsOf),
     swingChainOf, hitRidersOf, prayerReadyGiftOf,
     comboPointCapOf: (runes) => comboPointCap(cdb, runes),
