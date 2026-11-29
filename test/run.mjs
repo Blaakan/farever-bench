@@ -42139,23 +42139,32 @@ if (on) await (async () => { try {
   ok('gated, it swings where the recorded links were, and stands between', swings(gated) === 6, String(swings(gated)));
   const src = readFileSync(fileURLToPath(new URL('../src/sim.mjs', import.meta.url)), 'utf8');
   ok('the sim asks only a policy that says when the hero swung', /const noSwing = policy\?\.swingsAt \? !policy\.swingsAt\(t\) : false;/.test(src));
-  // The capture's read: the source's link ends, inside the window.
+  // The capture's read: the client's hit rows of the source's links, by the
+  // instance each names - where several were fought at once, a swing at one
+  // is not the other's (on a Crab Summon, the swings at Crabgantua were).
   const dir = mkdtempSync(join(tmpdir(), 'bench-swing-ends-'));
   const path = join(dir, 'v14.csv');
   writeFileSync(path, [
     'ts_ms,event,source,target,skill_id,amount,crit,stacks,max_stacks,extra',
     '1000,press,Tester,T:Dummy#1,GA_Skill,,,,,kind=GA_Skill',
-    '1500,inflict,Tester,Dummy#1,GA_Base_Attack,20,0,,,affinity=Physical;attack=1',
-    '1600,skill_end,,Tester,GA_Base_Attack,,,,,',
-    '1700,skill_end,,Tester,GA_Skill,,,,,',
-    '2100,inflict,Tester,Dummy#1,GA_Base_Attack2,20,0,,,affinity=Physical;attack=1',
-    '2200,skill_end,,Tester,GA_Base_Attack2,,,,,',
-    '2300,skill_end,,Other,GA_Base_Attack,,,,,',
+    '1500,hit,Tester,Dummy#1,GA_Base_Attack,,,,,n=1',
+    '1530,inflict,Tester,Dummy#1,GA_Base_Attack,20,0,,,affinity=Physical;attack=1',
+    '1700,hit,Tester,Dummy#1,GA_Skill,,,,,n=1',
+    '2100,hit,Tester,Dummy#2,GA_Base_Attack2,,,,,n=1',
+    '2130,inflict,Tester,Dummy#2,GA_Base_Attack2,20,0,,,affinity=Physical;attack=1',
+    '2300,hit,Other,Dummy#1,GA_Base_Attack,,,,,n=1',
+    '2600,hit,Tester,Dummy#1,GA_Base_Attack3,,,,,n=1',
+    '2630,inflict,Tester,Dummy#1,GA_Base_Attack3,20,0,,,affinity=Physical;attack=1',
     '',
   ].join('\n'));
   const cap = await aggregate(path, { source: 'Tester', target: 'Dummy', groupBy: 'skill',
     follow: { isBaseAttack: (id) => /^GA_Base_Attack/.test(id), isSwing: (id) => /^GA_Base_Attack/.test(id) } });
-  ok('the read keeps the ends of the source\'s own links, and no other skill\'s or player\'s', JSON.stringify(cap.swings) === '[1600,2200]', JSON.stringify(cap.swings));
+  ok('the read keeps the source\'s own link hits by the instance they struck, and no other skill\'s or player\'s',
+    JSON.stringify(cap.swingHits) === '{"Dummy#1":[1500,2600],"Dummy#2":[2100]}', JSON.stringify(cap.swingHits));
+  const src2 = readFileSync(fileURLToPath(new URL('../bin/bench.mjs', import.meta.url)), 'utf8');
+  ok('...and a replayed stretch swings at its own instance\'s, its RATE on the window\'s clock',
+    src2.includes('const ends = (cap.swingHits?.[x.instance] ?? []).filter((e) => e >= x.from - 1000 && e <= x.to + 1000);')
+      && src2.includes('if (perInstance && clocks.liveSeconds > 0) clocks.modelSeconds = clocks.liveSeconds;'));
   rmSync(dir, { recursive: true, force: true });
 } catch (e) { crashed(e); } })();
 
@@ -42272,6 +42281,37 @@ if (on) await (async () => { try {
   ok('a tick is one hit where the step lands as many as the ticks', plain?.hits === 6, JSON.stringify(plain && { hits: plain.hits, dmg: plain.total.damage }));
   ok('...and seven hits of the same damage where it lands seven over six ticks', Math.abs((counted?.hits ?? 0) - 7) < 1e-9
     && Math.abs(counted.total.damage - plain.total.damage) < 1e-9, JSON.stringify(counted && { hits: counted.hits, dmg: counted.total.damage }));
+} catch (e) { crashed(e); } })();
+
+// The probe writes `<unit>#-1` where it did not know the instance: 122 Death
+// Marks laid on Crabgantua before the fight named it, on 2026-11-28, and 53
+// of the client's hit rows (Smite on a Feeder Bee). A later row names it -
+// the status's own `status_off`, the same source's next row on that unit -
+// and the reader places the row there.
+group('capture: a row the probe wrote on an unknown instance is placed on the one a later row names');
+if (on) await (async () => { try {
+  const { streamCapture } = await import('../src/capture.mjs');
+  const dir = mkdtempSync(join(tmpdir(), 'bench-unknown-instance-'));
+  const path = join(dir, 'v14.csv');
+  writeFileSync(path, [
+    'ts_ms,event,source,target,skill_id,amount,crit,stacks,max_stacks,extra',
+    '1000,status_on,Tester,Dummy#-1,GA_Mark,,,1,,ok=1;dur=30',          // the mark, before the fight names the dummy
+    '1500,hit,Tester,Dummy#-1,GA_Skill,,,,,n=1',                          // the client's hit, its damage row naming it
+    '1530,inflict,Tester,Dummy#3,,40,0,,,affinity=Physical;attack=0',
+    '2000,status_on,Tester,Dummy#-1,GA_Other,,,1,,ok=1;dur=5',            // a life all on the unknown instance
+    '7000,status_off,,Dummy#-1,GA_Other,,,1,,reason=?',
+    '31000,status_off,,Dummy#3,GA_Mark,,,1,,reason=?',                     // the mark comes off: on Dummy#3
+    '40000,hit,Tester,Dummy#-1,GA_Skill,,,,,n=1',                         // nothing names it after
+    '',
+  ].join('\n'));
+  const seen = [];
+  await streamCapture(path, (r) => seen.push(`${r.event}:${r.skill}:${r.target}`));
+  ok('a status is placed where it comes off, and a hit where the same source next lands on the unit',
+    seen.includes('status_on:GA_Mark:Dummy#3') && seen.includes('hit:GA_Skill:Dummy#3'), JSON.stringify(seen));
+  ok('...and a row no later row names stays where the probe put it',
+    seen.includes('status_on:GA_Other:Dummy#-1') && seen.includes('status_off:GA_Other:Dummy#-1') && seen.filter((x) => x === 'hit:GA_Skill:Dummy#-1').length === 1,
+    JSON.stringify(seen));
+  rmSync(dir, { recursive: true, force: true });
 } catch (e) { crashed(e); } })();
 
 // A MISSING row the model leaves out on purpose - Toxic Miasmas explodes when

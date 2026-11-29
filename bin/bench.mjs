@@ -6998,7 +6998,12 @@ const commands = {
         // link ends say it was (sim.mjs `policy.swingsAt`), and between them
         // the hero stood, walked or dodged. Pressing nothing, the fight swung
         // about twice the window's links.
-        const ends = (cap.swings ?? []).filter((e) => e >= x.from && e <= x.to + 1000);
+        // ...and the swings that were THIS instance's: the client's hit rows of
+        // a link name the instance struck. The hero's link ends (`skill_end`)
+        // were every swing of hers, the adds' fought at the same moment
+        // among them, and on a Crab Summon a stretch was swung for every
+        // swing at Crabgantua and its other summons - Gash +35% a hit.
+        const ends = (cap.swingHits?.[x.instance] ?? []).filter((e) => e >= x.from - 1000 && e <= x.to + 1000);
         swung += ends.length;
         const schedule = replaySchedule(x.presses, { fight: x.seconds, silence: Infinity });
         Object.assign(schedule.policy, swingGate(ends.map((e) => (e - x.from) / 1000)));
@@ -7059,6 +7064,11 @@ const commands = {
     // Both clocks, for the RATE: the model's fight as it was played, and the
     // capture's time in play over the rows read.
     const clocks = { modelSeconds: ev.throughput.fight ?? fightLen ?? fightSetup.seconds, liveSeconds: cap.activeMs > 0 ? cap.activeMs / 1000 : null };
+    // A window replayed instance by instance is the window: its fights run
+    // side by side where adds were fought at once (the Crab Summons' 59
+    // stretches add up to 2 515 s of a window in play for 961), so its RATE
+    // is taken on the window's own clock, its lines against the window's.
+    if (perInstance && clocks.liveSeconds > 0) clocks.modelSeconds = clocks.liveSeconds;
     let cmp = compare({ modelLines: ev.throughput.lines, captureGroups: cap.groups, pressed, ...clocks });
     // WHAT WAS CARRIED INTO A WINDOW THAT PRESSED NOTHING. Such a window is
     // played with the chain alone, and that is right: nothing WAS pressed in

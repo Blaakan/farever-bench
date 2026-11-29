@@ -1268,23 +1268,24 @@ export function addTallies(tallies = []) {
 // such windows of build 26954612 (Emsey's Crabgantua, Crab Summons and
 // Crabs of the Lost City on snapshots #6 and #7; Emsei's Crabgantua, Feeder
 // Bees, Crabs of the Lost City and three Champions), on the lines all three
-// price per hit (54 566 of the windows' hits), the per-hit error weighed by
-// hits is 4.21% replayed instance by instance - its chain swung where the
-// rows swung it and its target's health read off the damage dealt it -
-// 6.60% in the free fight and 6.41% in the searched order; the least on
-// each character (Emsey 4.11, 6.56, 6.22; Emsei 5.59, 7.24, 8.89) and on all
-// 12 windows, Emsey's two Crabgantuas among them (3.6% and 3.7% against the
-// free fight's 4.1% and 4.8%), and it prices as much of the windows' damage
-// as the free fight or more on all 12 (Emsei's Feeder Bees 97.5% against
-// 29.4%). On every line each prices, not the same lines, it is also the
-// least (4.34% against 6.59% and 6.36%). Replayed at first - swinging
-// whenever nothing was pressed, at full health, Gash rolled on swings alone
-// - it was 6.05%; the whole window replayed as one sequence (--replay) is
-// 11.5%.
+// price per hit (54 690 of the windows' hits), the per-hit error weighed by
+// hits is 3.60% replayed instance by instance - its chain swung where the
+// rows swung it at that instance and its target's health read off the
+// damage dealt it - 6.61% in the free fight and 7.02% in the searched order;
+// the least on each character (Emsey 3.39, 6.56, 6.88; Emsei 6.43, 7.24,
+// 8.89) and on 10 of the 12 windows, Emsey's two Crabgantuas among them
+// (3.1% and 3.6% against the free fight's 4.1% and 4.8%). It loses Emsei's
+// Feeder Bees (4.9% against 4.4%) and Princess Beeatrice (14.6% against
+// 13.6%). It prices as much of the windows' damage as the free fight or more
+// on all 12 (the Feeder Bees 88.0% against 29.4%). On every line each
+// prices, not the same lines, it is also the least (3.60% against 6.59% and
+// 6.90%). Replayed at first - swinging whenever nothing was pressed, at full
+// health, Gash rolled on swings alone - it was 6.05%; the whole window
+// replayed as one sequence (--replay) is 11.5%.
 export const BOSS_FIGHT = {
   modes: ['instances', 'free', 'search'],
   mode: 'instances',
-  why: "the least per-hit error of the three over the owner's 12 such windows of build 26954612, on the lines all three price (4.21% against 6.60% free and 6.41% searched)",
+  why: "the least per-hit error of the three over the owner's 12 such windows of build 26954612, on the lines all three price (3.60% against 6.61% free and 7.02% searched)",
 };
 
 // WHEN THE HERO SWUNG, for a replayed fight (sim.mjs `policy.swingsAt`):

@@ -252,6 +252,72 @@ and judged by `bench update`.
   does not either, but one line of hers is the same kind of area loop:
   `GM_Winter_Passive_Buff` goes from +20.5% to +0.5% a hit and from -15.1%
   to +1.8% in rate.
+- **A replayed instance swings where its own instance was struck, rows the
+  probe wrote on an unknown instance are placed, and a replay's rate is
+  taken on the window's clock.** Four items were measured over the twelve
+  windows, each alone and together, on the lines the free fight and the
+  replay both price (54 760 hits). The replay was at 4.32% (Emsey 4.22%,
+  Emsei 5.63%):
+  - **The swings of the instance: kept, 3.61%.** The replay swung its chain
+    where the hero's own link ends (`skill_end`) said she swung. Those are
+    every swing of hers, the adds' fought at the same moment among them.
+    On a Crab Summon a stretch was swung for every swing at Crabgantua and
+    the other summons, and Gash read +35% a hit there. The client's hit
+    row of a link names the instance struck, and a stretch now swings
+    where its own instance was. Gash on the Crab Summons (#6) goes from
+    +35.0% to -2.7% and that window from 6.3% to 2.8% (#7 from 4.8% to
+    5.1%), the Crabs of the Lost
+    City from 13.1% and 11.3% to 4.5% and 6.7%, and Emsey's two
+    Crabgantuas from 3.6% and 3.7% to 3.1% and 3.6%. Emsey goes from 4.22%
+    to 3.39%. Emsei goes the other way, from 5.63% to 6.46%. Her stretches
+    on the Feeder Bees are a few seconds each and open cold, and with only
+    their own swings Luminescent Cleave goes unpriced there (coverage
+    97.5% to 88.0%). Princess Beeatrice goes from 11.4% to 14.6%. A link the
+    client logs as striking the hero (Hive's finisher) was also tried
+    against its own ends; it changed nothing.
+  - **One model link a recorded link: left out, 4.61%.** It brought the
+    base attacks to the window's rate (+39% to +1%). But Demonic Bite fell
+    29% short in rate, the chain reset where the game's did not, and Gash
+    went from -9.8% to -17%. Both swing changes together came to 4.73%.
+  - **The hero's statuses ended where the log ended them early: left out,
+    4.33%.** A replay could take a status of the hero's off at the log's
+    `status_off` when the log ended it short of its row's duration (Prayer:
+    Virtue's shield broken under hits, 39 of its 72 ends in Emsei's log,
+    and Potent Fortitude with it). The fight holds neither of those as a
+    status, so ending them moved nothing. Ending every logged status
+    regardless of its duration came to 8.8% on Prince Beelliams instead of
+    7.5%.
+  - **Rows on an unknown instance: kept, no change on these windows.** The
+    probe writes `<unit>#-1` where it did not know the instance. That is
+    183 status_on rows on 2026-11-28, 122 of them Death Mark laid on
+    Crabgantua before the fight named it, plus 53 hit and 6 step rows.
+    The capture reader now places such a row where a later row names the
+    instance: a status where it comes off (`status_off` of the same status
+    on the unit), and a hit, step or damage row on the instance the same
+    source's next row on that unit names, within 2 s. A life spent wholly
+    on the unknown instance stays there. 132 of the 183 statuses and 52 of
+    the 53 hits are placed, and no per-hit figure of the twelve windows
+    moves.
+
+  The replay's RATE is now taken on the window's clock. Its fights run
+  side by side where adds were fought at once: the Crab Summons' 59
+  stretches add up to 2 515 s of a window in play for 961. Rate per
+  window, before and after:
+
+  | Window | Before | After |
+  |---|---|---|
+  | Emsey's Crabgantua (#6, #7) | +10.0%, +17.0% | +2.9%, +1.2% |
+  | Emsei's Crabgantua | +14.4% | +6.8% |
+  | Crab Summons | +0.8%, -7.1% | +80%, +73% |
+  | Crabs of the Lost City | +78%, -6% | +152%, +50% |
+
+  The adds' rates are what the summed clock hid: the instances' fights
+  deal more there than the window did. Pooled by damage, Emsey goes from
+  +11.5% to +17.8% and Emsei from +39.7% to +12.0%. Against the free
+  fight and the searched order the replay is 3.60%, 6.61% and 7.02%. It is
+  the least on each character and on 10 of the 12 windows, losing Emsei's
+  Feeder Bees and Princess Beeatrice. Emsai's and Emsay's replays do not
+  change by a digit.
 - **A fight is the mean of 512 timelines.** Each chance the game rolls
   during a fight, where the roll changes what comes next, is rolled over
   512 seeded timelines of the one fight, each roll dealt once in each

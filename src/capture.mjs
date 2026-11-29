@@ -858,10 +858,69 @@ export function hitAttributor(onRow, { marks = null, affinities = null, bounces 
   };
 }
 
+// THE UNKNOWN INSTANCE. The probe writes `<unit>#-1` where it did not know
+// which instance a row was about. On 2026-11-28 that was 183 status_on rows,
+// 122 of them Death Mark laid on Crabgantua before the fight named its
+// instance, and 53 `hit` and 6 `step` rows (Smite on a Feeder Bee). A later
+// row names the instance, and the row is placed there:
+//   a status row        on the instance where that status next comes off
+//                       (`status_off` of the same status on an instance of
+//                       the same unit), with the rows of it in between;
+//   a hit, step or      on the instance the same source's next row on that
+//   damage row          unit names, within UNKNOWN_HIT_MS.
+// A row that no later row names stays where the probe put it. The read is
+// one pass of its own over the file, kept for the file as it stands.
+const UNKNOWN_HIT_MS = 2000;
+const placedCache = new Map();   // path -> { key, map: Map(line -> instance) }
+async function unknownPlacements(path) {
+  let st = null;
+  try { st = statSync(path); } catch { return new Map(); }
+  const key = `${st.size}:${st.mtimeMs}`;
+  const hit = placedCache.get(path);
+  if (hit?.key === key) return hit.map;
+  const map = new Map();
+  const statusOpen = new Map();   // `${unit}|${status}` -> [line]
+  const hitOpen = [];             // [{ line, ts, source, unit }]
+  const rl = createInterface({ input: createReadStream(path), crlfDelay: Infinity });
+  let lineNo = 0;
+  for await (const line of rl) {
+    lineNo++;
+    if (lineNo === 1 || !line) continue;
+    const p = splitRow(line);
+    if (!p) continue;
+    const ts = num(p[0]), event = p[1], source = p[2], target = p[3], skill = p[4];
+    if (!target || !target.includes('#')) continue;
+    const unit = archetype(target);
+    const unknown = /#-1$/.test(target);
+    if (event.startsWith('status_')) {
+      const k = `${unit}|${skill}`;
+      if (unknown && event === 'status_off') { statusOpen.delete(k); continue; }   // a life all on the unknown instance stays there
+      if (unknown) { (statusOpen.get(k) ?? statusOpen.set(k, []).get(k)).push(lineNo); continue; }
+      if (event === 'status_off' && statusOpen.get(k)?.length) {
+        for (const l of statusOpen.get(k)) map.set(l, target);
+        statusOpen.delete(k);
+      }
+      continue;
+    }
+    if (unknown && (event === 'hit' || event === 'step' || event === 'inflict')) { hitOpen.push({ line: lineNo, ts, source, unit }); continue; }
+    if (!unknown && hitOpen.length) {
+      for (let i = hitOpen.length - 1; i >= 0; i--) {
+        const h = hitOpen[i];
+        if (ts != null && h.ts != null && ts - h.ts > UNKNOWN_HIT_MS) { hitOpen.splice(i, 1); continue; }
+        if (h.source === source && h.unit === unit) { map.set(h.line, target); hitOpen.splice(i, 1); }
+      }
+    }
+  }
+  placedCache.set(path, { key, map });
+  return map;
+}
+
 export async function streamCapture(path, onRow, { marks = null, affinities = null, bounces = null } = {}) {
   if (!existsSync(path)) throw new Error(`capture: no such file ${path}`);
   // A combat log (gzip, or JSON on its first line): see the block above.
   if (sniffCombatLog(path)) return replayCombatLog(path, onRow);
+  // (Read before the rows' own stream opens: see `unknownPlacements`.)
+  const placed = await unknownPlacements(path);
   const rl = createInterface({
     input: createReadStream(path),
     crlfDelay: Infinity,
@@ -907,6 +966,7 @@ export async function streamCapture(path, onRow, { marks = null, affinities = nu
       maxStacks: num(p[8]),
       extra: p[9],
     };
+    if (placed.size && placed.has(lineNo)) row.target = placed.get(lineNo);
     if (row.event === 'session') sessionRows.push(parseSession(row));
     attributor.push(row);
   }
@@ -1195,9 +1255,11 @@ export async function aggregate(path, {
   // to 7.56%, so the one rule that helps both is to keep them.
   const pressesOf = new Map();
   let momentPresses = [];
-  // ...and when the source's chain swings ended (`skill_end` of a link,
-  // `follow.isSwing`), inside the window read: the cadence the hero swung at.
-  const swingEnds = [];
+  // ...and, per instance, when a link of the source's chain struck it (the
+  // client's `hit` row of a link, `follow.isSwing`, which names the
+  // instance), inside the window read: the cadence the hero swung at, and
+  // the swings that were that instance's where several were fought at once.
+  const swingHits = new Map();
   // ...and every row of damage on a fought instance, the source's and other
   // players': instance -> [[ts, amount, 1 for the source's own]].
   const damageOn = new Map();
@@ -1274,8 +1336,6 @@ export async function aggregate(path, {
   const track = (r) => {
     if (r.ts !== momentTs) { settle(); momentTs = r.ts; }
     if (r.event === 'session') { fought = null; return; }
-    if (r.event === 'skill_end' && r.target === source && r.ts != null && follow.isSwing?.(r.skill)
-      && (since === null || r.ts >= since) && (until === null || r.ts <= until) && inWindows(r.ts)) swingEnds.push(r.ts);
     if (r.source !== source) return;
     if (r.event === 'press') {
       const m = /^T:(.+#\d+)$/.exec(r.target ?? '');
@@ -1285,6 +1345,9 @@ export async function aggregate(path, {
       }
     } else if (r.event === 'inflict' && archetype(r.target) === target && follow.isBaseAttack(r.skill)) {
       momentBase.push(r.target);
+    } else if (r.event === 'hit' && r.ts != null && r.target && archetype(r.target) === target && follow.isSwing?.(r.skill)
+      && (since === null || r.ts >= since) && (until === null || r.ts <= until) && inWindows(r.ts)) {
+      (swingHits.get(r.target) ?? swingHits.set(r.target, []).get(r.target)).push(r.ts);
     }
   };
 
@@ -1351,9 +1414,9 @@ export async function aggregate(path, {
     // presses filed to it, in time order. Empty without `follow`.
     fought: follow ? [...foughtSpans].map(([instance, spans]) => ({ instance, spans: spans.map((x) => [...x]), presses: pressesOf.get(instance) ?? [] }))
       .sort((a, b) => a.spans[0][0] - b.spans[0][0]) : [],
-    // ...and the ends of the source's chain swings, in time order (empty
-    // without `follow.isSwing`).
-    swings: follow ? swingEnds.sort((a, b) => a - b) : [],
+    // ...and the source's link hits on each instance, in time order
+    // ({ instance: [ts] }; empty without `follow.isSwing`).
+    swingHits: follow ? Object.fromEntries([...swingHits].map(([k, l]) => [k, l.sort((a, b) => a - b)])) : {},
     // ...and, with `follow`, every row of damage on each fought instance,
     // other players' among them, in time order: { instance: [[ts, amount,
     // 1 for the source's own or 0]] }.
