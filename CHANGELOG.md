@@ -933,6 +933,78 @@ and judged by `bench update`.
 
 ### Fixed
 
+- **Lightning Strike is priced and pressed.** Its Damage step is played once
+  at each target that bears a Storm Mark you laid, and the cast is enabled
+  only while one is out. So every cast plays it at least once, and on one
+  target exactly once: a target holds one mark, and laying it again
+  refreshes it. The step had been refused whole as "a count this reader does
+  not read", so the 125 presses on Emsay's Storm window were outside the
+  rotation. Past one target the line is a floor, and it says so. It is
+  priced this way only where a passive the build wears lays the marks
+  (Power-driven Current, on whatever each weapon-skill hit strikes). From
+  the arsenal, where that passive is not worn, it stays refused.
+  - From rank 3, the mark its hit leaves hands 4 s of its cooldown back
+    when another weapon skill's hit consumes it (Power-driven Current
+    consumes and lays the marks), once a cast. The fight plays this as a
+    mark the cast supplies and another weapon skill's use spends.
+  - Measured on Emsay's snapshot #19 of the 2026-11-28 full capture
+    (written 2026-11-27, Scepter_Storm in the hand), the window with the
+    rows. Presses: 113 of the 125 are replayed, and 12 are refused as not
+    ready. The rows hold 123 hits from them; the median gap between presses
+    is 3.5 s against the 8 s cooldown.
+  - The window's per-hit error goes from 12.11% to 12.84% (4 066 to 4 160
+    hits). The damage-weighted line rate goes from 29.52% to 23.06%, the net
+    rate from −20.4% to −7.9%, and coverage from 96.2% to 100%. On the
+    lines priced before as well, per-hit goes from 12.11% to 12.05% and the
+    line rate from 29.52% to 23.19%. Power-driven Current's rate goes from
+    −57.4% to −39.9%.
+  - The per-hit rise is Lightning Strike's own line: +47.2% on the 94
+    numbers the capture reader names it. Most of those are the Blast's.
+    Lightning Strike's number comes 16 to 66 ms after its hit row (24 to
+    42 ms for nine in ten), at the same instant as the Blast its hit sets off (263, or 410 when it is
+    critical), and the reader hands Lightning Strike the Blast's number and
+    Power-driven Current its own.
+  - Read apart by those values, the rows check the price. 91 ordinary hits
+    average 369.6 (61 at 375, 25 at 360) against the model's 374.6, +1.4%.
+    28 critical hits average 651.0 (18 at 660) against 659.3, +1.3%. Three
+    critical 410s cannot be told apart, and one hit row has no number.
+  - Still unchecked: the floor past one target (the window fights one
+    dummy); the 4 s itself, which the rows show only through how often she
+    pressed; and what lowers 25 of the ordinary hits to 360. The fight
+    gives the time back at the next weapon skill's use, not at that use's
+    next hit, which the rows place sooner while Dazzling Storm is ticking.
+  - Emsay's #20 and #21, Emsai's, Emsey's and Emsei's seven verifies do not
+    change.
+- **The rest of Ice-infused Blades is played: its debuff, its bonus at low
+  health, and what Circle of Cold does while a charge stands.** All of it is
+  read off the scripts (skills.mjs `attackChargesOf`).
+  - From rank 3, each of its hits lays a stack of a debuff on what it hit
+    (MagicArmor −4% a stack, up to 3, for 6 s). The fight lays it after the
+    hit, one stack a hit. On Emsay's Ripper window (#20) the rows show the
+    debuff on the dummy, stacked to 3 and refreshed there 39 times.
+  - From rank 2, its hits take +0.3 to their bracket at or below 35% of the
+    target's health, wherever the evaluation states one below that. A
+    training dummy never drops that low, so her windows cannot check it.
+  - From rank 3, Circle of Cold, the Ripper's finisher, is a certain crit
+    while a charge stands. Its hit also hands Spinning Crescent back then.
+    That reset had been read as a mark the passive supplied, banked off a
+    passive that never lands, so it never fired. It now rides the fight's
+    own count of charges.
+  - On her rows a charge stood at 1 of her 17 finishers; in her own fight,
+    at 0.5 of 19.7.
+
+  On that window the per-hit error goes from 3.35% to 3.22% and refusals
+  from 12 to 10. The damage-weighted line rate goes from 17.96% to 19.73%,
+  and the net rate from +3.7% to +6.2%. Taken one at a time:
+  - the debuff alone gives 3.21% per hit, with the line rate unchanged;
+  - the crit alone moves nothing;
+  - the reset alone takes Spinning Crescent's rate from −15.7% to −8.8%,
+    and the Snowballs' from +160.8% to +182.9%.
+
+  The Snowballs are the line-rate cost. That window already throws 2.6
+  times the Snowballs she did, at the catch and landing shares measured on
+  her Winterwaker window (#21). Emsay's #21, Emsai's, Emsey's and Emsei's
+  verifies do not change.
 - **Ice-infused Blades is played.** Stalagmite Ripper's passive lays a
   charge of its buff on each use of a weapon skill, to the buff's cap (2).
   Each damage instance of an attack that finds a charge, a base attack or
