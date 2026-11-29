@@ -21112,6 +21112,46 @@ if (on) await (async () => { try {
   ok('where the replay\'s rows hold its status, they arm it and the roll arms nothing: one press of B finds it', found(fed) === 1, String(found(fed)));
 } catch (e) { crashed(e); } })();
 
+// Freezing Blast resets Glacial Sash on a roll from rank 3, and no row says
+// when it did: the window's own press of Glacial Sash before its cooldown
+// was back does (sim.mjs `pressReads`, verify.mjs replaySchedule `presses`).
+group('a reset on a roll is read off the replay\'s presses: Freezing Blast\'s of Glacial Sash');
+if (on) await (async () => { try {
+  const e = createEngine({ quiet: true });
+  const sk = e.cdb.byId('skill');
+  const l = emptyLoadout(e.cat, 'Warrior', 35);
+  l.gear.Slot_Weapon1 = { item: 'GM_Winter', rarity: 'Rare', stars: 0, level: 35 };
+  e.plan.pruneSelection(l);
+  const mus = (e.plan.resolve(l, 3).cdMutations ?? []).filter((m) => m.target === 'GM_Winter_Skill2');
+  const fb = mus.find((m) => m.host === 'GM_Winter_Skill1');
+  ok('premise: Freezing Blast resets Glacial Sash at vars.chance from rank 3, and Ice Smash on its first hit for certain',
+    fb?.kind === 'reset' && fb.chance === sk.get('GM_Winter_Skill1').vars.chance && fb.chance < 1
+      && mus.some((m) => m.host === 'GM_Winter_Combo' && m.chance === 1), JSON.stringify(mus));
+  // By hand: T cools 20 s, H resets it at 0.5. The window pressed T at 0, H
+  // at 1 and T again at 3: the reset came.
+  const P = (id, cooldown) => ({ id, name: id, cooldown, occupancy: 0.5, charges: 1, isCombo: false, isFiller: false, type: 'WeaponSkill', costs: [] });
+  const entry = (prof) => ({ prof, source: 't', applies: { self: [], target: [] } });
+  const run = (presses, keep = true) => {
+    const s = replaySchedule(presses, { fight: 12 });
+    if (!keep) delete s.policy.presses;
+    simulate({
+      rotation: {
+        active: [entry(P('T', 20)), entry(P('H', 2))], filler: [], triggered: [], passive: [], dots: [], unmodelled: [], runes: [], rank: 3,
+        cdMutations: [{ host: 'H', target: 'T', on: 'host', per: null, supply: null, chance: 0.5, critGated: false, kind: 'reset', seconds: 0, alt: null, via: null, instant: null, why: '' }],
+      },
+      cast: () => ({ damage: 1, heal: 0, shield: 0, hits: 1 }), dotOutput: () => ({ damage: 0, heal: 0 }), fight: 12, policy: s.policy,
+    });
+    return s.tally;
+  };
+  const early = [{ t: 0, id: 'T' }, { t: 1, id: 'H' }, { t: 3, id: 'T' }];
+  ok('control: rolled, the credit of one roll at 0.5 gives nothing back, and the early press is refused', run(early, false).notReady === 1, JSON.stringify(run(early, false).notReadyBy));
+  ok('read off the presses, the early press says the reset came, and it is played', run(early).notReady === 0 && run(early).replayed === 3, JSON.stringify(run(early)));
+  ok('...but not with no roll owed since its last use: T pressed early with no H between is refused',
+    run([{ t: 0, id: 'T' }, { t: 3, id: 'T' }, { t: 4, id: 'H' }]).notReady === 1);
+  ok('...and a press of T spends what was owed: H, T back on its own, T early again is refused',
+    run([{ t: 0, id: 'T' }, { t: 1, id: 'H' }, { t: 3, id: 'T' }, { t: 5, id: 'T' }]).notReady === 1);
+} catch (e) { crashed(e); } })();
+
 // Nimble Fingers' walk written in a function of its own that its hook calls -
 // the way Mad Buzz writes its payload - dropped the talent from the fight
 // without a word, where the press reads the same walk one function away. Read

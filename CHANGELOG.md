@@ -898,6 +898,29 @@ and judged by `bench update`.
   ordinary half does not hold), and Emsai's per-hit error from 8.08% to
   7.54%; the line rate (9.94%) does not move, nor does any other line.
   Emsay's, Emsey's and Emsei's verifies do not change.
+- **A reset on a roll is read off the replay's own presses.** From rank 3
+  Freezing Blast resets Glacial Sash at `vars.chance` (0.5), and no row
+  says when it did. The replay rolled it on each timeline, so six of
+  Emsai's Glacial Sashes of 2026-11-28 were refused on half the timelines
+  each, every one 9 to 13 s short of its 15 s cooldown and each after a
+  Freezing Blast: the game had taken the press, so the reset had come. A
+  plain reset at a chance, of a skill the replay presses, is now not rolled
+  there. An event that would roll it while its target cools leaves it owed,
+  and the target's next recorded press, found not ready, takes it; a press
+  of the target spends what was owed (sim.mjs `pressReads`). A free fight
+  rolls it as before. On Emsai's window:
+
+  | | per-hit | line rate | net rate | refused |
+  | --- | --- | --- | --- | --- |
+  | before | 7.54% | 9.94% | -0.3% | 7 |
+  | now | 7.62% | 8.91% | +1.0% | 2 |
+
+  Glacial Sash's rate goes from -16.5% to 0.0%, and its per-hit from +17.2%
+  to +15.3% (its ordinary hits +2.1% to +0.8%). Freezing Blast's one
+  refusal goes too. The per-hit error rises by 0.08: Energy Accumulation's
+  strikes read 1.3% lower a hit (-17.3% to -18.5%, 57 hits) with the
+  presses played after the accepted Glacial Sashes. Emsay's, Emsey's and
+  Emsei's verifies do not change.
 - **Blizzard fires its Ice Stakes and its Frost Pillar.** Winterwaker's
   finisher lays an Ice Stake on each critical hit of your weapon skills, up
   to the stack's cap (5, 10 from rank 2). Its ShootShards step fires every

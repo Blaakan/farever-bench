@@ -599,7 +599,7 @@ export const FIGHT_STORES = {
   surge: 'fixed', surgeGauge: 'hero', surgeUntil: 'hero', surgeFrom: 'hero', surgeBank0: 'hero', surgeOut: 'report',
   groundHosts: 'fixed', groundsUp: 'foe', throwsOut: 'foe', FIRST_TICK: 'fixed', boltSt: 'hero',
   landingTally: 'report', swapNext: 'hero', foeNow: 'hero', foeBags: 'hero', FRESH_MARK: 'fixed', FRESH_POOL: 'fixed',
-  fedStatuses: 'fixed', fedMu: 'fixed', fedRegs: 'fixed', fedRecasts: 'fixed', statusFeedAt: 'hero', feedOffs: 'hero', feedLastUp: 'hero', FEED_LEAD: 'fixed',
+  fedStatuses: 'fixed', fedMu: 'fixed', scheduled: 'fixed', pressReads: 'fixed', pendingReset: 'hero', resetsRead: 'report', fedRegs: 'fixed', fedRecasts: 'fixed', statusFeedAt: 'hero', feedOffs: 'hero', feedLastUp: 'hero', FEED_LEAD: 'fixed',
   dotTicks: 'scratch', meanState: 'scratch',
   shardSt: { side: 'hero', line: ['fires', 'shards', 'damage', 'pillars', 'pillarDamage', 'capped', 'ss', 'ps'] },
 };
@@ -2842,6 +2842,23 @@ function runFight(spec) {
     // (What the hero's own status rows answer, when a replay read them: `statusFeeds`, below.)
     const fedStatuses = new Set((statusFeeds ?? []).map((f) => f.status));
     const fedMu = new Set(cdMutations.filter((mu) => mu.arms && fedStatuses.has(mu.arms)));
+    // A RESET ON A ROLL THE WINDOW'S OWN PRESSES SAY CAME. A replay plays the
+    // presses the window made, and a press the game took before the skill's
+    // own cooldown was back says a reset came - here, a roll's (no row of its
+    // own says so). So a plain reset at a chance, of a skill the replay
+    // presses (`policy.presses`), is not rolled: an event that would roll it
+    // while its target is cooling leaves it owed (`pendingReset`), and the
+    // target's next recorded press, found not ready, takes it then. A press
+    // of the target spends what was owed, taken or not. MEASURED on Emsai's
+    // 2026-11-28 window: Freezing Blast's rank-3 reset of Glacial Sash (0.5)
+    // refused six of her Glacial Sashes on half the timelines each, every one
+    // 9 to 13 s short of the cooldown, each after a Freezing Blast.
+    const scheduled = typeof policy?.presses === 'function' ? policy.presses() : null;
+    const pressReads = new Set(scheduled ? cdMutations.filter((mu) => mu.kind === 'reset' && !fedMu.has(mu)
+      && !mu.supply && !mu.instant && !mu.arms && !mu.group && mu.on !== 'spend' && mu.on !== 'conduit'
+      && mu.chance * (mu.critGated ? critChance : 1) < 1 && scheduled.has(actives[mu.targetIdx]?.prof.id)) : []);
+    const pendingReset = new Set();
+    let resetsRead = 0;
     const fedRegs = new Set(comboRegs.filter((r) => r.chainSpend?.status && fedStatuses.has(r.chainSpend.status)));
     const fedRecasts = new Map();
     actives.forEach((x, i) => { if (x.recast?.status && fedStatuses.has(x.recast.status)) fedRecasts.set(x.recast.status, [...(fedRecasts.get(x.recast.status) ?? []), i]); });
@@ -5655,6 +5672,8 @@ function runFight(spec) {
         if (mu.except && mu.except.includes(skillId)) continue;
         // (A roll the log's own rows say the outcome of is not rolled: `statusFeeds`.)
         if (fedMu.has(mu)) continue;
+        // (...nor one its presses do: `pressReads`, below.)
+        const readOff = pressReads.has(mu);
         const hit = mu.on === 'spend' || mu.on === 'conduit' ? false
           : mu.on === 'host' ? (skillId === mu.host)
             : mu.on === 'skill-hit' ? ((wasCast || ev.subUse === true) && skillId === mu.of && (ev.hits ?? 1) > 0)
@@ -5664,6 +5683,10 @@ function runFight(spec) {
                     : mu.on === 'attack-or-combo' ? (attack || combo)
                       : weaponSkill;
         if (!hit) continue;
+        if (readOff) {
+          if (state[mu.targetIdx].charges < actives[mu.targetIdx].maxCharges) pendingReset.add(mu.targetIdx);
+          continue;
+        }
         const q = mu.chance * (mu.critGated ? critChance : 1);
         // HOW MANY ROLLS THE EVENT IS. 'skill-hit' rolls on each damage
         // instance of the named cast; any other shape rolls as often as the
@@ -6442,6 +6465,17 @@ function runFight(spec) {
       if (ults.length) ultClock(t);
       // (A counted register whose status ran out is gone, both its spenders with it.)
       for (const w of wsRegs) if (w.until !== undefined && w.armed && !(w.until > t)) { w.armed = false; w.stacks = 0; }
+      // A recorded press due now of a skill a roll was owed for, not ready:
+      // the roll came (`pressReads`).
+      if (pendingReset.size && policy?.peek) {
+        const nx = policy.peek();
+        const i = nx && nx.t <= t + 0.05 ? actives.findIndex((x) => x.prof.id === nx.id || x.via === nx.id) : -1;
+        if (i >= 0 && pendingReset.has(i) && state[i].charges < 1 && state[i].nextCharge > t) {
+          state[i].nextCharge = t;
+          pendingReset.delete(i);
+          resetsRead++;
+        }
+      }
       // Recharge anything whose timer has come round.
       for (let i = 0; i < actives.length; i++) {
         const a = actives[i], st = state[i];
@@ -6663,6 +6697,8 @@ function runFight(spec) {
         const instantAdd = instants.reduce((sum, mu) => sum + (mu.instant.rider?.amount ?? 0), 0);
         for (const mu of instants) if (mu.instant.consumed) mu.instantUntil = -Infinity;
         if (isInstant) { a.instantCasts = (a.instantCasts ?? 0) + 1; a.instantSaved = (a.instantSaved ?? 0) + (held - occupancy); }
+        // (A press spends a reset its roll owed it, taken or not.)
+        if (pendingReset.size) pendingReset.delete(pressed);
         if (a.recast?.uses > 1) {
           // One use of several: the next waits out the sub-skill's own
           // cooldown, latched at this press, and the window closes with the
