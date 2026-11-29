@@ -14159,8 +14159,12 @@ if (on) await (async () => { try {
   // and what stands toward the next).
   const hits = ev.throughput.lines.reduce((s, x) => s + (x.hits ?? 0), 0);
   const u = line?.ultimate;
+  // (The counter's figures are the mean over the fight's rolled timelines -
+  // sim.mjs divides each by `rolls` - so its fills are floor(taken / cap) a
+  // timeline, and their mean lies within one fill under the mean's.)
   ok('it is a press of the fight, armed by its counter: each cast is one the counter filled',
-    line?.kind === 'active' && u?.cap === p.cap && line.casts === u.arms - u.lost - u.open && u.arms === Math.floor(u.taken / p.cap + 1e-9),
+    line?.kind === 'active' && u?.cap === p.cap && Math.abs(line.casts - (u.arms - u.lost - u.open)) < 1e-9
+      && u.arms <= u.taken / p.cap + 1e-9 && u.arms > u.taken / p.cap - 1,
     JSON.stringify({ kind: line?.kind, casts: line?.casts, u }));
   ok('...and the line says the start was cold', /cold start/.test(line.why ?? ''), line.why ?? '');
   near('its line closes on the headline with the rest',
@@ -14214,7 +14218,11 @@ if (on) await (async () => { try {
       // or still standing when the fight ends).
       const fires = mine[0].casts ?? mine[0].total.damage / mine[0].perCast.damage;
       const u = mine[0].ultimate;
-      near(`${tag}: ...fired as often as one counter fills`, fires, Math.floor((u?.taken ?? NaN) / p.cap + 1e-9) - (u?.lost ?? 0) - (u?.open ?? 0), 1e-9);
+      // (Means over the fight's rolled timelines: the fills a timeline,
+      // floor(taken / cap), averaged - within one of the mean's own.)
+      near(`${tag}: ...fired as often as one counter fills`, fires, (u?.arms ?? NaN) - (u?.lost ?? 0) - (u?.open ?? 0), 1e-9);
+      ok(`${tag}: ...and the fills are what it took over its cap`, u.arms <= u.taken / p.cap + 1e-9 && u.arms > u.taken / p.cap - 1,
+        `${u.arms} fills for ${u.taken} taken over ${p.cap}`);
       const ids = t.lines.map((x) => `${x.id}|${x.kind}|${x.source ?? ''}`);
       ok(`${tag}: no line of the build is there twice`, new Set(ids).size === ids.length,
         ids.filter((x, i) => ids.indexOf(x) !== i).join(', '));
