@@ -47,7 +47,7 @@
 
 import { budget, resistForReduction, damageReduction } from './model.mjs';
 import { simulate, GIVE_BACK_FIGHTS } from './sim.mjs';
-import { enclosingBlock, skillNameOf, liveScript } from './skills.mjs';
+import { enclosingBlock, skillNameOf, liveScript, castSkillView } from './skills.mjs';
 import { buildSources } from './sources.mjs';
 import { addRateProvenance } from './rate-record.mjs';
 
@@ -93,7 +93,9 @@ export function buildCombat(cdb, ctx, assume = {}) {
   // Every throughput number in the tool inherited that 1.5x. `--swing-floor`
   // still moves it, and 0.7 restores the old reading for comparison.
   const swingFloor = Number.isFinite(assume.swingFloor) ? assume.swingFloor : 0;
-  const skills = cdb.byId('skill');
+  // Each row as its cast runs it: with the row a CastSkill step starts
+  // (skills.mjs `castSkillView`).
+  const skills = castSkillView(cdb);
   const affinities = cdb.byId('affinity');
   const effectNames = cdb.enumValues('skill@steps@effects', 'effect');
   const skillTypeNames = cdb.enumValues('skill', 'type');

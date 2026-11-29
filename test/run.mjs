@@ -7994,15 +7994,28 @@ if (on) await (async () => { try {
     eng.plan.pruneSelection(l);
     return l;
   };
-  // Deceiver Trick: the reset sits in a helper, and the helper is called from
-  // the hook that fires when a foe leaves the area.
+  // Deceiver Trick: the reset is raised from the hook that fires when a foe
+  // leaves the area. On build 26297974 the host's own script held it, in a
+  // helper (`gainStack`) that onAreaExited called behind its rank gate; from
+  // 26954612 the host's press is a CastSkill step and the reset is written
+  // straight in onAreaExited of the row that step starts
+  // (Halos_Demon_Skill2_Area), behind the same gate - which the bench reads
+  // through skills.mjs `castSkillView`. The test reads whichever the build
+  // writes.
+  const { castSkillView } = await import('../src/skills.mjs');
   const trick = row('Halos_Demon_Skill2');
+  const stepTypes = eng.cdb.enumValues('skill@steps', 'type');
+  const started = (trick.steps ?? []).find((st) => stepTypes[st.type] === 'CastSkill')?.props?.targetSkill ?? null;
+  const trickScript = (started ? row(started) : trick).script ?? '';
   const fnOf = (text, at) => [...text.slice(0, at).matchAll(/function\s+(\w+)\s*\(/g)].pop()?.[1] ?? null;
-  const helperName = fnOf(trick.script, trick.script.search(/resetCooldown\s*\(\s*Skill\.Halos_Demon_Skill1\s*\)/));
+  const resetAt = trickScript.search(/resetCooldown\s*\(\s*Skill\.Halos_Demon_Skill1\s*\)/);
+  const writtenIn = resetAt >= 0 ? fnOf(trickScript, resetAt) : null;
+  const helperName = writtenIn && !/^on[A-Z]/.test(writtenIn) ? writtenIn : null;
   const caller = helperName
-    ? fnOf(trick.script, trick.script.search(new RegExp(`(?<!function\\s)\\b${helperName}\\s*\\(`))) : null;
-  ok('Deceiver Trick resets Chaotic Distorsion from a helper function, called from a hook',
-    !!helperName && !/^on[A-Z]/.test(helperName) && /^on[A-Z]/.test(caller ?? ''), `${helperName} <- ${caller}`);
+    ? fnOf(trickScript, trickScript.search(new RegExp(`(?<!function\\s)\\b${helperName}\\s*\\(`))) : writtenIn;
+  ok('Deceiver Trick resets Chaotic Distorsion from a hook - in a helper it calls on 26297974, in the row its cast starts from 26954612',
+    resetAt >= 0 && /^on[A-Z]/.test(caller ?? '') && (started ? !helperName && castSkillView(eng.cdb).get('Halos_Demon_Skill2').script.includes(trickScript) : !!helperName),
+    `${started ?? '(own script)'}: ${helperName ?? '(no helper)'} <- ${caller}`);
   const p3 = eng.combat.profile('Halos_Demon_Skill2', 3);
   ok('Deceiver Trick deals no damage on its cast: its one damage step is script-played',
     !p3.effects.some((e) => e.kind === 'Damage') && p3.scripted.some((st) => st.effects.some((e) => e.kind === 'Damage')));
@@ -8011,13 +8024,15 @@ if (on) await (async () => { try {
   ok('the sentence about the reset does not claim its own damage is scored',
     said.length === 1 && !/own damage IS scored/.test(said[0].why) && /deals nothing on the cast/.test(said[0].why),
     said.map((u) => u.why).join(' | '));
-  ok('...and names the hook the helper is called from', said.length === 1 && said[0].why.includes(caller) && caller === 'onAreaExited',
+  ok('...and names the hook the reset is raised from', said.length === 1 && said[0].why.includes(caller) && caller === 'onAreaExited',
     said.map((u) => u.why).join(' | '));
-  // ...and only at the rank that has it. The helper is called behind `if (rank
-  // >= N)` - the reset is the row's last rank line - so below N the script
-  // never reaches the call, nothing is missing, and nothing is said.
-  const trickGate = Number(new RegExp(`function\\s+${caller}\\b[\\s\\S]*?if\\s*\\(\\s*rank\\s*>=\\s*(\\d+)\\s*\\)\\s*\\{\\s*wait\\s*\\([^{}]*\\{\\s*${helperName}\\s*\\(`).exec(trick.script)?.[1]);
-  ok('the helper is called behind a rank gate', trickGate > 1, trick.script);
+  // ...and only at the rank that has it. The call - or the helper's call - is
+  // behind `if (rank >= N)` in that hook (the reset is the row's last rank
+  // line), so below N the script never reaches it, nothing is missing, and
+  // nothing is said.
+  const callRe = helperName ? `${helperName}\\s*\\(` : 'resetCooldown\\s*\\(\\s*Skill\\.Halos_Demon_Skill1\\b';
+  const trickGate = Number(new RegExp(`function\\s+${caller}\\b[^}]*?if\\s*\\(\\s*rank\\s*>=\\s*(\\d+)\\s*\\)\\s*\\{[^}]*?${callRe}`).exec(trickScript)?.[1]);
+  ok('the reset is reached behind a rank gate', trickGate > 1, trickScript);
   const cdSaid = (l, rank, id) => (eng.evaluate(l, { target: boss, rank }).throughput.unmodelled ?? [])
     .filter((u) => u.id === id && /cooldown/.test(u.why));
   ok('below that rank Deceiver Trick is not said to be missing a reset it does not have',
@@ -8131,6 +8146,92 @@ if (on) await (async () => { try {
     !everyOne.line && everyOne.said.length === 1 && /every projectile/.test(everyOne.said[0].why)
       && !/does not produce/.test(everyOne.said[0].why),
     JSON.stringify({ line: everyOne.line?.hits ?? null, said: everyOne.said.map((u) => u.why) }));
+} catch (e) { crashed(e); } })();
+
+// --- a cast that starts another row is read with it --------------------------
+// A CastSkill step starts the row its `props.targetSkill` names
+// (SkillStep.doApply@48499 case 5 -> BaseSkill.startSkill@12063). From build
+// 26954612 Deceiver Trick is that shape: its stun, its damage and its rank-3
+// reset sit in Halos_Demon_Skill2_Area, and every reader read the host alone.
+// skills.mjs `castSkillView` is the one place that follows it.
+group('a cast that starts another row is read with it');
+if (on) await (async () => { try {
+  const { castSkillView, castSkillFollowsOf } = await import('../src/skills.mjs');
+  const eng = createEngine({ quiet: true });
+  const raw = eng.cdb.byId('skill');
+  const view = castSkillView(eng.cdb);
+  const T = eng.cdb.enumValues('skill', 'type');
+  const ST = eng.cdb.enumValues('skill@steps', 'type');
+  const ON = eng.cdb.enumValues('skill@steps', 'on');
+  const held = new Set([...eng.cat.items.flatMap((it) => it.skills ?? []),
+    ...eng.cdb.lines('skill').filter((r) => ['ClassSkill', 'SignatureSkill'].includes(T[r.type ?? -1])).map((r) => r.id)]);
+  const follows = castSkillFollowsOf(eng.cdb);
+  const heroStarts = eng.cdb.lines('skill').filter((r) => held.has(r.id)
+    && (r.steps ?? []).some((st) => ST[st.type] === 'CastSkill' && !['Code', 'Trigger'].includes(ON[st.on ?? 0])));
+  ok('every row a player holds whose cast starts another row is read with it',
+    heroStarts.every((r) => follows.some((f) => f.host === r.id && f.followed))
+      && follows.filter((f) => held.has(f.host)).every((f) => f.followed),
+    follows.filter((f) => held.has(f.host)).map((f) => `${f.host} -> ${f.target}: ${f.why ?? 'followed'}`).join(' | ') || '(none on this build)');
+  ok('...and the raw sheet is left as the data writes it', [...raw.keys()].every((id) => view.has(id))
+    && heroStarts.every((r) => raw.get(r.id) === r && view.get(r.id) !== r));
+  const dt = raw.get('Halos_Demon_Skill2');
+  const dtStart = (dt?.steps ?? []).find((st) => ST[st.type] === 'CastSkill');
+  if (dtStart) {
+    const area = raw.get(dtStart.props.targetSkill);
+    const v = view.get('Halos_Demon_Skill2');
+    ok('Deceiver Trick starts its area from its press (on: Start), and the area holds the script',
+      ON[dtStart.on ?? 0] === 'Start' && !String(dt.script ?? '').trim() && /function\s+onAreaExited\b/.test(area.script),
+      `${ON[dtStart.on ?? 0]} -> ${area?.id}`);
+    ok('...so the view carries the area\'s script, the steps it plays and its vars beside the host\'s own',
+      v.script.includes(area.script) && v.texts === dt.texts && v.cooldown === dt.cooldown
+        && area.steps.filter((st) => ['Code', 'Trigger'].includes(ON[st.on ?? 0])).every((st) => v.steps.some((x) => x.id === st.id && x.castSkill === area.id))
+        && Object.entries(area.vars ?? {}).every(([k, x]) => v.vars[k] === x),
+      JSON.stringify({ steps: v.steps.map((st) => st.id ?? ST[st.type]), vars: v.vars }));
+    ok('...and not the area\'s own cast steps: the area itself carries no hit',
+      area.steps.filter((st) => !['Code', 'Trigger'].includes(ON[st.on ?? 0])).every((st) => !(st.effects ?? []).length && !v.steps.includes(st)
+        && !v.steps.some((x) => x.castSkill && x.id === st.id)));
+    const p = eng.combat.profile('Halos_Demon_Skill2', 3);
+    ok('the stun lasts the area\'s own dur2, read through the profile',
+      p.vars.dur2 === area.vars.dur2 && eng.plan.crowdControlOf('Halos_Demon_Skill2', { rank: 3 })[0]?.duration === area.vars.dur2,
+      JSON.stringify(p.vars));
+  }
+  // The rules, on a sheet of four rows: a host that starts a row, one whose
+  // started row carries a hit of its own, one whose CastSkill step has a
+  // condition, and one whose started row writes a var the host writes
+  // differently. Only the first is followed; each other says why.
+  const typeCol = ['Mono', 'Status', 'Consume', 'Cast', 'Area', 'CastSkill', 'EffectTarget', 'Projectile', 'Dash', 'GapClose', 'Stop', 'Visuals'];
+  const onCol = ['Start', 'Hit', 'ProjectileHit', 'Unused1', 'TouchGround', 'Consume', 'Refresh', 'CastEnd', 'Trigger', 'Finish', 'ShieldEnd', 'DeathDoor', 'StepEnd', 'Code'];
+  const cast = (to, extra = {}) => ({ on: 0, type: 5, props: { targetSkill: to }, ...extra });
+  const areaRow = (id, extra = {}) => ({
+    id, vars: { d: 2 },
+    steps: [{ on: 0, type: 4, props: { area: { detectPresence: true } }, id: 'Area' },
+      { on: 13, type: 0, id: 'Hit', effects: [{ effect: 0, scaling: [{ ratio: 1, atb: 'Intellect' }] }] }],
+    script: 'function onAreaExited(a, u) {\n\tplayStep(Steps.Hit, u);\n}', ...extra,
+  });
+  const rows = [
+    { id: 'H1', vars: { r: 1 }, steps: [cast('A1')], script: '' },
+    areaRow('A1'),
+    { id: 'H2', steps: [cast('A2')] },
+    areaRow('A2', { steps: [{ on: 0, type: 4, id: 'Area', effects: [{ effect: 0 }] }] }),
+    { id: 'H3', steps: [cast('A3', { cond: { minRank: 2 } })] },
+    areaRow('A3'),
+    { id: 'H4', vars: { d: 5 }, steps: [cast('A4')] },
+    areaRow('A4'),
+  ];
+  const fake = {
+    byId: () => new Map(rows.map((r) => [r.id, r])),
+    enumValues: (sheet, col) => (col === 'type' ? typeCol : onCol),
+  };
+  const fv = castSkillView(fake), ff = castSkillFollowsOf(fake);
+  const why = (h) => ff.find((f) => f.host === h)?.why;
+  ok('a started row\'s script, played steps and vars are read with its host',
+    /onAreaExited/.test(fv.get('H1').script) && fv.get('H1').steps.some((st) => st.id === 'Hit' && st.castSkill === 'A1')
+      && !fv.get('H1').steps.some((st) => st.id === 'Area') && fv.get('H1').vars.d === 2 && fv.get('H1').vars.r === 1 && fv.get('A1') === rows[1],
+    JSON.stringify(fv.get('H1')));
+  ok('...not where its own cast steps carry a hit, the step has a condition, or a var is written twice: each said',
+    fv.get('H2') === rows[2] && /payload/.test(why('H2')) && fv.get('H3') === rows[4] && /condition/.test(why('H3'))
+      && fv.get('H4') === rows[6] && /var key/.test(why('H4')),
+    JSON.stringify(ff));
 } catch (e) { crashed(e); } })();
 
 // --- a guarded self-buff is refused ----------------------------------------
@@ -22559,16 +22660,21 @@ if (on) await (async () => { try {
     JSON.stringify(armedBy(erFrom).by) === JSON.stringify(['Spear_Eruption_Skill2']), JSON.stringify(armedBy(erFrom)));
   // Deceiver Trick: the stunning step is played when an enemy leaves the
   // area. Returned - with its seconds and the reason the fight cannot count
-  // it - not dropped, and not counted.
+  // it - not dropped, and not counted. On build 26297974 the step, its
+  // script and the `dur2` it lasts are the host's own; from 26954612 they are
+  // the row its CastSkill step starts (Halos_Demon_Skill2_Area), which the
+  // reader follows (skills.mjs `castSkillView`).
   const dt = row('Halos_Demon_Skill2');
-  const dtStep = dt.steps.find((s) => (s.effects ?? []).some((e) => e.status === 'Stun'));
+  const dtStarted = (dt.steps ?? []).find((s) => eng.cdb.enumValues('skill@steps', 'type')[s.type] === 'CastSkill')?.props?.targetSkill;
+  const dtRow = dtStarted ? row(dtStarted) : dt;
+  const dtStep = dtRow.steps.find((s) => (s.effects ?? []).some((e) => e.status === 'Stun'));
   const dtEff = dtStep?.effects.find((e) => e.status === 'Stun');
-  const dtHook = new RegExp('function\\s+(\\w+)\\s*\\([^)]*\\)\\s*\\{\\s*playStep\\s*\\(\\s*Steps\\.' + dtStep?.id + '\\b').exec(dt.script)?.[1];
+  const dtHook = new RegExp('function\\s+(\\w+)\\s*\\([^)]*\\)\\s*\\{\\s*playStep\\s*\\(\\s*Steps\\.' + dtStep?.id + '\\b').exec(dtRow.script)?.[1];
   ok('Deceiver Trick stuns from a step its script plays when an enemy leaves its area',
-    ON[dtStep?.on] === 'Code' && dtHook === 'onAreaExited', `${ON[dtStep?.on]} / ${dtHook}`);
+    ON[dtStep?.on] === 'Code' && dtHook === 'onAreaExited', `${dtRow.id}: ${ON[dtStep?.on]} / ${dtHook}`);
   const dtc = cc('Halos_Demon_Skill2', 3)[0];
   ok('...which the reader hands on with its seconds and the reason the fight cannot count it',
-    dtc?.status === 'Stun' && dtc.duration === dt.vars[dtEff.duration] && dtc.duration > 0
+    dtc?.status === 'Stun' && dtc.duration === dtRow.vars[dtEff.duration] && dtc.duration > 0
       && (dtc.unpriced ?? '').includes(dtHook) && dtc.own == null,
     JSON.stringify(dtc ?? null));
 
