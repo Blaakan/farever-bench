@@ -8084,10 +8084,11 @@ if (on) await (async () => { try {
     && viaTicks.every((x) => x.lead === 'own damage IS scored'), JSON.stringify(leads.filter((x) => x.type === 'WeaponPassive')));
 
   // Castigate: the Splash is played when the cast's last bolt ends, and what
-  // it deals is a number the script computes.
+  // it deals is a number the script computes. (The hook takes a second
+  // argument since build 26790459, `onProjectileEnd(proj, wasHit)`.)
   const cast = row('Staff_Censer_Combo');
   ok('Castigate plays its Splash from onProjectileEnd, behind the last-projectile test, with a script-set amount',
-    /function\s+onProjectileEnd\s*\(\s*(\w+)\s*\)\s*\{\s*if\s*\(\s*\1\.skillContext\.projectiles\.length\s*<=\s*1\s*\)\s*\{\s*setDynVal\s*\(\s*1\s*,\s*totalDmg\s*\*\s*vars\.\w+\s*\)\s*;\s*playStep\s*\(\s*Steps\.Splash\b/.test(cast.script), cast.script);
+    /function\s+onProjectileEnd\s*\(\s*(\w+)\s*(?:,\s*\w+\s*)?\)\s*\{\s*if\s*\(\s*\1\.skillContext\.projectiles\.length\s*<=\s*1\s*\)\s*\{\s*setDynVal\s*\(\s*1\s*,\s*totalDmg\s*\*\s*vars\.\w+\s*\)\s*;\s*playStep\s*\(\s*Steps\.Splash\b/.test(cast.script), cast.script);
   const end = (() => {
     const code = readHlb(requireBoot([]));
     return [...code.fnNames].some(([, n]) => n === 'ent.Projectile.onProjectileEnd');
@@ -27032,10 +27033,15 @@ if (on) await (async () => { try {
       held.map((x) => `${x.id}: ${x.u.why}`).join(' | ').slice(0, 300));
   }
   const counted = sitesOf(/addStatus\(\s*owner\s*,\s*(?:Skill\.)?(\w+)\s*,\s*((?:vars\.\w+|\d+))\s*\)\s*;/);
+  // The count is asked of the row's one call that adds the status. Since
+  // build 26790459 Shield_Avalanche_Passive adds its buff from two: with no
+  // count on AttackBlock, and vars.var1 from rank 2 on BlockWellTimed - and
+  // the row's applied entry is the first.
+  const once = (x) => (flat(cdb.byId('skill').get(x.id).script).match(new RegExp(`addStatus\\(\\s*\\w+\\s*,\\s*(?:Skill\\.)?${x.status}\\b`, 'g')) ?? []).length <= 1;
   ok('a plain stack count is carried as a count, and is not refused for it', new Set(counted.map((x) => x.id)).size >= 2
     && counted.every((x) => !x.u || !['count', 'amount'].includes(x.u.refusal))
-    && counted.filter((x) => x.applied).length >= 2
-    && counted.filter((x) => x.applied).every((x) => x.applied.trigger?.count > 0
+    && counted.filter((x) => x.applied && once(x)).length >= 2
+    && counted.filter((x) => x.applied && once(x)).every((x) => x.applied.trigger?.count > 0
       && (/^\d+$/.test(x.arg) ? x.applied.trigger.count === Number(x.arg) : true)),
     counted.map((x) => `${x.id}@${x.rank}: ${x.applied?.trigger?.count} ${x.u?.refusal ?? ''}`).join(' | ').slice(0, 300));
   // A count the script WORKS OUT - a list's length, a local it kept - is the
@@ -49964,7 +49970,10 @@ if (on) await (async () => { try {
     && trig('GM_MassGrab_Combo', 'GM_MassGrab_Passive_Status')?.count === 2);
   // a switch
   const tide = trig('DA_Water_Passive', 'DA_Water_Passive_Status');
-  ok('Tide Warlord switches its status on a condition', /\?\s*1\s*:\s*0\)/.test(row('DA_Water_Passive').script)
+  // (A ternary handed to setStatus up to build 25959898; since build 26790459
+  // enforceStatus's flag, from onRegUpdate.)
+  ok('Tide Warlord switches its status on a condition', (/\?\s*1\s*:\s*0\)/.test(row('DA_Water_Passive').script)
+    || /enforceStatus\(\s*owner\s*,\s*Skill\.DA_Water_Passive_Status\s*,[^;]*healthRatio[^;]*\)/.test(row('DA_Water_Passive').script))
     && /healthRatio/.test(tide?.toggle ?? ''), JSON.stringify(tide));
   ok('...enforceStatus\'s third argument is one too',
     /isInCooldown/.test(trig('DS_Bladeleaf_Passive', 'DS_Bladeleaf_Passive_Status')?.toggle ?? ''));
