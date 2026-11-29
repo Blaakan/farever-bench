@@ -811,6 +811,44 @@ and judged by `bench update`.
 
 ### Fixed
 
+- **`bench verify` names a hit after the row it came with.** Three rules
+  of the capture reader filed numbers of Emsai's 2026-11-28 dummy window
+  under another skill:
+  - **An attack's number and another's.** A number is an attack
+    (`attack=1`) or it is not, and so is what a row deals: a row of the
+    five attack types deals attacks only, and nothing else does but the one
+    step the data flags BaseAttack (damage.mjs `hitAffinities`, `attacks`).
+    A swing's number had taken Slam's hit row at its instant (an Ice Smash
+    644 and a base attack's 199 filed under Slam, whose hits are 168-202),
+    and a strike's number a base attack's row (83 among swings of 128-308).
+  - **Two numbers at one instant.** The cast's own number comes first and
+    what stood beside it after, whatever order the client wrote their hit
+    rows in. The oldest row took the first number: Glacial Sash's 479 went
+    to Slam's area and the area's 63 to Glacial Sash, and so with Raging
+    Smash's 336 and the area's 53, and Freezing Blast's 630 and the
+    passive's 58. The first number of a group now takes the row of the cast
+    it falls in.
+  - **A step's own hit row.** A number its step row names takes the step's
+    hit row, up to 10 ms behind it, as a step a script plays at once
+    already did. Left unused, Energy Accumulation's took Raging Smash's 349
+    40 ms later, and Raging Smash took a tornado pass's 996.
+
+  On build 26954612 (snapshot 18), per-hit error weighed by hits and the
+  rate error of the lines weighed by their damage:
+
+  | | per-hit | line rate | net rate |
+  | --- | --- | --- | --- |
+  | Emsai (#18) | 8.46% to 8.12% | 12.86% to 12.15% | -5.6%, unchanged |
+  | Emsey (Crabgantua) | 3.57% to 3.06% | 15.13% to 14.96% | +2.7%, unchanged |
+
+  Slam's area goes from -17.0% to +7.6% a hit (its ordinary hits -23.6% to
+  +4.2%), Slam's ordinary hits from -9.9% to +0.6%, Glacial Sash's from
+  +9.9% to +1.2%, Raging Smash's critical hits from -7.7% to -1.8%, and
+  Energy Accumulation's ordinary hits from -25.3% to -13.6%. Freezing
+  Blast goes the other way, -20.7% to -26.0%: its 630 is its own, and the
+  fight does not play the Glacial Sash buff that doubles it. Emsey's base
+  attacks go from -1.0..-4.5% to -1.2..+1.3% a hit. Emsay's and Emsei's
+  verifies do not change.
 - **Blizzard fires its Ice Stakes and its Frost Pillar.** Winterwaker's
   finisher lays an Ice Stake on each critical hit of your weapon skills, up
   to the stack's cap (5, 10 from rank 2). Its ShootShards step fires every

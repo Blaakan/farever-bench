@@ -762,10 +762,44 @@ export function hitAttributor(onRow, { marks = null, affinities = null, bounces 
     }
     return null;
   }
+  // The skill whose cast a number of the source falls in: the latest press
+  // whose window (press to skill_end, plus CAST_TAIL_MS) holds it.
+  const castAt = (source, ts, fits) => {
+    let best = null;
+    for (const [skill, w] of casts.get(source) ?? []) {
+      if (!fits(skill)) continue;
+      if (w.start <= ts && ts <= Math.min(w.end, w.start + MAX_CAST_MS) + CAST_TAIL_MS && (!best || w.start > best.start)) best = { skill, start: w.start };
+    }
+    return best?.skill ?? null;
+  };
+  // The last number of each source on each target handed on, for a number
+  // that opens a group at one instant.
+  const lastNumber = new Map();
   function place(r) {
     const extra = parseExtra(r.extra);
     const root = affinities && extra.affinity ? affinities.root(extra.affinity) : null;
     const fits = (skill) => !root || !affinities.of.has(skill) || affinities.of.get(skill).has(root);
+    // AN ATTACK'S NUMBER AND ANOTHER'S. A number is an attack (`attack=1`)
+    // or it is not, and a row deals the one or the other (`affinities.attacks`,
+    // `attackOnly`): a hit row of a row that cannot deal the number's kind
+    // names nothing. On Emsai's rows of 2026-11-28 two swings took Slam's
+    // hit row at their instant (a 644 of Ice Smash's and a 199 of a base
+    // attack filed under Slam, whose hits are 168-202), and Slam's own
+    // number went to its step; one of Hemorrhage's or the passive's took a
+    // base attack's (83 among swings of 128-308).
+    const isAttack = extra.attack === '1';
+    const kindFits = (skill) => !affinities?.attacks || !affinities.of.has(skill)
+      || (isAttack ? affinities.attacks.has(skill) : !affinities.attackOnly.has(skill));
+    // (Whether this number opens a group of its type at its instant: see
+    // "two numbers at one instant" below.)
+    const opens = (() => {
+      const k = `${r.source}	${r.target}`;
+      const prev = lastNumber.get(k);
+      lastNumber.set(k, r.ts);
+      if (prev != null && r.ts - prev <= SAME_INSTANT_MS) return false;
+      return buf.some((q) => q.event === 'inflict' && q.skill === '' && q.source === r.source && q.target === r.target
+        && q.ts != null && q.ts - r.ts <= SAME_INSTANT_MS && (!affinities || affinities.root(parseExtra(q.extra).affinity ?? '') === root));
+    })();
     // ...and a hit, step or projectile row of a row that deals nothing is
     // never a number's (`affinities.none`).
     const deals = (skill) => fits(skill) && !affinities?.none?.has(skill);
@@ -798,7 +832,7 @@ export function hitAttributor(onRow, { marks = null, affinities = null, bounces 
     // the projectile's own row does (above).
     const landsOwn = (x) => !projectileOnly?.has(x.skill) || !landing.has(`${x.source}\t${x.skill}`);
     if (extra.attack === '1') {
-      const own = pool.find((x) => x.event === 'hit' && leading(x, r, root) && deals(x.skill) && landsOwn(x));
+      const own = pool.find((x) => x.event === 'hit' && leading(x, r, root) && deals(x.skill) && landsOwn(x) && kindFits(x.skill));
       if (own) { spend(own, root); return ['attack', own.skill]; }
       const before = pressed.get(r.source);
       const end = buf.find((q) => q.event === 'skill_end' && q.target === r.source
@@ -806,9 +840,40 @@ export function hitAttributor(onRow, { marks = null, affinities = null, bounces 
         && !buf.some((p) => p.event === 'press' && p.source === r.source && p.skill === q.skill && p.ts <= q.ts));
       return ['attack', end?.skill ?? null];
     }
+    // TWO NUMBERS AT ONE INSTANT, two hit rows before them. The server sends
+    // the cast's own number first and what rode or stood beside it after -
+    // an area's tick, a passive's proc - whatever order the client wrote the
+    // hit rows in. On Emsai's rows of 2026-11-28 there were four such pairs of
+    // one type: Glacial Sash's 479 and Slam's area's 63, Raging Smash's 336
+    // and the area's 53, Freezing Blast's 630 and the passive's 58, Raging
+    // Smash's 349 and a tornado's pass; the oldest hit row took the first
+    // number in each, and the cast's row the second. So the first number of
+    // a source on a target at an instant, with another of its type behind it
+    // within SAME_INSTANT_MS, takes the hit row of the cast it falls in where
+    // that is one of the rows it could take.
     for (const [kind, by, near] of [['hit', 'hit', leading], ['proj_hit', 'proj', sameInstant], ['step', 'step', sameInstant]]) {
-      const q = pool.find((x) => x.event === kind && near(x, r, root) && deals(x.skill) && (kind !== 'hit' || landsOwn(x)));
-      if (q) { spend(q, root); return [by, q.skill]; }
+      const ok = (x) => x.event === kind && near(x, r, root) && deals(x.skill) && (kind !== 'hit' || (landsOwn(x) && kindFits(x.skill)));
+      let q = null;
+      if (kind === 'hit' && opens) {
+        const cast = castAt(r.source, r.ts, fits);
+        if (cast) q = pool.find((x) => ok(x) && x.skill === cast) ?? null;
+      }
+      q ??= pool.find(ok);
+      if (q) {
+        spend(q, root);
+        // A number its step row names is that step's, and the step's own hit
+        // row - the client's, written up to STEP_HIT_TRAIL_MS after it - goes
+        // with it, as a step a script plays at once takes its own (above).
+        // Left unused it named the next number on that target: Energy
+        // Accumulation's row 10 ms after its strike took Raging Smash's 349
+        // on Emsai's rows of 2026-11-28.
+        if (kind === 'step') {
+          const own = pool.find((x) => x.event === 'hit' && free(x, root) && x.source === q.source && x.target === q.target
+            && x.skill === q.skill && x.ts >= q.ts && x.ts - q.ts <= STEP_HIT_TRAIL_MS);
+          if (own) spend(own, root);
+        }
+        return [by, q.skill];
+      }
     }
     if (bounces?.length && held.has(r.source)) {
       const w = held.get(r.source).filter((x) => x.rowed && x.from <= r.ts && r.ts <= x.until && fits(x.skill)).pop();

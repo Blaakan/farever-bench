@@ -42105,6 +42105,89 @@ if (on) await (async () => { try {
   rmSync(dir, { recursive: true, force: true });
 } catch (e) { crashed(e); } })();
 
+// A number is an attack or it is not, and so is what a row deals; two
+// numbers at one instant are the cast's first; and a number its step row
+// names takes the step's own hit row with it. Each case is one of Emsai's
+// 2026-11-28 dummy rows, re-timed (capture.mjs hitAttributor, damage.mjs
+// hitAffinities `attacks`).
+group("capture: an attack's number takes an attack's hit row, the first of two numbers at an instant the cast's, and a step's number its own hit row");
+if (on) await (async () => { try {
+  const { streamCapture } = await import('../src/capture.mjs');
+  const eng = createEngine({ quiet: true });
+  const affinities = eng.combat.hitAffinities();
+  const types = eng.cdb.enumValues('skill', 'type');
+  const typeOf = (id) => types[eng.cdb.byId('skill').get(id)?.type ?? -1];
+  const SLAM = 'Warrior_Talent_Slam', AOE = 'Warrior_Talent_Slam_SmashAoe', BA = 'GM_Base_Attack', BA2 = 'GM_Base_Attack2',
+    GS = 'GM_Winter_Skill2', EA = 'Katana_Hasaki_EnergyAccumulation';
+  ok("premise: a base attack is a row of an attack type, and deals nothing else; Slam is a talent's row and deals no attack",
+    typeOf(BA) === 'Attack' && affinities.attacks.has(BA) && affinities.attackOnly.has(BA)
+      && typeOf(SLAM) === 'Talent' && affinities.of.has(SLAM) && !affinities.attacks.has(SLAM), `${typeOf(BA)} ${typeOf(SLAM)}`);
+  ok("...and the one step the data flags BaseAttack makes its row an attack's too, not one of attacks alone",
+    [...affinities.attacks].some((id) => !affinities.attackOnly.has(id)));
+  const dir = mkdtempSync(join(tmpdir(), 'bench-attack-rows-'));
+  const path = join(dir, 'v14.csv');
+  const T = 'Dummy#1';
+  writeFileSync(path, [
+    'ts_ms,event,source,target,skill_id,amount,crit,stacks,max_stacks,extra',
+    // A swing and Slam's hit at one instant, the swing's own row 8 ms behind.
+    `1000,step,Emsai,${T},${SLAM},,,,,k=SlamDamage;i=;g=`,
+    `1000,inflict,Emsai,${T},,199,0,,,affinity=Physical;attack=1`,
+    `1000,inflict,Emsai,${T},,202,0,,,affinity=Physical;attack=0`,
+    `1001,hit,Emsai,${T},${SLAM},,,,,n=2`,
+    `1008,hit,Emsai,${T},${BA2},,,,,n=1`,
+    `1300,skill_end,,Emsai,${BA2},,,,,`,
+    // Glacial Sash's number and the area's tick at one instant, the area's row older.
+    `2900,press,Emsai,T:${T},${GS},,,,,kind=${GS}`,
+    `2975,hit,Emsai,${T},${AOE},,,,,n=3`,
+    `2995,inflict,Emsai,${T},,479,0,,,affinity=Physical;attack=0`,
+    `2995,inflict,Emsai,${T},,63,0,,,affinity=Physical;attack=0`,
+    `2996,hit,Emsai,${T},${GS},,,,,n=2`,
+    `3300,skill_end,,Emsai,${GS},,,,,`,
+    // ...and the same pair with no press around it.
+    `4075,hit,Emsai,${T},${AOE},,,,,n=4`,
+    `4095,inflict,Emsai,${T},,480,0,,,affinity=Physical;attack=0`,
+    `4095,inflict,Emsai,${T},,64,0,,,affinity=Physical;attack=0`,
+    `4096,hit,Emsai,${T},${GS},,,,,n=3`,
+    // Energy Accumulation's strike named by its step, its hit row 10 ms behind, and a number after it.
+    `6961,step,Emsai,${T},${EA},,,,,k=;i=2;g=`,
+    `6961,inflict,Emsai,${T},,87,0,,,affinity=Physical;attack=0`,
+    `6971,hit,Emsai,${T},${EA},,,,,n=13`,
+    `7010,inflict,Emsai,${T},,61,0,,,affinity=Physical;attack=0`,
+    // A strike's number at a base attack's hit row, and the swing's own number after it.
+    `9000,step,Emsai,${T},${EA},,,,,k=;i=2;g=`,
+    `9000,inflict,Emsai,${T},,83,0,,,affinity=Physical;attack=0`,
+    `9001,hit,Emsai,${T},${BA},,,,,n=1`,
+    `9001,hit,Emsai,${T},${EA},,,,,n=14`,
+    `9035,step,Emsai,${T},${SLAM},,,,,k=SlamDamage;i=;g=`,
+    `9035,inflict,Emsai,${T},,177,0,,,affinity=Physical;attack=1`,
+    `9035,inflict,Emsai,${T},,168,0,,,affinity=Physical;attack=0`,
+    `9035,hit,Emsai,${T},${SLAM},,,,,n=25`,
+    `9400,skill_end,,Emsai,${BA},,,,,`,
+    '',
+  ].join('\n'));
+  const read = async (opts) => {
+    const got = [];
+    await streamCapture(path, (r) => { if (r.event === 'inflict') got.push(`${r.amount}:${r.skill || '-'}:${r.by ?? '-'}`); }, opts);
+    return got;
+  };
+  const { attacks, attackOnly, ...rest } = affinities;
+  const before = await read({ affinities: rest });
+  ok("control: read without what an attack is, the swing takes Slam's row, and the base attack's row the strike that comes with it, which leaves the swing after it the strike's",
+    before[0] === `199:${SLAM}:attack` && before[8] === `83:${BA}:hit` && before[9] === `177:${EA}:attack`, before.join(' '));
+  const got = await read({ affinities });
+  ok("a swing's number takes no row of Slam's: the link that ends after it names it, and Slam's step its own",
+    got[0] === `199:${BA2}:attack` && got[1] === `202:${SLAM}:step`, got.slice(0, 2).join(' '));
+  ok('the first of two numbers at one instant takes the row of the cast it falls in, the second the older row',
+    got[2] === `479:${GS}:hit` && got[3] === `63:${AOE}:hit`, got.slice(2, 4).join(' '));
+  ok('...and where no cast holds them, the older row takes the first, as before',
+    got[4] === `480:${AOE}:hit` && got[5] === `64:${GS}:hit`, got.slice(4, 6).join(' '));
+  ok("a number its step row names takes the step's hit row 10 ms behind it, which then names nothing else",
+    got[6] === `87:${EA}:step` && got[7] === '61:-:-', got.slice(6, 8).join(' '));
+  ok("a number that is no attack takes no base attack's row, and the swing after it takes that row",
+    got[8] === `83:${EA}:hit` && got[9] === `177:${BA}:attack` && got[10] === `168:${SLAM}:step`, got.slice(8).join(' '));
+  rmSync(dir, { recursive: true, force: true });
+} catch (e) { crashed(e); } })();
+
 // A window of many instances of its target is many short fights, and what
 // builds up on a target - Venom Infusion's stacks, a poison's doses - builds
 // for as long as the model's one fight runs: Emsey's Crabgantua window of

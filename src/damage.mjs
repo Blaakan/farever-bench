@@ -312,6 +312,13 @@ export function buildCombat(cdb, ctx, assume = {}) {
   // SkillObject, a Summon or another skill. The client writes such a hit's
   // proj_hit row just after its number, and its hit rows name none
   // (capture.mjs hitAttributor, a projectile's own row).
+  // And the rows whose damage is an ATTACK (`attacks`), the `attack=1` of a
+  // number: a row of the five attack types (BaseAttack's test,
+  // BaseSkill.isBaseAttack: Attack to AttackCombo), or one with a step the
+  // data flags BaseAttack. A row of those types deals nothing else
+  // (`attackOnly`). On Emsai's rows of 2026-11-28 a swing's number took
+  // Slam's hit row at the swing's instant, and Slam's own number went to
+  // its step: Slam, a talent's row, deals no attack.
   let hitAffinitiesMemo = null;
   function hitAffinities() {
     if (hitAffinitiesMemo) return hitAffinitiesMemo;
@@ -391,8 +398,16 @@ export function buildCombat(cdb, ctx, assume = {}) {
       }
       for (const k of refused) atOnce.delete(k);
     }
+    const ATTACK_TYPES = new Set(['Attack', 'Attack2', 'Attack3', 'Attack4', 'AttackCombo']);
+    const baseAttackBit = cdb.enumValues('skill@steps@props', 'flags').indexOf('BaseAttack');
+    const attacks = new Set(), attackOnly = new Set();
+    for (const row of cdb.lines('skill')) {
+      if (!of.has(row.id)) continue;
+      if (ATTACK_TYPES.has(skillTypeNames[row.type ?? -1])) { attacks.add(row.id); attackOnly.add(row.id); continue; }
+      if (baseAttackBit >= 0 && (row.steps ?? []).some((st) => ((st.props?.flags ?? 0) >> baseAttackBit) & 1)) attacks.add(row.id);
+    }
     hitAffinitiesMemo = {
-      of, tick, none, multi, steps, atOnce, projectile, root: (id) => affinityOf(id).root,
+      of, tick, none, multi, steps, atOnce, projectile, attacks, attackOnly, root: (id) => affinityOf(id).root,
       marks: marks.filter((m) => laid.get(m.status) === 1),
     };
     return hitAffinitiesMemo;
