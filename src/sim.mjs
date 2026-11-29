@@ -6969,7 +6969,12 @@ function runFight(spec) {
       // ...and a recorded schedule says when its sitting's first skill state
       // opened (`policy.opensAt`): the hero stood there until then.
       const notOpen = policy?.opensAt ? t < policy.opensAt() - 1e-9 : false;
-      const link = chain.length && !holdChain && !notOpen ? chain[chainIndex % chain.length] : null;
+      // ...and where it says when the hero swung (`policy.swingsAt`, a
+      // recorded window's own swings): between them the hero stood, walked
+      // or dodged, and the chain is not swung (`policy.nextSwingAt` says
+      // when it may be again).
+      const noSwing = policy?.swingsAt ? !policy.swingsAt(t) : false;
+      const link = chain.length && !holdChain && !notOpen && !noSwing ? chain[chainIndex % chain.length] : null;
       if (!link || t + link.occupancy > fight) {
         // No filler, or no room for the next swing: stand there until the next
         // cooldown comes back, and let the statuses keep ticking. Breaking out
@@ -7014,6 +7019,10 @@ function runFight(spec) {
         if (notOpen) {
           const opens = policy.opensAt();
           if (opens > t && opens < next) next = opens;
+        }
+        if (noSwing && policy.nextSwingAt) {
+          const swings = policy.nextSwingAt(t);
+          if (swings > t && swings < next) next = swings;
         }
         // ...and a charge dump waiting for its first charge comes back when
         // the combat timer banks one, not when a cooldown does: its charge

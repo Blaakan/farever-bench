@@ -60,6 +60,7 @@ import {
 import {
   compare, eraWarning, modelTarget, parseWindows, chooseSnapshot, INTEGER_STREAM, fillFromEvidence, fillFromPresses, replaySchedule,
   sideShare, swingFactors, sayMissing, pointsSpent, instanceSpan, INSTANCE_SPAN, heldPolicy, nearestHold, instanceFights, addTallies, BOSS_FIGHT,
+  swingGate, healthBands, bandShares, scaleLine,
 } from '../src/verify.mjs';
 import { readDump, toLoadout, listCharacters, fromSnapshot, classFromSnapshot } from '../src/inventory.mjs';
 import { skillNameOf } from '../src/skills.mjs';
@@ -6455,7 +6456,13 @@ const commands = {
       groupBy: 'skill',
       windows,
       instance: wantInstance,
-      follow: followInstance ? { isBaseAttack: engine.plan.isBaseAttack } : null,
+      follow: followInstance ? {
+        isBaseAttack: engine.plan.isBaseAttack,
+        // The build's chain links, whose ends say when the hero swung.
+        isSwing: (() => {
+          try { const ids = new Set((engine.plan.resolve(built.loadout, rank).filler ?? []).map((x) => x.prof.id)); return (id) => ids.has(id); } catch { return null; }
+        })(),
+      } : null,
       // A summon of the build's that the log files under its owner with no
       // skill (the Spark Golem): the statuses its hits lay name them.
       marks: (() => {
@@ -6957,19 +6964,66 @@ const commands = {
     const perInstanceAsked = bossMode === 'instances';
     if (perInstanceAsked && !args.flags.replay && !authoredPolicy && followInstance && pressed.size > 0 && (cap.fought?.length ?? 0) > 0) {
       const { fights, dropped } = instanceFights(cap.fought);
-      const lines = [], tallies = [];
-      let seconds = 0, damage = 0;
+      // THE TARGET'S HEALTH. A clause of the build's that reads the target's
+      // health (`<target>.healthRatio <op> vars.<x>` in a row the fight holds:
+      // Demonic Bite's +25% and Bullying the Weak's, at or under 35%) was
+      // priced at full health, so it never fired. No v14 row carries the
+      // target's health and none says it died, so it is read off the damage:
+      // every source's rows on the instance through the stretch, the
+      // instance taken to die at its last one (verify.mjs `bandShares`). Each
+      // stretch is played once a band its thresholds cut the bar into, and
+      // its lines are the bands' lines weighed by the share of the hero's
+      // rows that landed in each.
+      const healthCuts = (() => {
+        const held = new Set([
+          ...['active', 'filler', 'triggered', 'passive'].flatMap((k) => (ev.rotation?.[k] ?? []).map((x) => String(x.prof?.id ?? x.id ?? '').split('#')[0])),
+          ...Object.keys(built.loadout.talents ?? {}),
+        ]);
+        const cuts = [];
+        for (const row of engine.cdb.lines('skill')) {
+          if (!held.has(row.id) || typeof row.script !== 'string') continue;
+          for (const m of row.script.matchAll(/(\w+(?:\.\w+)*)\.healthRatio\s*(?:<=|>=|<|>)\s*vars\.(\w+)/g)) {
+            if (/^owner\b|\.ownerUnit$/.test(m[1])) continue;
+            const v = row.vars?.[m[2]];
+            if (typeof v === 'number') cuts.push({ row: row.id, threshold: v });
+          }
+        }
+        return cuts;
+      })();
+      const bands = healthBands(healthCuts.map((c) => c.threshold));
+      const lines = [], tallies = [], bandTime = bands.map(() => 0);
+      let seconds = 0, damage = 0, swung = 0;
       for (const x of fights) {
+        // WHEN THE HERO SWUNG: the chain is swung where the window's own
+        // link ends say it was (sim.mjs `policy.swingsAt`), and between them
+        // the hero stood, walked or dodged. Pressing nothing, the fight swung
+        // about twice the window's links.
+        const ends = (cap.swings ?? []).filter((e) => e >= x.from && e <= x.to + 1000);
+        swung += ends.length;
         const schedule = replaySchedule(x.presses, { fight: x.seconds, silence: Infinity });
+        Object.assign(schedule.policy, swingGate(ends.map((e) => (e - x.from) / 1000)));
         const feeds = replayFeeds(schedule.seq);
-        const e = engine.evaluate(built.loadout, { ...fightOpts, fight: x.seconds, policy: schedule.policy, chainFeeds: feeds.chainFeeds, useFeeds: feeds.useFeeds });
-        tallies.push({ ...schedule.tally, cut: { ...schedule.tally.cut }, notReadyBy: { ...schedule.tally.notReadyBy }, unknownBy: { ...schedule.tally.unknownBy } });
-        for (const l of e.throughput.lines ?? []) lines.push(l);
+        const shares = bands.length > 1 ? bandShares(cap.damageOn?.[x.instance] ?? [], bands, { from: x.from, to: x.to }) : [1];
+        bands.forEach((b, k) => {
+          const w = shares[k] ?? 0;
+          if (!(w > 0) && k > 0) return;
+          const e = engine.evaluate(built.loadout, { ...fightOpts, fight: x.seconds, policy: schedule.policy, chainFeeds: feeds.chainFeeds, useFeeds: feeds.useFeeds,
+            ...(b.rep < 1 ? { targetHealth: b.rep } : {}) });
+          if (k === 0) tallies.push({ ...schedule.tally, cut: { ...schedule.tally.cut }, notReadyBy: { ...schedule.tally.notReadyBy }, unknownBy: { ...schedule.tally.unknownBy } });
+          bandTime[k] += w * x.seconds;
+          if (!(w > 0)) return;
+          for (const l of e.throughput.lines ?? []) { const s = scaleLine(l, w); lines.push(s); damage += s.total?.damage ?? 0; }
+        });
         seconds += x.seconds;
-        damage += (e.throughput.lines ?? []).reduce((n, l) => n + (l.total?.damage ?? 0), 0);
       }
       const tally = addTallies(tallies);
-      perInstance = { instances: cap.fought.length, stretches: fights.length, seconds, presses: fights.reduce((n, x) => n + x.presses.length, 0), dropped, asked: bossAsked != null };
+      perInstance = {
+        instances: cap.fought.length, stretches: fights.length, seconds, presses: fights.reduce((n, x) => n + x.presses.length, 0), dropped, asked: bossAsked != null,
+        // The window's link ends the chain was swung at, and the target's
+        // health clauses with the share of the fights' time under their bar.
+        swings: swung,
+        health: healthCuts.length ? { cuts: healthCuts, below: seconds > 0 ? bandTime.slice(1).reduce((n, v) => n + v, 0) / seconds : 0 } : null,
+      };
       // A spender's points a press, over every fight's presses of it.
       const spentBy = new Map();
       for (const l of lines) {
@@ -7641,6 +7695,10 @@ const commands = {
       console.log(f.dim(`  the window holds ${perInstance.instances} instance${perInstance.instances === 1 ? '' : 's'} of ${wantArchetype}: each of its ${perInstance.stretches} stretches of play is a fight of its own, `
         + `its own ${perInstance.presses.toLocaleString()} presses replayed where they were pressed, ${perInstance.seconds.toFixed(1)}s in all`
         + (perInstance.dropped ? ` (${perInstance.dropped.toLocaleString()} presses filed to its instances that fall in no stretch of play are left out)` : '')
+        + `; the chain is swung where the window's ${perInstance.swings.toLocaleString()} link ends say it was`
+        + (perInstance.health ? `, and ${(perInstance.health.below * 100).toFixed(0)}% of the time the target stood under `
+          + `${[...new Set(perInstance.health.cuts.map((c) => `${+(c.threshold * 100).toFixed(2)}%`))].join(', ')} health (${[...new Set(perInstance.health.cuts.map((c) => skillNameOf(engine.cdb.byId('skill'), c.row) ?? c.row))].join(', ')}), `
+          + 'read off the damage every source dealt it, the instance taken to die at its last row' : '')
         + (perInstance.asked ? ' (--boss-fight)' : ` - ${BOSS_FIGHT.why}`)
         + '; --boss-fight free prices one fight of the median time in play on one instead'));
     } else if (instanceFight) {

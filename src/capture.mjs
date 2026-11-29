@@ -1195,6 +1195,12 @@ export async function aggregate(path, {
   // to 7.56%, so the one rule that helps both is to keep them.
   const pressesOf = new Map();
   let momentPresses = [];
+  // ...and when the source's chain swings ended (`skill_end` of a link,
+  // `follow.isSwing`), inside the window read: the cadence the hero swung at.
+  const swingEnds = [];
+  // ...and every row of damage on a fought instance, the source's and other
+  // players': instance -> [[ts, amount, 1 for the source's own]].
+  const damageOn = new Map();
 
   const keyOf = (r) => {
     switch (groupBy) {
@@ -1211,6 +1217,7 @@ export async function aggregate(path, {
   const instancePlay = new Map();   // instance -> { ms, hits, prevTs, prevRange }
   const take = (r) => {
     if (source) { hitInstances.add(r.target); if (r.ts != null) foughtAt(r.target, r.ts); }
+    if (follow && r.ts != null) (damageOn.get(r.target) ?? damageOn.set(r.target, []).get(r.target)).push([r.ts, r.amount ?? 0, 1]);
     if (source && r.ts != null) {
       const e = instancePlay.get(r.target) ?? { ms: 0, hits: 0, prevTs: null, prevRange: -1 };
       const range = rangeOf(r.ts);
@@ -1267,6 +1274,8 @@ export async function aggregate(path, {
   const track = (r) => {
     if (r.ts !== momentTs) { settle(); momentTs = r.ts; }
     if (r.event === 'session') { fought = null; return; }
+    if (r.event === 'skill_end' && r.target === source && r.ts != null && follow.isSwing?.(r.skill)
+      && (since === null || r.ts >= since) && (until === null || r.ts <= until) && inWindows(r.ts)) swingEnds.push(r.ts);
     if (r.source !== source) return;
     if (r.event === 'press') {
       const m = /^T:(.+#\d+)$/.exec(r.target ?? '');
@@ -1342,6 +1351,21 @@ export async function aggregate(path, {
     // presses filed to it, in time order. Empty without `follow`.
     fought: follow ? [...foughtSpans].map(([instance, spans]) => ({ instance, spans: spans.map((x) => [...x]), presses: pressesOf.get(instance) ?? [] }))
       .sort((a, b) => a.spans[0][0] - b.spans[0][0]) : [],
+    // ...and the ends of the source's chain swings, in time order (empty
+    // without `follow.isSwing`).
+    swings: follow ? swingEnds.sort((a, b) => a - b) : [],
+    // ...and, with `follow`, every row of damage on each fought instance,
+    // other players' among them, in time order: { instance: [[ts, amount,
+    // 1 for the source's own or 0]] }.
+    damageOn: follow ? (() => {
+      for (const f of foreign.values()) {
+        const l = damageOn.get(f.target);
+        if (l) for (const [ts, amount] of f.rows) if (ts != null) l.push([ts, amount, 0]);
+      }
+      const out = {};
+      for (const [inst, l] of damageOn) out[inst] = l.sort((a, b) => a[0] - b[0]);
+      return out;
+    })() : {},
     // Other players' rows on the target instances the source itself hit in
     // this read, landed while the source was fighting each (`foughtSpans`;
     // a row or a fight with no time counts, as it always did), per player,

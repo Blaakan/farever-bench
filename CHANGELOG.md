@@ -165,6 +165,51 @@ and judged by `bench update`.
   the whole window is unchanged. Emsey's Crabgantua window takes about
   75 s for 75 stretches, against 15 s. Emsai's and Emsay's replays do not
   change by a digit.
+- **A replayed instance swings its chain where the window swung it, and
+  prices its target-health clauses at the health the damage dealt it
+  says.** Three gaps of the replay were each measured on their own and
+  together, over the same twelve windows and lines as above (54 474 hits):
+  - **The chain's cadence: kept.** Pressing nothing, the fight swung the
+    chain whenever it could, about twice as often as the window's links (a
+    base attack's rate +212% on Emsey's Crabgantua). The rows say when
+    each link ended (`skill_end`). A link now starts only where a recorded
+    link ends within a second after it; between them the hero stood,
+    walked or dodged. Alone it takes the error from 6.05% to 5.11%. Demonic
+    Bite on Emsey's Crabgantua goes from -18.7% to -3.4% a hit, the base
+    attacks' rate from +212% to +39%, and Emsei's Crabgantua from 5.95% to
+    3.70% (the free fight's 4.48%).
+  - **The target's health: kept.** Demonic Bite's +25% and Bullying the
+    Weak's bonus, at or under 35% of the target's health, were priced at
+    full health and never fired. No v14 row carries a target's health,
+    and none says it died. So the health is read off the damage every
+    source dealt the instance through the stretch, taking it to die at the
+    stretch's last row. Crabgantua's stretches end anywhere from 3 000 to
+    159 000 dealt, so its own health row cannot stand in for this. Each
+    stretch is played once a band the build's thresholds cut the bar into,
+    and its lines are weighed by the share of the hero's rows in each band;
+    on Emsey's Crab Summons that share is 33% under the bar. Alone it takes
+    the error from 6.05% to 5.90%. Of the four classes' rows, the target
+    clauses are the Rogue's two, Raging Smash's 20% (Warrior) and some
+    weapon rows (Spark Shot, Thrill of the Hunter, Hiveborn Blossom,
+    Nectar-infused Blade, Ice-infused Blades, Glacial Sash, Blind
+    Breakthrough, Scatterbloom). Emsei's Hive Bite reads her own health
+    and is left as it was.
+  - **Carrying the hero's state from one stretch to the next: left out.**
+    The only way this fight can carry cooldowns, Combo Points and the
+    hero's statuses is one fight through the walks, and that carries the
+    target's statuses into the next instance too. It took the error to
+    8.72% (Emsey 8.83%), and 7.63% with the other two.
+
+  Together, the cadence and the health come to 4.85%, against 6.13% for
+  the free fight and 6.35% searched. That is the least on each character
+  (Emsey 4.80%, Emsei 5.59%) and on 10 of the 12 windows. On every line
+  each fight prices, not just the shared ones, it is 5.58% against 6.11%.
+  The free fight still wins Emsey's two Crabgantuas, 3.8% and 4.3% against
+  4.8% and 5.0%. There Gash's tick reads a fifth low (-20.6% over 2 478
+  hits), and its bonus counts the hero's other statuses on the target.
+  Each stretch with a health clause is played twice: Emsey's Crabgantua
+  window takes about 110 s. Emsai's and Emsay's replays do not change by a
+  digit.
 - **A fight is the mean of 512 timelines.** Each chance the game rolls
   during a fight, where the roll changes what comes next, is rolled over
   512 seeded timelines of the one fight, each roll dealt once in each

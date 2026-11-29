@@ -1269,18 +1269,84 @@ export function addTallies(tallies = []) {
 // Crabs of the Lost City on snapshots #6 and #7; Emsei's Crabgantua, Feeder
 // Bees, Crabs of the Lost City and three Champions), on the lines all three
 // price per hit (54 474 of the windows' hits), the per-hit error weighed by
-// hits is 6.05% replayed instance by instance, 6.13% in the free fight and
-// 6.35% in the searched order; the least on each character (Emsey 5.98,
-// 6.05, 6.16; Emsei 6.96, 7.24, 8.89) and on 9 of the 12 windows, and it
-// prices as much of the windows' damage as the free fight or more on all 12
-// (Emsei's Feeder Bees 97.5% against 29.4%). The whole window replayed as
-// one sequence (--replay) is 11.5%. The three it loses are the two longest
-// (Emsey's Crabgantua: 5.3% and 5.5% against 3.8% and 4.3%, the swings and
-// Demonic Bite lower) and Emsei's Crabgantua (6.0% against 4.5%). On every
-// line each prices, not the same lines, the free fight reads lower (6.11%
-// against 6.96%): it leaves out what it does not price.
+// hits is 4.85% replayed instance by instance - its chain swung where the
+// rows swung it and its target's health read off the damage dealt it -
+// 6.13% in the free fight and 6.35% in the searched order; the least on
+// each character (Emsey 4.80, 6.05, 6.16; Emsei 5.59, 7.24, 8.89) and on 10
+// of the 12 windows, and it prices as much of the windows' damage as the
+// free fight or more on all 12 (Emsei's Feeder Bees 97.5% against 29.4%). On
+// every line each prices, not the same lines, it is also the least (5.58%
+// against 6.11% and 6.36%). The two it loses are Emsey's two Crabgantuas
+// (4.8% and 5.0% against 3.8% and 4.3%), where Gash's tick reads a fifth low.
+// Replayed as it was the round before - swinging whenever nothing was
+// pressed, at full health - it was 6.05%; the whole window replayed as one
+// sequence (--replay) is 11.5%.
 export const BOSS_FIGHT = {
   modes: ['instances', 'free', 'search'],
   mode: 'instances',
-  why: "the least per-hit error of the three over the owner's 12 such windows of build 26954612, on the lines all three price (6.05% against 6.13% free and 6.35% searched)",
+  why: "the least per-hit error of the three over the owner's 12 such windows of build 26954612, on the lines all three price (4.85% against 6.13% free and 6.35% searched)",
 };
+
+// WHEN THE HERO SWUNG, for a replayed fight (sim.mjs `policy.swingsAt`):
+// `ends`, the seconds into the fight a chain swing of the window's ended. A
+// link may start at `t` where a recorded swing ended within `window`
+// seconds after it (and not before `lead`): the game's own cadence, with
+// room for the model's link to run a hair apart. Elsewhere the hero stood,
+// walked or dodged. `nextSwingAt` is the next moment a link may start.
+export function swingGate(ends = [], { window = 1.0, lead = 0.05 } = {}) {
+  const e = [...ends].sort((a, b) => a - b);
+  const atOrAfter = (x) => {
+    let lo = 0, hi = e.length;
+    while (lo < hi) { const m = (lo + hi) >> 1; if (e[m] < x) lo = m + 1; else hi = m; }
+    return lo;
+  };
+  return {
+    swingsAt: (t) => { const i = atOrAfter(t + lead); return i < e.length && e[i] <= t + window + 1e-9; },
+    nextSwingAt: (t) => { const i = atOrAfter(t + window + 1e-6); return i < e.length ? e[i] - window : Infinity; },
+  };
+}
+
+// THE HEALTH BANDS a build's target-health clauses cut the bar into
+// (`thresholds`, each clause's own number): the representative health of
+// each, top first - full health above the highest, and just under each
+// threshold below it, which answers a `<` and a `<=` alike.
+export function healthBands(thresholds = []) {
+  const T = [...new Set(thresholds.filter((x) => x > 0 && x < 1))].sort((a, b) => b - a);
+  const bands = [{ rep: 1, hi: 1, lo: T[0] ?? 0 }];
+  for (let k = 0; k < T.length; k++) bands.push({ rep: T[k] - 1e-4, hi: T[k], lo: T[k + 1] ?? 0 });
+  return bands;
+}
+
+// ...and the share of the source's rows of one stretch that landed in each
+// band (`rows`: [[ts, amount, mine]] on the instance, every source's, in time
+// order; `from`, `to` in ms). The health a row lands at is what the damage
+// before it, every source's, left of the stretch's whole: the instance is
+// taken to die at the stretch's last row, which the rows cannot say.
+export function bandShares(rows = [], bands = [], { from = -Infinity, to = Infinity } = {}) {
+  const inside = rows.filter(([ts]) => ts >= from && ts <= to);
+  const total = inside.reduce((n, r) => n + (r[1] ?? 0), 0);
+  const counts = bands.map(() => 0);
+  let cum = 0, mine = 0;
+  for (const [, amount, own] of inside) {
+    const h = total > 0 ? 1 - cum / total : 1;
+    if (own) {
+      mine++;
+      let k = bands.findIndex((b) => h > b.lo - 1e-12 && h <= b.hi + 1e-12);
+      if (k < 0) k = bands.length - 1;
+      counts[k]++;
+    }
+    cum += amount ?? 0;
+  }
+  return counts.map((c) => (mine ? c / mine : (bands.length ? 1 / bands.length : 0)));
+}
+
+// A fight's line scaled by `w`: its hits, its damage and its crit split.
+export function scaleLine(l, w) {
+  if (w === 1) return l;
+  return {
+    ...l,
+    hits: (l.hits ?? 0) * w,
+    total: { ...(l.total ?? {}), damage: (l.total?.damage ?? 0) * w, ...(l.total?.heal != null ? { heal: l.total.heal * w } : {}) },
+    split: l.split ? { ncDamage: l.split.ncDamage * w, ncHits: l.split.ncHits * w, cDamage: l.split.cDamage * w, cHits: l.split.cHits * w } : l.split,
+  };
+}
