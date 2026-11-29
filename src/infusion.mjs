@@ -808,19 +808,29 @@ export function buildInfusionPlan(cdb, cat, combat, plan) {
           const v = typeof d === 'string' ? env.vars[d] : d;
           return typeof v === 'number' && v > 0 ? v : 0;
         })();
-        for (const e of raw?.effects ?? []) {
+        // What the area leaves on what stands in it: an effect's status (on
+        // 26297974 Fermentation's Cheese carried its debuff so, flagged
+        // StatusLinkedToArea), or the status its props name (26954612 moved
+        // it there; such a step is a presence area,
+        // st.skill.SkillArea.detectPresence@48306 ops 20-37, and `statusesOf`
+        // files its status on what the area admits).
+        const left = [
+          ...(raw?.effects ?? []).filter((e) => e.status).map((e) => ({ status: e.status, route: 'effect' })),
+          ...(raw?.props?.status?.ref && stepTypeNames[raw.type ?? -1] === 'Area' ? [{ status: raw.props.status.ref, route: 'step' }] : []),
+        ];
+        for (const e of left) {
           // `statusesOf` files a status a script-played step declares under
           // the guard in front of that step's play - here the stack count,
           // which is the consume idiom this reader has just answered - so the
           // entry is taken from where that guard sent it (`unreadable`, for
           // "only while getStatusCount() holds") as well as from the foe's
           // list. The rows are the status's own either way. Only that one
-          // refusal is looked through: the status has to be THIS step's
-          // effect, refused for the guard on its play and nothing else.
-          const leaves = e.status && skills.has(e.status)
+          // refusal is looked through: the status has to be THIS step's,
+          // refused for the guard on its play and nothing else.
+          const leaves = skills.has(e.status)
             ? (st.onTarget ?? []).find((d) => d.status === e.status)
               ?? (st.unreadable ?? []).find((d) => d.status === e.status && d.to === 'Target' && !!d.trigger?.unread
-                && (st.applied ?? []).some((a) => a.status === e.status && a.site?.route === 'effect' && a.site.stepId === stepId))
+                && (st.applied ?? []).some((a) => a.status === e.status && a.site?.route === e.route && a.site.stepId === stepId))
             : null;
           const lrows = (leaves?.affixes ?? []).filter((a) => FOE_ATTRS.has(a.target?.attribute));
           if (!leaves || !lrows.length || lrows.length !== leaves.affixes.length || !(span > 0)) continue;

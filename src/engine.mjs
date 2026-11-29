@@ -4179,8 +4179,8 @@ export function createEngine({ game, assume = {}, fight = {}, quiet = false, cla
             // and never priced.
             + (ctx.consts.infusion.prismaticChance > 0
               ? `Prismatic is a flag rolled with the stat when the piece is looted: ${+(ctx.consts.infusion.prismaticChance * 100).toFixed(2)}% `
-                + 'of looted pieces that can be infused carry it (Item_PrismaticChance, ent.Hero.makeLootItem@7953 ops '
-                + '454-463, through st.Player.rollLuck@8178 - which adds the bonus of the luck counter the code names '
+                + 'of looted pieces that can be infused carry it (Item_PrismaticChance, ent.Hero.makeLootItem@13541 ops '
+                + '454-463, through st.Player.rollLuck@45785 - which adds the bonus of the luck counter the code names '
                 + '`Luck_PrismaticGear` while the hero carries that counter\'s status inside an instance; that bonus is '
                 + 'not read here). It is the game\'s roll and not a choice, so the search never assumes it: only a pin '
                 + '(a trailing `!`) or a dump states it. '
@@ -4188,7 +4188,7 @@ export function createEngine({ game, assume = {}, fight = {}, quiet = false, cla
             + 'At level '
             + `${ctx.consts.maxLevel} the line is ${bonusValues.map((v) => '+' + v).join(' / ')} by slot, `
             + `${perSlot.reduce((s, v) => s + v, 0)} rating over ${perSlot.length} lit pieces. The stat is rolled when the `
-            + 'piece is looted ($HInfusion.pickInfusionBonusStat@21694, from the ratings the piece does not already '
+            + 'piece is looted ($HInfusion.pickInfusionBonusStat@3771, from the ratings the piece does not already '
             + 'pay), so a build nobody owns has no stat to price: it is 0 unless a pin, a dump or --infusion-stat '
             + 'states one, and the build table says how much that leaves out. MEASURED on build 26297974 (Emsey\'s '
             + 'snapshot of 2026-11-29, bench-probe v16 - the server applies affixes, st.Item.applyAffixes is a stub '

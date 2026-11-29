@@ -2663,6 +2663,20 @@ export function buildSkillPlan(cdb, ctx, cat, combat, { classSkillSlots = CLASS_
   const T = cdb.enumValues('skill', 'type');
   const stepOnNames = cdb.enumValues('skill@steps', 'on');
   const stepTypeNames = cdb.enumValues('skill@steps', 'type');
+  // Whom an area's sweep may land on: `skill@steps@props@area.hitFilter`, the
+  // flag set `cond.alignment` declares, read as damage.mjs reads it - an
+  // ABSENT filter is enemies only (BaseSkill.checkAlignment, ops 10-13 on the
+  // accepted build). By name; with no Enemies case nothing is read as one.
+  const areaHitNames = (() => {
+    try {
+      const col = cdb.column('skill@steps@props@area', 'hitFilter');
+      const at = String(col.structRef ?? '').lastIndexOf('@');
+      return col.typeStr ? cdb.enumValues('skill@steps@props@area', 'hitFilter')
+        : at > 0 ? cdb.enumValues(col.structRef.slice(0, at), col.structRef.slice(at + 1)) : [];
+    } catch { return []; }
+  })();
+  const areaAdmitsFoe = (bits) => areaHitNames.includes('Enemies')
+    && (bits == null || !!((bits >> areaHitNames.indexOf('Enemies')) & 1));
 
   // What KIND of thing a status is, stated outright. `statusType.flags` is
   // `DoT | CrowdControl | HardCC | HoT` and nothing read it, so the model's own
@@ -13481,9 +13495,19 @@ export function buildSkillPlan(cdb, ctx, cat, combat, { classSkillSlots = CLASS_
         // falls to the step's natural subject like an absent one, not to
         // whichever name used to sit at its index.
         const declaredName = declared == null ? null : (statusTargetNames[declared] ?? null);
+        // ...and an AREA that carries a status has its target whatever event
+        // plays it: what stands in it. A step whose props name a status is a
+        // presence area (st.skill.SkillArea.detectPresence@48306 ops 20-37:
+        // `props.area.detectPresence || props.status != null`), and its sweep
+        // lands on what its hitFilter admits. Fermentation's Cheese is the
+        // row: on 26297974 its effect carried the debuff, flagged
+        // StatusLinkedToArea; on 26954612 the step's props carry it - "reducing
+        // the [MagicArmor] and [Armor] of enemies within", its rank-3 text -
+        // and it was filed as landing on its owner.
+        const areaFoe = stepTypeNames[st.type ?? -1] === 'Area' && areaAdmitsFoe(st.props?.area?.hitFilter);
         const to = STATUS_TARGETS.includes(declaredName) ? declaredName
               : buffOnly ? 'Self'
-                : (on === 'Hit' || on === 'ProjectileHit') ? 'Target' : 'Self';
+                : (on === 'Hit' || on === 'ProjectileHit' || areaFoe) ? 'Target' : 'Self';
         // A Status step can also carry the lifetime for a status that declares
         // none of its own - Scepter_Flamie_S2 gives its flame `dur2` = 8s while
         // Scepter_Flamie_P gives the same status -1, i.e. forever.

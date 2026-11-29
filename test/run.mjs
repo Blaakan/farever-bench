@@ -8234,6 +8234,47 @@ if (on) await (async () => { try {
     JSON.stringify(ff));
 } catch (e) { crashed(e); } })();
 
+// --- an area's status lands on what stands in it ---------------------------------
+// A step whose props name a status is a presence area
+// (st.skill.SkillArea.detectPresence@48306 ops 20-37), and what it puts up is
+// worn by what its sweep admits. Fermentation's Cheese carried its debuff as
+// an effect on 26297974 and carries it in its props on 26954612; filed as
+// landing on its owner there, the infusion reader found nothing the area
+// leaves on the foe, and the set-passive group crashed on the missing entry.
+group('an area\'s status lands on what stands in it');
+if (on) await (async () => { try {
+  const eng = createEngine({ quiet: true });
+  const ST = eng.cdb.enumValues('skill@steps', 'type');
+  const st = eng.plan.statusesOf('Infusion_Kobold_Support', { rank: 3 });
+  const cheese = (st.applied ?? []).find((a) => a.status === 'Infusion_Kobold_Support_CheeseDebuff');
+  ok('Fermentation\'s Cheese puts its debuff on the foe, whichever column the build writes it in',
+    cheese?.to === 'Target' && cheese.site?.stepId === 'Cheese', JSON.stringify(cheese ?? null));
+  const { buildInfusionPlan } = await import('../src/infusion.mjs');
+  const ip = buildInfusionPlan(eng.cdb, eng.cat, eng.combat, eng.plan);
+  const top = eng.cat.infusionCaps.length;
+  const raw = eng.cdb.byId('skill').get('Infusion_Kobold_Support');
+  const dur = raw.vars[raw.steps.find((x) => x.id === 'Cheese').duration] ?? raw.steps.find((x) => x.id === 'Cheese').duration;
+  const linked = ip.read('Infusion_Kobold_Support', top).fight.foeDebuffs.find((d) => d.status === 'Infusion_Kobold_Support_CheeseDebuff');
+  ok('...so the set at its top rank wears it on the foe for as long as the area lasts',
+    !!linked && linked.on.includes('linked:Infusion_Kobold_Support#Cheese') && linked.duration === dur && linked.cap === 1,
+    JSON.stringify(linked ?? null));
+  // ...and a buff an area lays stays its owner's, whatever the area admits.
+  const held = new Set([...eng.cat.items.flatMap((it) => it.skills ?? []), ...eng.cat.infusions.keys()]);
+  const wrong = [];
+  for (const r of eng.cdb.lines('skill').filter((x) => held.has(x.id))) {
+    for (const step of (r.steps ?? []).filter((x) => ST[x.type] === 'Area' && x.props?.status?.ref && x.props.status.target == null)) {
+      const types = (eng.cdb.byId('skill').get(step.props.status.ref)?.props?.status?.types ?? []).map((x) => x.type);
+      const got = (eng.plan.statusesOf(r.id, { rank: 3 }).applied ?? []).find((a) => a.status === step.props.status.ref)?.to;
+      // (hitFilter: absent is enemies only; bit 1 an enemy)
+      const foe = step.props.area?.hitFilter == null || (step.props.area.hitFilter & 1) === 1;
+      const want = types.includes('Buff') && !types.includes('Debuff') ? 'Self' : foe ? 'Target' : 'Self';
+      if (got && got !== want) wrong.push(`${r.id}: ${step.props.status.ref} to ${got}`);
+    }
+  }
+  ok('every area a player holds files its status on what it admits: a buff on its owner, anything else on the foe where it admits one',
+    wrong.length === 0, wrong.join(', '));
+} catch (e) { crashed(e); } })();
+
 // --- a guarded self-buff is refused ----------------------------------------
 // Ram Veil's +5 CritChance / +5 Fervor lands only when a max-stacked
 // Benediction is CONSUMED - `hasStatusMaxStacked` in as many words - and the
