@@ -8197,19 +8197,21 @@ if (on) await (async () => { try {
   }
   ok('every weapon with a moveSet was resolved', checked > 20, `${checked} checked`);
   ok('every weapon swings its own rows and only those', padded.length === 0, padded.slice(0, 6).join(', '));
-  // The weapons whose own rows are fewer than the dead column says - the two
+  // The weapons whose own rows are fewer than the dead column says - the one
   // the old client padded, and a capture net that has one Net_Capture step.
-  // A patch that authors the missing rows, or a fourth weapon that joins
-  // them, changes this list by name.
-  ok('three weapons list fewer links than their moveSet\'s comboLength',
+  // A patch that authors the missing rows, or a third weapon that joins
+  // them, changes this list by name. (Flame of Argol was the third up to
+  // build 25959898: build 26790459 added Scepter_Base_Attack2 and
+  // Scepter_Base_Attack3 to its item's skills, the whole chain.)
+  ok('two weapons list fewer links than their moveSet\'s comboLength',
     JSON.stringify(differ.map((x) => x.split(' ')[0]).sort())
-      === JSON.stringify(['DM_Multispin', 'Net_Basic', 'Scepter_Flamie']), differ.join(', '));
+      === JSON.stringify(['DM_Multispin', 'Net_Basic']), differ.join(', '));
 
   // The two a player swings, by what their rows say.
   const flamie = eng.cat.itemById.get('Scepter_Flamie');
   const fc = eng.plan.baseChain(flamie);
-  ok('Flame of Argol is one swing and its finisher - the two rows its item lists',
-    fc.links.length === 2 && typeOf(fc.links[0]) === 'Attack' && typeOf(fc.links[1]) === 'AttackCombo'
+  ok('Flame of Argol is three swings and its finisher - the four rows its item lists (one swing and the finisher up to build 25959898)',
+    fc.links.length === 4 && fc.links.map(typeOf).join() === 'Attack,Attack2,Attack3,AttackCombo'
       && fc.links.every((id) => flamie.skills.includes(id)), fc.links.join(','));
   const dm = eng.cat.itemById.get('DM_Multispin');
   const dc = eng.plan.baseChain(dm);
@@ -8228,7 +8230,7 @@ if (on) await (async () => { try {
   ok('...the audit entry is verified, with the capture\'s counts', entry?.severity === 'verified'
     && /86 of 87 chains/.test(entry.why) && /113 of the 167 chains/.test(entry.why) && /none of them\s+A1 A2 A3 A3/.test(entry.why) && !/NOT\s+MEASURED on this build/.test(entry.why), entry?.severity ?? 'none');
   const swing = pev.throughput.lines.find((x) => x.id === fc.links[0]);
-  const fin = pev.throughput.lines.find((x) => x.id === fc.links[1]);
+  const fin = pev.throughput.lines.find((x) => x.id === fc.links[fc.links.length - 1]);
   ok('in the fight the finisher lands once per swing', Math.abs(fin.hits / swing.hits - 1) < 0.05,
     `${swing.hits} swings, ${fin.hits} finishers`);
   // The sentence is about the FINISHER, so it is said only of a chain that
