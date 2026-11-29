@@ -2368,7 +2368,7 @@ function runFight(spec) {
     for (const a of actives) { a.casts = 0; a.hits = 0; a.damage = 0; a.heal = 0; a.shield = 0; a.instantCasts = 0; a.instantSaved = 0; a.poolPresses = 0; a.poolHeld = 0; a.split = null; }
     for (const a of actives) { a.heldPast = 0; a.reHits = 0; a.latched = 0; }
     for (const L of boltLines) { L.damage = 0; L.hits = 0; L.fires = 0; L.split = null; L.stats = { applied: 0, refreshed: 0, capProcs: 0, restarts: 0, stackSum: 0, by: {} }; }
-    for (const d of dots) { d.damage = 0; d.heal = 0; d.ticks = 0; d.credit = 0; d.split = null; d.splitUnknown = false; }
+    for (const d of dots) { d.damage = 0; d.heal = 0; d.ticks = 0; d.lives = 0; d.credit = 0; d.split = null; d.splitUnknown = false; }
     for (const w of dotChannels) w.credit = 0;
     for (const g of triggers) {
       g.fires = 0; g.damage = 0; g.heal = 0; g.shield = 0; g.nextReady = 0; g.spentAt = -Infinity; g.split = null;
@@ -5425,7 +5425,11 @@ function runFight(spec) {
           st.expires = d.stacking === 'Override' ? expires : Math.max(expires, st.expires);
           st.out = out;
           st.snap = snapNow; st.liveKey = undefined;
+          // (Override's stop-and-recreate is a life of its own: ONCE A LIFE.)
+          if (d.stacking === 'Override') d.lives = (d.lives ?? 0) + 1;
         } else {
+          // A fresh life (see "ONCE A LIFE" where the run is summed).
+          d.lives = (d.lives ?? 0) + 1;
           live.set(d, {
             expires, nextTick: at + d.tick, out,
             // The state it was priced in, for the ticks (see `tickOutput`).
@@ -8084,6 +8088,31 @@ function runFight(spec) {
         s2.out = o;
       }
     }
+    // ONCE A LIFE. An instantiated area lands a spawn hit as it goes down and
+    // then one hit a tick (damage.mjs `hitsOf`), and a status's area goes
+    // down when the STATUS does: a re-application that finds it up refreshes
+    // it and plays no step. So the spawn hit comes once a life, where the
+    // tick price (`dotOutput`: the whole status over the ticks its duration
+    // holds) pays it once every duration's worth of ticks. MEASURED on build
+    // 26954612 (Emsai's dummy rows of 2026-11-28): Bitter Cold, refreshed by
+    // every weapon skill, landed its 125 ticks one a second across 60-odd
+    // refreshes, a hit at each of its two applications and none at any
+    // refresh. A status that lives out each duration is paid as before:
+    // Chaotic Flames, seven hits a six-second life, is so on nearly every
+    // press of Emsey's Crabgantua window (its 2035 hits read +4.3% where they
+    // read +4.5%, on the few presses that found it up). The share is the spawn
+    // hit's part of the priced status (castOutput `spawnShare`), at this
+    // run's own lives and ticks.
+    for (const d of dots) {
+      const sShare = d.out?.spawnShare ?? 0;
+      if (!(sShare > 0) || !(d.ticks > 0) || !Number.isFinite(d.duration) || !(d.tick > 0)) continue;
+      const perLife = Math.max(1, Math.floor(d.duration / d.tick + 1e-9));
+      const r = (d.lives ?? 0) * perLife / d.ticks;
+      if (r === 1) continue;
+      const f = 1 - sShare + sShare * r;
+      d.damage *= f;
+      if (d.split) { d.split.ncDamage *= f; d.split.cDamage *= f; }
+    }
     return {
       swings, combos, busy, fillerTime, voidedTime, physicalHits, elapsed: fight,
       // How often a returning charge extended each status that takes it.
@@ -8454,8 +8483,8 @@ function runFight(spec) {
     }
     for (const d of dots) {
       damage += d.damage; heal += d.heal;
-      const e = acc.dot.get(d) ?? { ticks: 0, damage: 0, heal: 0 };
-      e.ticks += d.ticks; e.damage += d.damage; e.heal += d.heal;
+      const e = acc.dot.get(d) ?? { ticks: 0, damage: 0, heal: 0, lives: 0 };
+      e.ticks += d.ticks; e.damage += d.damage; e.heal += d.heal; e.lives = (e.lives ?? 0) + (d.lives ?? 0);
       acc.dot.set(d, e);
     }
     for (const p of poolDots) {
@@ -9536,9 +9565,16 @@ function runFight(spec) {
     // on build 26297974 (Emsey's two sessions of 2026-11-29, rank 1, one row
     // every 2.0 s and none at the application): per hit -27.6% and -30.6%,
     // rate +32% and +41%, before.
+    // ...and the spawn hit an instantiated area lands is one a LIFE, not one
+    // every duration's worth of ticks (ONCE A LIFE, where the run is summed):
+    // Bitter Cold, refreshed by every weapon skill, lands one hit a second
+    // and its Pulse, and a spawn hit only where it went up afresh.
     const perApp = Number.isFinite(d.duration) && d.tick > 0 ? Math.max(1, Math.floor(d.duration / d.tick + 1e-9)) : 1;
     const events = (d.prof?.hitTimes ?? []).filter((h) => !h.off).length;
-    const perTickHits = events > perApp ? events / perApp : 1;
+    const spawnEvents = (d.prof?.hitTimes ?? []).filter((h) => !h.off && h.spawn).length;
+    const perTickHits = spawnEvents > 0 && d.out?.spawnShare > 0 && ticks > 0 && Number.isFinite(d.duration) && d.tick > 0
+      ? (events - spawnEvents > perApp ? (events - spawnEvents) / perApp : 1) + spawnEvents * ((e.lives ?? 0) / rolls) / ticks
+      : events > perApp ? events / perApp : 1;
     const split = d.splitUnknown ? {} : splitOf(d, e.damage / rolls, fightsRolled);
     if (perTickHits !== 1 && split.split) {
       split.split = { ...split.split, ncHits: split.split.ncHits * perTickHits, cHits: split.split.cHits * perTickHits };
@@ -9552,6 +9588,9 @@ function runFight(spec) {
       total: { damage: e.damage / rolls, heal: e.heal / rolls, shield: 0 },
       hits: ticks * perTickHits,   // a tick IS the damage event (or several: above)
       ...(perTickHits !== 1 ? { perTickHits } : {}),
+      // ...and how many lives it went up for, where its spawn hit is paid
+      // once a life.
+      ...(spawnEvents > 0 && d.out?.spawnShare > 0 ? { lives: (e.lives ?? 0) / rolls } : {}),
       ...split,
       interval: elapsed, share: 0,
       why: `${ticks.toFixed(0)} ticks of ${perTick.toFixed(0)}${healsOnly ? ' healing' : ''} every ${d.tick}s from ${d.fromName}`

@@ -493,57 +493,108 @@ export function createEngine({ game, assume = {}, fight = {}, quiet = false, cla
       // hand's, Stalagmite Ripper's Snow Dance behind Winterwaker read
       // Intellect alone where the game reads the mean of Dexterity and
       // Intellect: 676.2 a critical hit against 547.9 logged (2026-11-28,
-      // Emsay), 547.9 with the arsenal's own. A weapon in another slot, or
-      // one whose chain never reaches MainhandWeapon (a shield), is not
-      // read here (that rule is getStepEffectScaling's other branch).
+      // Emsay), 547.9 with the arsenal's own.
+      // ...and the OFFHAND's, where this install's code gives its type the
+      // weapon ratio (`itemShareOf`): build 26954612's tests OffhandWeapon
+      // beside MainhandWeapon ($HSkill.getStepEffectScaling@3850 ops 9-16),
+      // so a shield's Avalanche reads the shield's Fighter and Cleric -
+      // Strength and Faith, its own flat over them - and not the mace in the
+      // other hand. Where the share is 0 (a shield on 26297974) the entry
+      // takes getStepEffectScaling's share-0 branch (`unheldPower`).
       itemPower: (() => {
-        const slot = 'Slot_Weapon2';
-        const item = loadout.gear[slot]?.item ? cat.itemById.get(loadout.gear[slot].item) : null;
-        if (!item || !item.chain?.includes('MainhandWeapon')) return null;
-        const attrs = (item.aptitudes ?? []).map((a) => combat.primaryAtbFor({ aptitude: a })).filter(Boolean);
-        const own = { slot, item: item.id, flat: combat.weaponPowerFor(cat, loadout, cls, slot), attrs };
-        const grants = new Set(item.skills ?? []);
-        const ids = [
-          ...[...rot.active, ...rot.filler, ...(rot.triggered ?? [])].filter((x) => x.source === slot).map((x) => x.prof.id),
-          ...(rot.dots ?? []).filter((d) => d.source === slot).map((d) => d.status),
-          ...(rot.catchVolleys ?? []).filter((v) => v.source === slot).map((v) => v.prof.id),
-          ...stackProcs.filter((sp) => grants.has(sp.from)).map((sp) => sp.skill),
-          // ...and a status that strikes per stack on its own loop (skills.mjs
-          // `stackBoltsOf`) when every row that stacks it is this weapon's:
-          // the Katana's Energy Accumulation, laid by its Electrified Ground
-          // and its passive, reads the Katana's power behind Chasm-Carver.
-          ...(rot.stackBolts ?? []).filter((b) => b.feeds.length && b.feeds.every((f) => grants.has(f.host ?? f.from))).map((b) => b.status),
-        ];
-        return ids.length ? new Map(ids.map((id) => [id, own])) : null;
+        const out = new Map();
+        for (const slot of ['Slot_Weapon2', 'Slot_OffhandWeapon']) {
+          const item = loadout.gear[slot]?.item ? cat.itemById.get(loadout.gear[slot].item) : null;
+          if (!item || combat.scaling.itemShareOf(item) !== combat.scaling.itemRatio) continue;
+          const attrs = (item.aptitudes ?? []).map((a) => combat.primaryAtbFor({ aptitude: a })).filter(Boolean);
+          const own = { slot, item: item.id, flat: combat.weaponPowerFor(cat, loadout, cls, slot), attrs };
+          const grants = new Set(item.skills ?? []);
+          const ids = [
+            ...[...rot.active, ...rot.filler, ...(rot.triggered ?? [])].filter((x) => x.source === slot).map((x) => x.prof.id),
+            ...(rot.dots ?? []).filter((d) => d.source === slot).map((d) => d.status),
+            ...(rot.catchVolleys ?? []).filter((v) => v.source === slot).map((v) => v.prof.id),
+            ...stackProcs.filter((sp) => grants.has(sp.from)).map((sp) => sp.skill),
+            // ...and a status that strikes per stack on its own loop (skills.mjs
+            // `stackBoltsOf`) when every row that stacks it is this weapon's:
+            // the Katana's Energy Accumulation, laid by its Electrified Ground
+            // and its passive, reads the Katana's power behind Chasm-Carver.
+            ...(rot.stackBolts ?? []).filter((b) => b.feeds.length && b.feeds.every((f) => grants.has(f.host ?? f.from))).map((b) => b.status),
+          ];
+          for (const id of ids) out.set(id, own);
+        }
+        return out.size ? out : null;
+      })(),
+      // A WeaponPower entry on a row NO ITEM IS HANDED TO. getStepEffectVal
+      // ($HSkill.getStepEffectVal@3848 ops 64-106 on build 26954612) hands getStepEffectScaling the
+      // skill's source item only when the row is weapon-based
+      // (BaseSkill.isWeaponBased@12088: Attack to AttackCombo, Block,
+      // WeaponSkill, WeaponSubSkill, WeaponPassive), its source skill is, or
+      // that item is a GearTrinket. A TYPED row outside that set which no
+      // worn trinket grants - an enchant's passive (Thunderbolt), an
+      // infusion's - is handed none, and its WeaponPower entry takes the
+      // share-0 branch (damage.mjs castOutput, `unheld`): on 26954612 the
+      // weapon in hand's attributes at the whole ratio, no flat. So does a
+      // weapon-based row whose weapon slot holds an item the install's code
+      // shares nothing with (a shield on 26297974, the Snowball toy, a
+      // ToyWeapon, on both). A typeless status is asked through the skill
+      // that laid it and keeps that skill's item, as before.
+      unheldPower: (() => {
+        const types = cdb.enumValues('skill', 'type');
+        const based = new Set(['Attack', 'Attack2', 'Attack3', 'Attack4', 'AttackCombo', 'Block', 'WeaponSkill', 'WeaponSubSkill', 'WeaponPassive']
+          .map((t) => types.indexOf(t)).filter((i) => i >= 0));
+        const trinketGrants = new Set(Object.values(loadout.gear ?? {})
+          .map((g) => g?.item && cat.itemById.get(g.item))
+          .filter((it) => it && combat.scaling.itemShareOf(it) === 1)
+          .flatMap((it) => it.skills ?? []));
+        const unsharedSlot = (slot) => {
+          if (!['Slot_Weapon1', 'Slot_Weapon2', 'Slot_OffhandWeapon'].includes(slot)) return false;
+          const it = cat.itemById.get(loadout.gear[slot]?.item);
+          return !!it && combat.scaling.itemShareOf(it) === 0;
+        };
+        const rows = cdb.byId('skill');
+        const scalesOnPower = (row) => (row.steps ?? []).some((st) => (st.effects ?? []).some((e) => (e.scaling ?? []).some((s) => s.atb === 'WeaponPower')));
+        const out = new Set();
+        for (const [id, source] of [
+          ...[...rot.active, ...rot.filler, ...(rot.triggered ?? [])].map((x) => [x.prof.id, x.source]),
+          ...(rot.dots ?? []).map((d) => [d.status, d.source]),
+          ...stackProcs.map((sp) => [sp.skill, null]),
+        ]) {
+          const row = rows.get(String(id).split('#')[0]);
+          if (!row || !scalesOnPower(row)) continue;
+          const itemless = row.type != null && !based.has(row.type) && !trinketGrants.has(row.id);
+          if (itemless || unsharedSlot(source)) out.add(id);
+        }
+        return out.size ? out : null;
       })(),
       // The mix has NO slot gate - getStepEffectItemScaling@21779 checks only
       // isWeaponBased on the skill type - so the arsenal's weapon skills mix
       // exactly like the mainhand's. Class skills (type 9) stay pure
       // attribute, read straight off BaseSkill.isWeaponBased@6164's set.
       // The item-scaling channel follows the granting item's TYPE CHAIN, per
-      // getStepEffectScaling@21777: itemRatio 0.4 when the chain reaches
-      // MainhandWeapon (every held weapon does), 1.0 for GearTrinket, and 0
-      // otherwise - Shield inherits OffhandWeapon > Weapon and never
-      // MainhandWeapon, so a SHIELD-granted status prices PURE attribute (the
-      // orb's live pulse is 0.55 x live-ceiled Faith x its riders exactly; an
-      // earlier +0.4-budget reading of the same number was degenerate on this
-      // one build and is gone). Weapon-granted ticks take the ordinary
-      // 0.6/0.4 mix, a Raw one included (measured on Gaping Wound's bleed -
-      // castOutput, `mixFlats`); class and talent statuses are in no set and
-      // price pure.
+      // getStepEffectScaling: itemRatio 0.4 when the chain reaches a type the
+      // install's code gives the weapon ratio, 1.0 for GearTrinket, and 0
+      // otherwise (`combat.scaling.itemShareOf`, read per install). A shield
+      // (Shield > OffhandWeapon > Weapon) is one on build 26954612, whose
+      // code tests OffhandWeapon beside MainhandWeapon ($HSkill.getStepEffectScaling@3850 ops 9-16), and
+      // is not on 26297974, whose code tests MainhandWeapon alone (HSkill.hx
+      // L212): there a SHIELD-granted status prices PURE attribute (the
+      // orb's pulse measured 0.55 x live-ceiled Faith x its riders exactly
+      // on 2026-10-13, a build whose code tested MainhandWeapon alone too).
+      // Weapon-granted ticks take the ordinary 0.6/0.4 mix, a Raw one
+      // included (measured on Gaping Wound's bleed - castOutput, `mixFlats`);
+      // class and talent statuses are in no set and price pure.
       weaponMix: (() => {
         if (!mainItem && !hasArsenal) return null;
+        const unshared = (slot) => {
+          const item = cat.itemById.get(loadout.gear[slot]?.item);
+          return !!item && combat.scaling.itemShareOf(item) !== combat.scaling.itemRatio;
+        };
+        // An offhand the install's code shares nothing with takes no mix at
+        // all - everything it grants, casts included, not only status ticks.
         const shieldStatus = new Set(rot.active
-          .filter((x) => typeof x.source === 'string' && x.prof.isStatusTick
-            && cat.itemById.get(loadout.gear[x.source]?.item)?.type === 'Shield')
+          .filter((x) => typeof x.source === 'string' && x.prof.isStatusTick && unshared(x.source))
           .map((x) => x.prof.id));
-        // A SHIELD in the offhand takes no mix at all - the type chain
-        // (Shield > OffhandWeapon > Weapon) never reaches MainhandWeapon, so
-        // getStepEffectScaling@21777's itemRatio is 0 for everything it
-        // grants, casts included, not only status ticks. Inert on every
-        // current build (no equipped shield grants a damage-dealing cast
-        // with mixable attributes), fixed while it is.
-        const shieldCast = (slot) => cat.itemById.get(loadout.gear[slot]?.item)?.type === 'Shield';
+        const shieldCast = (slot) => unshared(slot);
         return {
           flats: combat.attributeBudgets(loadout.level),
           ids: new Set([
@@ -563,12 +614,14 @@ export function createEngine({ game, assume = {}, fight = {}, quiet = false, cla
       })(),
       tickScaling: (() => {
         const WEAPON_SLOTS = new Set(['Slot_Weapon1', 'Slot_Weapon2', 'Slot_OffhandWeapon']);
-        const itemType = (slot) => cat.itemById.get(loadout.gear[slot]?.item)?.type ?? null;
+        const shared = (slot) => {
+          const item = cat.itemById.get(loadout.gear[slot]?.item);
+          return !!item && combat.scaling.itemShareOf(item) === combat.scaling.itemRatio;
+        };
         return {
           flats: combat.attributeBudgets(loadout.level),
           mixIds: new Set((rot.dots ?? [])
-            .filter((d) => typeof d.source === 'string' && WEAPON_SLOTS.has(d.source)
-              && itemType(d.source) && itemType(d.source) !== 'Shield')
+            .filter((d) => typeof d.source === 'string' && WEAPON_SLOTS.has(d.source) && shared(d.source))
             .map((d) => d.status)),
           // The trinket channel: a status granted by a GearTrinket prices its
           // item-scaled attributes off the ITEM alone - the item share is 1
@@ -751,7 +804,10 @@ export function createEngine({ game, assume = {}, fight = {}, quiet = false, cla
       // which is ceil(22.4) off the mix; the bare attributes give 19.6.
       for (const u of rot.useRiders ?? []) {
         if (!u.critStep || !['Slot_Weapon1', 'Slot_Weapon2', 'Slot_OffhandWeapon'].includes(u.source)) continue;
-        if (cat.itemById.get(loadout.gear[u.source]?.item)?.type === 'Shield') continue;
+        // ...unless the install's code shares nothing with that item (a
+        // shield on build 26297974: `combat.scaling.itemShareOf`).
+        const host = cat.itemById.get(loadout.gear[u.source]?.item);
+        if (host && combat.scaling.itemShareOf(host) !== combat.scaling.itemRatio) continue;
         evalOpts.weaponMix.ids.add(u.critStep.prof.id);
       }
       // ...and the projectiles a counted register's status fires (Bladeleaf's
@@ -2783,6 +2839,9 @@ export function createEngine({ game, assume = {}, fight = {}, quiet = false, cla
       // What the arsenal weapon's own casts read in place of the sheet's
       // WeaponPower (`itemPower` above), by profile id, or null.
       itemPower: evalOpts.itemPower ?? null,
+      // ...and the profile ids whose item-scaled attributes take the weapon
+      // mix (`weaponMix` above), or null.
+      weaponMixIds: evalOpts.weaponMix?.ids ?? null,
       // ...and on the pass that closed it (`evaluate`), what it was closed
       // on: the interval the first pass played each applier at. Null on a
       // pass that priced the gate off cooldowns - which is every evaluation

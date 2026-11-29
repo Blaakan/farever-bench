@@ -1243,6 +1243,8 @@ export function buildCombat(cdb, ctx, assume = {}) {
     let ticks = 1;
     let spread = false;
     let spreadMult = 1;
+    // How many of `ticks` are the spawn hit (0 or 1).
+    let spawnHits = 0;
     if (loop && (loop.tick != null)) {
       spread = !!((loop.flags ?? 0) & LOOP_SPREAD) || stepTypeName === 'SelfEffect';
       const tick = skillVal(loop.tick, skill, 0.5); // the column's own default
@@ -1268,6 +1270,7 @@ export function buildCombat(cdb, ctx, assume = {}) {
         // and a loop that is the step's own has no object to land it.
         const instantiated = areaInstantiated(skill, step, stepTypeName);
         const spawnHit = instantiated && !step.props?.area?.skipFirstTick ? 1 : 0;
+        spawnHits = spawnHit;
         ticks = N + spawnHit;
         // targetCooldown gates the SPAWN hit and the re-hits alike: the same
         // target may be touched at t=0 and then once per window, and a window
@@ -1337,7 +1340,7 @@ export function buildCombat(cdb, ctx, assume = {}) {
       if (g?.count > 1 && base && base.props?.followTime === -1
         && cdb.flagNames('projectile', 'flags', base.flags ?? 0).includes('IgnoreNonTarget')) projectiles = g.count;
     }
-    return { ticks, spread, projectiles, mult: (spread ? spreadMult : ticks) * projectiles };
+    return { ticks, spread, projectiles, mult: (spread ? spreadMult : ticks) * projectiles, spawn: spawnHits };
   }
 
   // How long the actor is committed to a cast.
@@ -1643,7 +1646,11 @@ export function buildCombat(cdb, ctx, assume = {}) {
         // targetCooldown that thins the re-hits is spaced a tick apart here
         // (no pressed multi-hit row of this build authors one).
         const spawn = areaInstantiated(skill, st, stepTypeNames[st.type ?? -1] ?? '') && !st.props?.area?.skipFirstTick ? 1 : 0;
-        for (let k = 0; k < n; k++) out.push({ at: k < spawn ? base : base + (0.95 + k - spawn) * tick, w: e.hits / n });
+        // (The spawn hit is marked: a status lands it once a LIFE, where the
+        // loop's other events come once a tick - sim.mjs, "ONCE A LIFE".)
+        for (let k = 0; k < n; k++) {
+          out.push(k < spawn ? { at: base, w: e.hits / n, spawn: true } : { at: base + (0.95 + k - spawn) * tick, w: e.hits / n });
+        }
       }
       if (e.area?.ignoreMainTarget && !e.atPosition) for (let i = from; i < out.length; i++) out[i].off = true;
     }
@@ -1737,6 +1744,41 @@ export function buildCombat(cdb, ctx, assume = {}) {
     // `swingFloor` above. Only the base-attack chain: a weapon skill's cast
     // time is its own business.
     return FILLER_TYPES.has(typeName) ? Math.max(span, swingFloor) : span;
+  }
+
+  // Whether row `s`'s own script plays step `id` at `rank`: some
+  // `playStep(Steps.<id>` in it whose enclosing `if (...)` conditions all hold
+  // at that rank, as far as they test it (`rank OP N`, the ones a condition
+  // with no `||` carries; any other term is not read and holds). The blocks
+  // enclosing a call are `enclosingBlock`'s (skills.mjs), the siblings before
+  // it closed and dropped.
+  function ownScriptPlaysAtRank(s, id, rank) {
+    if (!id) return false;
+    const body = String(s.script ?? '').replace(/\/\*[\s\S]*?\*\//g, ' ').replace(/\/\/[^\n]*/g, ' ');
+    for (const m of body.matchAll(new RegExp('playStep\\s*\\(\\s*Steps\\.' + id + '\\b', 'g'))) {
+      // (enclosingBlock keeps the headers of the blocks that enclose the
+      // call and drops their braces, so each condition is read to its
+      // balancing parenthesis.)
+      const around = enclosingBlock(body.slice(0, m.index));
+      const conds = [];
+      for (const h of around.matchAll(/\bif\s*\(/g)) {
+        let depth = 1, i = h.index + h[0].length;
+        for (; i < around.length && depth > 0; i++) depth += around[i] === '(' ? 1 : around[i] === ')' ? -1 : 0;
+        if (depth === 0) conds.push(around.slice(h.index + h[0].length, i - 1));
+      }
+      let holds = true;
+      for (const c of conds) {
+        if (/\|\||!\s*\(/.test(c)) continue;
+        for (const r of c.matchAll(/(?<![.\w])rank\s*(>=|<=|==|!=|>|<)\s*(\d+)/g)) {
+          const n = Number(r[2]);
+          holds = holds && (r[1] === '>=' ? rank >= n : r[1] === '<=' ? rank <= n
+            : r[1] === '>' ? rank > n : r[1] === '<' ? rank < n
+              : r[1] === '==' ? rank === n : rank !== n);
+        }
+      }
+      if (holds) return true;
+    }
+    return false;
   }
 
   // Flatten a skill into the shape the objective needs. Rank gates on effects
@@ -1981,6 +2023,16 @@ export function buildCombat(cdb, ctx, assume = {}) {
         .test(String(s.script ?? '').replace(/\/\*[\s\S]*?\*\//g, ' ').replace(/\/\/[^\n]*/g, ' '));
       const playedByScript = (stepOnName === 'Code' || stepOnName === 'Trigger')
         && (!s.props?.status || !rowLoops || !ownScriptPlays(st.id));
+      // ...and only at the ranks its script plays it. A looping status's own
+      // Code step folded into its ticks is played from inside the script's
+      // blocks, and a block behind `rank >= N` plays nothing below rank N:
+      // Bitter Cold's Pulse is `if (rank >= 3) { ... playStep(Steps.Pulse) }`
+      // in its onRegUpdate (GM_Winter_Passive_Buff), "from rank 3" in its
+      // weapon's text, and at ranks 1 and 2 the status is its ticks alone.
+      // Every play site is asked; one whose enclosing conditions all hold at
+      // this rank keeps the step (a condition with `||` in it is not read and
+      // holds).
+      if ((stepOnName === 'Code' || stepOnName === 'Trigger') && !playedByScript && !ownScriptPlaysAtRank(s, st.id, rank)) continue;
 
       const stepType = stepTypeNames[st.type ?? -1] ?? null;
       const hits = hitsOf(sv, st, stepType, ownDuration, stepLives);
@@ -2070,6 +2122,9 @@ export function buildCombat(cdb, ctx, assume = {}) {
           // projectiles, unless the loop declares its amount as a total.
           hits: hits.mult,
           ticks: hits.ticks,
+          // ...of which the spawn hit an instantiated area lands as it goes
+          // down: once a life of a status, not once a tick (sim.mjs).
+          ...(hits.spawn ? { spawn: hits.spawn } : {}),
           spread: hits.spread,
           projectiles: hits.projectiles,
           // Whether extra targets standing in the shape also take it.
@@ -3286,7 +3341,10 @@ export function buildCombat(cdb, ctx, assume = {}) {
   //
   //   itemRatio      ops 2-35: clamp01(Const.Skills.WeaponPowerRatio.
   //                  MainhandWeaponSkill) when the granting item's type chain
-  //                  reaches MainhandWeapon, 1 under GearTrinket, else 0. The
+  //                  reaches one of the install's weapon types, 1 under
+  //                  GearTrinket, else 0 (`itemShareOf`: the types are read
+  //                  per install - on build 26954612 an OffhandWeapon, a
+  //                  shield, takes the weapon ratio too). The
   //                  constant's own description: "Percent of AP/SP scaling
   //                  that are replaced by a flat amount coming from the 'base
   //                  damage' of the weapon".
@@ -3309,6 +3367,23 @@ export function buildCombat(cdb, ctx, assume = {}) {
     return clamp01(v);
   })();
   const attrKeep = clamp01(1 - itemRatio);
+  // THE ITEM SHARE OF ONE ITEM, as this install's getStepEffectScaling gives
+  // it: the weapon ratio when the item's type chain reaches a type its code
+  // tests ahead of the ratio, 1 under a type it tests after (GearTrinket), 0
+  // otherwise (codefacts.mjs `scalingCodeFacts`, held in ctx.consts.itemShare).
+  // isSameType walks the inherit chain (HItem.hx L69-78), which `chain` is.
+  // On build 26954612 the weapon types are MainhandWeapon and OffhandWeapon
+  // ($HSkill.getStepEffectScaling@3850 ops 2-33, HSkill.hx L213-214), so a
+  // shield's skills mix 60% attribute with 40% of its own budget like any
+  // held weapon's; on 26297974 MainhandWeapon alone (HSkill.hx L212), and a
+  // shield's take none.
+  const shareRule = ctx.consts.itemShare ?? { weaponTypes: ['MainhandWeapon'], wholeTypes: ['GearTrinket'], unheld: 'sheet' };
+  function itemShareOf(item) {
+    const chain = item?.chain ?? [];
+    if (shareRule.weaponTypes.some((t) => chain.includes(t))) return itemRatio;
+    if (shareRule.wholeTypes.some((t) => chain.includes(t))) return 1;
+    return 0;
+  }
   // The two attribute flags this pricing turns on are tested by NAME on each
   // row below, so a row that really drops one follows the game. A flag CASE
   // that is renamed or removed is a different event and must not look like
@@ -3375,8 +3450,11 @@ export function buildCombat(cdb, ctx, assume = {}) {
    *
    * `sheet` is anything with a Map-shaped `get`. Exported, because ui/api.mjs
    * prices tooltips off raw rows and must not carry a second copy of this.
+   * `wpKeep` is what the WeaponPower mean keeps: the weapon keep for a row an
+   * item shares with, 1 on a row no item is handed to (`unheldPower` in
+   * castOutput: the active weapon's attributes at the whole ratio).
    */
-  function scalingValue(atb, sheet, swingAttrs = null, weaponMixFlats = null, itemShare = itemRatio) {
+  function scalingValue(atb, sheet, swingAttrs = null, weaponMixFlats = null, itemShare = itemRatio, wpKeep = weaponPowerKeep) {
     if (atb === 'AllAttributes') {
       if (!mainAttributes.length) return 0;
       let sum = 0;
@@ -3387,7 +3465,7 @@ export function buildCombat(cdb, ctx, assume = {}) {
     if (atb === 'WeaponPower' && swingAttrs?.length) {
       let sum = 0;
       for (const id of swingAttrs) sum += sheet.get(id) ?? 0;
-      return v + weaponPowerKeep * (sum / swingAttrs.length);
+      return v + wpKeep * (sum / swingAttrs.length);
     }
     if (weaponMixFlats) {
       const f = weaponMixFlats.get(atb);
@@ -3396,7 +3474,7 @@ export function buildCombat(cdb, ctx, assume = {}) {
     return v;
   }
 
-  function amountOf(effect, sheet, swingAttrs = null, weaponMixFlats = null, itemShare = itemRatio) {
+  function amountOf(effect, sheet, swingAttrs = null, weaponMixFlats = null, itemShare = itemRatio, wpKeep = weaponPowerKeep) {
     let a = effect.baseVal;
     // An AUTHORED row whose FIRST scaling entry is MaxHealth reads the HIT
     // TARGET's sheet for every entry: getStepEffectVal@21774 ops 40-60 set
@@ -3440,7 +3518,7 @@ export function buildCombat(cdb, ctx, assume = {}) {
       // skips it exactly where the game does.
       const named = s.atb === 'AllAttributes' || (s.atb === 'WeaponPower' && swingAttrs?.length);
       if (!named && !(s.ratio > 0) && s.ratio != null) continue;
-      a += s.ratio * scalingValue(s.atb, sheet, swingAttrs, weaponMixFlats, itemShare);
+      a += s.ratio * scalingValue(s.atb, sheet, swingAttrs, weaponMixFlats, itemShare, wpKeep);
     }
     return a;
   }
@@ -3626,9 +3704,25 @@ export function buildCombat(cdb, ctx, assume = {}) {
     // Assassin and Wizard are Dexterity and Intellect, where Winterwaker's
     // Wizard is Intellect alone. Nothing but WeaponPower changes: every other
     // attribute is the sheet's, and its item share the same mix.
-    const ownItem = opts.itemPower?.get(prof.id) ?? null;
-    const swing = ownItem ? ownItem.attrs : (opts.swingAttrs ?? null);
-    const wpSheet = ownItem ? { get: (k) => (k === 'WeaponPower' ? ownItem.flat : sheet.get(k)) } : sheet;
+    //
+    // ...and a row NO ITEM IS HANDED TO (`opts.unheldPower`, engine.mjs: a
+    // typed row that is not weapon-based and no trinket grants - an enchant,
+    // an infusion's passive) takes getStepEffectScaling's share-0 branch,
+    // which is the install's own (`shareRule.unheld`). On build 26954612
+    // ($HSkill.getStepEffectScaling@3850 ops 55-78, 219-237) it is convertWeaponPowerScaling over the
+    // hero's ACTIVE weapon at the whole ratio - no flat, no keep: R x the
+    // mean of the weapon-in-hand's aptitude attributes. On 26297974
+    // (HSkill.hx L244-250) the entry falls through to the ordinary read of the
+    // WeaponPower stat, which no affix, status or attribute row in the data
+    // grants - so it reads 0 there (no such row scales on WeaponPower on that
+    // build). The bench's sheet carries the main hand's flat under that id,
+    // which is not the stat, so neither branch reads it.
+    const unheld = opts.unheldPower?.has(prof.id) ? shareRule.unheld : null;
+    const ownItem = unheld ? null : (opts.itemPower?.get(prof.id) ?? null);
+    const swing = unheld === 'sheet' ? null : ownItem ? ownItem.attrs : (opts.swingAttrs ?? null);
+    const wpSheet = unheld ? { get: (k) => (k === 'WeaponPower' ? 0 : sheet.get(k)) }
+      : ownItem ? { get: (k) => (k === 'WeaponPower' ? ownItem.flat : sheet.get(k)) } : sheet;
+    const wpKeep = unheld === 'activeWeapon' ? 1 : weaponPowerKeep;
     // The per-press rider, in its two shapes - see `cast` in throughput():
     // a bare number is a spent stack BANK (first target only); an object may
     // also carry `add`, a context-level dmgMult every hit of the cast takes,
@@ -3654,6 +3748,7 @@ export function buildCombat(cdb, ctx, assume = {}) {
       };
 
     let damage = 0, heal = 0, shield = 0;
+    let preSum = 0, spawnSum = 0;
     let singleTargetDamage = 0;
     let riderSum;
     let hitCount = 0, hitCountPhysical = 0, hitCountMagic = 0;
@@ -3714,7 +3809,7 @@ export function buildCombat(cdb, ctx, assume = {}) {
     for (const e of prof.effects) {
       if (e.kind === 'GainAtb') {
         if (!e.atb) continue;
-        const got = amountOf(e, wpSheet, swing) * (e.hits ?? 1);
+        const got = amountOf(e, wpSheet, swing, null, itemRatio, wpKeep) * (e.hits ?? 1);
         if (!got) continue;
         (gains ??= []).push({ atb: e.atb, amount: got });
         continue;
@@ -3756,8 +3851,8 @@ export function buildCombat(cdb, ctx, assume = {}) {
       // rows refused it (45.0 priced, 37 logged).
       const itemFlats = !mixFlats ? (opts.tickScaling?.itemFlats?.get(prof.id) ?? null) : null;
       const raw = (itemFlats
-        ? amountOf(e, wpSheet, swing, itemFlats, 1)
-        : amountOf(e, wpSheet, swing, mixFlats))
+        ? amountOf(e, wpSheet, swing, itemFlats, 1, wpKeep)
+        : amountOf(e, wpSheet, swing, mixFlats, itemRatio, wpKeep))
         * (e.hits ?? 1);
       if (!raw) continue;
       // Only an Area or Aura step reaches the crowd, and `props.hitCount` is a
@@ -4117,6 +4212,10 @@ export function buildCombat(cdb, ctx, assume = {}) {
         const landed = targets * (1 + again);
         damage += raw * m * landed;
         singleTargetDamage += raw * m * (1 + again);
+        // ...and what of it is the spawn hit of an instantiated area (one
+        // event of `e.ticks`), for a status that lands it once a life.
+        preSum += raw * m * landed;
+        if (e.spawn > 0) spawnSum += raw * m * landed * e.spawn / Math.max(1, e.ticks ?? 1);
         // HOW MANY DAMAGE EVENTS this cast produces, which is what a damage
         // meter counts and what the capture logs a row for. `critRoll.hits` is
         // not it: that one only counts CRITTABLE hits, so a status tick - which
@@ -4249,6 +4348,9 @@ export function buildCombat(cdb, ctx, assume = {}) {
       // How many HITS the cast lands - what onInflictHit is raised for - where
       // `hits` is how many damage instances (onInflictDamage, and the log).
       landings: [...landingsByStep.values()].reduce((n, x) => n + x, 0),
+      // The share of the damage that is an instantiated area's spawn hit,
+      // present only where one is (`spawn` on the effect).
+      ...(spawnSum > 0 && preSum > 0 ? { spawnShare: spawnSum / preSum } : {}),
     };
   }
 
@@ -4500,6 +4602,9 @@ export function buildCombat(cdb, ctx, assume = {}) {
       return {
         damage: whole.damage * per, heal: whole.heal / ticks,
         plain: whole.damage / ticks, riders: whole.riders ?? 0, ownCrit: !!cr,
+        // What share of it is a spawn hit, which the fight pays once a life
+        // (sim.mjs, "ONCE A LIFE").
+        ...(whole.spawnShare > 0 ? { spawnShare: whole.spawnShare } : {}),
         ...(parts.p > 0
           ? (cr ? {} : { critRoll: { p: parts.p, cd: parts.cd, hits: 1, base: whole.damage * parts.mult / ticks, fixed: 0 } })
           : cr ? { critRoll: { ...cr, base: cr.base * per, fixed: cr.fixed * per } }
@@ -5226,7 +5331,11 @@ export function buildCombat(cdb, ctx, assume = {}) {
     // Beefury 13 = 0.13 x 0.4 x (123.6 + 123.6), Wingsabers 22 = 0.205 x 0.4
     // x (123.6 + 148.3). Op 159 `r34 = r34 * r3` is the one op the patch
     // added to that function. A single-aptitude weapon's flat did not move.
-    if (!item.chain?.includes('MainhandWeapon')) return 0;
+    //
+    // The share is the install's (`itemShareOf`): a shield's flat is its own
+    // aptitudes' at the weapon ratio on build 26954612, and 0 on 26297974.
+    const share = itemShareOf(item);
+    if (!share) return 0;
     const aptRows = cdb.byId('aptitude');
     const equips = (a) => ((a?.props?.flags ?? 0) & equipConditionBit) !== 0;
     const own = (item.aptitudes ?? []).map((id) => aptRows.get(id)).filter(Boolean);
@@ -5253,7 +5362,7 @@ export function buildCombat(cdb, ctx, assume = {}) {
       }
       if (n) sum += budget(loadout.level, start / n, end / n, ctx.consts.earlyMaxLevel);
     }
-    return itemRatio * sum / primaries.length;
+    return share * sum / primaries.length;
   }
 
   /** The aptitude's primary attribute - what WeaponPower adds at consumption. */
@@ -5815,6 +5924,27 @@ export function buildCombat(cdb, ctx, assume = {}) {
            'skills mix identically and class skills (type 9) stay pure attribute. Ten measured ' +
            'integers reproduce (Rampage 233/371/556, Brutal Frenzy 133 + its old 28 rider, Tear 75 through ' +
            'Dexterity\'s own 148.3 curve), and the expanded tooltips render the rule outright.' },
+    { severity: shareRule.read?.from === 'code' ? 'verified' : 'assumption',
+      what: `the item a skill shares with is read off this install's code: the weapon ratio for ${listOf(shareRule.weaponTypes)}, ` +
+            `1 for ${listOf(shareRule.wholeTypes)}, nothing for any other`,
+      why: (shareRule.read?.from === 'code'
+        ? `This install's ${shareRule.read.at} hands $HItem.isSameType ${listOf(shareRule.weaponTypes)} ahead of its load of ` +
+          'WeaponPowerRatio.MainhandWeaponSkill and GearTrinket after it, so '
+        : `This install's code could not be read (${shareRule.read?.why ?? 'not said'}), so the live branch's rule of November 2026 stands: `) +
+           (shareRule.weaponTypes.includes('OffhandWeapon')
+             ? 'a SHIELD (Shield > OffhandWeapon > Weapon) is a weapon to the item ratio: its skills\' item-scaled attributes keep ' +
+               `${shownPct(attrKeep)}% and take ${shownPct(itemRatio)}% of their budget, and a WeaponPower entry is the shield's own flat ` +
+               'and the mean of ITS aptitudes\' attributes (engine.mjs `itemPower`). MEASURED on build 26954612: Emsai\'s Avalanche ' +
+               '(Fighter and Cleric) behind a Fighter mace on a dummy, ten ordinary hits of 349-440 averaging 404.7, priced 418.3 off ' +
+               'the shield and 533.6 off the mace. Build 26297974\'s code tests MainhandWeapon alone, and a shield\'s skills keep their ' +
+               'whole attributes there.'
+             : 'a shield (Shield > OffhandWeapon > Weapon) shares nothing: its skills keep their whole attributes. Build 26954612\'s ' +
+               'code tests OffhandWeapon too, and a shield is a weapon to the item ratio there.') +
+           ' Where nothing is handed - a typed row that is not weapon-based, such as an enchant\'s or an infusion\'s passive, or an ' +
+           'item whose share is 0 - a WeaponPower entry ' +
+           (shareRule.unheld === 'activeWeapon'
+             ? 'is the mean of the weapon in hand\'s aptitude attributes at the whole ratio, no flat (this code asks ent.Hero for its active weapon).'
+             : 'reads the WeaponPower stat off the sheet, which no row of the data grants, so it is worth nothing.') },
     { severity: 'verified', what: 'an item pays every aptitude it names, each divided by how many it names',
       why: 'Read off the character sheet and then off three tooltips. A Warrior equipping Cheese Moon ' +
            '(Fighter+Assassin) receives BOTH primaries - +15 Strength from the Fighter row and +18 ' +
@@ -8184,7 +8314,7 @@ export function buildCombat(cdb, ctx, assume = {}) {
     primaryBudgetFor, attributeBudgets, itemBudgets, audit,
     // The one pricing of a scaling entry, and the data-derived numbers in it,
     // for the readers that walk raw rows (ui/api.mjs) and for the suite.
-    scalingValue, scaling: { itemRatio, attrKeep, weaponPowerKeep, mainAttributes },
+    scalingValue, scaling: { itemRatio, attrKeep, weaponPowerKeep, mainAttributes, itemShareOf, rule: shareRule },
     // Whether a `sideEffects.knockBack` entry carries a force - the test the
     // profile's `knockBack` / `knockNoForce` are built with, for the audit's
     // census of the rows that author none.
