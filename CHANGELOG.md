@@ -349,6 +349,35 @@ and judged by `bench update`.
   rows had them run out, and took her error from 6.33% to 7.08%. Emsai's
   ten refusals (Raging Smash 5, Glacial Sash 3, Freezing Blast 1,
   Electrified Ground 1) do not move: none waits on a status this reads.
+- **A replay reads a status row as early as it plays a press, and a recast
+  window the rows opened lets the root's late press through.** Two of
+  Emsay's remaining refusals were the replay's own:
+  - The recorded press is played up to 50 ms before its row, and the status
+    row its press set off was read only at its own instant. Chaincast's arm
+    went up as Ice Lance was pressed at 34.55 s, and the Ice Lance that
+    spent it in game did not find it, so its cooldown was not handed back
+    and the next Ice Lance, a second later, was refused. A row is now read
+    as far ahead as a press is played.
+  - A recast window the rows opened (Snow Dance 2's status) held back the
+    very press of Snow Dance that laid it, when the fight played that
+    press late behind a cast: the root's key answers with a standing link.
+    A window the rows opened no longer does.
+
+  | | per-hit | rate | refused |
+  | --- | --- | --- | --- |
+  | Emsay (#21) | 2.16% to 2.11% | -7.2% to -7.1% | 28 to 25 |
+  | Emsai (#18) | 8.47% to 8.47% | -5.6% to -5.6% | 11 to 11 |
+  | the 12 boss windows | 3.51% to 3.51% | | |
+
+  Emsay's 25 left: Snow Dance 6, Spinning Crescent 6, Ice Lance 5, Frozen
+  Orb 4, Spark Beam 2, Snow Dance 3 1. They wait on cooldowns the model
+  holds longer than the game did (0.1 s to 15 s left at the refused
+  press), not on a row this reads. Cadence Surge's counter is on the golem and the model's count of it
+  is the rows' or above (the golem's bolts -2.5% on rate); Nimble Fingers
+  writes no row. Holding a status the rows ended until the replay had
+  played the presses before it took Emsay's rate to -6.6% and her
+  refusals to 24, but her per-hit to 2.16% (to 2.13% for the chain's arm
+  alone): left out.
 - **A replayed window swings each link where that link was swung.** Each
   recorded link hit names its link, and the replay's chain now swings that
   link there, once, started so its hit lands where the recorded one did: a

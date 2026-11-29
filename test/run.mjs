@@ -42643,6 +42643,13 @@ if (on) await (async () => { try {
   const rows = run([{ t: 0, id: 'S' }, { t: 1, id: 'H' }, { t: 2, id: 'S' }, { t: 6, id: 'S' }], [{ t: 5, status: 'P', ev: 'on' }]);
   ok('with the rows, the reset is where its status went up and nowhere else: the S before it is refused, the one after lands',
     rows.casts === 2 && rows.refused === 1, JSON.stringify(rows));
+  // (A row is read as far ahead as a press is played early: the status a
+  // reset lays logged 30 ms after the press it lets through.)
+  const lead = run([{ t: 0, id: 'S' }, { t: 1, id: 'H' }, { t: 2, id: 'S' }], [{ t: 2.03, status: 'P', ev: 'on' }]);
+  ok('...and a row logged just after the press it lets through is read at that press', lead.casts === 2 && lead.refused === 0, JSON.stringify(lead));
+  const simSrc = readFileSync(fileURLToPath(new URL('../src/sim.mjs', import.meta.url)), 'utf8');
+  ok('a recast window the rows opened does not hold back the root press that laid it, played late',
+    simSrc.includes('t < state[j].openUntil && !state[j].fedOpen)) continue;') && simSrc.includes('state[ci].fedOpen = true;') && simSrc.includes('state[ci].fedOpen = false;'));
   // S lays B on the hero for 10 s; H deals 10 under it, 1 without.
   const B = { status: 'B', name: 'B', duration: 10, types: ['Buff'] };
   const under = (statusFeeds) => {

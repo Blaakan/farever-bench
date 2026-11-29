@@ -599,7 +599,7 @@ export const FIGHT_STORES = {
   surge: 'fixed', surgeGauge: 'hero', surgeUntil: 'hero', surgeFrom: 'hero', surgeBank0: 'hero', surgeOut: 'report',
   groundHosts: 'fixed', groundsUp: 'foe', throwsOut: 'foe', FIRST_TICK: 'fixed', boltSt: 'hero',
   landingTally: 'report', swapNext: 'hero', foeNow: 'hero', foeBags: 'hero', FRESH_MARK: 'fixed', FRESH_POOL: 'fixed',
-  fedStatuses: 'fixed', fedMu: 'fixed', fedRegs: 'fixed', fedRecasts: 'fixed', statusFeedAt: 'hero', feedOffs: 'hero', feedLastUp: 'hero',
+  fedStatuses: 'fixed', fedMu: 'fixed', fedRegs: 'fixed', fedRecasts: 'fixed', statusFeedAt: 'hero', feedOffs: 'hero', feedLastUp: 'hero', FEED_LEAD: 'fixed',
   dotTicks: 'scratch', meanState: 'scratch',
   shardSt: { side: 'hero', line: ['fires', 'shards', 'damage', 'pillars', 'pillarDamage', 'capped', 'ss', 'ps'] },
 };
@@ -6325,9 +6325,15 @@ function runFight(spec) {
     const feedOffs = [];
     // (When each status of the hero's last went up in the rows, to tell an early end from a run-out one.)
     const feedLastUp = new Map();
+    // (A row is read as far ahead as a recorded press is played early -
+    // replaySchedule takes one 50 ms before its row - and what it does is
+    // done by the instant it is read: the arm Chaincast puts up as Ice
+    // Lance is pressed is the one that press spends.)
+    const FEED_LEAD = 0.05;
     function feedStatusesTo(now) {
-      while (statusFeedAt < statusFeeds.length && statusFeeds[statusFeedAt].t <= now) {
-        const f = statusFeeds[statusFeedAt++];
+      while (statusFeedAt < statusFeeds.length && statusFeeds[statusFeedAt].t <= now + FEED_LEAD) {
+        const f0 = statusFeeds[statusFeedAt++];
+        const f = f0.ev === 'off' ? f0 : { ...f0, t: Math.min(f0.t, now) };
         if (f.ev === 'off') {
           // (An off the same status's going up again follows at once is a
           // refresh the log writes as two rows, and ends nothing.)
@@ -6360,6 +6366,7 @@ function runFight(spec) {
             state[ci].charges = rc.uses ?? 1;
             state[ci].useAt = f.t;
             state[ci].openUntil = f.t + rc.window;
+            state[ci].fedOpen = true;
           }
         }
       }
@@ -6457,7 +6464,9 @@ function runFight(spec) {
         // Signature slot) answers with the ultimate, not with its own skill.
         if (!actives[i].ult && ults.length && ults.some((u, k) => u.ult.slot === actives[i].prof.type && ultArmed(k, t))) continue;
         // ...and the key of a chain's root answers with the link standing open.
-        if ((chainLinks.get(i) ?? []).some((j) => state[j].charges > 0 && t < state[j].openUntil)) continue;
+        // (Not one the rows opened, `statusFeeds`: the recorded press of the
+        // root that laid it is the one now asking, played late.)
+        if ((chainLinks.get(i) ?? []).some((j) => state[j].charges > 0 && t < state[j].openUntil && !state[j].fedOpen)) continue;
         // Nothing ready to release: the press is refused.
         if (actives[i].releases && !triggers.some((g) => g.on === 'parent' && g.parent === actives[i].prof.id
           && (!g.window || t < g.openUntil))) continue;
@@ -6671,6 +6680,7 @@ function runFight(spec) {
               state[ci].charges = rc.uses ?? 1;
               state[ci].useAt = t;
               state[ci].openUntil = t + execOffset + rc.window;
+              state[ci].fedOpen = false;
             }
           }
         }
