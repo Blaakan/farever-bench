@@ -318,6 +318,64 @@ and judged by `bench update`.
   the least on each character and on 10 of the 12 windows, losing Emsei's
   Feeder Bees and Princess Beeatrice. Emsai's and Emsay's replays do not
   change by a digit.
+- **A window of many instances is played as one fight whose target
+  changes.** The replay played each stretch of play as a fight of its own,
+  each opened cold. On Emsei's Feeder Bees the stretches are seconds long:
+  the chain never reached the finisher that sets Luminescent Cleave off,
+  and the window's coverage fell to 88.0%. The window's stretches are now
+  one fight from the first to the last. Each press is replayed where it was
+  pressed, and the target turns from one instance to the next.
+  - **What changes on a turn.** The target's side starts over on an
+    instance the hero had not fought, and is handed back on one she returns
+    to. Her own side is carried: resources, the chain's place, Combo
+    Points, her statuses. Every store the fight keeps now says whose it is
+    (`FIGHT_STORES`, `FIGHT_FIELDS` in sim.mjs). The suite reads every
+    store off the source and fails on one that does not say, so a new store
+    cannot be forgotten without a word.
+  - **Her cooldowns are not carried: an instance she had not fought finds
+    them ready.** Carried, the model refused presses the game made. On
+    Emsey's Crabgantua #7 it refused 709 of 3 987 presses against 426 when
+    each stretch was its own fight: Death Mark 4 to 34, Urge to Kill 2 to
+    32, Finisher 71 to 138. The window's rows have Death Mark pressed 85
+    times and Marked put up 85 times, 23 of the gaps under 30 s against its
+    90 s cooldown. A kill while Marked hands Death Mark back (its mastery
+    M1), and the fight plays no death. Urge to Kill was pressed 83 times
+    for 80 of its statuses, 20 gaps under 30 s against 120 s, and nothing
+    in its data says why. Marked stood at 37.1% of the priced hits, where
+    the rows have it at 59.5%, and every line there lost about 3 points a
+    hit. Carried, the per-hit error over the twelve windows was 5.05%.
+  - **Measured over the twelve windows**, on the 60 010 hits both price:
+
+    | | each stretch cold | one fight |
+    | --- | --- | --- |
+    | all | 3.60% | 3.58% |
+    | Emsey | 3.36% | 3.37% |
+    | Emsei | 6.85% | 6.34% |
+    | Feeder Bees, coverage | 88.0% | 97.5% |
+    | Crabs of the Lost City (Emsey #6, #7) | 3.6%, 5.2% | 2.9%, 4.5% |
+    | Princess Beeatrice | 14.6% | 12.8% |
+    | Emsei's Champion | 8.0% | 8.6% |
+
+    Against the free fight and the searched order, on the lines all three
+    price, it is 3.56%, 6.61% and 7.02%. That is the least on each
+    character and on 10 of the 12 windows. It loses the Feeder Bees on the
+    five lines the free fight prices there at all, and Emsei's Champion.
+    The rate on the window's clock grows, from +17.8% to +20.1% for Emsey
+    and from +12.0% to +22.8% for Emsei (the Feeder Bees +6% to +64%).
+    Emsai's and Emsay's replays do not change by a digit.
+  - **Presses made at another unit: measured and left out.** The probe
+    names the hero's target on every press row. On the Crab Summons (#6),
+    1 239 of the 2 537 presses filed to them were named at Crabgantua: a
+    summon still followed while the hero struck the boss. Played for the
+    hero's side alone, their damage and their statuses off the window's
+    target, those presses closed the adds' rates (Emsey +17.8% to -8.8%,
+    Emsei +12.0% to +5.9%). But the per-hit error went from 3.60% to 4.20%,
+    and to 4.23% together with the one fight. On Crabgantua #6 Lethal
+    Poison's ticks lost 5 points a hit (-0.8% to -5.8%), most likely the
+    Venom Infusion counter on the boss no longer fed by those presses
+    (inferred, not counted). A press whose own hits also landed on the window's
+    unit was kept as the window's; that changed nothing on Crabgantua (72 of
+    its 1 007).
 - **A fight is the mean of 512 timelines.** Each chance the game rolls
   during a fight, where the roll changes what comes next, is rolled over
   512 seeded timelines of the one fight, each roll dealt once in each

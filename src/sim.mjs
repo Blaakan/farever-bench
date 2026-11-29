@@ -532,6 +532,107 @@ export function giveBackDie(seed, k, K, shared) {
   };
 }
 
+// WHOSE EACH STORE OF A FIGHT IS, when the fight's foe changes. A window of
+// many instances is played as one fight (bench verify, verify.mjs
+// windowFight): the hero walks from one instance to the next, and the fight
+// has one foe, so it is told when its foe changes and to which (`foeSwaps`:
+// { at, key, ready }), and every store `runOne` keeps answers to one of:
+//
+//   hero     the hero's, kept by a swap: resources, the chain's place, the
+//            Combo Points, the hero's own statuses and counters, and the
+//            cooldowns - save where a swap says `ready`, which hands every
+//            skill's charges back (verify.mjs windowFight says why);
+//   foe      the foe's, started over by a swap to a foe the fight has not
+//            fought and handed back when it returns to one it has
+//            (statuses, marks, doses, counters on the target);
+//   split    both: the named `foe` fields are the foe's (a status in `live`
+//            is the foe's when it is worn by the foe, `wornByFoe`);
+//   line     a line's own count (its damage, hits, casts, ticks): the
+//            window is every instance, so a swap keeps it;
+//   report   counted over the whole fight (what a reader is told: windows
+//            opened, events, uses);
+//   fixed    built from the plan before the fight, the same all through it;
+//   scratch  rebuilt each time it is read.
+//
+// A store given as `{ side, foe, line }` names the fields of its entries that
+// are the foe's or a line's, the rest being `side`'s. `FIGHT_FIELDS` does the
+// same for the fields the fight starts over on the plan's own entries. The
+// suite reads every declaration at the top of `runOne` and every field its
+// first lines start over, and fails on one that is not here, so a store
+// cannot be added without saying whose it is; and on a store of the foe's
+// that `foeBag` does not take or `foeLoad` does not hand back.
+export const FIGHT_STORES = {
+  hit: 'fixed', recastChild: 'fixed', recastParent: 'fixed', chainRoot: 'fixed', chainLinks: 'fixed', rollChainLinks: 'fixed',
+  state: 'hero', handCount: 'hero',
+  live: { side: 'split', foe: 'wornByFoe' },
+  upSelf: 'hero', upFoe: 'foe',
+  ccWins: 'foe', ccLog: 'report', ccEdge: 'foe', ccStale: 'foe', ccHits: 'report', ccIfTally: 'report',
+  chargeExtends: 'report', stateResets: 'report', stateExtends: 'report', pressGiven: 'report',
+  readyGifts: 'fixed', ultIdx: 'fixed', ultSt: 'hero',
+  t: 'hero', chainIndex: 'hero', useRegs: 'hero', incomeMemory: 'hero', incomeTally: 'report',
+  lastSwingEnd: 'hero', voidedTime: 'report',
+  gates: { side: 'split', foe: ['held'] },
+  comboBank: 'hero', stackOn: 'foe', NO_LIVE: 'fixed', foeIds: 'scratch', ccMiss: 'scratch',
+  selfProcState: 'hero', emp: 'hero', comboRegs: 'hero', activeCasts: 'hero', chainFeedAt: 'hero', useFeedAt: 'hero',
+  summonState: { side: 'hero', line: ['hits', 'damage', 'fires'] },
+  chargeBank: 'hero', shotOf: 'hero', sphereSt: 'hero', stackMult: 'hero',
+  tBank: { side: 'split', foe: ['value', 'pending'] },
+  wsRegs: { side: 'hero', line: ['volleys', 'thrown', 'damage', 'hits', 'fires'] },
+  comboMark: { side: 'split', foe: ['until'] },
+  detoState: { side: 'split', foe: ['value', 'stacks', 'last'], line: ['fires', 'damage'] },
+  mcState: { side: 'split', foe: ['count'], line: ['fed', 'fires', 'damage', 'hits'] },
+  cvState: { side: 'hero', line: ['throws', 'caught', 'uses', 'volleys', 'thrown', 'damage', 'hits', 'split'] },
+  wsResetReadyAt: 'hero', wsResetShield: 'report', wsResetFires: 'report', summonCursor: 'hero',
+  golSt: { side: 'split', foe: ['markUntil'], line: ['lines', 'heal'] },
+  golemPause: 'fixed',
+  swings: 'report', combos: 'report', busy: 'report', fillerTime: 'report', physicalHits: 'report',
+  damageEvents: 'hero', now: 'scratch', stateDirty: 'scratch',
+  selfStacks: 'hero', capFor: 'scratch', capOf: 'scratch', selfSpans: 'hero', stRoutes: 'hero', stAuras: 'fixed',
+  sw: 'hero', critGains: 'hero', fbState: 'hero', sbState: 'hero',
+  foeRolls: 'foe', foeRefuses: 'fixed', eventCount: 'report',
+  foeStacks: { side: 'split', foe: ['stacks', 'obj', 'expires'] },
+  applyDepth: 'scratch', applyCounters: 'hero', castEvents: 'fixed', timeIncome: 'hero',
+  foeAt: 'scratch', selfAt: 'scratch', lastSelfAt: 'scratch', lastSelfState: 'scratch',
+  gauge: 'fixed', gaugePool: 'fixed', conduitTriggers: 'fixed', conduitEvents: 'report', groupFire: 'hero',
+  pendingInstances: 'hero', ob: 'fixed', bk: 'hero', bkObjs: 'hero', useLog: 'hero', shieldCredit: 'hero',
+  subUses: 'hero', subSkillUses: 'report', recastUseOf: 'hero',
+  surge: 'fixed', surgeGauge: 'hero', surgeUntil: 'hero', surgeFrom: 'hero', surgeBank0: 'hero', surgeOut: 'report',
+  groundHosts: 'fixed', groundsUp: 'foe', throwsOut: 'foe', FIRST_TICK: 'fixed', boltSt: 'hero',
+  landingTally: 'report', swapNext: 'hero', foeNow: 'hero', foeBags: 'hero', FRESH_MARK: 'fixed', FRESH_POOL: 'fixed',
+  dotTicks: 'scratch', meanState: 'scratch',
+};
+export const FIGHT_FIELDS = {
+  actives: {
+    casts: 'line', hits: 'line', damage: 'line', heal: 'line', shield: 'line', instantCasts: 'line', instantSaved: 'line',
+    poolPresses: 'line', poolHeld: 'line', split: 'line', heldPast: 'line', reHits: 'line', latched: 'line',
+  },
+  chain: { damage: 'line', heal: 'line', shield: 'line', hits: 'line', fires: 'line', split: 'line' },
+  boltLines: { damage: 'line', hits: 'line', fires: 'line', split: 'line', stats: 'line' },
+  dots: { damage: 'line', heal: 'line', ticks: 'line', credit: 'hero', split: 'line', splitUnknown: 'line' },
+  dotChannels: { credit: 'hero' },
+  triggers: {
+    fires: 'line', damage: 'line', heal: 'line', shield: 'line', hits: 'line', split: 'line',
+    nextReady: 'hero', spentAt: 'hero', openUntil: 'hero', openSeconds: 'hero', refreshCredit: 'hero', reappliedAt: 'hero', lastKind: 'hero',
+  },
+  // (`bank` and `markUntil` are a mark's on the target, `mu.mark`.)
+  cdMutations: { credit: 'hero', bank: 'foe', markUntil: 'foe', instantUntil: 'hero' },
+  cdWindows: { openAt: 'hero', closeAt: 'hero', stacks: 'hero', opens: 'report', seconds: 'report', paid: 'report', presses: 'report' },
+  // (The foe's fields of a pool worn by the foe: one on the hero is the hero's.)
+  poolDots: {
+    fed: 'line', damage: 'line', heal: 'line', ticks: 'line', paid: 'line', paidHit: 'line', paidB: 'line', paidLive: 'line',
+    fedHit: 'line', fedB: 'line', fedLive: 'line',
+    expires: 'foe', nextTick: 'foe', owed: 'foe', perTick: 'foe', ctx: 'foe', ctxB: 'foe',
+  },
+  gatedDots: { applications: 'report', reapplications: 'report' },
+  swLines: { fires: 'line', damage: 'line', heal: 'line', shield: 'line', hits: 'line', split: 'line' },
+  wsRegs: { stacks: 'hero', until: 'hero', volleys: 'line', thrown: 'line', damage: 'line', hits: 'line' },
+  pools: { value: 'hero' },
+  // (What a summon fired, set on its own entry once the fight is over.)
+  summonState: { fires: 'line' },
+};
+const lineFields = (name) => Object.keys(FIGHT_FIELDS[name] ?? {}).filter((f) => FIGHT_FIELDS[name][f] === 'line');
+const foeFields = (name) => Object.keys(FIGHT_FIELDS[name] ?? {}).filter((f) => FIGHT_FIELDS[name][f] === 'foe');
+
 function runFight(spec) {
   const {
     rotation, cast, dotOutput, rollCrit = null, cooldownMult = 1, weaponSkillRefund = 0, fight = 200, fights = 1,
@@ -539,6 +640,8 @@ function runFight(spec) {
     poolMultiplier = 1, poolHealShare = 0, critChance = 0, policy = null,
     poolScale = null, poolFactor = null, poolContext = null, sheetOf = null, goal = null, chainResets = true, wsReset = null,
     swingVariance = 0, comboWindow = 0.6, empowerments = [], stackProcs = [], markProcs = [], chainFeeds = [], useFeeds = [],
+    // When the fight's foe changes, and to which ({ at, key, ready }, in order): FIGHT_STORES.
+    foeSwaps = [],
     holdChain = false,
     statusHitScale = null, whileTyped = [],
     detonations = [],
@@ -4312,7 +4415,19 @@ function runFight(spec) {
       lastSelfAt = [...selfAt];
       return (lastSelfState = stateOf([...selfAt], []));
     };
+    // A SWAP TO ANOTHER FOE inside the step (`foeSwaps`): the old foe's
+    // statuses tick up to it, and the new one's from it.
+    let swapNext = 0, foeNow = null;
+    const foeBags = new Map();
     const tickTo = (until) => {
+      while (swapNext < foeSwaps.length && foeSwaps[swapNext].at <= until) {
+        const due = foeSwaps[swapNext++];
+        tickBare(due.at);
+        foeTurn(due.key, due.at, due.ready === true);
+      }
+      tickBare(until);
+    };
+    const tickBare = (until) => {
       advanceSummons(until);
       for (const [d, st] of live) {
         while (st.nextTick <= Math.min(until, st.expires) && st.nextTick <= fight) {
@@ -6053,7 +6168,73 @@ function runFight(spec) {
       }
     };
 
+    // THE FOE'S SIDE OF THE FIGHT AS ONE BAG (FIGHT_STORES): taken when the
+    // fight leaves a foe and handed back when it returns to it (`foeTurn`),
+    // none for a foe it has not fought.
+    function foeBag() {
+      return {
+        live: [...live].filter(([d]) => wornByFoe(d)).map(([d, x]) => [d, { ...x }]),
+        upFoe: [...upFoe],
+        ccWins: ccWins.slice(),
+        gates: gates.map((g) => [...g.held]),
+        stackOn: [...stackOn].map(([d, x]) => [d, { ...x }]),
+        tBank: tBank ? { value: tBank.value, pending: tBank.pending.map((x) => ({ ...x })) } : null,
+        comboMark: comboMark ? comboMark.until : null,
+        detoState: detoState.map((x) => ({ value: x.value, stacks: x.stacks, last: x.last })),
+        mcState: mcState.map((x) => x.count),
+        golSt: golSt ? golSt.markUntil : null,
+        foeRolls: [...foeRolls].map(([d, fr]) => [d, { ...fr, runs: fr.runs.map((x) => (x && typeof x === 'object' ? { ...x } : x)), objs: new Map(fr.objs) }]),
+        foeStacks: foeStacks.map((x) => ({ stacks: x.stacks, obj: x.obj, expires: x.expires })),
+        groundsUp: groundsUp.map((x) => ({ ...x })),
+        throwsOut: throwsOut.slice(),
+        cdMutations: cdMutations.map((mu) => (mu.mark ? foeFields('cdMutations').map((f) => mu[f]) : null)),
+        poolDots: poolDots.map((x) => (wornByFoe(x) ? foeFields('poolDots').map((f) => x[f]) : null)),
+      };
+    }
+    // (A foe the fight has not fought: every one of these as the fight starts.)
+    const FRESH_MARK = { bank: 0, markUntil: -Infinity };
+    const FRESH_POOL = { expires: -1, nextTick: 0, owed: 0, perTick: 0, ctx: 1, ctxB: 1 };
+    function foeLoad(b, at) {
+      for (const d of [...live.keys()]) if (wornByFoe(d)) live.delete(d);
+      for (const [d, x] of b?.live ?? []) live.set(d, x);
+      upFoe.clear();
+      for (const [d, e] of b?.upFoe ?? []) upFoe.set(d, e);
+      ccWins = b ? b.ccWins.slice() : [];
+      ccEdge = Infinity; ccStale = true;
+      gates.forEach((g, i) => { g.held.clear(); for (const x of b?.gates[i] ?? []) g.held.add(x); });
+      stackOn.clear();
+      for (const [d, x] of b?.stackOn ?? []) stackOn.set(d, x);
+      if (tBank) { tBank.value = b?.tBank?.value ?? 0; tBank.pending = b?.tBank?.pending ?? []; }
+      if (comboMark) comboMark.until = b ? b.comboMark : -Infinity;
+      detoState.forEach((x, i) => Object.assign(x, b?.detoState[i] ?? { value: 0, stacks: 0, last: -Infinity }));
+      mcState.forEach((x, i) => { x.count = b?.mcState[i] ?? 0; });
+      if (golSt) golSt.markUntil = b ? b.golSt : -Infinity;
+      foeRolls.clear();
+      for (const [d, fr] of b?.foeRolls ?? []) foeRolls.set(d, fr);
+      foeStacks.forEach((x, i) => Object.assign(x, b?.foeStacks[i] ?? { stacks: 0, obj: null, expires: -Infinity }));
+      groundsUp.length = 0;
+      groundsUp.push(...(b?.groundsUp ?? []));
+      throwsOut = b ? b.throwsOut.slice() : [];
+      cdMutations.forEach((mu, i) => { if (mu.mark) foeFields('cdMutations').forEach((f, k) => { mu[f] = b ? b.cdMutations[i][k] : FRESH_MARK[f]; }); });
+      poolDots.forEach((x, i) => { if (wornByFoe(x)) foeFields('poolDots').forEach((f, k) => { x[f] = b ? b.poolDots[i][k] : FRESH_POOL[f]; }); });
+      stateDirty = true;
+      refresh(at);
+    }
+    function foeTurn(key, at, ready = false) {
+      if (key === foeNow) return;
+      foeBags.set(foeNow, foeBag());
+      const b = foeBags.get(key) ?? null;
+      foeBags.delete(key);
+      foeLoad(b, at);
+      // (`ready`: every skill's charges handed back - not a recast's
+      // window or an ultimate's counter, which have their own clocks.)
+      if (ready) actives.forEach((x, i) => { if (!x.recast && !x.ult) state[i].charges = x.maxCharges; });
+      foeNow = key;
+    }
     while (t < fight) {
+      // (A swap due at this instant - the fight's first foe's, or one a step
+      // ended on.)
+      if (swapNext < foeSwaps.length && foeSwaps[swapNext].at <= t) tickTo(t);
       if (surge) surgeSettle(t);
       if (ults.length) ultClock(t);
       // (A counted register whose status ran out is gone, both its spenders with it.)

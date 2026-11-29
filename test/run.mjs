@@ -42107,8 +42107,8 @@ if (on) await (async () => { try {
       && /const manyInstances = \(cap\.instancePlay\?\.length \?\? 0\) >= 2;/.test(src));
   ok('...and replays only a window that pressed something, neither replayed whole nor given a rotation',
     /if \(perInstanceAsked && !args\.flags\.replay && !authoredPolicy && followInstance && pressed\.size > 0 && \(cap\.fought\?\.length \?\? 0\) > 0\)/.test(src));
-  ok('...each stretch over its own length, never cut at a silence, and its lines compared together over the summed time',
-    /replaySchedule\(x\.presses, \{ fight: x\.seconds, silence: Infinity \}\)/.test(src)
+  ok('...its stretches one fight from the first to the last, never cut at a silence, its foe turning from one instance to the next',
+    /replaySchedule\(wf\.presses, \{ fight: wf\.seconds, silence: Infinity \}\)/.test(src) && /foeSwaps: wf\.swaps,/.test(src)
       && /ev = \{ \.\.\.ev, throughput: \{ \.\.\.ev\.throughput, lines: merged, fight: seconds/.test(src)
       && /` - \$\{BOSS_FIGHT\.why\}`/.test(src));
   ok('the replay tallies of many fights add up', t.total === 5 && t.replayed === 4 && t.notReady === 1 && t.cut.voided === 1 && t.cut.kept === 2
@@ -42162,8 +42162,9 @@ if (on) await (async () => { try {
   ok('the read keeps the source\'s own link hits by the instance they struck, and no other skill\'s or player\'s',
     JSON.stringify(cap.swingHits) === '{"Dummy#1":[1500,2600],"Dummy#2":[2100]}', JSON.stringify(cap.swingHits));
   const src2 = readFileSync(fileURLToPath(new URL('../bin/bench.mjs', import.meta.url)), 'utf8');
-  ok('...and a replayed stretch swings at its own instance\'s, its RATE on the window\'s clock',
-    src2.includes('const ends = (cap.swingHits?.[x.instance] ?? []).filter((e) => e >= x.from - 1000 && e <= x.to + 1000);')
+  ok('...and a replayed window swings at each instance\'s own, its RATE on the window\'s clock',
+    src2.includes('const wf = windowFight(fights, { swingHits: cap.swingHits ?? {} });')
+      && src2.includes('Object.assign(schedule.policy, swingGate(wf.swings));')
       && src2.includes('if (perInstance && clocks.liveSeconds > 0) clocks.modelSeconds = clocks.liveSeconds;'));
   rmSync(dir, { recursive: true, force: true });
 } catch (e) { crashed(e); } })();
@@ -42209,9 +42210,10 @@ if (on) await (async () => { try {
   const src = readFileSync(fileURLToPath(new URL('../bin/bench.mjs', import.meta.url)), 'utf8');
   ok('verify finds the clauses in the rows the fight holds, the target\'s and not the hero\'s own',
     src.includes("if (/^owner\\b|\\.ownerUnit$/.test(m[1])) continue;") && src.includes('...Object.keys(built.loadout.talents ?? {}),'));
-  ok('...plays each band at its health, weighs its lines by the share, and swings each fight where its rows did',
-    /\.\.\.\(b\.rep < 1 \? \{ targetHealth: b\.rep \} : \{\}\)/.test(src) && /const s = scaleLine\(l, w\);/.test(src)
-      && /Object\.assign\(schedule\.policy, swingGate\(ends\.map\(\(e\) => \(e - x\.from\) \/ 1000\)\)\);/.test(src));
+  ok('...plays each band at its health, weighs its lines by the share every stretch put in it, and swings where the rows did',
+    /\.\.\.\(b\.rep < 1 \? \{ targetHealth: b\.rep \} : \{\}\)/.test(src) && /const sl = scaleLine\(l, w\);/.test(src)
+      && /pooled\[k\] \+= \(sh\[k\] \?\? 0\) \* x\.seconds;/.test(src)
+      && /Object\.assign\(schedule\.policy, swingGate\(wf\.swings\)\);/.test(src));
 } catch (e) { crashed(e); } })();
 
 // Sharpen Fangs rolls Gash on every damage instance of a base attack OR a
@@ -42312,6 +42314,152 @@ if (on) await (async () => { try {
     seen.includes('status_on:GA_Other:Dummy#-1') && seen.includes('status_off:GA_Other:Dummy#-1') && seen.filter((x) => x === 'hit:GA_Skill:Dummy#-1').length === 1,
     JSON.stringify(seen));
   rmSync(dir, { recursive: true, force: true });
+} catch (e) { crashed(e); } })();
+
+// A window of many instances played as ONE fight whose foe changes (round 8):
+// a store the fight keeps that is not said to be the hero's or the foe's is a
+// store a swap would carry to the wrong side without a word. So every store
+// `runOne` declares, and every field its first lines start over on the plan's
+// entries, is read off the source and must be in sim.mjs FIGHT_STORES /
+// FIGHT_FIELDS; every store of the foe's must be in the bag a swap takes and
+// hands back; and on a fight built by hand a swap drops the foe's status and
+// keeps the hero's cooldown, a return hands the status back, and a swap that
+// says `ready` hands the cooldown back.
+group('sim: every store of a fight says whose it is, and a fight whose foe changes keeps the hero\'s side and starts the foe\'s over');
+if (on) await (async () => { try {
+  const { FIGHT_STORES, FIGHT_FIELDS } = await import('../src/sim.mjs');
+  const text = readFileSync(new URL('../src/sim.mjs', import.meta.url), 'utf8');
+  const L = text.split(/\r?\n/);
+  const start = L.findIndex((l) => /^  function runOne\(/.test(l));
+  let end = start + 1;
+  while (end < L.length && !/^  }$/.test(L[end])) end++;
+  let fightEnd = end + 1;
+  while (fightEnd < L.length && !/^}$/.test(L[fightEnd])) fightEnd++;
+  const helper = (init, next) => /^(?:async\s+)?(?:\([^)]*\)|[A-Za-z_$][\w$]*)\s*=>/.test(init) || /^function\b/.test(init)
+    || (/^\([^)]*$/.test(init) && /=>/.test(next ?? ''));
+  const atDepth0 = (s) => {
+    let depth = 0, cur = '';
+    const parts = [];
+    for (const ch of s) {
+      if ('([{'.includes(ch)) depth++;
+      else if (')]}'.includes(ch)) depth--;
+      if (ch === ',' && depth === 0) { parts.push(cur); cur = ''; } else cur += ch;
+    }
+    parts.push(cur);
+    return parts;
+  };
+  // The stores: a declaration at runOne's top level, or a name of the
+  // fight's own it sets there (`ccWins = []`), helpers left out.
+  const stores = new Set();
+  for (let i = start + 1; i < end; i++) {
+    const d = /^    (?:const|let) (.*)$/.exec(L[i]);
+    if (d) {
+      for (const p of atDepth0(d[1])) {
+        const x = /^\s*([A-Za-z_$][\w$]*)\s*(?:=\s*(.*))?$/.exec(p);
+        if (x && !helper((x[2] ?? '').trim(), L[i + 1])) stores.add(x[1]);
+      }
+      continue;
+    }
+    const a = /^    ([A-Za-z_$][\w$]*) = (.*)$/.exec(L[i]);
+    if (a && !helper(a[2].trim(), L[i + 1])) stores.add(a[1]);
+  }
+  // The fields: `for (const x of list) { x.f = ...; }` at runOne's top level,
+  // and at the top of runFight's own loop over the fights.
+  const fields = new Map();
+  const scan = (from, to) => {
+    for (let i = from; i < to; i++) {
+      const f = /^    for \(const (\w+) of (\w+)(?:\.values\(\))?\) (.*)$/.exec(L[i]);
+      if (!f) continue;
+      const [, v, list] = f;
+      let body = f[3];
+      if (/\{\s*$/.test(body)) { let j = i + 1; while (j < to && !/^    }/.test(L[j])) body += '\n' + L[j++]; }
+      const set = fields.get(list) ?? new Set();
+      for (const x of body.matchAll(new RegExp(`\\b${v}\\.(\\w+) = `, 'g'))) set.add(x[1]);
+      const oa = new RegExp(`Object\\.assign\\(${v}, \\{([^}]*)\\}`).exec(body);
+      if (oa) for (const p of atDepth0(oa[1])) { const k = /^\s*(\w+)\s*:/.exec(p); if (k) set.add(k[1]); }
+      if (set.size) fields.set(list, set);
+    }
+  };
+  scan(start + 1, end);
+  scan(end + 1, fightEnd);
+  const SIDES = ['hero', 'foe', 'split', 'line', 'report', 'fixed', 'scratch'];
+  const sideOf = (e) => (typeof e === 'string' ? e : e?.side);
+  ok('premise: the reading finds runOne\'s stores and the fields it starts over (the cooldowns, the foe\'s statuses, the lines\' counts)',
+    stores.size > 100 && ['state', 'upFoe', 'live', 'chainIndex', 'ccWins'].every((n) => stores.has(n))
+      && ['actives', 'dots', 'triggers', 'poolDots', 'chain'].every((n) => fields.has(n)), `${stores.size} stores, ${[...fields.keys()].join(',')}`);
+  const unsaid = [...stores].filter((n) => !SIDES.includes(sideOf(FIGHT_STORES[n])));
+  ok('every store runOne keeps is the hero\'s, the foe\'s, a line\'s or one of the others, in FIGHT_STORES', unsaid.length === 0, unsaid.join(', '));
+  const stale = Object.keys(FIGHT_STORES).filter((n) => !stores.has(n));
+  ok('...and FIGHT_STORES names none runOne does not keep', stale.length === 0, stale.join(', '));
+  const unsaidFields = [...fields].flatMap(([list, set]) => [...set].filter((f) => !SIDES.includes(FIGHT_FIELDS[list]?.[f])).map((f) => `${list}.${f}`));
+  ok('every field the fight starts over on the plan\'s entries says whose it is, in FIGHT_FIELDS', unsaidFields.length === 0, unsaidFields.join(', '));
+  // Every store of the foe's is in the bag a swap takes and in the load that
+  // hands it back.
+  const body = (name) => { const i = L.findIndex((l) => l.startsWith(`    function ${name}(`)); let j = i + 1; while (j < L.length && !/^    }$/.test(L[j])) j++; return L.slice(i, j).join('\n'); };
+  const bag = body('foeBag'), load = body('foeLoad');
+  const foeStores = Object.keys(FIGHT_STORES).filter((n) => ['foe', 'split'].includes(sideOf(FIGHT_STORES[n])) && !['ccEdge', 'ccStale'].includes(n));
+  const notBagged = foeStores.filter((n) => !new RegExp(`\\b${n}\\b`).test(bag) || !new RegExp(`\\b${n}\\b`).test(load));
+  ok('every store of the foe\'s is taken by foeBag and handed back by foeLoad', foeStores.length >= 12 && notBagged.length === 0, `${foeStores.length} stores; not taken: ${notBagged.join(', ')}`);
+  const foeFieldLists = Object.keys(FIGHT_FIELDS).filter((list) => Object.values(FIGHT_FIELDS[list]).includes('foe'));
+  ok('...and so is every list with a field of the foe\'s (a mark\'s bank, a pool worn by the foe)',
+    foeFieldLists.length >= 2 && foeFieldLists.every((list) => new RegExp(`\\b${list}\\b`).test(bag) && new RegExp(`\\b${list}\\b`).test(load)), foeFieldLists.join(','));
+
+  // A fight by hand: S (cooldown 4) lays G on the target, 6 s ticking every 2.
+  const P = (id, cooldown) => ({ id, name: id, cooldown, occupancy: 0.5, charges: 1, isCombo: false, isFiller: false, type: 'WeaponSkill', costs: [] });
+  const entry = (prof) => ({ prof, source: 't', applies: { self: [], target: [] } });
+  const fight = (presses, foeSwaps = []) => {
+    const s = replaySchedule(presses, { fight: 10 });
+    const r = simulate({
+      rotation: {
+        active: [entry(P('S', 4))], filler: [], triggered: [], passive: [], unmodelled: [], runes: [], rank: 3,
+        dots: [{ status: 'G', name: 'G', from: 'S', fromName: 'S', to: 'Target', on: 'cast', chance: 1, duration: 6, tick: 2, stacks: 1, scaleByStacks: false,
+          types: ['Debuff'], prof: { id: 'G', effects: [] } }],
+      },
+      cast: () => ({ damage: 10, heal: 0, shield: 0, hits: 1 }), dotOutput: () => ({ damage: 1, heal: 0 }), fight: 10, policy: s.policy, foeSwaps,
+    });
+    const line = (id) => r.lines.find((x) => x.id === id);
+    return { ticks: line('G')?.hits ?? 0, casts: line('S')?.casts ?? 0, refused: s.tally.notReady };
+  };
+  const one = fight([{ t: 0, id: 'S' }, { t: 2, id: 'S' }]);
+  ok('premise: S lands, its status ticks on the target, and a second S before its cooldown is refused', one.casts === 1 && one.ticks === 3 && one.refused === 1, JSON.stringify(one));
+  const fresh = fight([{ t: 0, id: 'S' }, { t: 2, id: 'S' }], [{ at: 1, key: 'B' }]);
+  ok('a swap to a foe the fight has not fought takes the status S laid off the fight, and keeps S\'s cooldown',
+    fresh.casts === 1 && fresh.ticks === 0 && fresh.refused === 1, JSON.stringify(fresh));
+  const back = fight([{ t: 0, id: 'S' }, { t: 2, id: 'S' }], [{ at: 1, key: 'B' }, { at: 3, key: null }]);
+  ok('...and a return to the first foe hands its status back, the tick it stood through on it booked as it comes back',
+    back.casts === 1 && back.ticks === 3 && back.refused === 1, JSON.stringify(back));
+  const ready = fight([{ t: 0, id: 'S' }, { t: 2, id: 'S' }], [{ at: 1, key: 'B', ready: true }]);
+  ok('...and a swap that says ready hands S its charge back: the second S lands on the new foe, with its status',
+    ready.casts === 2 && ready.ticks === 3 && ready.refused === 0, JSON.stringify(ready));
+
+  // The window as one fight (verify.mjs windowFight): two instances whose
+  // stretches overlap, and a press that falls in no stretch.
+  const { instanceFights, windowFight } = await import('../src/verify.mjs');
+  const split = instanceFights([
+    { instance: 'Add#1', spans: [[1000, 5000]], presses: [{ ts: 1500, id: 'P' }, { ts: 2000, id: 'Q' }, { ts: 6500, id: 'R' }] },
+    { instance: 'Add#2', spans: [[4000, 8000]], presses: [{ ts: 6000, id: 'S' }] },
+  ]);
+  const wf = windowFight(split.fights, { swingHits: { 'Add#1': [1200, 4800], 'Add#2': [4500, 7900] } });
+  ok('the window is one fight from its first stretch to its last, every press at its own instant',
+    split.dropped === 1 && wf.seconds === 7 && JSON.stringify(wf.presses) === JSON.stringify([{ t: 0.5, id: 'P' }, { t: 1, id: 'Q' }, { t: 5, id: 'S' }]),
+    JSON.stringify(wf.presses));
+  ok("...swung where each instance's own links struck it, the foe turning at each one's row and, its fight over, to the one whose fight runs on",
+    JSON.stringify(wf.swings) === '[0.2,3.5,3.8,6.9]'
+      && JSON.stringify(wf.swaps) === JSON.stringify([{ at: 0, key: 'Add#1', ready: true }, { at: 3.5, key: 'Add#2', ready: true }, { at: 3.8, key: 'Add#1' }, { at: 4, key: 'Add#2' }]),
+    JSON.stringify(wf));
+  const left = windowFight([
+    { instance: 'Add#1', from: 0, to: 6000, presses: [{ t: 0, id: 'P' }] },
+    { instance: 'Add#2', from: 1000, to: 3000, presses: [{ t: 0, id: 'S' }] },
+  ]);
+  ok("...back to an instance left while its fight ran on once the other's is over, the hero's cooldowns ready only on one she had not fought",
+    JSON.stringify(left.swaps) === JSON.stringify([{ at: 0, key: 'Add#1', ready: true }, { at: 1, key: 'Add#2', ready: true }, { at: 3, key: 'Add#1' }]), JSON.stringify(left.swaps));
+  const visit = windowFight([
+    { instance: 'Add#1', from: 0, to: 6000, presses: [{ t: 0, id: 'P' }] },
+    { instance: 'Add#2', from: 1000, to: 9000, presses: [{ t: 0, id: 'S' }] },
+  ]);
+  ok('...and one left while its fight runs on and never returned to is visited at its last row, so its statuses tick to the end of its fight',
+    JSON.stringify(visit.swaps) === JSON.stringify([{ at: 0, key: 'Add#1', ready: true }, { at: 1, key: 'Add#2', ready: true }, { at: 6, key: 'Add#1' }, { at: 6, key: 'Add#2' }]),
+    JSON.stringify(visit.swaps));
 } catch (e) { crashed(e); } })();
 
 // A MISSING row the model leaves out on purpose - Toxic Miasmas explodes when
