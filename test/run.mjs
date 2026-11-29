@@ -59520,22 +59520,28 @@ if (on) await (async () => { try {
   ok('...and below rank 3 it carries none', !at(2)?.atCap, JSON.stringify(at(2)?.atCap ?? null));
 } catch (e) { crashed(e); } })();
 
-// A status's hits are counted on its own clock. Hive Venom's eruption Area
-// (`on: Code`, played by its script from rank 3 at a chance) was counted as a
-// fourth event of every three-tick life, and each tick read 4/3 of a hit at
-// any rank: on Emsey's two sessions of 2026-11-29 (build 26297974, rank 1)
-// the line read -27.6% and -30.6% a hit and +32% and +41% in rate, where her
-// rows hold one every 2.0 s and none at the application. The same rows are in
-// both builds' data.
-group('build by build: a status\'s hits are its own clock\'s ticks, and a step its script plays is not one: Hive Venom');
+// A status's hits are counted where they land. A step its script plays is a
+// hit of the status's line when it lands on the target: Bitter Cold's Pulse
+// does, every 10 s from rank 3, under the status's own name - 11 Pulses of
+// 293-351 beside 118 ticks of 58 (92 critical) on Emsai's dummy rows of
+// 2026-11-28, build 26954612. Hive Venom's eruption does not: its area
+// ignores the target its script plays it on. Counted as a fourth event of
+// every three-tick life, it made each tick 4/3 of a hit at any rank: on
+// Emsey's two sessions of 2026-11-29 (build 26297974, rank 1) the line read
+// -27.6% and -30.6% a hit and +32% and +41% in rate, where her rows hold one
+// every 2.0 s. Hive Venom's rows are the same in both builds' data; Bitter
+// Cold is 26954612's alone.
+group('build by build: a status\'s hits are the ones that land on the target - Hive Venom\'s eruption skips it, Bitter Cold\'s Pulse does not');
 if (on) await (async () => { try {
   const eng = createEngine({ quiet: true });
-  const { cat } = eng;
+  const { cat, cdb } = eng;
   const DOT = 'Infusion_Bee_DPS_Dot';
-  const prof = eng.combat.profile(DOT, 1, new Set());
-  const times = prof?.hitTimes ?? [];
-  ok('premise: the status\'s loop lands its ticks on its clock, and its script-played Area is a hit with no time of its own',
-    times.filter((h) => h.at != null).length >= 2 && times.some((h) => h.at == null), JSON.stringify(times));
+  const times = eng.combat.profile(DOT, 1, new Set())?.hitTimes ?? [];
+  const area = (cdb.byId('skill').get(DOT)?.steps ?? []).find((s) => s.id === 'Area');
+  ok('premise: Hive Venom\'s script plays an Area on the target it ticks on, and the Area ignores the main target',
+    area?.props?.area?.ignoreMainTarget === true && /playStep\(Steps\.Area,\s*dmg\.target,/.test(cdb.byId('skill').get(DOT)?.script ?? ''));
+  ok('...so its hit is marked as landing on nobody at one target, and the loop\'s ticks are not',
+    times.filter((h) => h.off).length === 1 && times.find((h) => h.off).at == null && times.filter((h) => !h.off).length >= 2, JSON.stringify(times));
   // Two pieces of the Apix faction infused with Hive Venom: its first rank.
   const l = emptyLoadout(cat, 'Rogue', 25);
   l.gear.Slot_Weapon1 = { item: 'Daggers_DuplicatePoison', rarity: 'Epic', stars: 3, level: 25 };
@@ -59548,8 +59554,19 @@ if (on) await (async () => { try {
   const ticks = Number(/(\d+) ticks of/.exec(line?.why ?? '')?.[1]);
   ok('the set is at its first rank, and Hive Venom ticks in the fight', ev.infusions.sets.some((s) => s.id === 'Infusion_Bee_DPS' && s.rank === 1) && line?.total?.damage > 0,
     JSON.stringify(ev.infusions.sets.map((s) => [s.id, s.rank])));
-  ok('...each tick one hit: no share of a hit for the Area its script plays from rank 3', line?.perTickHits == null && Math.abs(line.hits - ticks) <= 1,
+  ok('...each tick one hit: no share of a hit for the eruption', line?.perTickHits == null && Math.abs(line.hits - ticks) <= 1,
     `${line?.hits} hits, ${ticks} ticks, ${line?.perTickHits ?? 1} a tick`);
+  // Bitter Cold (GM_Winter_Passive_Buff) where the build has it: the Pulse
+  // its script plays lands on the target, and is one more hit of the line.
+  const BC = 'GM_Winter_Passive_Buff';
+  if (cdb.has('skill', BC)) {
+    const bt = eng.combat.profile(BC, 3, new Set())?.hitTimes ?? [];
+    const pulse = (cdb.byId('skill').get(BC).steps ?? []).find((s) => s.id === 'Pulse');
+    ok('Bitter Cold: its script plays its Pulse from rank 3, an area that does not skip the target',
+      !!pulse && !pulse.props?.area?.ignoreMainTarget && /rank\s*>=\s*3[\s\S]*playStep\(Steps\.Pulse\)/.test(cdb.byId('skill').get(BC).script ?? ''));
+    ok('...so its hit (no time of its own) is one the line counts, beside the loop\'s',
+      bt.some((h) => h.at == null && !h.off) && bt.every((h) => !h.off), JSON.stringify(bt));
+  }
 } catch (e) { crashed(e); } })();
 
 // --- the Send a fight dialog's own steps ------------------------------------------

@@ -1608,6 +1608,14 @@ export function buildCombat(cdb, ctx, assume = {}) {
   // spawn hit at its start (`hitsOf`). A step an event plays (a Hit, a
   // projectile's landing, a script) is put at `null`: the exec instant, as
   // every hit used to be. Weighted by its landings, equal per tick.
+  //
+  // A hit that lands on nobody at one target is marked `off`: an area whose
+  // row says ignoreMainTarget and that is not played at a position - the
+  // count the priced damage takes (`targets` in the hit pricing below, where
+  // such a step lands on nobody at one target). Hive Venom's eruption is the
+  // case: its script plays it on the target it ticks on, which its area then
+  // skips. Bitter Cold's Pulse is not: its script plays it every 10 s from
+  // rank 3, and it lands on the target under the status's own name.
   function hitTimesOf(skill, effects, staticOk = () => true) {
     const out = [];
     for (const e of effects) {
@@ -1619,13 +1627,17 @@ export function buildCombat(cdb, ctx, assume = {}) {
       const base = on === 'Start' ? delay : on === 'CastEnd' ? castEndOf(skill, staticOk) + delay : null;
       const tick = st.props?.loop?.tick != null ? skillVal(st.props.loop.tick, skill, 0.5) : 0;
       const n = Math.max(1, Math.round(e.ticks ?? 1));
-      if (base == null || !(tick > 0) || n === 1) { out.push({ at: base, w: e.hits }); continue; }
-      // The spawn hit is `hitsOf`'s own decision (an instantiated area not
-      // told to skip it), whatever the step's span. NOT CARRIED: a
-      // targetCooldown that thins the re-hits is spaced a tick apart here
-      // (no pressed multi-hit row of this build authors one).
-      const spawn = areaInstantiated(skill, st, stepTypeNames[st.type ?? -1] ?? '') && !st.props?.area?.skipFirstTick ? 1 : 0;
-      for (let k = 0; k < n; k++) out.push({ at: k < spawn ? base : base + (0.95 + k - spawn) * tick, w: e.hits / n });
+      const from = out.length;
+      if (base == null || !(tick > 0) || n === 1) out.push({ at: base, w: e.hits });
+      else {
+        // The spawn hit is `hitsOf`'s own decision (an instantiated area not
+        // told to skip it), whatever the step's span. NOT CARRIED: a
+        // targetCooldown that thins the re-hits is spaced a tick apart here
+        // (no pressed multi-hit row of this build authors one).
+        const spawn = areaInstantiated(skill, st, stepTypeNames[st.type ?? -1] ?? '') && !st.props?.area?.skipFirstTick ? 1 : 0;
+        for (let k = 0; k < n; k++) out.push({ at: k < spawn ? base : base + (0.95 + k - spawn) * tick, w: e.hits / n });
+      }
+      if (e.area?.ignoreMainTarget && !e.atPosition) for (let i = from; i < out.length; i++) out[i].off = true;
     }
     return out;
   }
