@@ -47188,8 +47188,12 @@ if (on) await (async () => { try {
       && Math.abs(pressedRow.modelRate - pressedRow.modelHits / j.modelSeconds) < 1e-9, JSON.stringify(pressedRow && [pressedRow.liveRate, pressedRow.modelRate]));
     const text = bench('--target', 'Dummy');
     ok('the printed ledger says what was left out, and where', /left out: 6 hits, 180 damage/.test(text.stdout) && /Dummy#4 3 \/ 90/.test(text.stdout) && /held to the instance being fought \(Dummy#3\)/.test(text.stdout), tail(text));
-    ok('...and prints the capture\'s rate beside the model\'s, with a RATE column', /damage a second over the [\d.]+s it was in play\s+model: [\d.]+ dps over a [\d.]+s fight/.test(text.stdout)
+    ok('...and prints the capture\'s rate beside the model\'s, with a RATE column', /damage a second over the [\d.]+s it was in play\s+model: [\d.]+ dps over its [\d.]+s fight/.test(text.stdout)
       && /PER-HIT\s+SHARE\s+RATE\s+HITS/.test(text.stdout), tail(text));
+    ok("...the model's own fight beside its dps, and the window's clock and rate where the rate is read on that one instead",
+      j.fightSeconds === j.modelSeconds && !/read over the window's/.test(text.stdout)
+        && readFileSync(fileURLToPath(new URL('../bin/bench.mjs', import.meta.url)), 'utf8').includes("? `; read over the window's ${rate.modelSeconds.toFixed(1).replace(/\\.0$/, '')}s in play, ${rate.modelDps.toFixed(1)} a second` : ''"),
+      JSON.stringify([j.fightSeconds, j.modelSeconds]));
     const every = json(bench('--target', 'Dummy', '--all-instances', '--json'));
     ok('--all-instances reads the unit\'s every instance, as before', every?.target?.instances === 'all' && every.target.leftOut.hits === 0
       && every.totals.liveDamage === j.totals.liveDamage + 180 && every.target.read.length === 3, JSON.stringify([every?.target?.instances, every?.totals?.liveDamage]));

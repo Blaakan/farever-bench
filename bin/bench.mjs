@@ -7112,6 +7112,8 @@ const commands = {
     // Both clocks, for the RATE: the model's fight as it was played, and the
     // capture's time in play over the rows read.
     const clocks = { modelSeconds: ev.throughput.fight ?? fightLen ?? fightSetup.seconds, liveSeconds: cap.activeMs > 0 ? cap.activeMs / 1000 : null };
+    // (The model's own fight, whatever clock the rate is read on: the headline says both.)
+    const ownSeconds = clocks.modelSeconds;
     // A window replayed instance by instance is the window: its one fight
     // runs from its first stretch to its last, through the breaks between
     // them that the window's time in play leaves out, so its RATE is taken
@@ -7719,6 +7721,8 @@ const commands = {
         // The capture's side of that - its damage per second over its time
         // in play, and the model's over the capture's - is `totals.rate`.
         modelSeconds: clocks.modelSeconds,
+        // (...and the model's own fight, which a window's rate may not be read on.)
+        fightSeconds: ownSeconds,
         modelDps: ev.throughput.dps, ...cmp,
       }, null, 2));
       return;
@@ -7879,7 +7883,13 @@ const commands = {
     console.log(f.dim(frameNote));
     console.log(f.dim(`capture: ${cap.matched.toLocaleString()} events over ${cap.groups.length} skills`
       + (rate ? `, ${rate.liveDps.toFixed(1)} damage a second over the ${rate.liveSeconds.toFixed(1)}s it was in play` : '')
-      + `   model: ${ev.throughput.dps.toFixed(1)} dps${rate ? ` over a ${rate.modelSeconds.toFixed(1).replace(/\.0$/, '')}s fight` : ''}`));
+      + `   model: ${ev.throughput.dps.toFixed(1)} dps over its ${(ownSeconds ?? 0).toFixed(1).replace(/\.0$/, '')}s fight`
+      // ...and, where the rate reads the model's damage on the window's clock
+      // instead (a replay of the window, a window of many instances), that
+      // clock and the rate it gives: Emsai's 147.1 s replay used to print
+      // "dps over a 126.8s fight", the window's clock beside its own rate.
+      + (rate && ownSeconds > 0 && Math.abs(rate.modelSeconds - ownSeconds) > 0.05
+        ? `; read over the window's ${rate.modelSeconds.toFixed(1).replace(/\.0$/, '')}s in play, ${rate.modelDps.toFixed(1)} a second` : '')));
     // ...and the two compared - where they can be. A window that is several
     // stretches of play not played alike (lone presses with pauses between
     // them, a chain-only block, a rotation) has a "time in play" that is all

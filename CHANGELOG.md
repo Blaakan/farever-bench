@@ -349,6 +349,15 @@ and judged by `bench update`.
   rows had them run out, and took her error from 6.33% to 7.08%. Emsai's
   ten refusals (Raging Smash 5, Glacial Sash 3, Freezing Blast 1,
   Electrified Ground 1) do not move: none waits on a status this reads.
+- **The headline says which clock each number is on.** It printed the
+  model's dps on its own fight beside the clock the rate was read on:
+  Emsai's replay read "model: 796.1 dps over a 126.8s fight" for a 147.1 s
+  fight, the 126.8 s being the window's time in play, and Emsei's
+  Crabgantua "277.7 dps over a 742.7s fight" for a 792.5 s one. It now
+  reads "model: 791.7 dps over its 147.1s fight; read over the window's
+  126.8s in play, 918.2 a second", and a fight read on its own clock says
+  only the first half. `--json` carries the model's own fight as
+  `fightSeconds` beside `modelSeconds`, the clock the rate is read on.
 - **A replay reads a status row as early as it plays a press, and a recast
   window the rows opened lets the root's late press through.** Two of
   Emsay's remaining refusals were the replay's own:
