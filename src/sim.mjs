@@ -9524,16 +9524,20 @@ function runFight(spec) {
     // the fight priced as six hits of 7/6 each - +12% a hit and 13% fewer
     // of them, the same damage. Counted as the events they are, the hits
     // and the split are the step's (`prof.hitTimes`).
-    // ...the events on the status's own clock: a step an event or a script
-    // plays (a hit time of `null`, damage.mjs `hitTimesOf`) is no tick of it.
-    // Hive Venom's eruption Area is the case - `on: Code`, played by its
-    // script from rank 3 at a chance - and counted as a fourth event of each
+    // ...the events that land on the target: a step its script plays is a hit
+    // of the line when it lands there, and one whose area skips the target
+    // it was played on (`off`, damage.mjs `hitTimesOf`) is none. Bitter
+    // Cold's Pulse lands, every 10 s from rank 3, under the status's own
+    // name: MEASURED on build 26954612 (Emsai's dummy rows of 2026-11-28),
+    // 293-351 a Pulse beside the ticks' 58 (92 critical), and the priced
+    // damage carries it. Hive Venom's eruption does not: its area ignores the
+    // target its script plays it on, and counted as a fourth event of each
     // three-tick life it made every tick 4/3 of a hit at any rank. MEASURED
     // on build 26297974 (Emsey's two sessions of 2026-11-29, rank 1, one row
     // every 2.0 s and none at the application): per hit -27.6% and -30.6%,
     // rate +32% and +41%, before.
     const perApp = Number.isFinite(d.duration) && d.tick > 0 ? Math.max(1, Math.floor(d.duration / d.tick + 1e-9)) : 1;
-    const events = (d.prof?.hitTimes ?? []).filter((h) => h.at != null).length;
+    const events = (d.prof?.hitTimes ?? []).filter((h) => !h.off).length;
     const perTickHits = events > perApp ? events / perApp : 1;
     const split = d.splitUnknown ? {} : splitOf(d, e.damage / rolls, fightsRolled);
     if (perTickHits !== 1 && split.split) {
