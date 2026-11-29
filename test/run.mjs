@@ -6096,13 +6096,17 @@ if (on) await (async () => { try {
     .map((o) => textOfGlobal.get(o.args[1]));
 
   // 1. The scaler resolves exactly two attributes by NAME, and gates the item
-  //    share on two item types. A third string here is a selector or an item
-  //    class the model does not price.
+  //    share on item types: the weapon types this install's code tests
+  //    (MainhandWeapon on build 26297974; MainhandWeapon and OffhandWeapon on
+  //    26954612, read per install by codefacts.mjs) and GearTrinket. A string
+  //    beyond those is a selector or an item class the model does not price.
   const scaler = fn('$HSkill.getStepEffectScaling');
   ok('$HSkill.getStepEffectScaling resolves by name', !!scaler);
-  ok('...and names exactly AllAttributes and WeaponPower, behind MainhandWeapon and GearTrinket',
-    JSON.stringify(stringsOf(scaler).sort()) === JSON.stringify(['AllAttributes', 'GearTrinket', 'MainhandWeapon', 'WeaponPower']),
-    stringsOf(scaler).join(', '));
+  const shareRule = createEngine({ quiet: true }).ctx.consts.itemShare;
+  ok('...and names exactly AllAttributes and WeaponPower, behind the weapon types the engine read off it and GearTrinket',
+    shareRule.read.from === 'code' && shareRule.weaponTypes.includes('MainhandWeapon')
+      && JSON.stringify(stringsOf(scaler).sort()) === JSON.stringify(['AllAttributes', 'GearTrinket', 'WeaponPower', ...shareRule.weaponTypes].sort()),
+    `${stringsOf(scaler).join(', ')} | read ${JSON.stringify(shareRule)}`);
   // ...and the two flag tests in it are bit positions. Whatever order the enum
   // is in today, the constants the ops compare must be those two cases.
   const attrFlags = cdb.enumValues('attribute', 'flags');
@@ -6674,6 +6678,175 @@ if (on) await (async () => { try {
   near('priced off its own weapon: R x (its flat + keep x the mean of Dexterity and Intellect)', read / main,
     (40 + keep * (90 + 250) / 2) / (ev.weaponPower + keep * 250), 1e-9);
   ok('...not off the main hand\'s Intellect alone', Math.abs(read - main) > 1e-6);
+} catch (e) { crashed(e); } })();
+
+// --- a shield's item share is the install's ------------------------------------
+// $HSkill.getStepEffectScaling gives the item a skill is handed the weapon
+// ratio (WeaponPowerRatio.MainhandWeaponSkill, 0.4) when its type is one the
+// function tests ahead of loading that ratio, 1 when it is a GearTrinket, and
+// 0 otherwise. Build 26954612 tests MainhandWeapon AND OffhandWeapon there
+// ($HSkill.getStepEffectScaling@3850 ops 2-33, HSkill.hx L213-214), so a shield - Shield > OffhandWeapon
+// > Weapon - mixes its skills' item-scaled attributes 60/40 with their budget
+// and prices a WeaponPower entry off its own aptitudes, flat and attributes;
+// build 26297974 tests MainhandWeapon alone (HSkill.hx L212) and a shield's
+// skills keep their whole attributes. Read per install (codefacts.mjs).
+// MEASURED on 26954612: Emsai's Avalanche (Shield_Avalanche: Fighter and
+// Cleric, so Strength and Faith) behind a Fighter mace, on a dummy on
+// 2026-11-27 - ten ordinary hits of 349-440, a mean of 404.7: priced 418.3
+// off the shield (+3.5%, the window's other lines +1..+4%), 533.6 off the
+// mace in the other hand (+32.0%).
+group('a shield shares its item with its skills as the install\'s getStepEffectScaling says: the weapon ratio where it tests OffhandWeapon, nothing where it does not');
+if (on) await (async () => { try {
+  const { readHlb, disasm } = await import('../src/lib/hl.mjs');
+  const { findBoot } = await import('../src/lib/game.mjs');
+  const code = readHlb(findBoot([]));
+  const fi = [...code.fnNames].find(([, n]) => n === '$HSkill.getStepEffectScaling')?.[0];
+  const text = fi != null ? disasm(code, fi) : '';
+  const strOf = new Map(code.constants.map((k) => [k.global, code.strings[k.fields[0]]]));
+  // By hand: the item types the listing hands $HItem.isSameType (a String
+  // global loaded into the call's second register), in op order.
+  const regs = new Map();
+  const tested = [];
+  for (const l of text.split('\n')) {
+    const m = /^\s*\d+: (.*?) ;/.exec(l);
+    if (!m) continue;
+    const g = /^r(\d+) = global@(\d+) :String$/.exec(m[1]);
+    if (g) regs.set(g[1], strOf.get(Number(g[2])));
+    const c = /isSameType@\d+\(r\d+, r(\d+)\)$/.exec(m[1]);
+    if (c) tested.push(regs.get(c[1]));
+  }
+  const eng = createEngine({ quiet: true });
+  const rule = eng.ctx.consts.itemShare;
+  const { itemRatio, itemShareOf } = eng.combat.scaling;
+  ok('the engine reads the rule off this install\'s code, at its findex', rule.read.from === 'code' && rule.read.at === `$HSkill.getStepEffectScaling@${fi}`, JSON.stringify(rule));
+  ok('...the types the function hands isSameType are its weapon types, then GearTrinket, and nothing else',
+    JSON.stringify(tested) === JSON.stringify([...rule.weaponTypes, ...rule.wholeTypes]) && JSON.stringify(rule.wholeTypes) === '["GearTrinket"]', tested.join(', '));
+  ok('...and a WeaponPower entry at share 0 reads the active weapon exactly where the function asks ent.Hero for it',
+    (rule.unheld === 'activeWeapon') === /ent\.Hero\.get_activeWeapon@/.test(text) && ['activeWeapon', 'sheet'].includes(rule.unheld), rule.unheld);
+  const PTR_26954612 = '6799fd02f38e2d2f5bb82097f16c00e74f46d19c2e91d2293c4c0ec84b4582fa';
+  const PUBLIC_26297974 = '5133f32393ca94ba401e0396fc067eff5a6d2a63e16b66c5bf8658c75ab8fa3c';
+  if (eng.cdb.meta.bootSha === PTR_26954612) {
+    ok('build 26954612 gives the weapon ratio to MainhandWeapon and OffhandWeapon, and reads the weapon in hand at share 0',
+      rule.weaponTypes.join() === 'MainhandWeapon,OffhandWeapon' && rule.unheld === 'activeWeapon', JSON.stringify(rule));
+  }
+  if (eng.cdb.meta.bootSha === PUBLIC_26297974) {
+    ok('build 26297974 gives it to MainhandWeapon alone, and reads the sheet\'s stat at share 0',
+      rule.weaponTypes.join() === 'MainhandWeapon' && rule.unheld === 'sheet', JSON.stringify(rule));
+  }
+  const offhand = rule.weaponTypes.includes('OffhandWeapon');
+  const items = [...eng.cat.itemById.values()];
+  const shields = items.filter((i) => i.chain?.includes('Shield'));
+  ok('every shield shares the weapon ratio exactly where OffhandWeapon is one of the types, and nothing where it is not',
+    shields.length > 0 && shields.every((s) => itemShareOf(s) === (offhand ? itemRatio : 0)), shields.map((s) => `${s.id} ${itemShareOf(s)}`).join(', '));
+  ok('...every main-hand weapon the weapon ratio, every trinket 1, and a ToyWeapon (the Snowball) nothing',
+    items.filter((i) => i.chain?.includes('MainhandWeapon')).every((i) => itemShareOf(i) === itemRatio)
+      && items.filter((i) => i.chain?.includes('GearTrinket')).every((i) => itemShareOf(i) === 1)
+      && items.filter((i) => i.chain?.includes('ToyWeapon')).every((i) => itemShareOf(i) === 0));
+  // Data with no install beside it: the live branch's rule, said to be one.
+  const { loadConstants } = await import('../src/model.mjs');
+  const bare = loadConstants(new Cdb(eng.cdb.raw, { cdbSha: eng.cdb.meta.cdbSha })).itemShare;
+  ok('data with no install beside it takes MainhandWeapon and GearTrinket and the sheet, and says why',
+    bare.read.from === 'data' && bare.weaponTypes.join() === 'MainhandWeapon' && bare.wholeTypes.join() === 'GearTrinket' && bare.unheld === 'sheet'
+      && /no install directory/.test(bare.read.why ?? ''), JSON.stringify(bare));
+
+  // In a fight: a Fighter one-hander (the capture's mace where the build has
+  // it) and a shield. The shield's Strength skill (Shield Bash, both builds)
+  // takes the mix exactly where the shield shares; its flat is the shield's
+  // own, or none.
+  const cls = eng.cat.classes.find((c) => c.unit === 'Warrior');
+  const MAIN = eng.cat.itemById.has('Mace_Ice') ? 'Mace_Ice'
+    : items.find((i) => i.chain?.includes('OHWeapon') && (i.aptitudes ?? []).join() === 'Fighter' && (i.skills ?? []).length)?.id;
+  ok('premise: a Fighter one-hander to hold beside the shield', !!MAIN, String(MAIN));
+  const build = (shield) => {
+    const l = emptyLoadout(eng.cat, 'Warrior', 35);
+    l.gear.Slot_Weapon1 = { item: MAIN, rarity: 'Rare', stars: 0, level: 35 };
+    l.gear.Slot_OffhandWeapon = { item: shield, rarity: 'Rare', stars: 0, level: 35 };
+    eng.plan.pruneSelection(l);
+    return l;
+  };
+  const lStart = build('Shield_Start');
+  const evStart = eng.evaluate(lStart, { rank: 3, fight: 60 });
+  ok('premise: Shield Bash is pressed in that fight', evStart.throughput.lines.some((x) => x.id === 'Shield_Start_Skill1'));
+  ok('Shield Bash\'s Strength takes the weapon mix exactly where the shield shares',
+    evStart.weaponMixIds?.has('Shield_Start_Skill1') === offhand, String(evStart.weaponMixIds?.has('Shield_Start_Skill1')));
+  near('...and the shield\'s own flat is the weapon ratio of its aptitudes\' budget, or nothing',
+    eng.combat.weaponPowerFor(eng.cat, lStart, cls, 'Slot_OffhandWeapon'),
+    offhand ? itemRatio * eng.combat.attributeBudgets(35).get('Strength') : 0, 1e-9);
+  if (eng.cat.itemById.has('Shield_Avalanche')) {
+    const l = build('Shield_Avalanche');
+    const ev = eng.evaluate(l, { rank: 3, fight: 60 });
+    const own = ev.itemPower?.get('Shield_Avalanche_Skill1');
+    const prim = (id) => eng.cat.itemById.get(id).aptitudes.map((a) => eng.combat.primaryAtbFor({ aptitude: a })).filter(Boolean);
+    if (offhand) {
+      ok('Avalanche reads the shield\'s WeaponPower: its Strength and Faith, not the mace\'s Strength alone',
+        own?.item === 'Shield_Avalanche' && own.attrs.join() === prim('Shield_Avalanche').join() && own.attrs.join() !== prim(MAIN).join(), JSON.stringify(own));
+      near('...its flat, the shield\'s own', own.flat, eng.combat.weaponPowerFor(eng.cat, l, cls, 'Slot_OffhandWeapon'), 1e-9);
+      // The price, by hand, against the mace's: R x (flat + keep x mean).
+      const p = eng.combat.profile('Shield_Avalanche_Skill1', 3);
+      const sheet = new Map([['WeaponPower', ev.weaponPower], ['Strength', 400], ['Faith', 120], ['CritChance', 0], ['CritDamage', 150]]);
+      const dummy = { name: 'dummy', level: 35, armor: 0, magicArmor: 0 };
+      const opts = (ip) => ({ assume: { fervorScope: 'skills', mastery: true }, targets: 1, swingAttrs: prim(MAIN), ...(ip ? { itemPower: ip } : {}) });
+      const keep = eng.combat.scaling.weaponPowerKeep;
+      const read = eng.combat.castOutput(p, sheet, dummy, opts(new Map([[p.id, own]]))).damage;
+      const main = eng.combat.castOutput(p, sheet, dummy, opts(null)).damage;
+      near('...priced R x (the shield\'s flat + keep x the mean of Strength and Faith), against the mace\'s',
+        read / main, (own.flat + keep * (400 + 120) / 2) / (ev.weaponPower + keep * 400), 1e-9);
+    } else {
+      ok('where the shield shares nothing, Avalanche is handed no item of its own', !own, JSON.stringify(own));
+    }
+  }
+} catch (e) { crashed(e); } })();
+
+// --- a WeaponPower entry no item is handed to -----------------------------------
+// getStepEffectVal hands getStepEffectScaling the skill's source item only for a
+// weapon-based row (BaseSkill.isWeaponBased: the Attack types, AttackCombo,
+// Block, WeaponSkill, WeaponSubSkill, WeaponPassive), one whose source skill is,
+// or a trinket's. Where it is handed none - or an item whose share is 0 - a
+// WeaponPower entry takes the share-0 branch, and the branch is the install's:
+// build 26954612 converts it over the hero's ACTIVE weapon's aptitudes at the
+// whole ratio, no flat ($HSkill.getStepEffectScaling@3850 ops 55-78 and 219-237); build 26297974 reads the
+// sheet's WeaponPower stat (HSkill.hx L244-250 fall through), which no row of
+// the data grants. No row the fight prices reaches it today (Thunderbolt's
+// strike is a chainStep the fight does not read; an infusion passive's is
+// the other), so this holds the reading.
+group('a WeaponPower entry no item is handed to takes the install\'s share-0 branch: the weapon in hand at the whole ratio, or the sheet\'s stat');
+if (on) await (async () => { try {
+  const { readHlb, disasm } = await import('../src/lib/hl.mjs');
+  const { findBoot } = await import('../src/lib/game.mjs');
+  const code = readHlb(findBoot([]));
+  const listing = (name) => { const f = [...code.fnNames].find(([, n]) => n === name)?.[0]; return f != null ? disasm(code, f) : ''; };
+  // The weapon-based types are the ones isWeaponBased tests, by position.
+  const wb = listing('st.skill.BaseSkill.isWeaponBased');
+  const cases = new Set([...(/switch r\d+ \[([^\]]*)\]/.exec(wb)?.[1] ?? '').matchAll(/(\d+):/g)].map((m) => Number(m[1])));
+  for (const m of wb.matchAll(/r\d+ = (\d+) ;/g)) cases.add(Number(m[1]));
+  const types = cdb.enumValues('skill', 'type');
+  const named = ['Attack', 'Attack2', 'Attack3', 'Attack4', 'AttackCombo', 'Block', 'WeaponSkill', 'WeaponSubSkill', 'WeaponPassive'];
+  ok('isWeaponBased tests exactly the skill types the engine hands an item to',
+    JSON.stringify([...cases].sort((a, b) => a - b)) === JSON.stringify(named.map((t) => types.indexOf(t)).sort((a, b) => a - b)),
+    [...cases].map((i) => types[i]).join(', '));
+  const eng = createEngine({ quiet: true });
+  const rule = eng.ctx.consts.itemShare;
+  // By hand on a row that scales on WeaponPower: R x the mean of the weapon in
+  // hand's attributes on an 'activeWeapon' install, nothing on a 'sheet' one,
+  // against R x (flat + keep x mean) where an item is handed.
+  const effectNames = cdb.enumValues('skill@steps@effects', 'effect');
+  const row = cdb.lines('skill').find((s) => (s.steps ?? []).some((st) => (st.effects ?? []).some((e) => effectNames[e.effect ?? -1] === 'Damage'
+    && (e.scaling ?? []).length === 1 && e.scaling[0].atb === 'WeaponPower')) && eng.combat.profile(s.id, 3)?.effects.some((e) => e.kind === 'Damage'));
+  ok('premise: a row priced on WeaponPower alone', !!row, row?.id);
+  const p = eng.combat.profile(row.id, 3);
+  const sheet = new Map([['WeaponPower', 50], ['Strength', 300], ['Intellect', 100], ['CritChance', 0], ['CritDamage', 150]]);
+  const dummy = { name: 'dummy', level: 35, armor: 0, magicArmor: 0 };
+  const opts = (un) => ({ assume: { fervorScope: 'skills', mastery: true }, targets: 1, swingAttrs: ['Strength', 'Intellect'], ...(un ? { unheldPower: new Set([p.id]) } : {}) });
+  const held = eng.combat.castOutput(p, sheet, dummy, opts(false)).damage;
+  const unheld = eng.combat.castOutput(p, sheet, dummy, opts(true)).damage;
+  const keep = eng.combat.scaling.weaponPowerKeep;
+  if (rule.unheld === 'activeWeapon') {
+    near('on an install that reads the weapon in hand: R x the mean of its attributes, no flat, the whole ratio', unheld / held, ((300 + 100) / 2) / (50 + keep * (300 + 100) / 2), 1e-9);
+  } else {
+    ok('on an install that reads the sheet\'s stat: nothing, no row granting it', unheld === 0 && held > 0, `${unheld} / ${held}`);
+  }
+  ok('no row in the data grants the WeaponPower stat',
+    !cdb.raw.sheets.some((sh) => sh.name !== 'attribute' && JSON.stringify(sh.lines ?? []).replace(/"atb":"WeaponPower"/g, '').includes('"WeaponPower"')));
 } catch (e) { crashed(e); } })();
 
 // --- the base-attack rule, held to a block that was in two states ------------------
@@ -11482,8 +11655,17 @@ if (on) await (async () => { try {
     const val = listing('$HSkill.getStepEffectVal'), sc = listing('$HSkill.getStepEffectScaling');
     ok('getStepEffectVal asks isWeaponBased of the row and of its source skill, and the item\'s type',
       (val.match(/BaseSkill\.isWeaponBased@/g) ?? []).length === 2 && /\$HItem\.isSameType@/.test(val) && !/affinity/.test(val.split('\n').slice(3).join('\n')));
-    ok('getStepEffectScaling sets the item ratio to 1 for the second item type it tests',
-      (sc.match(/\$HItem\.isSameType@/g) ?? []).length === 2 && /MainhandWeaponSkill/.test(sc));
+    // How many weapon types it tests ahead of the trinket is the install's own
+    // (MainhandWeapon on build 26297974, MainhandWeapon and OffhandWeapon on
+    // 26954612): the engine reads them off this listing (codefacts.mjs), and
+    // the trinket's test is the last one, its ratio a literal 1.
+    const rule = eng.ctx.consts.itemShare;
+    const afterLast = sc.slice(sc.lastIndexOf('$HItem.isSameType@')).split('\n').slice(1, 6).join('\n');
+    ok('getStepEffectScaling sets the item ratio to 1 for the item type it tests last, after the weapon types it gives the weapon ratio',
+      (sc.match(/\$HItem\.isSameType@/g) ?? []).length === rule.weaponTypes.length + 1 && /MainhandWeaponSkill/.test(sc)
+        && rule.read.from === 'code' && JSON.stringify(rule.wholeTypes) === '["GearTrinket"]'
+        && /= 1 ;/.test(afterLast) && /\/\/ itemRatio/.test(afterLast),
+      `${JSON.stringify(rule)} | ${afterLast}`);
 
     // A trinket's status: the Finger of Sukuna'Maatata's curse. Its four
     // scalings are all item-scaled attributes, so nothing of the wearer's

@@ -53,7 +53,7 @@
 //      stats: they are the stored layer, not the sheet.
 // ---------------------------------------------------------------------------
 
-import { gearCodeFacts } from './codefacts.mjs';
+import { gearCodeFacts, scalingCodeFacts } from './codefacts.mjs';
 
 export const STAT_GROUPS = ['primary', 'vitality', 'armor', 'ratings'];
 
@@ -306,6 +306,20 @@ function biAptitudesOf(cdb) {
   return { biAptitudesScale: authored, biAptitudesRead: { from: 'data', why: code.why, authored } };
 }
 
+// Which item a skill's scaling shares with, read off this install's
+// $HSkill.getStepEffectScaling (codefacts.mjs): the item types whose share is
+// the weapon ratio, those whose share is 1, and what a WeaponPower entry reads
+// where the share is 0. Where the code cannot be read, the live branch's rule
+// of November 2026 (build 26297974) stands, said to be one: MainhandWeapon,
+// GearTrinket, the sheet's stat.
+function itemShareOf(cdb) {
+  const code = scalingCodeFacts(cdb.meta?.game ?? null);
+  if (code.read) {
+    return { weaponTypes: code.weaponTypes, wholeTypes: code.wholeTypes, unheld: code.unheld, read: { from: 'code', at: code.at } };
+  }
+  return { weaponTypes: ['MainhandWeapon'], wholeTypes: ['GearTrinket'], unheld: 'sheet', read: { from: 'data', why: code.why } };
+}
+
 // Constants that are null on a build where the rule they carry does not run.
 const MAY_BE_NULL = new Set(['biAptitudesScale']);
 
@@ -323,6 +337,8 @@ export function loadConstants(cdb) {
     // too and its computeAtbScaling never loads it (codefacts.mjs). The data's
     // word stands only where the code cannot be read.
     ...biAptitudesOf(cdb),
+    // Which item types a skill's scaling shares with, and how (itemShareOf).
+    itemShare: itemShareOf(cdb),
     resistFormula: cdb.constantFloats('ResistanceScalableReductionFormula'),
     gearUpgradeILevelBonus: cdb.constant('Item_GearUpgradeILevelBonus'),
     flawlessILevelBonus: cdb.constant('Item_FlawlessILevelBonus'),

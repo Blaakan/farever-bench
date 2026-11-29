@@ -14,6 +14,16 @@
 // hlboot.dat - the function found by its NAME, the fact by the field it loads
 // - and never off a list of builds.
 //
+// The item share a skill's scaling takes is the second such rule. Build
+// 26954612's $HSkill.getStepEffectScaling (HSkill.hx L213-216) gives the
+// weapon ratio to an item whose type is a MainhandWeapon OR an OffhandWeapon -
+// a shield is one (Shield > OffhandWeapon > Weapon) - and 1 to a GearTrinket;
+// build 26297974's (L212-215) tests MainhandWeapon alone, so a shield's
+// skills keep their whole attributes there. And where the share is 0,
+// 26954612's code turns a WeaponPower entry into the hero's ACTIVE WEAPON's
+// attributes at the whole ratio (L226, L246-248), where 26297974's reads the
+// sheet's own WeaponPower stat (L244-250).
+//
 // One parse per hlboot.dat in a process (keyed by its path, size and
 // modification time), and only the facts are kept: an engine built a hundred
 // times in one run reads the file once.
@@ -21,21 +31,14 @@
 
 import { existsSync, statSync } from 'node:fs';
 import { join } from 'node:path';
-import { readHlb, fieldsRead } from './lib/hl.mjs';
+import { readHlb, fieldsRead, disasm } from './lib/hl.mjs';
 
 const cache = new Map();
 
-/**
- * What the gear bake's compiled code does on this install.
- *
- * @param game  the install directory (cdb.meta.game), or null
- * @returns {read: true, biAptitudes: boolean, at: string}
- *        | {read: false, why: string}
- *   biAptitudes  computeAtbScaling loads GearStats_BiAptitudesScale
- *   at           the function it was read in, name@findex on this build
- */
-export function gearCodeFacts(game) {
-  const none = (why) => ({ read: false, why });
+// Every fact this module reads, off one parse of the install's hlboot.dat:
+// {gear, scaling}, each {read: true, ...} or {read: false, why}.
+function factsOf(game) {
+  const none = (why) => ({ gear: { read: false, why }, scaling: { read: false, why } });
   if (!game) return none('no install directory is known for this data');
   const boot = join(game, 'hlboot.dat');
   if (!existsSync(boot)) return none(`hlboot.dat is not in ${game}`);
@@ -47,12 +50,87 @@ export function gearCodeFacts(game) {
   try {
     const code = readHlb(boot);
     const fn = code.functions.find((f) => code.nameOf(f.findex) === '$HItem.computeAtbScaling');
-    out = fn
-      ? { read: true, biAptitudes: fieldsRead(code, fn.findex).has('GearStats_BiAptitudesScale'), at: `$HItem.computeAtbScaling@${fn.findex}` }
-      : none('the compiled code holds no function named $HItem.computeAtbScaling');
+    out = {
+      gear: fn
+        ? { read: true, biAptitudes: fieldsRead(code, fn.findex).has('GearStats_BiAptitudesScale'), at: `$HItem.computeAtbScaling@${fn.findex}` }
+        : { read: false, why: 'the compiled code holds no function named $HItem.computeAtbScaling' },
+      scaling: readScaling(code),
+    };
   } catch (e) {
     out = none(`hlboot.dat could not be parsed (${e.message})`);
   }
   cache.set(key, out);
   return out;
+}
+
+/**
+ * How this install's $HSkill.getStepEffectScaling prices the item a skill is
+ * handed, read off its listing, the function found by its NAME:
+ *
+ *   weaponTypes   the item types whose share is the weapon ratio: every type
+ *                 it hands $HItem.isSameType ahead of its load of
+ *                 Const.Skills.WeaponPowerRatio.MainhandWeaponSkill
+ *   wholeTypes    the types whose share is 1: those it tests after that load
+ *                 and before it asks getStepEffectItemScaling for the flat
+ *   unheld        what a WeaponPower entry reads where the share is 0:
+ *                 'activeWeapon' where the function asks ent.Hero for its
+ *                 active weapon (convertWeaponPowerScaling over THAT weapon's
+ *                 aptitudes at the whole ratio, no flat), 'sheet' where it
+ *                 does not (the entry falls through to the ordinary read of
+ *                 the stat off the sheet)
+ *   at            the function, name@findex on this build
+ *
+ * isSameType walks the type's inherit chain (HItem.hx L69-78), so a type
+ * named here covers every type under it.
+ */
+function readScaling(code) {
+  const none = (why) => ({ read: false, why });
+  const name = '$HSkill.getStepEffectScaling';
+  const f = code.functions.find((x) => code.nameOf(x.findex) === name);
+  if (!f) return none(`the compiled code holds no function named ${name}`);
+  const text = new Map(code.constants.map((k) => [k.global, code.strings[k.fields[0]]]));
+  const regText = new Map();
+  const tested = [];
+  let ratioAt = -1, flatAt = -1, asksActive = false;
+  for (const line of disasm(code, f.findex).split('\n')) {
+    const m = /^\s*(\d+): (.*?)(?: ;|$)/.exec(line);
+    if (!m) continue;
+    const at = Number(m[1]), op = m[2];
+    let g;
+    if ((g = /^r(\d+) = global@(\d+) :String$/.exec(op))) regText.set(g[1], text.get(Number(g[2])) ?? null);
+    else if ((g = /= \$HItem\.isSameType@\d+\(r\d+, r(\d+)\)$/.exec(op))) tested.push({ at, type: regText.get(g[1]) ?? null });
+    else if (ratioAt < 0 && /= r\d+\.MainhandWeaponSkill$/.test(op)) ratioAt = at;
+    else if (flatAt < 0 && /= \$HSkill\.getStepEffectItemScaling@/.test(op)) flatAt = at;
+    if (/ent\.Hero\.get_activeWeapon@/.test(op)) asksActive = true;
+  }
+  if (ratioAt < 0) return none(`${name}@${f.findex} loads no MainhandWeaponSkill ratio`);
+  if (tested.some((t) => !t.type)) return none(`${name}@${f.findex} tests an item type that is not a string constant`);
+  const weaponTypes = tested.filter((t) => t.at < ratioAt).map((t) => t.type);
+  const wholeTypes = tested.filter((t) => t.at > ratioAt && (flatAt < 0 || t.at < flatAt)).map((t) => t.type);
+  if (!weaponTypes.length) return none(`${name}@${f.findex} tests no item type ahead of its weapon ratio`);
+  return { read: true, weaponTypes, wholeTypes, unheld: asksActive ? 'activeWeapon' : 'sheet', at: `${name}@${f.findex}` };
+}
+
+/**
+ * What the gear bake's compiled code does on this install.
+ *
+ * @param game  the install directory (cdb.meta.game), or null
+ * @returns {read: true, biAptitudes: boolean, at: string}
+ *        | {read: false, why: string}
+ *   biAptitudes  computeAtbScaling loads GearStats_BiAptitudesScale
+ *   at           the function it was read in, name@findex on this build
+ */
+export function gearCodeFacts(game) {
+  return factsOf(game).gear;
+}
+
+/**
+ * What this install's step-effect scaling does with the item a skill is
+ * handed (see `readScaling`).
+ *
+ * @param game  the install directory (cdb.meta.game), or null
+ * @returns {read: true, weaponTypes, wholeTypes, unheld, at} | {read: false, why}
+ */
+export function scalingCodeFacts(game) {
+  return factsOf(game).scaling;
 }
