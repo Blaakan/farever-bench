@@ -4434,7 +4434,8 @@ export function buildSkillPlan(cdb, ctx, cat, combat, { classSkillSlots = CLASS_
     // GameObject.consumeStatus@12662, a stub here (ops 4-6 throw), whose body on build 24452851
     // (GameObject.consumeStatus@4564 ops 22-72) raised onStatusConsumed on every skill and status of
     // the consumer - your hero, for a talent's script (getSource@38909 ops
-    // 24-33); and MageComponent.triggerConduits@21171, a stub here, is the
+    // 24-33; 18-27 on build 26297974); and MageComponent.triggerConduits@21171,
+    // a stub here, is the
     // part of triggerAllConduits that on build 25632706 (@30760 ops 55-131)
     // played each conduit's onStartConduit and then raised onConduitTriggers
     // once on every skill and status script of the hero. getAllConduits(true)
@@ -16203,7 +16204,8 @@ export function buildSkillPlan(cdb, ctx, cat, combat, { classSkillSlots = CLASS_
   // counter its parent lays spent, and one of the parent's own projectiles
   // thrown. In the function that binds the parent (`<s> = owner.getSkill(
   // Skill.<parent>)`) they are two statements side by side, in EITHER order -
-  // build 25959898 spends, then throws; 26790459 throws, then spends
+  // builds 25959898 and 26297974 spend, then throw (on 26297974 ops 24 and
+  // 37); 26790459 throws, then spends
   // (Daggers_Demondash_Skill2_Shoot.fireProjectile@46610 calls
   // BaseSkill.fireProjectiles@6423 at op 30 and SkillScript.consumeStatus@7108
   // at op 42, both behind op 12's null test of the binding): one use - with
