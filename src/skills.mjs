@@ -466,8 +466,9 @@ export function hookCountOf(hook, guard, upTo = guard) {
 // source skill; Status.getSourceSkill falls back to the status, whose owner
 // is the target): 'skill'. On build 26954612 it is `s.getSourceObject() ==
 // owner` - the status's instigator (Status.getSourceObject@12240) - and
-// enforceStatusCount hands the owner as that (SkillScript.enforceStatusCount
-// @38977 ops 17-28): 'object', the marker one of them. MEASURED on Emsey's
+// enforceStatusCount hands the owner as that
+// (SkillScript.enforceStatusCount@38977 ops 17-28): 'object', the marker one
+// of them. MEASURED on Emsey's
 // Crabgantua rows (each status's term in a fit of Gash's ordinary tick per
 // stack on what stood on the target): the marker's +0.05 against +0.9 to
 // +2.0 for the doses and poisons on the public sessions of 2026-11-29, and
