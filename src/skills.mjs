@@ -12213,9 +12213,11 @@ export function buildSkillPlan(cdb, ctx, cat, combat, { classSkillSlots = CLASS_
   //                vars.k * stacks); stop(); } }` - Improved Mixture
   //                (Rogue_Talent_ImprovedMixture.onInflictStatus@45272, and the bank's own
   //                Rogue_Talent_ImprovedMixture_Status.onSkillProc@45274): a bank on the owner, one stack per
-  //                status of type T it STARTS (the hook's one raise site is
-  //                Status.start@15819 through onApplyStatus@4602, so a dose
-  //                already on the target banks nothing), spent by the next
+  //                status of type T it STARTS (the hook's one raise site on
+  //                build 25959898 is Status.start@15819 through
+  //                onApplyStatus@4602, so a dose already on the target banks
+  //                nothing; on build 26954612 the raise is no longer in the
+  //                client and the rule is carried over), spent by the next
   //                finisher.
   //   companion    a hook that puts one more status on the target whenever S
   //                (or a status of some type) lands - Crippling Poison,

@@ -6174,7 +6174,9 @@ export function buildCombat(cdb, ctx, assume = {}) {
            '(a) IMPROVED MIXTURE banks one stack per NEW dose and the next Final Combo Attack ' +
            'spends them inside its additive bracket. Its script listens on onInflictStatus, raised ' +
            'only when a Status starts (GameObject.onApplyStatus@4602 ops 15-19, from ' +
-           'Status.start@15819 op 3), so a cast of a category that is ALREADY dosed banks nothing. ' +
+           'Status.start@15819 op 3, on build 25959898; on build 26954612 Status.start@12254 is BaseSkill.start alone ' +
+           'and onApplyStatus a server-only stub, so the rule is carried over there unread), so a cast of a ' +
+           'category that is ALREADY dosed banks nothing. ' +
            'MEASURED: 262 stacks gained, each in the millisecond of a dose row, against 262 dose rows ' +
            'in all (a dose laid on a second target banks too); a combo against a target that already ' +
            'holds the Final-Combo dose leaves the bank empty; all 138 spends fall in the millisecond ' +

@@ -5912,7 +5912,10 @@ function runFight(spec) {
             // site on build 25959898 (a server-only stub on 26954612): GameObject.onApplyStatus@4602 ops 15-19,
             // called by Status.start@15819 op 3, called by
             // Status.postInit@15818 op 15 - once per Status object that
-            // starts. Re-dosing a held category starts none: the dose is
+            // starts (on build 26954612 Status.start@12254 calls
+            // BaseSkill.start alone and Status.postInit@12253 raises no
+            // onApplyStatus either: the raise is the server's, and this rule
+            // is carried over to that build unread). Re-dosing a held category starts none: the dose is
             // found by getStackableStatus@4629 (Status.stacksWith@15830:
             // same kind, both without a duration, same instigator) and goes
             // to GameObject.addStacks@4637, which raises onInflictStatusEval (ops 46,
