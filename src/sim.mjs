@@ -648,7 +648,7 @@ function runFight(spec) {
     rotation, cast, dotOutput, rollCrit = null, cooldownMult = 1, weaponSkillRefund = 0, fight = 200, fights = 1,
     timedBuffs = [], lookahead = 0, seed = 0x9e3779b9, resources = null,
     poolMultiplier = 1, poolHealShare = 0, critChance = 0, policy = null,
-    poolScale = null, poolFactor = null, poolContext = null, sheetOf = null, goal = null, chainResets = true, wsReset = null,
+    poolScale = null, poolFactor = null, poolContext = null, statusContext = null, sheetOf = null, goal = null, chainResets = true, wsReset = null,
     swingVariance = 0, comboWindow = 0.6, empowerments = [], stackProcs = [], markProcs = [], chainFeeds = [], useFeeds = [],
     // When the fight's foe changes, and to which ({ at, key, ready }, in order): FIGHT_STORES.
     foeSwaps = [],
@@ -4598,7 +4598,7 @@ function runFight(spec) {
       if (key === targetKeyOf(st.snap)) return st.out;
       if (st.liveKey !== key) {
         st.liveKey = key;
-        st.liveOut = lifeCrit(dotOutput(d, stateOf(st.snap.self, [...foeAt], cc)), st.critAt);
+        st.liveOut = lifeCrit(lifeContext(d, dotOutput(d, stateOf(st.snap.self, [...foeAt], cc)), st.ctxAt, st.snap), st.critAt);
       }
       return st.liveOut;
     };
@@ -4630,6 +4630,34 @@ function runFight(spec) {
     }
     function critOf(out) {
       return out?.ownCrit && out.critRoll ? { p: out.critRoll.p, cd: out.critRoll.cd } : null;
+    }
+    // ...AND THE AREA'S CONTEXT BRACKET TOO. An area that follows its wearer
+    // (a dot's `follows`) deals every tick in the context its area made when
+    // it was laid, once a life (SkillArea.initData@48276 op 41 ->
+    // SkillContext.initVars@48375 ops 49-54): (1 + Fervor + mastery) x
+    // DamageModifier as they stood then (damage.mjs `statusContext`, a
+    // script hook's dmgMult left out - it is the hit's own). So a refresh
+    // prices the tick's value from what stands then, and takes that bracket
+    // back to its life's first (`ctxAt`). MEASURED on Emsei's Crabgantua
+    // window of 2026-11-28: Hive Swarm's ordinary ticks under Blessing of
+    // Fervor (+10 Fervor) averaged 49.3 over 74 where its life began before
+    // the blessing and 59.0 over 35 where it began under it; under Crusader
+    // (+10% DamageModifier) 48.8 over 68 against 64.3 over 44; with neither,
+    // 53.6 and 52.5.
+    function lifeContext(d, out, at, state) {
+      if (!(at > 0) || !statusContext || !out) return out;
+      const now = statusContext(d, state);
+      if (!(now > 0) || Math.abs(at - now) < 1e-12) return out;
+      const f = at / now;
+      const cr = out.critRoll;
+      return {
+        ...out, damage: out.damage * f, heal: (out.heal ?? 0) * f,
+        ...(out.plain != null ? { plain: out.plain * f } : {}),
+        ...(cr ? { critRoll: { ...cr, base: cr.base * f, fixed: (cr.fixed ?? 0) * f } } : {}),
+      };
+    }
+    function ctxOf(d, state) {
+      return d.follows > 0 && statusContext ? statusContext(d, state) : null;
     }
     // The hero's side as it stands at `at`, for a pool's tick: what is up on
     // you less what ran out since the fight last looked. (A buff a cast of
@@ -5499,8 +5527,7 @@ function runFight(spec) {
           st.expires = d.stacking === 'Override' ? expires : Math.max(expires, st.expires);
           // (Its die stays its life's first: `lifeCrit`. Override's
           // stop-and-recreate begins a life, and a die, of its own.)
-          if (d.stacking === 'Override') st.critAt = critOf(out);
-          else out = lifeCrit(out, st.critAt);
+          if (d.stacking === 'Override') { st.critAt = critOf(out); st.ctxAt = ctxOf(d, snapNow); } else out = lifeCrit(lifeContext(d, out, st.ctxAt, snapNow), st.critAt);
           st.out = out;
           st.snap = snapNow; st.liveKey = undefined;
           // (Override's stop-and-recreate is a life of its own: ONCE A LIFE.)
@@ -5517,8 +5544,9 @@ function runFight(spec) {
             stacks: 1,
             // The window a DurationBased carry-over is measured against.
             window: expires - at,
-            // ...and the die its own hits roll for the whole life (`lifeCrit`).
-            critAt: critOf(out),
+            // ...and the die its own hits roll for the whole life (`lifeCrit`),
+            // and an area's context bracket (`lifeContext`).
+            critAt: critOf(out), ctxAt: ctxOf(d, snapNow),
           });
         }
         // A ticking status can carry stat rows as well, and those belong to

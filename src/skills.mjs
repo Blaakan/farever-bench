@@ -2677,6 +2677,11 @@ export function buildSkillPlan(cdb, ctx, cat, combat, { classSkillSlots = CLASS_
   })();
   const areaAdmitsFoe = (bits) => areaHitNames.includes('Enemies')
     && (bits == null || !!((bits >> areaHitNames.indexOf('Enemies')) & 1));
+  // (What a dot's `follows` and its context read: an area's follow mode, a
+  // position's origin, and the effect that deals damage.)
+  const areaFollowNames = cdb.enumValues('skill@steps@props@area', 'follow');
+  const positionOriginNames = cdb.enumValues('skill@steps@props@position', 'origin');
+  const damageEffect = cdb.enumValues('skill@steps@effects', 'effect').indexOf('Damage');
 
   // What KIND of thing a status is, stated outright. `statusType.flags` is
   // `DoT | CrowdControl | HardCC | HoT` and nothing read it, so the model's own
@@ -14227,6 +14232,20 @@ export function buildSkillPlan(cdb, ctx, cat, combat, { classSkillSlots = CLASS_
           // what `dmg.isDoT` asks of the hitting status ($HSkill.isDoT@21772
           // on its inf), so a rider guarded on that reaches exactly these.
           isDoT: types.some((t) => statusTypeFlagsDeep(t).has('DoT')),
+          // AN AREA THAT FOLLOWS ITS WEARER: the ticking step's area follows the
+          // unit that wears it or the status's owner (`area.follow` Self or
+          // StatusOwner) - Hive Swarm, Swirling Embers, Bitter Cold: the area
+          // is laid once a life, and so is the context its ticks are dealt in
+          // (sim.mjs `lifeContext`).
+          follows: (() => {
+            for (const x of st?.steps ?? []) {
+              const f = x.props?.area?.follow;
+              if (!x.props?.loop || f == null || !['Self', 'StatusOwner'].includes(areaFollowNames[f])) continue;
+              if (!(x.effects ?? []).some((e) => e.effect === damageEffect) || typeof x.range !== 'number') continue;
+              return x.range;
+            }
+            return null;
+          })(),
           // A STATUS THAT LENGTHENS ITSELF ON ITS OWNER'S CRITICAL HITS, from
           // its own script: `onInflictDamage(dmg) { if (rank >= N &&
           // dmg.critical) extendDuration(vars.x); }` - Swirling Embers' rank 3,

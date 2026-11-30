@@ -4949,6 +4949,34 @@ export function buildCombat(cdb, ctx, assume = {}) {
       poolCtxCache.set(key, c);
       return c;
     };
+    // THE CONTEXT BRACKET OF A STATUS'S OWN AREA, at a state: (1 + Fervor +
+    // the mastery of its root) x DamageModifier, what SkillContext.initVars
+    // @48375 (ops 49-54) stores as its physical and magic damage multipliers
+    // and getDamageScale@48372 hands every hit dealt in that context. An
+    // area that follows its wearer makes its context once, when the area is
+    // laid (SkillArea.initData@48276 op 41) - once a life - so the fight
+    // prices its ticks at the bracket its life began with (sim.mjs
+    // `ctxAt`). A `dmgMult` a script's hook adds (Berserk's, which the fight
+    // carries as a DamageModifier, `fromScript`) is a hit's own, added at
+    // the hit, and is read live: left out of the bracket here.
+    const ctxBracketCache = new Map();
+    const statusContext = (d, state) => {
+      const key = d.status + '|' + (state?.key ?? '');
+      let c = ctxBracketCache.get(key);
+      if (c != null) return c;
+      const own = (state?.self ?? []).map((b) => ((b.affixes ?? []).some((a) => a.fromScript)
+        ? { ...b, status: `${b.status}~context`, affixes: b.affixes.filter((a) => !a.fromScript) } : b));
+      const st = restat(own);
+      const root = (d.prof?.effects ?? []).find((e) => e.kind === 'Damage' && e.affinity)?.affinity ?? null;
+      if (root === 'Raw') c = 1;
+      else {
+        const fervorAdd = opts.assume.fervorScope !== 'none' ? (st.get('Fervor') ?? 0) / 100 : 0;
+        const masteryAdd = opts.assume.mastery ? (st.get(root === 'Physical' ? 'PhysicalMastery' : 'MagicMastery') ?? 0) / 100 : 0;
+        c = (1 + fervorAdd + masteryAdd) * ((st.get('DamageModifier') ?? 100) / 100);
+      }
+      ctxBracketCache.set(key, c);
+      return c;
+    };
     // WHAT THE POOL LINE SAYS ABOUT THOSE STAGES. The fight writes the line's
     // derivation from its own ledger - "40% of 1212 damage dealt by itself
     // ... 75 of it was still owed" - and a reader multiplies that out. The
@@ -5045,6 +5073,7 @@ export function buildCombat(cdb, ctx, assume = {}) {
       poolScale: poolScale.size ? poolScale : null,
       poolFactor,
       poolContext,
+      statusContext,
       // The sheet a state of the fight stands on, for a script that reads an
       // attribute of the hero's live (Combat Science's sort, sim.mjs `swBest`).
       sheetOf: (state) => restat(state?.self ?? []),

@@ -6992,6 +6992,54 @@ if (on) await (async () => { try {
   ok('a life begun under the shout rolls the shout\'s die', anew.rate > 0.1 + 1e-6 && anew.rate < 0.5 && anew.hits > 6, JSON.stringify(anew));
 } catch (e) { crashed(e); } })();
 
+// --- an area that follows its wearer deals its ticks in its life's first context --
+// The context an area makes when it is laid (SkillArea.initData@48276 op 41 ->
+// SkillContext.initVars@48375 ops 49-54) holds (1 + Fervor + mastery) x
+// DamageModifier as they stood then, once a life. MEASURED on Emsei's
+// Crabgantua window of 2026-11-28: Hive Swarm's ordinary ticks under Blessing
+// of Fervor averaged 49.3 where its life began before the blessing and 59.0
+// where it began under it; under Crusader, 48.8 and 64.3.
+group('an area that follows its wearer deals its ticks in the context its life began with, a refresh keeping it');
+if (on) await (async () => { try {
+  const eng = createEngine({ quiet: true });
+  const dotsOf = (item, rank) => {
+    const l = emptyLoadout(eng.cat, 'Priest', 35);
+    l.gear.Slot_Weapon1 = { item, rarity: 'Rare', stars: 3, level: 35 };
+    eng.plan.pruneSelection(l);
+    return eng.plan.resolve(l, rank).dots ?? [];
+  };
+  const sw = dotsOf('Sword_Swarm', 3).find((d) => d.status === 'Sword_Swarm_Passive_Swarm');
+  const se = dotsOf('Spear_Eruption', 3).find((d) => d.status === 'Spear_Eruption_Skill1_Status');
+  ok('read: Hive Swarm and Swirling Embers are areas that follow their wearer, within their step\'s range',
+    sw?.follows === 3 && se?.follows === 3, JSON.stringify({ swarm: sw?.follows, embers: se?.follows }));
+  // On a fight built by hand: laid at 0, a +10% bracket up from 1 to the bell, refreshed at 3, 6 and 9.
+  const P = (id, cooldown) => ({ id, name: id, cooldown, occupancy: 0.5, charges: 1, isCombo: false, isFiller: false, type: 'WeaponSkill', costs: [] });
+  const run = (follows, presses) => {
+    const sc = replaySchedule(presses, { fight: 12 });
+    const r = simulate({
+      rotation: {
+        filler: [], triggered: [], passive: [], unmodelled: [], runes: [], rank: 3,
+        dots: [{ status: 'Swarm', name: 'Swarm', from: 'Lay', fromName: 'Lay', to: 'Self', on: 'cast', chance: 1, duration: 4, tick: 1, stacks: 1,
+          scaleByStacks: false, types: ['Buff'], prof: { id: 'Swarm', effects: [] }, ...(follows ? { follows } : {}) }],
+        active: [
+          { prof: P('Lay', 1), source: 't', applies: { self: [], target: [] } },
+          { prof: P('Bless', 100), source: 't', applies: { self: [{ status: 'Bless', duration: 100, stacks: 1, affixes: [] }], target: [] } },
+        ],
+      },
+      cast: () => ({ damage: 0, heal: 0, shield: 0 }), timedBuffs: [{ status: 'Bless' }], fight: 12, policy: sc.policy,
+      statusContext: (d, state) => (String(state?.key ?? '').includes('Bless') ? 1.1 : 1),
+      dotOutput: (d, state) => { const v = String(state?.key ?? '').includes('Bless') ? 11 : 10; return { damage: v, heal: 0, plain: v, riders: 0, critFree: true }; },
+    });
+    const ln = r.lines.find((x) => x.id === 'Swarm');
+    return ln.total.damage / ln.hits;
+  };
+  const once = [{ t: 0, id: 'Lay' }, { t: 1, id: 'Bless' }, { t: 3, id: 'Lay' }, { t: 6, id: 'Lay' }, { t: 9, id: 'Lay' }];
+  near('a life laid before the blessing keeps its first bracket through every refresh under it', run(3, once), 10, 1e-9);
+  ok('...where a status that is no such area takes each refresh\'s', run(0, once) > 10.5, String(run(0, once)));
+  near('a life begun under the blessing takes it', run(3, [{ t: 0, id: 'Bless' }, { t: 1, id: 'Lay' }, { t: 4, id: 'Lay' }, { t: 7, id: 'Lay' }]), 11, 1e-9);
+} catch (e) { crashed(e); } })();
+
+
 // --- a status that lengthens itself on its owner's critical hits -------------------
 // Swirling Embers (Spear_Eruption_Skill1_Status) at rank 3: `onInflictDamage(dmg)
 // { if (rank>=3 && dmg.critical) extendDuration(vars.time2); }` - "all your
