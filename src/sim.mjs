@@ -613,7 +613,7 @@ export const FIGHT_STORES = {
   subUses: 'hero', subSkillUses: 'report', recastUseOf: 'hero',
   surge: 'fixed', surgeGauge: 'hero', surgeUntil: 'hero', surgeFrom: 'hero', surgeBank0: 'hero', surgeOut: 'report',
   groundHosts: 'fixed', groundsUp: 'foe', throwsOut: 'foe', FIRST_TICK: 'fixed', boltSt: 'hero',
-  landingTally: 'report', swapNext: 'hero', rowStepAt: 'hero', foeNow: 'hero', foeBags: 'hero', awayBags: 'hero', FRESH_MARK: 'fixed', FRESH_POOL: 'fixed',
+  landingTally: 'report', swapNext: 'hero', lastReadyAt: 'hero', rowStepAt: 'hero', foeNow: 'hero', foeBags: 'hero', awayBags: 'hero', FRESH_MARK: 'fixed', FRESH_POOL: 'fixed',
   fedStatuses: 'fixed', fedMu: 'fixed', scheduled: 'fixed', pressReads: 'fixed', pendingReset: 'hero', resetsRead: 'report', slackOn: 'fixed', rollsRead: 'report', fedRegs: 'fixed', fedRecasts: 'fixed', statusFeedAt: 'hero', feedOffs: 'hero', fedShards: 'fixed', chargeExt: 'hero', feedLastUp: 'hero', FEED_LEAD: 'fixed', rowSpans: 'fixed', spanAt: 'hero',
   dotTicks: 'scratch', meanState: 'scratch',
   shardSt: { side: 'hero', line: ['fires', 'shards', 'damage', 'pillars', 'pillarDamage', 'capped', 'ss', 'ps'] },
@@ -4749,6 +4749,10 @@ function runFight(spec) {
     // statuses tick up to it, and the new one's from it.
     let swapNext = 0, foeNow = null;
     const foeBags = new Map();
+    // ...and when the fight last handed every cooldown back (a death, or an
+    // instance not fought before: `ready`), for a press the rows put before
+    // it that the fight plays after it (`lastReadyAt`, at the press).
+    let lastReadyAt = -Infinity;
     // ...and A STEP PLAYED FROM A HOOK THE FIGHT NEVER RAISES (spec
     // `rowSteps`, a replay's): a kill is not a thing this fight has, and
     // Toxic Miasmas' Area is played from onKill - an enemy wearing Lethal
@@ -6733,7 +6737,7 @@ function runFight(spec) {
       // swap that stays on its foe hands them back all the same: the hero's
       // death, read off her own status rows where bench verify builds the
       // window's fight: "A DEATH OF THE HERO'S".)
-      if (ready) actives.forEach((x, i) => { if (!x.recast && !x.ult) { state[i].charges = x.maxCharges; state[i].slack = 0; } });
+      if (ready) { actives.forEach((x, i) => { if (!x.recast && !x.ult) { state[i].charges = x.maxCharges; state[i].slack = 0; } }); lastReadyAt = at; }
     }
     // THE HERO'S OWN STATUS ROWS (spec `statusFeeds`, a replay's: { t,
     // status, ev }). Where the log says a status of the hero's went up or
@@ -7215,6 +7219,17 @@ function runFight(spec) {
           }
           st.cdScale = latch;
           st.charges--;
+          // A PRESS THE ROWS PUT BEFORE A DEATH that this fight plays after
+          // it, the hero held past the death's instant by a cast or a swing
+          // the fight ran a little longer than the game: in game the death
+          // came after the press and handed its cooldown back with every
+          // other (`lastReadyAt`; Hero.doRespawn builds her anew), and so
+          // does the turn to an instance she had not fought, which the
+          // window's fight plays as one of its own. MEASURED on Emsey's PTR
+          // Crabgantua window of 2026-11-28: the replay refuses 152 of her
+          // Infernal Plunges where it refused 154.
+          const rec = policy?.lastAt ? policy.lastAt() : null;
+          if (rec != null && rec < lastReadyAt - 1e-9 && st.charges < a.maxCharges) { st.charges = a.maxCharges; st.slack = 0; }
         }
         // ...and a first press opens its recast, from the moment it lands.
         {

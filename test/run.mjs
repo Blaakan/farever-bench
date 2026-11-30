@@ -44209,6 +44209,18 @@ if (on) await (async () => { try {
   };
   ok('a swap that stays on its foe and says ready hands the cooldowns back, and one that does not hands nothing',
     run([{ at: 0, key: 'A', ready: true }, { at: 1, key: 'A', ready: true }]) === 0 && run([{ at: 0, key: 'A', ready: true }]) === 1);
+  {
+    // S pressed at 0.9 in the rows, a death at 1.0, S again at 2: B, pressed
+    // at 0.6, holds the hero to 1.1, so the fight plays S after the death.
+    const sc = replaySchedule([{ t: 0.6, id: 'B' }, { t: 0.9, id: 'S' }, { t: 2, id: 'S' }], { fight: 4 });
+    simulate({
+      rotation: { active: [entry(P('S')), entry(P('B'))], filler: [], triggered: [], passive: [], dots: [], unmodelled: [], runes: [], rank: 3 },
+      cast: () => ({ damage: 1, heal: 0, shield: 0, hits: 1 }), dotOutput: () => ({ damage: 0, heal: 0 }), fight: 4, policy: sc.policy,
+      foeSwaps: [{ at: 0, key: 'A', ready: true }, { at: 1, key: 'A', ready: true }],
+    });
+    ok('...and a press the rows put before a death that the fight plays after it, held past the death\'s instant by a cast, keeps the death\'s hand-back',
+      sc.tally.notReady === 0 && sc.tally.replayed === 3, JSON.stringify(sc.tally));
+  }
   const src = readFileSync(fileURLToPath(new URL('../bin/bench.mjs', import.meta.url)), 'utf8');
   ok('a replayed window reads the hero\'s deaths off her own status rows and hands her cooldowns back at each',
     src.includes("const deaths = (wfFeeds ?? []).filter((f) => f.status === 'Dead' && f.ev === 'on').map((f) => f.t);")

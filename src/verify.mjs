@@ -634,6 +634,8 @@ export function replaySchedule(presses = [], { silence = 120, tail = 15, fight: 
   // unit than the fight's foe (`away`, windowFight): the fight plays it for
   // the hero's side alone.
   policy.lastAway = () => cursor > 0 && seq[cursor - 1].away === true;
+  // ...and when it was pressed in the rows (sim.mjs `lastReadyAt`).
+  policy.lastAt = () => (cursor > 0 ? seq[cursor - 1].t : null);
   // ...and the unit it was made at, where the recording names one.
   policy.lastAwayUnit = () => (cursor > 0 && seq[cursor - 1].away === true ? seq[cursor - 1].unit ?? null : null);
   // Until when the fight stands still at its opening (see `opens`).
