@@ -14227,6 +14227,26 @@ export function buildSkillPlan(cdb, ctx, cat, combat, { classSkillSlots = CLASS_
           // what `dmg.isDoT` asks of the hitting status ($HSkill.isDoT@21772
           // on its inf), so a rider guarded on that reaches exactly these.
           isDoT: types.some((t) => statusTypeFlagsDeep(t).has('DoT')),
+          // A STATUS THAT LENGTHENS ITSELF ON ITS OWNER'S CRITICAL HITS, from
+          // its own script: `onInflictDamage(dmg) { if (rank >= N &&
+          // dmg.critical) extendDuration(vars.x); }` - Swirling Embers' rank 3,
+          // "all your critical strikes extend the duration". A status's
+          // onInflictDamage is raised for every damage its owner deals, its own
+          // ticks among them; Status.extendDuration@12251 is a server-only stub
+          // on this client, so how far it can go is not read, and the fight
+          // takes it uncapped (sim.mjs `critExtenders`). MEASURED on Emsei's
+          // Crabgantua window of 2026-11-28: her lives of it ran 9.5 to 16 s
+          // against its authored 8.
+          extendOnCrit: (() => {
+            const fn = stateHook(liveScript(st?.script ?? ''), 'onInflictDamage');
+            const p = fn?.params[0];
+            if (!p) return null;
+            const m = new RegExp(`^if\\((?:rank>=(\\d+)&&)?${p}\\.critical\\)\\{?extendDuration\\(vars\\.(\\w+)\\);?\\}?$`)
+              .exec(fn.text.replace(/\s+/g, ''));
+            if (!m || (m[1] && rank < Number(m[1]))) return null;
+            const v = varsOf(statusId, rank, runes)?.[m[2]];
+            return typeof v === 'number' && v > 0 ? v : null;
+          })(),
           // A status that hands OTHER statuses' hits a crit chance while it
           // is on the target. Gaping Wound's status (build 25782799):
           //   function onReceiveDamageEval(dmg) {

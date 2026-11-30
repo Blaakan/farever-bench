@@ -6992,6 +6992,52 @@ if (on) await (async () => { try {
   ok('a life begun under the shout rolls the shout\'s die', anew.rate > 0.1 + 1e-6 && anew.rate < 0.5 && anew.hits > 6, JSON.stringify(anew));
 } catch (e) { crashed(e); } })();
 
+// --- a status that lengthens itself on its owner's critical hits -------------------
+// Swirling Embers (Spear_Eruption_Skill1_Status) at rank 3: `onInflictDamage(dmg)
+// { if (rank>=3 && dmg.critical) extendDuration(vars.time2); }` - "all your
+// critical strikes extend the duration". A status's onInflictDamage hears every
+// damage its owner deals, its own ticks among them. MEASURED on Emsei's
+// Crabgantua window of 2026-11-28: her lives of it ran 9.5 to 16 s against its
+// authored 8, where the fight held each to 8.
+group('a status that lengthens itself on its owner\'s critical hits stands that much longer: Swirling Embers');
+if (on) await (async () => { try {
+  const eng = createEngine({ quiet: true });
+  const SE = 'Spear_Eruption_Skill1_Status';
+  const row = eng.cdb.byId('skill').get(SE);
+  if (!row) { ok('premise: this build has no Swirling Embers', true); return; }
+  const embers = (rank) => {
+    const l = emptyLoadout(eng.cat, 'Priest', 35);
+    l.gear.Slot_Weapon1 = { item: 'Spear_Eruption', rarity: 'Rare', stars: 3, level: 35 };
+    eng.plan.pruneSelection(l);
+    return eng.evaluate(l, { target: eng.combat.foe('none', 35), rank, fight: 60 });
+  };
+  const at3 = embers(3), at2 = embers(2);
+  const d3 = at3.rotation.dots.find((d) => d.status === SE), d2 = at2.rotation.dots.find((d) => d.status === SE);
+  const v = /vars\.(\w+)/.exec(/extendDuration\s*\(([^)]*)\)/.exec(row.script)?.[1] ?? '')?.[1];
+  ok('read: its own script lengthens it on its owner\'s critical hits from rank 3, by its own var', !!d3 && d3.extendOnCrit === eng.combat.profile(SE, 3).vars[v]
+    && d3.extendOnCrit > 0 && !d2?.extendOnCrit, JSON.stringify({ v, at3: d3?.extendOnCrit, at2: d2?.extendOnCrit ?? null }));
+  ok('...and no status whose script reads otherwise is read so', eng.cdb.lines('skill')
+    .filter((r) => /extendDuration\s*\(/.test(r.script ?? '') && !/dmg\.critical\)\s*\{?\s*extendDuration/.test(r.script.replace(/rank\s*>=\s*\d+\s*&&\s*/g, ''))).every((r) => !at3.rotation.dots.some((d) => d.status === r.id && d.extendOnCrit)));
+  // On a fight built by hand: laid once at 0, 4 s, a tick a second, each tick
+  // critical half the time and the life lengthened 1 s a crit: it ticks 7 times.
+  const P = (id, cooldown) => ({ id, name: id, cooldown, occupancy: 0.5, charges: 1, isCombo: false, isFiller: false, type: 'WeaponSkill', costs: [] });
+  const run = (extendOnCrit) => {
+    const sc = replaySchedule([{ t: 0, id: 'Lay' }], { fight: 20 });
+    const r = simulate({
+      rotation: {
+        filler: [], triggered: [], passive: [], unmodelled: [], runes: [], rank: 3,
+        dots: [{ status: 'Embers', name: 'Embers', from: 'Lay', fromName: 'Lay', to: 'Self', on: 'cast', chance: 1, duration: 4, tick: 1, stacks: 1,
+          scaleByStacks: false, types: ['Buff'], prof: { id: 'Embers', effects: [] }, ...(extendOnCrit ? { extendOnCrit } : {}) }],
+        active: [{ prof: P('Lay', 30), source: 't', applies: { self: [], target: [] } }],
+      },
+      cast: () => ({ damage: 0, heal: 0, shield: 0 }), fight: 20, policy: sc.policy, timedBuffs: [],
+      dotOutput: () => ({ damage: 15, heal: 0, plain: 15, riders: 0, ownCrit: true, critRoll: { p: 0.5, cd: 2, hits: 1, base: 10, fixed: 0 } }),
+    });
+    return r.lines.find((x) => x.id === 'Embers')?.hits ?? 0;
+  };
+  ok('a life laid once ticks its authored life without it, and as long as its crits lengthen it with it', run(0) === 4 && run(1) === 7, `${run(0)} / ${run(1)}`);
+} catch (e) { crashed(e); } })();
+
 // --- the base-attack rule, held to a block that was in two states ------------------
 // The audit entry printed the staff as agreement on a block mean: "28.8
 // against 27.5-28.9 over 42", "each in the buff state the block was in". The

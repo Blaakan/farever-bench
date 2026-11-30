@@ -1578,6 +1578,11 @@ function runFight(spec) {
   const dots = (rotation.dots ?? []).filter((d) => !d.pool).map((d) => ({
     ...d, out: dotOutput(d, bare), damage: 0, heal: 0, ticks: 0, credit: 0,
   })).filter((d) => d.out.damage || d.out.heal);
+  // The ones that lengthen themselves on their owner's critical hits
+  // (skills.mjs `extendOnCrit`: Swirling Embers): every critical damage
+  // instance the fight books (`splitAdd`, its expected crits) adds that much
+  // to a life that stands.
+  const critExtenders = dots.filter((d) => d.extendOnCrit > 0);
   // A status is applied by an EVENT, and which event is read off the guard in
   // front of the `addStatus` call: `Sword_Swarm_Passive` puts its swarm up on
   // every weapon skill you press, not on its own cast - it has no cast. Each
@@ -2604,6 +2609,7 @@ function runFight(spec) {
       const crits = splitTally(s, out, weight, scale, events);
       if (!(crits > 0)) return;
       for (const r of useRegs) if (r.u.critStep && t < r.readyAt) r.crits += crits;
+      for (const d of critExtenders) { const st = live.get(d); if (st && st.expires > t) st.expires += d.extendOnCrit * crits; }
     };
     // What each `distinct` gain last paid (see `distinctShare`), and how many
     // events asked it and how many it paid, for the line that says so.
