@@ -1411,14 +1411,17 @@ export function buildCombat(cdb, ctx, assume = {}) {
   // THE FRAME. Everything above is the game's clock as authored; the hero
   // lives on the client's frames. Every frame the controller polls the input
   // (GameApp.update@12917 op 88, op 85 with the debugging switch on:
-  // PlayerController.update ->
-  // UnitController.update@13195 -> UnitController.tryResolveSkillRequests@13253 ->
-  // Hero.attack@7840 for a held chain, updateSkillInput@13207 for a
-  // press) BEFORE the game update
+  // PlayerController.update -> UnitController.update@13195, which polls a
+  // press, updateSkillInput@13207, and then resolves what is queued -
+  // UnitController.tryResolveSkillRequests@13253 a queued press, and the
+  // player controller's own after it a held chain's next link through
+  // Hero.attack@7840) BEFORE the game update
   // that ends a running skill (op 155 gameStateUpdate -> BaseSkill.update@6206
   // ops 136-143: stopped once its elapsed time EXCEEDS its duration). A use is
   // refused while the hero is not Free (GameObject.canUseSkill@4614 ops 8-15,
-  // through Hero.canAttack@7839 and Skill.checkUse@9621), so the next link or
+  // save a use that may interrupt the running skill, ops 0-7 - the
+  // interruptStyle case above; through Hero.canAttack@7839 and
+  // Skill.checkUse@9621), so the next link or
   // press starts on the frame after the one that ended the last: a Free state
   // of one frame sits before every action, and the end itself waits for the
   // first frame past the duration - half a frame on average.
@@ -1529,7 +1532,8 @@ export function buildCombat(cdb, ctx, assume = {}) {
   // other set_goState sites - init, update, lock, refreshSkills, onDie -
   // write Free, Lock or Dead). GameObject.update@4536 ops 9-25 hold it
   // until BaseSkill.isRunning@6102 says the skill stopped, and
-  // GameObject.canUseSkill@4614 ops 8-15 refuse every use but Free. doUseSkill is
+  // GameObject.canUseSkill@4614 ops 8-15 refuse every use but Free (save one
+  // that may interrupt the running skill, ops 0-7: interruptStyle, above). doUseSkill is
   // reached from a press (UnitController.tryUseSkill@13211 ->
   // GameObject.useSkill@4736 -> GameObject.useSkill__impl@4652), from a chain link
   // (Hero.attack@7840 -> useSkill) and from a forced use
@@ -8125,7 +8129,9 @@ export function buildCombat(cdb, ctx, assume = {}) {
            'through Hero.attack@7840 and a press through UnitController.updateSkillInput@13207; op 155 ' +
            'gameStateUpdate), BaseSkill.update@6206 stops a skill on the frame its elapsed time first EXCEEDS ' +
            'its duration with no step pending (ops 136-143), and a use is refused while the hero is not Free ' +
-           '(GameObject.canUseSkill@4614 ops 8-15, through Hero.canAttack@7839 and Skill.checkUse@9621). So ' +
+           '(GameObject.canUseSkill@4614 ops 8-15, through Hero.canAttack@7839 and Skill.checkUse@9621), save a use that may ' +
+           'interrupt the running skill (ops 0-7: its row\'s interruptStyle, or a cast the running skill may cancel - ' +
+           'priced on its own). So ' +
            'the next link or press starts on the frame after the one that ended the last, and nothing in the ' +
            'code waits a fixed time. MEASURED 2026-10-13 (the go_state and skill_end rows of the four ' +
            'characters): skill_end and Free fall within 2 ms of each other on 7,758 of 7,777 casts, the same ' +
