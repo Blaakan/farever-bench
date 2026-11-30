@@ -3628,10 +3628,11 @@ export function createEngine({ game, assume = {}, fight = {}, quiet = false, cla
            'a build that cannot ready three (no arsenal weapon, so no Prayer: Virtue) never gets it. ' +
            'That the count is taken before the release is INFERRED from the script\'s order (the proc ' +
            'hook, then the delayed step that releases). Revitalized Soul is a move-speed status, read ' +
-           'and worth nothing to damage. NOT PRICED, and a floor: Alacrity (readying a prayer takes 2s ' +
-           'off Judgment - named as a rune the model cannot rank) and Surge of Faith (a second off ' +
-           'Blessing of Fervor per prayer judged: it came back 107.0 and 102.5s after a press in that ' +
-           'rotation, under an authored 120). SMITE, MEASURED the same day: 51 rows for 17 releases - one ' +
+           'and worth nothing to damage. PRICED as cooldown mutations: Alacrity (readying a prayer takes 2s ' +
+           'off Judgment, on each prayer window that opens) and Surge of Faith (a second off ' +
+           'Blessing of Fervor per prayer judged, on each prayer a release finds ready: it came back 107.0 and ' +
+           '102.5s after a press in that rotation, under an authored 120, and on Emsei\'s rows of 2026-11-28 97.4 ' +
+           'to 106.8s after 15 to 26 prayers). SMITE, MEASURED the same day: 51 rows for 17 releases - one ' +
            'on each of the yard\'s three dummies every time, its area reaching 20 units - and none on the ' +
            'two Judgment presses made with no finisher since the last release; a release is one Smite ' +
            'per enemy in reach, not one per ready prayer. MEASURE: Judgment presses and Smite casts ' +

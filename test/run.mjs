@@ -3046,6 +3046,31 @@ if (on) await (async () => { try {
   ok('a recorded press of it is played with fewer than its count ready, not refused', sc.tally.notReady === 0 && line(replayed, 'Release')?.casts === 1
     && fired(replayed) >= 1 && fired(replayed) < 3, JSON.stringify({ tally: sc.tally, casts: line(replayed, 'Release')?.casts, prayers: fired(replayed) }));
 
+  // SURGE OF FAITH: Blessing of Fervor's third rune takes a second off its
+  // own cooldown for each prayer released (its onPrayerTrigger, raised once
+  // a prayer started). On Emsei's rows of 2026-11-28 it came back 97.4 to
+  // 106.8 s after a press under its authored 120, after 15 to 26 prayers.
+  const BF = 'Priest_BlessingOfFervor';
+  const sg = eng.plan.prayerReleaseGiftOf(BF);
+  const sgRune = (skills.get(BF).mastery ?? []).find((m) => m.id === sg?.rune);
+  ok('read: Blessing of Fervor\'s onPrayerTrigger, behind its third rune, hands its own cooldown back',
+    !!sgRune && typeof sgRune.vars?.[sg.secondsVar] === 'number' && sgRune.vars[sg.secondsVar] > 0, JSON.stringify({ sg, vars: sgRune?.vars }));
+  ok('...and no other row reads that way', eng.cdb.lines('skill').filter((r) => r.id !== BF && eng.plan.prayerReleaseGiftOf(r.id)).length === 0);
+  // On a controlled schedule: Bless (60 s) beside the releaser, the gift on or off.
+  const blessRot = (gift) => {
+    const r = rot(false);
+    r.active.push({ prof: Pr('Bless', 60), source: 'class', applies: { self: [], target: [] } });
+    r.cdMutations = gift ? [{ host: 'Bless', target: 'Bless', on: 'prayer-release', per: 'event', chance: 1, critGated: false, kind: 'reduce', seconds: 2 }] : [];
+    return r;
+  };
+  const bless = (gift) => simulate({ rotation: blessRot(gift), cast: () => ({ damage: 1, heal: 0, shield: 0, hits: 1 }), dotOutput: () => ({ damage: 0, heal: 0 }), fight: 200, timedBuffs: [] });
+  const bOff = bless(false), bOn = bless(true);
+  const blessCasts = (r) => line(r, 'Bless')?.casts ?? 0;
+  ok('each prayer a release starts takes the time off the skill that hears it, so it is pressed more often',
+    blessCasts(bOn) > blessCasts(bOff) && fired(bOn) > 0, `${blessCasts(bOff)} -> ${blessCasts(bOn)} presses over ${fired(bOn)} prayers`);
+  ok('...and on nothing else: the same fight with no releaser presses it on its own clock',
+    (() => { const r = blessRot(true); r.active = r.active.filter((a) => a.prof.id !== 'Release'); return blessCasts(simulate({ rotation: r, cast: () => ({ damage: 1, heal: 0, shield: 0, hits: 1 }), dotOutput: () => ({ damage: 0, heal: 0 }), fight: 200, timedBuffs: [] })) === blessCasts(bOff); })());
+
   // ...and in the fight the build plays, with the rune slotted.
   const P = (runes) => {
     const l = emptyLoadout(eng.cat, 'Priest', 35);
@@ -3064,6 +3089,23 @@ if (on) await (async () => { try {
     `${asc(none)} -> ${asc(alac)} entries; ${none.throughput.dps.toFixed(1)} -> ${alac.throughput.dps.toFixed(1)}`);
   ok('...and neither the rune nor Judgment\'s own cooldown is said to be unread', !alac.throughput.unmodelled.some((u) => u.id === J
     && /declares only a description|onRegUpdate/.test(u.why ?? '')), JSON.stringify(alac.throughput.unmodelled.filter((u) => u.id === J)));
+  // ...and Surge of Faith, with Blessing of Fervor on the bar.
+  const PB = (runes) => {
+    const l = emptyLoadout(eng.cat, 'Priest', 35);
+    l.gear.Slot_Weapon1 = { item: 'Scepter_Flamie', rarity: 'Rare', stars: 3, level: 35 };
+    l.gear.Slot_Weapon2 = { item: 'Mace_Benediction', rarity: 'Rare', stars: 3, level: 35 };
+    l.skills = { 'class/ClassSkill': [BF], 'class/PriestPrayer': ['Priest_Prayer_Smite', 'Priest_Prayer_Life', 'Priest_Prayer_Shield'] };
+    l.runes = runes;
+    return eng.evaluate(l, { target: eng.combat.foe('none', 35), rank: 3, fight: 300 });
+  };
+  const bNone = PB({}), bSurge = PB({ [sg.rune]: sg.rune });
+  const smut = (e) => (e.rotation.cdMutations ?? []).find((m) => m.on === 'prayer-release');
+  ok('the slotted rune is a cooldown mutation on each prayer released, of its rune\'s seconds, and none without it',
+    smut(bSurge)?.target === BF && smut(bSurge).seconds === sgRune.vars[sg.secondsVar] && !smut(bNone), JSON.stringify(smut(bSurge) ?? null));
+  const pressed = (e) => e.throughput.lines.find((x) => x.id === BF)?.casts ?? 0;
+  ok('...worth more presses of Blessing of Fervor', pressed(bSurge) > pressed(bNone), `${pressed(bNone)} -> ${pressed(bSurge)}`);
+  ok('...and the rune is not said to be unread', !bSurge.throughput.unmodelled.some((u) => u.id === BF && /declares only a description|onPrayerTrigger/.test(u.why ?? '')),
+    JSON.stringify(bSurge.throughput.unmodelled.filter((u) => u.id === BF)));
 } catch (e) { crashed(e); } })();
 
 // Potent Fortitude lays its +15 PhysicalMastery when Prayer: Virtue's shield

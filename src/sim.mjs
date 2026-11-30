@@ -568,7 +568,7 @@ export const FIGHT_STORES = {
   upSelf: 'hero', upFoe: 'foe',
   ccWins: 'foe', ccLog: 'report', ccEdge: 'foe', ccStale: 'foe', ccHits: 'report', ccIfTally: 'report',
   chargeExtends: 'report', stateResets: 'report', stateExtends: 'report', pressGiven: 'report',
-  readyGifts: 'fixed', ultIdx: 'fixed', ultSt: 'hero',
+  readyGifts: 'fixed', releaseGifts: 'fixed', ultIdx: 'fixed', ultSt: 'hero',
   t: 'hero', chainIndex: 'hero', useRegs: 'hero', incomeMemory: 'hero', incomeTally: 'report',
   lastSwingEnd: 'hero', voidedTime: 'report',
   gates: { side: 'split', foe: ['held'] },
@@ -2509,6 +2509,20 @@ function runFight(spec) {
         if (stT.charges >= actives[mu.targetIdx].maxCharges) continue;   // nothing to give back
         noteGiven(mu);
         stT.nextCharge -= mu.seconds;
+      }
+    };
+    // ...and A PRAYER RELEASED (`on: 'prayer-release'`, skills.mjs: Surge of
+    // Faith): a releaser's press starts each prayer it finds ready, and each
+    // start hands the time back - once a prayer, at the press
+    // (`prayersReleased`, with the press's `readyNow`).
+    const releaseGifts = cdMutations.filter((m) => m.on === 'prayer-release');
+    const prayersReleased = (n) => {
+      if (!(n > 0)) return;
+      for (const mu of releaseGifts) {
+        const stT = state[mu.targetIdx];
+        if (stT.charges >= actives[mu.targetIdx].maxCharges) continue;   // nothing to give back
+        for (let k = 0; k < n; k++) noteGiven(mu);
+        stT.nextCharge -= mu.seconds * mu.chance * n;
       }
     };
     // THE ULTIMATES' COUNTERS (`ults`), kept in the fight from a cold start.
@@ -5823,7 +5837,9 @@ function runFight(spec) {
         // cast too (Expulse's refund on each hit of its recast: its orbs).
         // ('spend' is a pool's event, raised where the pool is paid -
         // `spendCooldowns` - and not by a cast; 'conduit' is a conduit
-        // trigger's, raised in `fireConduits`.)
+        // trigger's, raised in `fireConduits`; 'prayer-release' a releaser
+        // press's, raised in `prayersReleased`.)
+        if (mu.on === 'prayer-release') continue;
         // A skill the guard leaves out (`except`: Freezing Cold's
         // `dmg.skillId != Skill.Staff_Magefrost_Skill1`) raises nothing here.
         if (mu.except && mu.except.includes(skillId)) continue;
@@ -7426,6 +7442,7 @@ function runFight(spec) {
             && g.window?.charges && t < g.openUntil).map((g) => g.row))
           : null;
         const readyNow = readyRows ? readyRows.size : null;
+        if (readyNow > 0 && releaseGifts.length) prayersReleased(readyNow);
         setUp(a.applies, t, readyNow, out.hits ?? 1);
         if (stRoutes.size) stateUp(a.prof.id, t, readyNow, readyRows);
         // (Where its row says the step that lands it plays, else at its hit.)

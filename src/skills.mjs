@@ -6376,7 +6376,9 @@ export function buildSkillPlan(cdb, ctx, cat, combat, { classSkillSlots = CLASS_
         || JSON.stringify(pressCooldownsOf(id, rank, new Set([m.id]), talents)) !== JSON.stringify(pressCooldownsOf(id, rank, new Set(), talents))
         || (!!conduitCooldownOf(id, rank, new Set([m.id]), talents) && !conduitCooldownOf(id, rank, new Set(), talents))
         // ...or the time a prayer readied hands back (`prayerReadyGiftOf`: Alacrity).
-        || prayerReadyGiftOf(id)?.rune === m.id;
+        || prayerReadyGiftOf(id)?.rune === m.id
+        // ...or a prayer released (`prayerReleaseGiftOf`: Surge of Faith).
+        || prayerReleaseGiftOf(id)?.rune === m.id;
       const slottedRune = (s?.mastery ?? []).find((m) => runes?.has(m.id)) ?? null;
       const unreadRunes = (s?.mastery ?? []).filter((m) => !readsRune(m) && (m.text?.desc ?? '').trim());
       const runePromises = unreadRunes.map((m) => ({
@@ -9220,6 +9222,42 @@ export function buildSkillPlan(cdb, ctx, cat, combat, { classSkillSlots = CLASS_
             });
             continue;
           }
+        }
+        // A PRAYER RELEASED is an event this fight plays too: a releaser's
+        // press finds its ready prayers (sim.mjs `readyNow`), and
+        // PriestComponent.divineInterventionProc@21223 starts each one that is
+        // not in cooldown (ops 24-32) and raises onPrayerTrigger (proto 100)
+        // for it on every skill and status of the hero (ops 33-89) - once a
+        // prayer released. Surge of Faith is the row: Blessing of Fervor's
+        // `onPrayerTrigger(s) { if (hasMastery(M3)) reduceCooldown(skill.kind,
+        // vars.time); }`, a second of its own cooldown a prayer judged.
+        // MEASURED on Emsei's rows of 2026-11-28 (no Cooldown Reduction on her
+        // sheet): Blessing of Fervor came back 97.4 to 106.8 s after a press
+        // under its authored 120, each time after 15 to 26 prayers released -
+        // 120 less the count is under the gap on all five with no death
+        // between; without it the replay refused 3 of her 9 presses on
+        // Crabgantua.
+        if (hook === 'onPrayerTrigger' && call === 'reduceCooldown') {
+          const g = guardOf(scope, { rank: hostRank, runes, talents });
+          if (!g.fires && !g.unread) continue;
+          if (g.unread) {
+            sayClause({
+              id: hostId, name: hs.texts?.name ?? hostId, kind: 'conditional',
+              why: `its script shortens ${targetId === hostId ? 'its own' : `${targetName}'s`} cooldown on each prayer released behind \`${g.unread}\`, `
+                + 'which this reader does not answer',
+            });
+            continue;
+          }
+          if (rollRefused()) continue;
+          if (!(roll.chance > 0)) continue;
+          cdMutations.push({
+            host: hostId, target: targetId, on: 'prayer-release', per: 'event', supply: null, mark: null,
+            chance: roll.chance, critGated: false, kind: 'reduce', seconds,
+            alt: null, via: null, instant: null,
+            why: `${hs.texts?.name ?? hostId} gives back ${seconds}s of ${targetId === hostId ? 'its own cooldown' : `${targetName}'s cooldown`} `
+              + 'for each prayer released' + rollSaid(roll.chance, roll.floor),
+          });
+          continue;
         }
         if (hook === 'onConduitTriggers') {
           const lost = lostGatesVia(body, from, site.index);
@@ -18588,6 +18626,26 @@ export function buildSkillPlan(cdb, ctx, cat, combat, { classSkillSlots = CLASS_
   }
 
   /**
+   * A SKILL THAT TAKES ITS OWN TIME BACK FOR EACH PRAYER RELEASED (Surge of
+   * Faith, Blessing of Fervor's third rune):
+   *
+   *   onPrayerTrigger(s) { if (hasMastery(Mastery.M)) { reduceCooldown(
+   *     skill.kind, vars.t); } }
+   *
+   * PriestComponent.divineInterventionProc@21223 raises the hook once for
+   * each prayer it starts. Returns { rune: M, secondsVar: t } or null for any
+   * other spelling (the cooldown reader prices the clause: `on:
+   * 'prayer-release'`).
+   */
+  function prayerReleaseGiftOf(skillId) {
+    const body = liveScript(skills.get(skillId)?.script ?? '');
+    const fn = stateHook(body, 'onPrayerTrigger');
+    if (!fn) return null;
+    const m = /^if\(hasMastery\(Mastery\.(\w+)\)\)\{?reduceCooldown\(skill\.kind,vars\.(\w+)\);?\}?$/.exec(fn.text.replace(/\s+/g, ''));
+    return m ? { rune: m[1], secondsVar: m[2] } : null;
+  }
+
+  /**
    * A RELEASER THAT GIVES ITSELF TIME BACK FOR EACH PRAYER READIED (Alacrity,
    * Judgment's second rune):
    *
@@ -18958,7 +19016,7 @@ export function buildSkillPlan(cdb, ctx, cat, combat, { classSkillSlots = CLASS_
     ccStepOf, triggerRule, sparkGolemOf, golemNodeOf,
     releaseCounterOf: memoState('release', releaseCounterOf), companionsOf: memoState('companions', companionsOf), hitStatusOf,
     gainRidersOf: memoState('gain', gainRidersOf), stateExtendsOf: memoState('extends', stateExtendsOf),
-    swingChainOf, hitRidersOf, prayerReadyGiftOf,
+    swingChainOf, hitRidersOf, prayerReadyGiftOf, prayerReleaseGiftOf,
     comboPointCapOf: (runes) => comboPointCap(cdb, runes),
     // (A rule with a condition over the play this does not read is not one the
     // audit can call read: null, as for a row without the shape.)
