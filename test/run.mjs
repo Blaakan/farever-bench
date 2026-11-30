@@ -3045,6 +3045,37 @@ if (on) await (async () => { try {
   });
   ok('a recorded press of it is played with fewer than its count ready, not refused', sc.tally.notReady === 0 && line(replayed, 'Release')?.casts === 1
     && fired(replayed) >= 1 && fired(replayed) < 3, JSON.stringify({ tally: sc.tally, casts: line(replayed, 'Release')?.casts, prayers: fired(replayed) }));
+  // ...and nothing but a prayer readied hands the time back. Judgment's
+  // onRegUpdate reduces its cooldown once for each charged prayer gained;
+  // the gift's event was let through the cast hooks, where it fell to their
+  // last case and was a weapon skill's, so every weapon-skill cast handed it
+  // 2 s as well. Replayed: A readied at 0 and released at 1 (back at 13),
+  // four casts of a weapon skill that readies nothing at 2-5, B readied at 6
+  // (2 s: back at 11).
+  {
+    const rot2 = () => ({
+      active: [
+        { prof: Pr('Release', 12), source: 'class', applies: { self: [], target: [] }, releases: true },
+        { prof: Pr('WS1', 20, { type: 'WeaponSkill' }), source: 'Slot_Weapon1', applies: { self: [], target: [] } },
+        { prof: Pr('WS2', 25, { type: 'WeaponSkill' }), source: 'Slot_Weapon2', applies: { self: [], target: [] } },
+        { prof: Pr('WS3', 0.5, { type: 'WeaponSkill' }), source: 'Slot_Weapon3', applies: { self: [], target: [] } },
+      ],
+      filler: [{ prof: { ...Pr('Swing', 0), type: 'Attack', isFiller: true }, applies: { self: [], target: [] } }],
+      triggered: [['A', 'Slot_Weapon1'], ['B', 'Slot_Weapon2']].map(([x, s]) => ({ prof: Pr(x, 0), source: 't',
+        rule: { kind: 'per-parent-cast', parent: 'Release', chance: 1, divisor: 1, window: { opensOn: { sources: [s] }, duration: Infinity, charges: 1 } } })),
+      cdMutations: [{ host: 'Release', target: 'Release', on: 'prayer-ready', of: 'Release', per: 'event', chance: 1, critGated: false, kind: 'reduce', seconds: 2 }],
+      passive: [], dots: [], unmodelled: [], runes: [], rank: 3,
+    });
+    const play = (releaseAt) => {
+      const s = replaySchedule([{ t: 0, id: 'WS1' }, { t: 1, id: 'Release' }, ...[2, 3, 4, 5].map((t) => ({ t, id: 'WS3' })), { t: 6, id: 'WS2' }, { t: releaseAt, id: 'Release' }], { fight: 14 });
+      const r = simulate({ rotation: rot2(), cast: () => ({ damage: 1, heal: 0, shield: 0, hits: 1 }), dotOutput: () => ({ damage: 0, heal: 0 }), fight: 14, timedBuffs: [], policy: s.policy });
+      return { tally: s.tally, casts: line(r, 'Release')?.casts ?? 0, ws3: line(r, 'WS3')?.casts ?? 0 };
+    };
+    const early = play(7), due = play(11.1);
+    ok('...and nothing but a prayer readied hands it back: four weapon-skill casts that ready none leave the press at 7 s refused',
+      early.ws3 === 4 && early.tally.notReadyBy.Release === 1 && early.casts === 1, JSON.stringify(early));
+    ok('...where the prayer readied after them hands its 2 s: the press at 11.1 s is taken', due.tally.notReady === 0 && due.casts === 2, JSON.stringify(due));
+  }
 
   // SURGE OF FAITH: Blessing of Fervor's third rune takes a second off its
   // own cooldown for each prayer released (its onPrayerTrigger, raised once

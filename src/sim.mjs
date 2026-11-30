@@ -5949,8 +5949,13 @@ function runFight(spec) {
         // ('spend' is a pool's event, raised where the pool is paid -
         // `spendCooldowns` - and not by a cast; 'conduit' is a conduit
         // trigger's, raised in `fireConduits`; 'prayer-release' a releaser
-        // press's, raised in `prayersReleased`.)
-        if (mu.on === 'prayer-release') continue;
+        // press's, raised in `prayersReleased`; and 'prayer-ready' a prayer
+        // readied, raised in `prayerReadied` and nowhere else. Let through,
+        // it fell to the last case below and was a weapon skill's: Alacrity
+        // handed Judgment its 2 s on every weapon-skill cast and hit as well
+        // as on each prayer readied, where Judgment's onRegUpdate reduces
+        // its cooldown only by the count of charged prayers gained.)
+        if (mu.on === 'prayer-release' || mu.on === 'prayer-ready') continue;
         // A skill the guard leaves out (`except`: Freezing Cold's
         // `dmg.skillId != Skill.Staff_Magefrost_Skill1`) raises nothing here.
         if (mu.except && mu.except.includes(skillId)) continue;
