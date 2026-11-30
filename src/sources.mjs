@@ -1177,8 +1177,9 @@ export function buildSources(cdb, { server = 'live', levelFiles = null, code: co
 
   // --- a table is alive when a live thing names it -------------------------
   // Each referrer is judged on its own terms:
-  //   unit.props.heroicLootTable   dropBossLoot@28748 ops 55-86 reads it only
-  //                                in heroic mode, so it needs heroicOf(unit)
+  //   unit.props.heroicLootTable   dropBossLoot@28748 drops it only in heroic
+  //                                mode (ops 56-87, and op 163 for a bonus
+  //                                drop), so it needs heroicOf(unit)
   //   unit.props.(boss)lootTable   the kill itself
   //   item.props.gainItem          a container: alive when the container is
   //   a prefab row                 alive when placed and its own releaseStatus
