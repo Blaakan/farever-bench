@@ -1209,8 +1209,19 @@ class Tally {
     // the two halves are what a formula can be held to - see verify.mjs.
     this.ncSum = 0; this.ncMin = null; this.ncMax = null;
     this.cSum = 0; this.cMin = null; this.cMax = null;
+    // The SPREAD of each, as a running mean and sum of squared deviations
+    // (Welford): a mean over the hits that happened is held to the model's
+    // with a confidence interval, and the interval is the spread over the
+    // square root of the count (verify.mjs judgeLines).
+    this.w = { n: 0, mean: 0, m2: 0 };
+    this.ncW = { n: 0, mean: 0, m2: 0 };
+    this.cW = { n: 0, mean: 0, m2: 0 };
     this.whole = 0;
     this.hist = new Map();
+    // ...and each half's own: which values were logged, how often (verify.mjs
+    // judgeLines names a value logged outside the model's range).
+    this.ncHist = new Map();
+    this.cHist = new Map();
     this.firstTs = null;
     this.lastTs = null;
     this.affinities = new Set();
@@ -1239,8 +1250,16 @@ class Tally {
       if (this.ncMin === null || a < this.ncMin) this.ncMin = a;
       if (this.ncMax === null || a > this.ncMax) this.ncMax = a;
     }
+    for (const w of [this.w, r.crit ? this.cW : this.ncW]) {
+      w.n++;
+      const d = a - w.mean;
+      w.mean += d / w.n;
+      w.m2 += d * (a - w.mean);
+    }
     if (Number.isInteger(a)) this.whole++;
     this.hist.set(a, (this.hist.get(a) ?? 0) + 1);
+    const half = r.crit ? this.cHist : this.ncHist;
+    half.set(a, (half.get(a) ?? 0) + 1);
     if (this.firstTs === null || r.ts < this.firstTs) this.firstTs = r.ts;
     if (this.lastTs === null || r.ts > this.lastTs) this.lastTs = r.ts;
 
@@ -1268,11 +1287,17 @@ class Tally {
 
   report() {
     const keys = [...this.hist.keys()];
+    // The sample standard deviation (n - 1), null under two hits.
+    const sd = (w) => (w.n > 1 ? Math.sqrt(Math.max(0, w.m2 / (w.n - 1))) : null);
+    // A half's logged values, [value, hits] by value - carried for the judge
+    // and left out of whatever writes the report (not enumerable).
+    const withValues = (o, hist) => (o ? Object.defineProperty(o, 'values', { value: [...hist].sort((x, y) => x[0] - y[0]), enumerable: false }) : o);
     return {
       key: this.key,
       hits: this.n,
       total: this.sum,
       mean: this.n ? this.sum / this.n : 0,
+      sd: sd(this.w),
       min: keys.length ? Math.min(...keys) : null,
       max: keys.length ? Math.max(...keys) : null,
       p05: this.quantile(0.05),
@@ -1283,10 +1308,10 @@ class Tally {
       // The two halves of the mean. Null where the window holds none of that
       // kind - three hits that all crit say nothing about an ordinary one.
       nonCrit: this.n - this.crits
-        ? { hits: this.n - this.crits, mean: this.ncSum / (this.n - this.crits), min: this.ncMin, max: this.ncMax }
+        ? withValues({ hits: this.n - this.crits, mean: this.ncSum / (this.n - this.crits), min: this.ncMin, max: this.ncMax, sd: sd(this.ncW) }, this.ncHist)
         : null,
       crit: this.crits
-        ? { hits: this.crits, mean: this.cSum / this.crits, min: this.cMin, max: this.cMax }
+        ? withValues({ hits: this.crits, mean: this.cSum / this.crits, min: this.cMin, max: this.cMax, sd: sd(this.cW) }, this.cHist)
         : null,
       // What share of this skill's events arrived as whole numbers. 1 means the
       // game rounds this path; anything less means it does not, and the model
@@ -2245,6 +2270,49 @@ function gearOf(kind, x, probe) {
 // The probe schema a session row names (`v16` -> 16), or null.
 const probeSchema = (s) => { const m = /^v(\d+)$/.exec(s?.probe ?? ''); return m ? Number(m[1]) : null; };
 
+// What each row kind below reads besides its skill_id: the `extra` keys and
+// the columns. Any other key or non-empty column a row of a known kind
+// carries is counted as unread (`unreadKeys` / `unreadColumns`: kind -> key
+// or column -> rows carrying it), not dropped - a probe that writes a
+// weapon skill's rank on snap_wskill, as a key or in `stacks`, is named. The
+// marker `snap` is counted the same way. snap_err is exempt: its extra is the
+// reason, read whole.
+const SNAP_READS = {
+  snap: { keys: ['level', 'key'], columns: [] },
+  snap_gear: { keys: ['upgrade', 'level', 'rarity', 'ilevel', 'flawless', 'flags', 'infusion', 'infusion_stat', 'infusionStat', 'infusionBonusStat', 'prismatic'], columns: [] },
+  // (v15: the `none` marker carries `count=0`.)
+  snap_infusion: { keys: ['pieces', 'skill', 'count'], columns: ['amount', 'stacks'] },
+  snap_affix: { keys: ['uid', 'src', 'tgt2'], columns: ['target', 'amount'] },
+  snap_socket: { keys: ['host', 'host_flawless'], columns: ['stacks'] },
+  snap_talent: { keys: [], columns: ['stacks'] },
+  snap_arsenal: { keys: ['value'], columns: [] },
+  snap_wskill: { keys: ['host'], columns: [] },
+  // (`stacks` is the slot index; the rows' order is what is read.)
+  snap_conduit: { keys: [], columns: ['stacks'] },
+  // (`count=0` rides the `none` marker.)
+  snap_rune: { keys: ['host', 'count'], columns: [] },
+  snap_buff: { keys: ['dur', 'src'], columns: ['stacks'] },
+  snap_sheet: { keys: [], columns: ['amount'] },
+  snap_attr: { keys: [], columns: ['amount'] },
+  snap_hattr: { keys: [], columns: ['amount'] },
+};
+// The columns a row can fill besides ts, event, source, skill_id and extra,
+// by the header's names, with whether a parsed row fills each.
+const SNAP_COLUMNS = [
+  ['target', (r) => r.target != null && r.target !== ''], ['amount', (r) => r.amount != null], ['crit', (r) => r.crit === true],
+  ['stacks', (r) => r.stacks != null], ['max_stacks', (r) => r.maxStacks != null],
+];
+function noteUnread(s, kind, r, x) {
+  const reads = SNAP_READS[kind];
+  if (!reads) return;
+  for (const k of Object.keys(x)) {
+    if (!reads.keys.includes(k)) { const m = ((s.unreadKeys ??= {})[kind] ??= {}); m[k] = (m[k] ?? 0) + 1; }
+  }
+  for (const [col, fills] of SNAP_COLUMNS) {
+    if (fills(r) && !reads.columns.includes(col)) { const m = ((s.unreadColumns ??= {})[kind] ??= {}); m[col] = (m[col] ?? 0) + 1; }
+  }
+}
+
 // THE BAG (probe v16). The gear the hero carries and does not wear: a `bag`
 // row (amount the piece count, extra `key=` the probe's change key) and one
 // `snap_bag` row per piece, snap_gear's fields with the bag position in
@@ -2333,6 +2401,7 @@ export async function snapshots(path, { source = null } = {}) {
         targets: {},
       };
       if (bagOf.has(r.source)) s.bag = bagOf.get(r.source);
+      noteUnread(s, 'snap', r, x);
       open.set(r.source, s);
       out.push(s);
       return;
@@ -2341,8 +2410,22 @@ export async function snapshots(path, { source = null } = {}) {
     const s = open.get(r.source);
     if (!s) return;   // a burst whose marker was rotated out of this file
     const x = parseExtra(r.extra);
+    // THE CONTRACT: a row kind, a key or a column a newer probe adds is named,
+    // never dropped. A kind this switch has no case for is counted on the
+    // snapshot (`unread`: kind -> rows); a known kind's row is held to what
+    // its case reads (SNAP_READS), and every other extra key or non-empty
+    // column it carries is counted (`unreadKeys` / `unreadColumns`: kind ->
+    // key or column -> rows carrying it; `unreadGearKeys` is the snap_gear
+    // keys' slice) - each set only when there is one, so a snapshot of the
+    // shapes read here is the object it always was. inventory.mjs and verify
+    // say them, so "the snapshot records no rank" is never said of one that
+    // carries rows or fields nobody read.
+    if (r.event !== 'snap_err') noteUnread(s, r.event, r, x);
     switch (r.event) {
       case 'snap_gear':
+        for (const k of Object.keys(x)) {
+          if (!SNAP_READS.snap_gear.keys.includes(k)) (s.unreadGearKeys ??= {})[k] = (s.unreadGearKeys[k] ?? 0) + 1;
+        }
         s.gear.push(gearOf(r.skill, x, probe));
         break;
       // v15: the infusion sets as the probe counted them off the worn gear
@@ -2452,7 +2535,19 @@ export async function snapshots(path, { source = null } = {}) {
       case 'snap_hattr':
         s.hattrs[r.skill] = r.amount;
         break;
+      // Every status standing on the hero when the snapshot was written (probe
+      // v7): `skill_id` the status, `stacks` its stacks, `extra` its seconds
+      // left (`dur`, 0 or -1 for one with no end) and who put it there
+      // (`src`). Consumables, ore buffs and flasks are in it, and so is
+      // combat state the snapshot caught mid-fight. Read here so it is said
+      // (inventory.mjs); nothing prices it into the build.
+      case 'snap_buff': {
+        const dur = x.dur === undefined || x.dur === '' ? null : Number(x.dur);
+        (s.buffs ??= []).push({ id: r.skill, stacks: r.stacks ?? null, dur: Number.isFinite(dur) ? dur : null, src: x.src ?? null });
+        break;
+      }
       default:
+        (s.unread ??= {})[r.event] = (s.unread[r.event] ?? 0) + 1;
         break;
     }
   });
@@ -2472,6 +2567,21 @@ export async function snapshots(path, { source = null } = {}) {
   }
 
   return { ...receipt, snapshots: out, pressRows, bags };
+}
+
+// What a snapshot's rows of known kinds carry that snapshots() does not read,
+// keys and columns together: kind -> key or column -> rows (empty when none).
+// `gearKeys: false` leaves out the snap_gear keys, which `unreadGearKeys`
+// names on its own.
+export function unreadFields(s, { gearKeys = true } = {}) {
+  const out = {};
+  for (const [src, isKeys] of [[s?.unreadKeys, true], [s?.unreadColumns, false]]) {
+    for (const [kind, fields] of Object.entries(src ?? {})) {
+      if (isKeys && kind === 'snap_gear' && !gearKeys) continue;
+      for (const [f, n] of Object.entries(fields)) { const m = (out[kind] ??= {}); m[f] = (m[f] ?? 0) + n; }
+    }
+  }
+  return out;
 }
 
 // The snapshot STANDING at a moment: the last one written at or before it.

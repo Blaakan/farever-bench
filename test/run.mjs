@@ -18468,11 +18468,13 @@ if (on) await (async () => { try {
     const envUi = buildEnvelope({ engine: c120, loadout: l, metrics: {}, ev, pinned: { gear: [], augments: [], skills: [] } });
     ok('the UI\'s envelope records the frame rate its numbers were priced at', envUi.fps === 120, String(envUi.fps));
     // Every envelope the CLI writes records the tick source beside it; each
-    // of them records the frame rate too.
+    // of them records the frame rate too - wherever on its line the key
+    // stands (sheet's and rank's envelopes once put three keys on one line,
+    // and a count of lines that open with it missed them).
     const cliText = readFileSync(fileURLToPath(new URL('../bin/bench.mjs', import.meta.url)), 'utf8');
-    const ticks = (cliText.match(/^\s*tickSource: s\.engine\.opts\.assume\.tickSource,\s*$/gm) ?? []).length;
-    const frames = (cliText.match(/^\s*tickSource: s\.engine\.opts\.assume\.tickSource,\s*\n\s*fps: s\.engine\.opts\.assume\.fps,\s*$/gm) ?? []).length;
-    ok('...and so does every envelope the CLI writes', ticks >= 3 && frames === ticks, `${frames} of ${ticks}`);
+    const ticks = (cliText.match(/tickSource: s\.engine\.opts\.assume\.tickSource,/g) ?? []).length;
+    const frames = (cliText.match(/tickSource: s\.engine\.opts\.assume\.tickSource,\s*fps: s\.engine\.opts\.assume\.fps,/g) ?? []).length;
+    ok('...and so does every envelope the CLI writes - sheet, rank, optimize, rotation and layouts', ticks >= 5 && frames === ticks, `${frames} of ${ticks}`);
     const benchCli = (...args) => spawnSync(process.execPath, [fileURLToPath(new URL('../bin/bench.mjs', import.meta.url)), ...args],
       { encoding: 'utf8', env: { ...process.env, NO_COLOR: '1' }, timeout: 300_000 });
     const d2 = mkdtempSync(join(tmpdir(), 'bench-frame-env-'));
@@ -29661,7 +29663,173 @@ if (on) await (async () => { try {
   ok('bench sheet --character exits non-zero instead of printing an empty sheet',
     run.status !== 0 && !/SLOT\s+ITEM/.test(run.stdout), `exit ${run.status}`);
   ok('...and says which command reads the flag', /--character/.test(run.stderr) && /bench verify/.test(run.stderr), run.stderr.trim());
+  // Every other flag only verify reads: `bench audit --bar 1`, `bench classes
+  // --pair x.json --pair y.json` and `bench audit --price-as Dummy` exited 0,
+  // the flag taken and never looked at.
+  for (const [cmd, ...a] of [
+    ['audit', '--bar', '1'], ['classes', '--pair', 'x.json', '--pair', 'y.json'], ['audit', '--price-as', 'Dummy'],
+    ['sheet', '--class', 'Warrior', '--capture', 'x.csv'], ['slots', '--since', '1'], ['slots', '--until', '1'], ['rank', '--slot', 'Neck', '--window', '1..2'],
+    ['classes', '--snapshot', '3'], ['classes', '--snapshots'], ['optimize', '--class', 'Warrior', '--split'], ['targets', '--replay'],
+    ['talents', '--all-instances'], ['items', '--sessions', '2'], ['items', '--dump', 'x.json'],
+  ]) {
+    const flag = a.find((x) => x.startsWith('--') && !['--class', '--slot'].includes(x));
+    const r = bench(cmd, ...a);
+    ok(`bench ${cmd} ${flag} is refused with a sentence that names bench verify, and runs nothing`, r.status !== 0 && r.stdout === ''
+      && r.stderr.startsWith(`${flag} is read by \`bench verify\` only, and \`bench ${cmd}\` would ignore it`), `${r.status}: ${r.stderr.trim()}`);
+  }
 } catch (e) { crashed(e); } })();
+
+// `--json <file.json>` is a common flag: "write the result as JSON". `bench
+// audit`, `rank`, `talents` and `sheet` took it and wrote nothing, with exit 0
+// (the next `sheet --build` of that file died on ENOENT), and `verify --json
+// <file>` printed the ledger to stdout and never wrote the file. The contract:
+// a command that writes JSON writes the file it is given, and prints its text
+// beside it (a bare --json prints the JSON instead); a command that writes
+// none refuses the flag with a sentence, and writes nothing.
+group('--json <file> writes that file on every command that takes it, and is refused with a sentence where nothing is written');
+if (on) try {
+  const BENCH = fileURLToPath(new URL('../bin/bench.mjs', import.meta.url));
+  const bench = (...a) => spawnSync(process.execPath, [BENCH, ...a], { encoding: 'utf8', env: { ...process.env, NO_COLOR: '1' }, timeout: 300_000 });
+  const dir = mkdtempSync(join(tmpdir(), 'bench-json-out-'));
+  const read = (p) => { try { return JSON.parse(readFileSync(p, 'utf8')); } catch { return null; } };
+  const parsed = (s) => { try { return JSON.parse(s); } catch { return null; } };
+  try {
+    for (const cmd of ['classes', 'slots', 'items', 'rarity', 'targets', 'profiles', 'weapons', 'ui']) {
+      const out = join(dir, `${cmd}.json`);
+      const r = bench(cmd, '--json', out);
+      ok(`bench ${cmd} --json <file> is refused, says it writes no JSON, and writes nothing`, r.status !== 0
+        && new RegExp(`--json is not read by \`bench ${cmd}\``).test(r.stderr) && !existsSync(out), `${r.status}: ${r.stderr.trim()}`);
+    }
+    const bare = bench('optimize', '--class', 'Warrior', '--json');
+    ok('a bare --json where only a file will do is refused, naming the form', bare.status !== 0 && /bench optimize --json needs the file to write: --json <file\.json>/.test(bare.stderr), bare.stderr.trim());
+
+    const auditOut = join(dir, 'audit.json');
+    const audit = bench('audit', '--json', auditOut);
+    const aj = read(auditOut);
+    ok('bench audit --json <file>: the table printed, every entry written, with the game data it was read on', audit.status === 0
+      && /ASSUMPTIONS AND GAPS \((\d+)\)/.test(audit.stdout) && aj?.count === Number(/ASSUMPTIONS AND GAPS \((\d+)\)/.exec(audit.stdout)[1])
+      && aj.assumptions.length === aj.count && aj.assumptions.every((a) => typeof a.what === 'string' && typeof a.severity === 'string')
+      && aj.cdbSha === cdb.meta.cdbSha, `${audit.status} ${audit.stderr.slice(-300)}`);
+    const auditBare = parsed(bench('audit', '--json').stdout);
+    ok('...and a bare --json prints the same entries instead of the table', auditBare?.count === aj?.count
+      && JSON.stringify(auditBare.assumptions) === JSON.stringify(aj?.assumptions));
+
+    const talentsOut = join(dir, 'talents.json');
+    const talents = bench('talents', '--class', 'Warrior', '--json', talentsOut);
+    const tj = read(talentsOut);
+    const tree = createEngine({ quiet: true }).talents.treeFor('Warrior');
+    ok('bench talents --json <file>: the class asked for, every node of its tree, the rules', talents.status === 0 && tj?.classes?.length === 1
+      && tj.classes[0].unit === 'Warrior' && tj.classes[0].nodes.length === tree.nodes.length
+      && tj.classes[0].nodes.every((n) => tree.nodes.some((x) => x.skill === n.skill))
+      && Array.isArray(tj.rules?.thresholds), `${talents.status} ${talents.stderr.slice(-300)}`);
+
+    const rankOut = join(dir, 'rank.json');
+    const rank = bench('rank', '--slot', 'Neck', '--class', 'Warrior', '--all', '--json', rankOut);
+    const rj = read(rankOut);
+    const printedRows = rank.stdout.split('\n').filter((l) => /^\s*>?\s*Necklace_/.test(l)).length;
+    ok('bench rank --json <file>: every row ranked, best first, each with its score and the build it was ranked against', rank.status === 0
+      && rj?.slot === 'Slot_Neck' && rj.rows.length === printedRows && rj.rows.length > 1
+      && rj.rows.every((r, i) => typeof r.item === 'string' && Number.isFinite(r.score) && (i === 0 || rj.rows[i - 1].score >= r.score))
+      && rj.build?.class === 'Warrior', `${rank.status} ${rj?.rows?.length} vs ${printedRows}`);
+
+    const sheetOut = join(dir, 'sheet.json');
+    const dpsOf = (r) => Number((/^damage \/ s\s+([\d,.]+)/m.exec(r.stdout)?.[1] ?? 'NaN').replace(/,/g, ''));
+    const sheet = bench('sheet', '--class', 'Warrior', '--target-level', '3', '--json', sheetOut);
+    const sj = read(sheetOut);
+    const again = bench('sheet', '--build', sheetOut);
+    ok('bench sheet --json <file> writes the envelope --build reads, and --build prices the same build the same', sheet.status === 0
+      && sj?.build?.class === 'Warrior' && Number.isFinite(sj.metrics?.dps) && again.status === 0 && dpsOf(again) === dpsOf(sheet)
+      && Math.abs(sj.metrics.dps - dpsOf(sheet)) < 0.06, `${dpsOf(sheet)} / ${dpsOf(again)} / ${sj?.metrics?.dps}: ${again.stderr.slice(-300)}`);
+
+    const ledgerOut = join(dir, 'ledger.json');
+    const ex = (n) => fileURLToPath(new URL(`../docs/examples/${n}`, import.meta.url));
+    const verify = bench('verify', '--capture', ex('combat-log.jsonl'), '--import', ex('sheet-warrior.json'), '--target', 'Dummy', '--json', ledgerOut);
+    const vj = read(ledgerOut);
+    ok('bench verify --json <file> writes the ledger there and prints the text one', verify.status === 0
+      && vj?.character === 'Tester' && Array.isArray(vj.rows) && /^coverage /m.test(verify.stdout) && verify.stdout.includes(`wrote ${ledgerOut}`)
+      && vj.game?.cdbSha === cdb.meta.cdbSha, `${verify.status} ${verify.stderr.slice(-400)}`);
+    const verifyBare = parsed(bench('verify', '--capture', ex('combat-log.jsonl'), '--import', ex('sheet-warrior.json'), '--target', 'Dummy', '--json').stdout);
+    ok('...a bare --json prints the same ledger instead', verifyBare?.character === 'Tester' && verifyBare.rows?.length === vj?.rows?.length);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+} catch (e) { crashed(e); }
+
+// Two leftovers of that contract: `update --row` took --json and returned
+// before any write (exit 0, no file), and the common help line promised that
+// every --json output reads back with --build - which the audit, talents,
+// verify and import JSON do not (`sheet --build <talents.json>` died on "no
+// class").
+group('--json on a run that writes no JSON is refused, and only a command that writes a build says --build reads it back');
+if (on) try {
+  const BENCH = fileURLToPath(new URL('../bin/bench.mjs', import.meta.url));
+  const bench = (...a) => spawnSync(process.execPath, [BENCH, ...a], { encoding: 'utf8', env: { ...process.env, NO_COLOR: '1' }, timeout: 300_000 });
+  const dir = mkdtempSync(join(tmpdir(), 'bench-json-left-'));
+  try {
+    const rowOut = join(dir, 'row.json');
+    const row = bench('update', '--row', 'rarity:Epic', '--json', rowOut);
+    ok('bench update --row --json <file> is refused with a sentence, and writes nothing', row.status !== 0 && !existsSync(rowOut) && row.stdout === ''
+      && /^bench update --row prints one row's changes and writes no JSON - run it without --json/.test(row.stderr), `${row.status}: ${row.stderr.trim()}`);
+    const talentsOut = join(dir, 'talents.json');
+    const talents = bench('talents', '--class', 'Warrior', '--json', talentsOut);
+    const back = bench('sheet', '--build', talentsOut);
+    ok('a report read as a build is refused naming the commands that write builds, and that a report is not one', talents.status === 0 && back.status !== 0
+      && /A build file is either the envelope --json writes on sheet, rank, optimize, rotation or layouts, or a bare loadout/.test(back.stderr)
+      && /what audit, talents, verify, import and update write is a report, not a build/.test(back.stderr), back.stderr.trim());
+    const help = bench('--help').stdout;
+    ok('the common --json line says which commands write a build --build reads back, and which write a report', !/read it back with\s+--build to reproduce the run exactly/.test(help)
+      && /What\s+sheet, rank, optimize, rotation and layouts write\s+is a build --build reads back to reproduce the\s+run; audit, talents, verify, import and update\s+write a report, not a build/.test(help));
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+} catch (e) { crashed(e); }
+
+// The common --json line said "A bare --json prints it instead (not optimize,
+// rotation, layouts)", and a bare `bench update --json` printed the text report
+// and wrote bench-drift.json in the current folder.
+group('the common --json help line says what a bare --json does where it is not printed: update writes bench-drift.json, optimize, rotation and layouts need the file named');
+if (on) try {
+  const BENCH = fileURLToPath(new URL('../bin/bench.mjs', import.meta.url));
+  const dir = mkdtempSync(join(tmpdir(), 'bench-json-bare-'));
+  const bench = (...a) => spawnSync(process.execPath, [BENCH, ...a], { cwd: dir, encoding: 'utf8', env: { ...process.env, NO_COLOR: '1' }, timeout: 300_000 });
+  try {
+    const help = bench('--help').stdout.replace(/\s+/g, ' ');
+    ok('the help says a bare --json prints it, but for update\'s own file and the three that need the file named', !/\(not optimize, rotation, layouts\)/.test(help)
+      && /A bare --json prints it instead \(update writes bench-drift\.json; optimize, rotation and layouts need the file named\)/.test(help),
+      help.slice(help.indexOf('--json <file.json>'), help.indexOf('--json <file.json>') + 300));
+    const update = bench('update', '--json');
+    const parsed = (() => { try { JSON.parse(update.stdout); return true; } catch { return false; } })();
+    ok('...as bench update does: a bare --json writes bench-drift.json in the current folder and prints the text report, not the JSON', update.status === 0
+      && existsSync(join(dir, 'bench-drift.json')) && !parsed && /^BYTECODE /m.test(update.stdout), `${update.status} ${update.stderr.slice(-300)}`);
+    for (const cmd of ['optimize', 'rotation', 'layouts']) {
+      const r = bench(cmd, '--class', 'Warrior', '--json');
+      ok(`...and as bench ${cmd} does: a bare --json is refused, naming the file to write`, r.status !== 0 && r.stdout === ''
+        && r.stderr.includes(`bench ${cmd} --json needs the file to write: --json <file.json>`), `${r.status}: ${r.stderr.trim()}`);
+    }
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+} catch (e) { crashed(e); }
+
+// `audit --json` wrote each entry as {severity, what, why} and nothing else,
+// and `what` carries counts that move with the data ("measured on 2 skills,
+// read for 5 more" on 25632706, "... 7 more" on this install) - so two builds'
+// audits, which the JSON was written to be held side by side, could not be
+// paired entry by entry.
+group('bench audit --json keys every entry by its claim with the numbers masked, so two builds\' audits pair entry by entry');
+if (on) try {
+  const BENCH = fileURLToPath(new URL('../bin/bench.mjs', import.meta.url));
+  const read = () => { try { return JSON.parse(spawnSync(process.execPath, [BENCH, 'audit', '--json'], { encoding: 'utf8', env: { ...process.env, NO_COLOR: '1' }, timeout: 300_000 }).stdout); } catch { return null; } };
+  const a = read();
+  const keys = (a?.assumptions ?? []).map((x) => x.key);
+  ok('every entry carries a key, and no two share one', keys.length === a?.count && keys.length > 50 && keys.every((k) => typeof k === 'string' && k.length > 0)
+    && new Set(keys).size === keys.length, `${keys.length} of ${a?.count}, ${new Set(keys).size} distinct`);
+  const counted = (a?.assumptions ?? []).filter((x) => /\d/.test(x.what));
+  ok('...no key holds a digit: a count, a level or a measured value that moves with the data does not move it, and each stands masked where it stood',
+    counted.length > 10 && keys.every((k) => !/\d/.test(k.replace(/~\d+$/, ''))) && counted.every((x) => /#/.test(x.key)), counted.filter((x) => !/#/.test(x.key)).map((x) => x.key).join(', '));
+  const again = read();
+  ok('...and the same install keys the same entries the same way', JSON.stringify((again?.assumptions ?? []).map((x) => x.key)) === JSON.stringify(keys));
+} catch (e) { crashed(e); }
 
 // --- a flag nobody reads is refused ---------------------------------------------
 // The parser stored any `--key`. `bench sheet --class Mage --pin
@@ -46072,7 +46240,8 @@ if (on) await (async () => { try {
   const onThis = { onThisBuild: true, sessions: [{ ts: 1 }] };
   const prePatch = { onThisBuild: false, sessions: [] };          // probe v9 or older, before the boot
   const laterBuild = { onThisBuild: false, sessions: [{ ts: 1 }] }; // v10+, naming another boot
-  ok('with no --target the engine keeps its own default', modelTarget({ era: onThis }).name === null);
+  ok('with no filter and no --price-as, modelTarget leaves the target to the engine (the command names one from the rows first: inferTarget)',
+    modelTarget({ era: onThis }).name === null);
   {
     const t = modelTarget({ filter: 'Ratsar', unit: 'Ratsar', era: onThis });
     ok('left alone, the model stands on what the capture was filtered to', t.name === 'Ratsar' && t.note === null);
@@ -46218,6 +46387,205 @@ if (on) await (async () => { try {
     rmSync(dir, { recursive: true, force: true });
   }
 } catch (e) { crashed(e); } })();
+
+// --- no --target: the rows name it ---------------------------------------------------
+// Left without --target, verify read every row and priced the model on the
+// engine's `reference` foe. Every default window of the 2026-10-13 capture was
+// all on the training Dummy, and priced on reference each read about 8.5% per
+// hit off for that reason alone - in either direction (Emsai looked better,
+// Emsei went from 11 match / 0 miss to 0 / 7) - while the intake recipe, the
+// import hint and a self-running update all leave the flag out. The window's
+// own rows name the filter now, and the run goes on as if it had been typed.
+group('verify: with no --target the window\'s own rows name it - one unit, or a combat log\'s boss among several - and rows on several units are refused with the list');
+if (on) try {
+  const { inferTarget } = await import('../src/verify.mjs');
+  const yes = () => true;
+  const one = inferTarget({ units: [{ unit: 'Dummy', rows: 40 }, { unit: '', rows: 3 }, { unit: 'Crab', rows: 0 }], accepts: yes });
+  ok('every counted row on one unit: that unit, said why (a row with no target, or none at all, is not a unit)',
+    one.unit === 'Dummy' && /every row of the window is on Dummy/.test(one.why) && one.leftOut.length === 0, JSON.stringify(one));
+  const cannot = inferTarget({ units: [{ unit: 'Someone_Else', rows: 4 }], accepts: () => false });
+  ok('...one the model cannot stand on is refused, naming --price-as', !cannot.unit && /cannot stand on - price the model on a target with --price-as <target>/.test(cannot.refuse ?? ''));
+  const several = [{ unit: 'Crab_Z1D', rows: 3 }, { unit: 'Ratsar', rows: 120 }, { unit: 'Ratsar_Add', rows: 9 }];
+  const boss = inferTarget({ units: several, bossKind: 'Ratsar', accepts: yes });
+  ok('several units, in a log whose header names one of them as its boss: the boss, the others left out and counted', boss.unit === 'Ratsar'
+    && /the log's header names Ratsar as its encounter/.test(boss.why) && boss.leftOut.map((u) => `${u.unit}:${u.rows}`).join() === 'Ratsar_Add:9,Crab_Z1D:3', JSON.stringify(boss));
+  const refused = inferTarget({ units: several, bossKind: 'Somebody_Absent', accepts: yes });
+  ok('...and otherwise no one answer: refused, the units listed most rows first with their counts, --target and --price-as reference named',
+    !refused.unit && /land on 3 units - Ratsar \(120\), Ratsar_Add \(9\), Crab_Z1D \(3\): name the one to read with --target <unit>/.test(refused.refuse ?? '')
+      && /--price-as reference is the open-world read/.test(refused.refuse), refused.refuse);
+  ok('no row at all: nothing inferred, nothing refused', inferTarget({ units: [] }).unit === null && !inferTarget({ units: [] }).refuse);
+
+  // The command, on a log all on the Dummy and on one that is not.
+  const { bootFacts } = await import('../src/capture.mjs');
+  const { dirname } = await import('node:path');
+  const game = dirname(requireBoot());
+  const boot = bootFacts(game);
+  const engine = createEngine({ quiet: true });
+  const slotIds = ['Slot_Weapon1', 'Slot_Head', 'Slot_Chest', 'Slot_Hands', 'Slot_Legs', 'Slot_Feet'];
+  const gear = slotIds.map((slot) => engine.cat.candidates(slot, { aptitude: 'Fighter', charLevel: 25 })[0]).filter(Boolean);
+  const other = engine.cdb.lines('unit').find((u) => u.id !== 'Dummy' && (() => { try { return !!engine.combat.foe(u.id, 25)?.unit; } catch { return false; } })())?.id;
+  ok('premise: gear, and a unit other than the Dummy the model can stand on', gear.length >= 5 && !!other, `${gear.length} ${other}`);
+  const HEADER = 'ts_ms,event,source,target,skill_id,amount,crit,stacks,max_stacks,extra';
+  const log = (t0, rows, head = []) => [
+    HEADER, ...head,
+    `${t0},snap,Tester,,,,,,,level=25;key=k1`,
+    ...gear.map((g) => `${t0},snap_gear,Tester,,${g.item.id},,,,,upgrade=0;rarity=${g.rarity};level=25`),
+    ...rows.map(([target, i]) => `${t0 + 1000 * i},inflict,Tester,${target},Not_A_Model_Skill,${90 + i},0,,,affinity=Physical;hits=1;tlvl=1`),
+    '',
+  ].join('\n');
+  const dir = mkdtempSync(join(tmpdir(), 'bench-verify-infer-'));
+  const today = Math.max(Date.now(), boot.mtimeMs + 60_000);
+  const session = [`${today},session,,,bench-probe,10,,,,probe=v10;boot_bytes=${boot.bytes};boot_mtime_ms=${Math.floor(boot.mtimeMs / 1000) * 1000}`];
+  const dummyLog = join(dir, 'dummy.csv');
+  writeFileSync(dummyLog, log(today + 5000, [1, 2, 3, 4, 5, 6].map((i) => [i === 4 ? 'Dummy#4' : 'Dummy#3', i]), session));
+  const mixedLog = join(dir, 'mixed.csv');
+  writeFileSync(mixedLog, log(today + 5000, [1, 2, 3, 4, 5, 6].map((i) => [i % 3 ? 'Dummy#3' : `${other}#7`, i]), session));
+  const augustLog = join(dir, 'august.csv');
+  writeFileSync(augustLog, log(Date.UTC(2026, 7, 10, 20, 0, 0), [1, 2, 3, 4].map((i) => ['Dummy#3', i])));
+  const BENCH = fileURLToPath(new URL('../bin/bench.mjs', import.meta.url));
+  const run = (...a) => spawnSync(process.execPath, [BENCH, 'verify', '--character', 'Tester', '--class', 'Warrior', ...a], { encoding: 'utf8', env: { ...process.env, NO_COLOR: '1' }, timeout: 180_000 });
+  const asJson = (r) => { try { return JSON.parse(r.stdout); } catch { return null; } };
+  const inferred = asJson(run('--capture', dummyLog, '--json'));
+  const typed = asJson(run('--capture', dummyLog, '--target', 'Dummy', '--json'));
+  // (What the inference itself says - how, the units left out, the rows that
+  // name none, which only a read for a unit counts - is set apart.)
+  const strip = (j) => JSON.stringify({ rows: j?.rows, totals: j?.totals, target: { ...j?.target, inferred: null, inferredFrom: null, otherUnits: null, noUnit: null } });
+  ok('every row on the Dummy and no --target: read as --target Dummy, said so, the instance rule and all', inferred?.target?.filter === 'Dummy' && inferred.target.inferred === true
+    && /every row of the window is on Dummy/.test(inferred.target.inferredFrom ?? '') && inferred.target.instances === 'followed', JSON.stringify(inferred?.target));
+  ok('...and the ledger is the one --target Dummy gives, row for row (the rows that name no unit counted by the read for a unit alone: 0 there, null under --target)',
+    typed?.target?.inferred === false && strip(inferred) === strip(typed) && inferred.target.noUnit === 0 && typed.target.noUnit === null, `${inferred?.target?.noUnit} ${typed?.target?.noUnit}`);
+  const text = run('--capture', dummyLog);
+  ok('...the printed ledger says the target was not given and what the rows named', text.status === 0
+    && /^ {2}no --target was given: every row of the window is on Dummy, so the window is read as --target Dummy$/m.test(text.stdout), text.stdout.split('\n').slice(0, 14).join(' | '));
+  const old = asJson(run('--capture', augustLog, '--json'));
+  ok('a pre-patch window of the Dummy is priced on what the row said then, as a typed --target Dummy is', old?.target?.inferred === true && old.target.pricedAs === 'none', JSON.stringify(old?.target));
+  const mixed = run('--capture', mixedLog);
+  ok('rows on two units and no --target: refused, both listed with their rows, the way out named', mixed.status !== 0
+    && new RegExp(`Tester: the rows of this window land on 2 units - Dummy \\(4\\), ${other} \\(2\\): name the one to read with --target <unit>`).test(mixed.stderr)
+    && /--price-as reference is the open-world read/.test(mixed.stderr), mixed.stderr.trim());
+  const open = asJson(run('--capture', mixedLog, '--price-as', 'reference', '--json'));
+  ok('...--price-as reference reads every row, priced on reference, as the command used to', open?.target?.filter === null && open.target.pricedAs === 'reference'
+    && open.target.inferred === false && (open.rows ?? []).find((r) => r.id === 'Not_A_Model_Skill')?.liveHits === 6, JSON.stringify(open?.target));
+  rmSync(dir, { recursive: true, force: true });
+} catch (e) { crashed(e); }
+
+// --- a row that names no unit is not a unit -----------------------------------------------
+// The combat log's reader reads a damage row with no targetKind against `?#<uid>`
+// (`?#-1` with no target at all): a unit `?` that no --target can name. Taken
+// as a unit, one such row beside a dummy log's every other row refused the run
+// with a way out (--target <unit>) that cannot name it, a log of nothing else was
+// "on ?, which the model cannot stand on", and beside a boss `?` was listed
+// among the units whose rows were left out.
+group('verify: with no --target, rows that name no unit - `?` from the log\'s reader, `???` from the probe - are counted apart and said, never taken for a unit');
+if (on) try {
+  const { inferTarget } = await import('../src/verify.mjs');
+  const yes = () => true;
+  const beside = inferTarget({ units: [{ unit: 'Dummy', rows: 5 }, { unit: '?', rows: 1 }], accepts: yes });
+  ok('one row on ? beside five on the Dummy: the Dummy, the row counted apart and said', beside.unit === 'Dummy' && beside.noUnit === 1 && beside.leftOut.length === 0
+    && beside.why === 'every row of the window that names a unit is on Dummy (1 row names none: no target kind in the log, or a name not yet resolved)', JSON.stringify(beside));
+  const probe = inferTarget({ units: [{ unit: 'Dummy', rows: 5 }, { unit: '???', rows: 2 }], accepts: yes });
+  ok('...the probe\'s ??? the same', probe.unit === 'Dummy' && probe.noUnit === 2 && /\(2 rows name none: /.test(probe.why), JSON.stringify(probe));
+  const plain = inferTarget({ units: [{ unit: 'Dummy', rows: 5 }], accepts: yes });
+  ok('...and a window with none says every row, as before, with nothing counted apart', plain.why === 'every row of the window is on Dummy' && plain.noUnit === 0, JSON.stringify(plain));
+  const all = inferTarget({ units: [{ unit: '?', rows: 6 }], accepts: yes });
+  ok('every row on ?, even where the model would take it: refused - the rows name no unit, --target cannot name them, --price-as is the way', !all.unit
+    && /^the 6 rows of this window name no unit \(no target kind in the log, or a name not yet resolved\), which --target cannot name - price every row on one target with --price-as <target>/.test(all.refuse ?? ''), JSON.stringify(all));
+  const units = [{ unit: 'Ratsar', rows: 120 }, { unit: 'Crab_Z1D', rows: 3 }, { unit: '?', rows: 4 }];
+  const boss = inferTarget({ units, bossKind: 'Ratsar', accepts: yes });
+  ok('beside a boss: the boss, ? not among the units left out, its rows counted apart', boss.unit === 'Ratsar' && boss.leftOut.map((u) => `${u.unit}:${u.rows}`).join() === 'Crab_Z1D:3'
+    && boss.noUnit === 4, JSON.stringify(boss));
+  const several = inferTarget({ units, accepts: yes });
+  ok('several units and no boss: refused with the units listed, ? not among them, the rows that name none said apart', !several.unit
+    && /land on 2 units - Ratsar \(120\), Crab_Z1D \(3\), and 4 rows name no unit \(no target kind in the log, or a name not yet resolved\): name the one to read with --target <unit>/.test(several.refuse ?? ''),
+    several.refuse);
+
+  // The command, on the documented combat log with targetKind dropped from its damage rows.
+  const ex = (n) => fileURLToPath(new URL(`../docs/examples/${n}`, import.meta.url));
+  const lines = readFileSync(ex('combat-log.jsonl'), 'utf8').trim().split('\n');
+  const { encounter, ...head } = JSON.parse(lines[0]);
+  const events = lines.slice(1).map((l) => JSON.parse(l));
+  const dir = mkdtempSync(join(tmpdir(), 'bench-verify-nounit-'));
+  // (Each damage row in turn: `kinds[i]` is its targetKind - null drops it - and
+  // the rest keep theirs.)
+  const write = (name, hdr, kinds) => {
+    let i = 0;
+    const ev = events.map((e) => {
+      if (e.kind !== 'damage' || i >= kinds.length) return e;
+      const k = kinds[i++];
+      const { targetKind, ...rest } = e;
+      return k === null ? rest : k === undefined ? e : { ...rest, targetKind: k };
+    });
+    const f = join(dir, name);
+    writeFileSync(f, [JSON.stringify(hdr), ...ev.map((e) => JSON.stringify(e))].join('\n') + '\n');
+    return f;
+  };
+  const damage = events.filter((e) => e.kind === 'damage').length;
+  ok('premise: the example log holds 6 damage rows, all on the Dummy, and names the Dummy its encounter', damage === 6
+    && events.filter((e) => e.kind === 'damage').every((e) => e.targetKind === 'Dummy') && encounter?.bossKind === 'Dummy', JSON.stringify(encounter));
+  const BENCH = fileURLToPath(new URL('../bin/bench.mjs', import.meta.url));
+  const run = (log, ...a) => spawnSync(process.execPath, [BENCH, 'verify', '--capture', log, '--import', ex('sheet-warrior.json'), ...a],
+    { encoding: 'utf8', env: { ...process.env, NO_COLOR: '1' }, timeout: 180_000 });
+  const readJson = (p) => { try { return JSON.parse(readFileSync(p, 'utf8')); } catch { return null; } };
+  // One row with no targetKind, the encounter block taken out.
+  const oneOut = join(dir, 'one.json');
+  const one = run(write('one.jsonl', head, [null]), '--json', oneOut);
+  const oj = readJson(oneOut);
+  ok('one damage row with no targetKind, no encounter named: read as --target Dummy, the row counted apart in --json and said in the text', one.status === 0
+    && oj?.target?.filter === 'Dummy' && oj.target.inferred === true && oj.target.noUnit === 1 && JSON.stringify(oj.target.otherUnits) === '[]'
+    && /^ {2}no --target was given: every row of the window that names a unit is on Dummy \(1 row names none: no target kind in the log, or a name not yet resolved\), so the window is read as --target Dummy$/m.test(one.stdout),
+    `${one.status} ${JSON.stringify(oj?.target)} ${one.stderr.slice(-300)}`);
+  // Every damage row with no targetKind.
+  const none = run(write('none.jsonl', head, Array(damage).fill(null)));
+  ok('...every damage row with none: refused, the rows said to name no unit, --price-as named', none.status !== 0
+    && /Tester: the 6 rows of this window name no unit \(no target kind in the log, or a name not yet resolved\), which --target cannot name - price every row on one target with --price-as <target>/.test(none.stderr),
+    none.stderr.trim().slice(-400));
+  // The encounter kept, one row on another unit and one with no targetKind.
+  const bossOut = join(dir, 'boss.json');
+  const bossRun = run(write('boss.jsonl', { ...head, encounter }, [null, 'Crab_Z1D']), '--json', bossOut);
+  const bj = readJson(bossOut);
+  ok('...beside a boss in the header: the boss, the other unit left out, ? not among them, the row that names none counted and said', bossRun.status === 0
+    && bj?.target?.filter === 'Dummy' && bj.target.noUnit === 1 && bj.target.otherUnits.map((u) => `${u.unit}:${u.rows}`).join() === 'Crab_Z1D:1'
+    && /^ {2}no --target was given: the log's header names Dummy as its encounter, so the window is read as --target Dummy; the rows on Crab_Z1D \(1\) are in no figure below, nor the 1 row that names no unit$/m.test(bossRun.stdout),
+    `${bossRun.status} ${JSON.stringify(bj?.target)} ${bossRun.stdout.split('\n').filter((l) => /--target/.test(l)).join(' | ')}`);
+  rmSync(dir, { recursive: true, force: true });
+} catch (e) { crashed(e); }
+
+// --- under --target, the rows that name no unit are not counted ---------------------------
+// Only the read for a unit (no --target) counts the rows that name none. Under
+// --target the ledger wrote `target.noUnit: 0` beside a window holding one -
+// a judge told no row lacked a unit, while combatLog.problems in the same file
+// said one did.
+group('verify: under --target the rows that name no unit are not counted - target.noUnit is null there, never 0 beside a row that names none');
+if (on) try {
+  const ex = (n) => fileURLToPath(new URL(`../docs/examples/${n}`, import.meta.url));
+  const lines = readFileSync(ex('combat-log.jsonl'), 'utf8').trim().split('\n');
+  const { encounter, ...head } = JSON.parse(lines[0]);
+  // (The first damage row with its targetKind dropped, the encounter taken out.)
+  let dropped = false;
+  const events = lines.slice(1).map((l) => JSON.parse(l)).map((e) => {
+    if (e.kind !== 'damage' || dropped) return e;
+    dropped = true;
+    const { targetKind, ...rest } = e;
+    return rest;
+  });
+  ok('premise: one damage row of the example log lost its targetKind', dropped && !!encounter);
+  const dir = mkdtempSync(join(tmpdir(), 'bench-verify-nounit-target-'));
+  const log = join(dir, 'one.jsonl');
+  writeFileSync(log, [JSON.stringify(head), ...events.map((e) => JSON.stringify(e))].join('\n') + '\n');
+  const BENCH = fileURLToPath(new URL('../bin/bench.mjs', import.meta.url));
+  const run = (...a) => spawnSync(process.execPath, [BENCH, 'verify', '--capture', log, '--import', ex('sheet-warrior.json'), ...a],
+    { encoding: 'utf8', env: { ...process.env, NO_COLOR: '1' }, timeout: 180_000 });
+  const readJson = (p) => { try { return JSON.parse(readFileSync(p, 'utf8')); } catch { return null; } };
+  const typedOut = join(dir, 'typed.json');
+  const typed = run('--target', 'Dummy', '--json', typedOut);
+  const tj = readJson(typedOut);
+  ok('--target Dummy on a window with a row that names no unit: noUnit null (not counted), not 0, while the log\'s own problems say the row', typed.status === 0
+    && tj?.target?.filter === 'Dummy' && tj.target.inferred === false && tj.target.inferredFrom === null && tj.target.noUnit === null
+    && (tj.combatLog?.problems ?? []).some((p) => /^1 damage event lacks a target or its targetKind/.test(p)),
+    `${typed.status} ${JSON.stringify(tj?.target)} ${JSON.stringify(tj?.combatLog?.problems)} ${typed.stderr.slice(-300)}`);
+  // (With no --target the same window counts it: the group above, 1.)
+  rmSync(dir, { recursive: true, force: true });
+} catch (e) { crashed(e); }
 
 // --- a level is not a difficulty -----------------------------------------------
 // Veteran and Heroic both make every foe at MaxLevel (ent.FoeGenerator.
@@ -46702,6 +47070,1268 @@ if (on) await (async () => { try {
     ok('a fight that ROLLS its crits hands over no decomposition', rolled.throughput.lines.every((x) => !x.split));
   }
 } catch (e) { crashed(e); } })();
+
+// --- the bar -----------------------------------------------------------------------------
+// MATCH was ±3% per hit and nothing knew how many hits a mean was over: a swing
+// rolls ±10% of its value, so its mean needs about 128 ordinary swings for ±1%
+// at 95%, and nothing defined or measured the owner's ~99%. judgeLines holds
+// each line to a named, provisional band with the interval of its mean, holds a
+// line that rolls nothing exactly to the log's rounding, and says whether the
+// window meets the band and how many more hits would settle it.
+group('verify: the bar - each line held to a band with its interval, a line that rolls nothing held exactly to the log\'s rounding, and the window\'s verdict with how many more hits settle it');
+if (on) try {
+  const { judgeLines, ACCURACY_BAR, tQuantile, normalQuantile } = await import('../src/verify.mjs');
+  ok('the bar is named and provisional: ±1% per hit at 95%', ACCURACY_BAR.perHit === 0.01 && ACCURACY_BAR.confidence === 0.95 && ACCURACY_BAR.provisional === true);
+  ok('the quantiles are the tables\' - z 1.95996, t(1) 12.706, t(2) 4.303, t(5) 2.571, t(30) 2.042',
+    Math.abs(normalQuantile(0.975) - 1.959964) < 1e-5 && Math.abs(tQuantile(0.975, 1) - 12.7062) < 1e-3 && Math.abs(tQuantile(0.975, 2) - 4.3027) < 1e-3
+      && Math.abs(tQuantile(0.975, 5) - 2.5706) < 5e-3 && Math.abs(tQuantile(0.975, 30) - 2.0423) < 1e-3);
+  const row = (over) => ({
+    status: 'BOTH', id: 'Skill_X', parts: [], liveHits: 5, liveMean: 230, liveDamage: 1150, liveSd: 0, modelMean: 229.3, logLift: 0.5, liveIntegrality: 1,
+    liveNonCritHits: 5, liveNonCritMin: 230, liveNonCritMax: 230, modelNonCrit: 229.3, liveCritHits: 0, modelCrit: 358.2,
+    // The model's fight booked each half at one value (sim.mjs splitTally's extremes).
+    modelNonCritMin: 229.3, modelNonCritMax: 229.3, modelCritMin: 358.2, modelCritMax: 358.2, ...over,
+  });
+  const cmpOf = (rows, totals = {}) => ({ rows, totals: { coverage: 1, phantom: 0, ...totals } });
+  const lineOf = (r, opts) => judgeLines(cmpOf([r]), opts).lines[0];
+  // --- a line that rolls nothing ---------------------------------------------------------
+  const exact = lineOf(row());
+  ok('a line that rolls nothing, one value a half: held exactly - the model\'s 229.3 is the logged 230, the ceiling of it',
+    exact.kind === 'exact' && exact.verdict === 'met' && exact.halves[0].exact === true && exact.halves[0].logged === 230 && exact.more === null, JSON.stringify(exact));
+  const notExact = lineOf(row({ modelMean: 231.2, modelNonCrit: 231.2, modelNonCritMin: 231.2, modelNonCritMax: 231.2 }));
+  ok('...and 231.2 is not: off, however few hits, and no count of them changes that', notExact.kind === 'exact' && notExact.verdict === 'off' && notExact.more === null);
+  ok('...a crit half is held the same way, each to its own', lineOf(row({ liveHits: 7, liveCritHits: 2, liveCritMin: 359, liveCritMax: 359 })).halves.map((h) => `${h.half}:${h.exact}`).join() === 'ordinary:true,critical:true');
+  const frac = lineOf(row({ liveIntegrality: 0, logLift: 0, liveMean: 23.75, modelMean: 23.748, modelNonCrit: 23.748, modelNonCritMin: 23.748, modelNonCritMax: 23.748, liveNonCritMin: 23.75, liveNonCritMax: 23.75 }));
+  const fracOff = lineOf(row({ liveIntegrality: 0, logLift: 0, liveMean: 23.75, modelMean: 23.76, modelNonCrit: 23.76, modelNonCritMin: 23.76, modelNonCritMax: 23.76, liveNonCritMin: 23.75, liveNonCritMax: 23.75 }));
+  ok('a fractional stream is the hit to the hundredth: 23.748 is the logged 23.75, 23.76 is not', frac.verdict === 'met' && fracOff.verdict === 'off', JSON.stringify([frac.halves, fracOff.halves]));
+  const states = lineOf(row({ liveNonCritMin: 220, liveNonCritMax: 240, liveSd: 8, liveHits: 40, liveDamage: 9200 }));
+  ok('...one that shows several values is a mix of states, held by its mean', states.kind === 'mean' && states.states === true && Array.isArray(states.ci));
+  ok('...and one folded from several model lines is never held exactly', lineOf(row({ parts: ['Step2'] })).kind === 'mean');
+  // --- a line that rolls -------------------------------------------------------------------
+  // Held by each half's mean (here the window holds ordinary swings only).
+  const rolls = (id) => id === 'Swing';
+  const n = 100;
+  const swing = row({ id: 'Swing', liveHits: n, liveMean: 100, liveDamage: 100 * n, liveSd: 6, modelMean: 99.5, modelNonCrit: 99.5, modelNonCritMin: 99.5, modelNonCritMax: 99.5,
+    liveNonCrit: 100, liveNonCritSd: 6, liveNonCritMin: 90, liveNonCritMax: 110, liveNonCritHits: n });
+  const swingAt = (hits, over = {}) => ({ ...swing, liveHits: hits, liveDamage: 100 * hits, liveNonCritHits: hits, ...over });
+  const s = lineOf(swing, { rolls, rollRange: 0.1 });
+  const seRel = (100 / (100 * 100)) * (6 / Math.sqrt(n));
+  const half = tQuantile(0.975, n - 1) * seRel;
+  ok('a rolled line is held by each half\'s mean: the ordinary half\'s interval is t(n-1) times its spread over the root of its count',
+    s.kind === 'halves' && s.halves.length === 1 && Math.abs(s.halves[0].delta) < 1e-12 && Math.abs(s.halves[0].ci[0] + half) < 1e-12
+      && Math.abs(s.halves[0].ci[1] - half) < 1e-12 && !s.halves[0].sdFrom, JSON.stringify(s));
+  ok('...an interval that straddles the band is unsettled, with the count that would settle it', s.verdict === 'unsettled' && s.more > 0, `${s.verdict} ${s.more}`);
+  const at = (hits) => lineOf(swingAt(hits), { rolls, rollRange: 0.1 });
+  ok('...and it is the least: that many more hits in the same spread settle it, one fewer does not',
+    at(n + s.more).verdict === 'met' && at(n + s.more - 1).verdict === 'unsettled', `${n + s.more}: ${JSON.stringify(at(n + s.more).halves[0].ci)}`);
+  const off = lineOf({ ...swing, modelMean: 104.5, modelNonCrit: 104.5, modelNonCritMin: 104.5, modelNonCritMax: 104.5 }, { rolls, rollRange: 0.1 });
+  ok('a line whose interval is outside the band is off', off.verdict === 'off' && off.more === null && off.halves[0].ci[0] > 0.01);
+  const lucky = lineOf(swingAt(3, { liveSd: 0, liveNonCritSd: 0, liveNonCritMin: 100, liveNonCritMax: 100 }), { rolls, rollRange: 0.1 });
+  ok('three swings that happened to log one value do not make an interval of zero: the half\'s spread is never under the roll\'s own',
+    lucky.kind === 'halves' && lucky.halves[0].sdFrom === 'roll' && Math.abs(lucky.halves[0].sd - (100 * 0.1) / Math.sqrt(3)) < 1e-9 && lucky.verdict === 'unsettled', JSON.stringify(lucky));
+  ok('a pool has no per-hit claim to hold', lineOf(row({ globalPool: true })).kind === 'pool' && lineOf(row({ globalPool: true })).verdict === null);
+  ok('one hit of a folded line: no spread, unsettled, and no count can be named from it', (() => {
+    const one = lineOf(row({ parts: ['Step2'], liveHits: 1, liveDamage: 230, liveSd: null }));
+    return one.verdict === 'unsettled' && one.ci === null && one.more === null;
+  })());
+  // --- the window ----------------------------------------------------------------------------
+  const both = judgeLines(cmpOf([row(), swingAt(20000)]), { rolls, rollRange: 0.1 });
+  const P = 5 * (229.3 + 0.5) + 20000 * (99.5 + 0.5);
+  const D = 1150 + 2_000_000;
+  ok('every priced hit together: the capture\'s own hits at the model\'s (lifted) hit, against what they dealt',
+    Math.abs(both.perHit.delta - (P / D - 1)) < 1e-12 && both.perHit.hits === 20005 && both.perHit.lines === 2, JSON.stringify(both.perHit));
+  ok('...inside the band, every line met, all covered, nothing phantom: the window meets it', both.verdict === 'met' && both.why.length === 0 && both.counts.met === 2, JSON.stringify(both));
+  const missing = judgeLines(cmpOf([row()], { coverage: 0.97 }), {});
+  ok('3% of the damage MISSING against a 1% band: off, and said', missing.verdict === 'off' && missing.why.some((w) => /3\.0% of the damage recorded is MISSING/.test(w)), JSON.stringify(missing.why));
+  ok('a PHANTOM line: off', judgeLines(cmpOf([row()], { phantom: 1 }), {}).verdict === 'off');
+  ok('a line shown off makes the window off, and names it', (() => {
+    const j = judgeLines(cmpOf([row({ modelMean: 231.2, modelNonCrit: 231.2, modelNonCritMin: 231.2, modelNonCritMax: 231.2 }), swingAt(20000)]), { rolls, rollRange: 0.1 });
+    return j.verdict === 'off' && j.why.some((w) => /1 line is off: Skill_X/.test(w));
+  })());
+  ok('a wider band given with --bar is said not to be the provisional one', judgeLines(cmpOf([row()]), { bar: 0.05 }).bar.provisional === false
+    && judgeLines(cmpOf([row()]), {}).bar.provisional === true);
+  ok('nothing priced: no verdict', judgeLines(cmpOf([]), {}).verdict === null && judgeLines(cmpOf([]), {}).perHit === null);
+
+  // --- the command ------------------------------------------------------------------------
+  const { bootFacts } = await import('../src/capture.mjs');
+  const { dirname } = await import('node:path');
+  const game = dirname(requireBoot());
+  const boot = bootFacts(game);
+  const engine = createEngine({ quiet: true });
+  const slotIds = ['Slot_Weapon1', 'Slot_Head', 'Slot_Chest', 'Slot_Hands', 'Slot_Legs', 'Slot_Feet'];
+  const gear = slotIds.map((slot) => engine.cat.candidates(slot, { aptitude: 'Fighter', charLevel: 25 })[0]).filter(Boolean);
+  const chainId = (() => {
+    const l = emptyLoadout(cat, 'Warrior', 25);
+    l.gear.Slot_Weapon1 = { item: gear[0].item.id, rarity: gear[0].rarity, stars: 0, level: 25 };
+    return engine.plan.resolve(l, 3).filler?.[0]?.prof.id ?? null;
+  })();
+  const t0 = Math.max(Date.now(), boot.mtimeMs + 60_000);
+  const dir = mkdtempSync(join(tmpdir(), 'bench-verify-bar-'));
+  const log = join(dir, 'bar.csv');
+  writeFileSync(log, [
+    'ts_ms,event,source,target,skill_id,amount,crit,stacks,max_stacks,extra',
+    `${t0},session,,,bench-probe,10,,,,probe=v10;boot_bytes=${boot.bytes};boot_mtime_ms=${Math.floor(boot.mtimeMs / 1000) * 1000}`,
+    `${t0 + 500},snap,Tester,,,,,,,level=25;key=k1`,
+    ...gear.map((g) => `${t0 + 500},snap_gear,Tester,,${g.item.id},,,,,upgrade=0;rarity=${g.rarity};level=25`),
+    ...[0, 1, 2, 3, 4, 5, 6, 7].map((i) => `${t0 + 1000 + 1500 * i},inflict,Tester,Dummy#3,${chainId},${30 + (i % 4)},0,,,affinity=Physical;hits=1;tlvl=1`),
+    '',
+  ].join('\n'));
+  const BENCH = fileURLToPath(new URL('../bin/bench.mjs', import.meta.url));
+  const run = (...a) => spawnSync(process.execPath, [BENCH, 'verify', '--character', 'Tester', '--class', 'Warrior', '--capture', log, '--target', 'Dummy', ...a],
+    { encoding: 'utf8', env: { ...process.env, NO_COLOR: '1' }, timeout: 180_000 });
+  const asJson = (r) => { try { return JSON.parse(r.stdout); } catch { return null; } };
+  const j = asJson(run('--json'));
+  const chain = j?.rows?.find((r) => r.id === chainId);
+  ok('--json carries the window\'s judgement and each line\'s own: the swing held by its ordinary half\'s mean, over its 8 hits - and what rolls, read off the installed bytecode, and the family OFF is held to',
+    ['met', 'off', 'unsettled'].includes(j?.accuracy?.verdict)
+    && j.accuracy.bar.perHit === 0.01 && chain?.bar?.kind === 'halves' && chain.bar.hits === 8 && chain.bar.halves.length === 1 && chain.bar.halves[0].half === 'ordinary'
+    && Array.isArray(chain.bar.halves[0].ci) && j.accuracy.perHit?.hits >= 8
+    && j.accuracy.rolls?.read === true && /^\$HSkill\.getEffectRange@\d+$/.test(j.accuracy.rolls.from ?? '')
+    && j.accuracy.tests >= 2 && Math.abs(j.accuracy.offLevel - (1 - 0.05 / j.accuracy.tests)) < 1e-12,
+    JSON.stringify([j?.accuracy, chain?.bar]));
+  const text = run();
+  ok('the printed ledger says the band, the family OFF is held to, the verdict and every priced hit together, and lists the line', text.status === 0
+    && /^BAR {2}±1% per hit, 95% intervals; OFF at \d+\.\d+% over its \d+ tests? \(Holm\): (met|OFF|unsettled) {2}\(the provisional default - --bar <percent> sets the band\)$/m.test(text.stdout)
+    && /^ {2}every priced hit together: [+-]\d+\.\d% \([+-]\d+\.\d% \.\. [+-]\d+\.\d%\) over 8 hits on 1 line/m.test(text.stdout)
+    && new RegExp(`^ {2}${chainId.slice(0, 33)}`, 'm').test(text.stdout.split(/^BAR/m)[1] ?? ''), text.stdout.split(/^BAR/m)[1]?.slice(0, 600) ?? text.stderr.slice(-400));
+  // --bar 99, worked by hand from the inputs: the 8 swings log 30, 31, 32, 33
+  // twice - a mean of 31.5, all ordinary. A swing rolls, so the half's spread
+  // is at least the roll's, 31.5 x WeaponAttack_RandomRange / sqrt(3), and
+  // its interval is t(7) = 2.365 times that over sqrt(8): at the roll's 10%,
+  // 2.365 x 1.819 / 2.828 / 31.5 = 4.8% of the mean either side, so wider
+  // than that only for a model hit far from 31.5. Every priced hit together
+  // is that line with its crit mix's spread (no crit in 8 at a chance under
+  // a half moves the hit by no more than half of crit - ordinary) - a few
+  // tens of percent at most. So with the model's swing anywhere between a
+  // sixth and twice 31.5, every interval sits inside ±99%: met, line and
+  // window both.
+  const wide = asJson(run('--bar', '99', '--json'));
+  const wideChain = wide?.rows?.find((r) => r.id === chainId);
+  const roll = cdb.byId('constant').get('WeaponAttack_RandomRange')?.v?.float;
+  ok('premise: the swing is rolled by a tenth either way, and the model\'s swing is between a sixth of the logged mean and twice it', Math.abs(roll - 0.1) < 1e-9
+    && wideChain?.modelMean > 31.5 / 6 && wideChain.modelMean < 63, `${roll} ${wideChain?.modelMean}`);
+  ok('--bar 99 holds the same window to ±99%, is said not to be the provisional band, and judges by it: met, as worked by hand', wide?.accuracy?.bar?.perHit === 0.99
+    && wide.accuracy.bar.provisional === false && wide.accuracy.perHit.verdict === 'met' && wideChain?.bar?.verdict === 'met' && wide.accuracy.verdict === 'met',
+    JSON.stringify(wide?.accuracy));
+  const bad = run('--bar', 'abc');
+  ok('a --bar that is not a percent is refused', bad.status !== 0 && /--bar needs the per-hit band as a percent/.test(bad.stderr), bad.stderr.trim());
+  rmSync(dir, { recursive: true, force: true });
+} catch (e) { crashed(e); }
+
+// --- the help says every way a window is OFF ----------------------------------------------
+// Verify's help said a window is OFF "only where a test clears the band at its
+// level among the window's tests (Holm)", while the judge also makes it OFF with
+// no test at all: MISSING over the band, a PHANTOM line, an exact half that is
+// not the logged value, a crit rate the model holds at 0 or 1 broken. A judge
+// that reads the help is told those cannot make a window OFF.
+group('verify: the help names every way the judge makes a window OFF - a test past its Holm level, MISSING over the band, a PHANTOM line, an exact half not logged, a 0/1 crit rate broken');
+if (on) try {
+  const { judgeLines } = await import('../src/verify.mjs');
+  const cmpOf = (rows, totals = {}) => ({ rows, totals: { coverage: 1, phantom: 0, ...totals } });
+  const row = (over = {}) => ({
+    status: 'BOTH', id: 'Skill_X', parts: [], liveHits: 5, liveMean: 230, liveDamage: 1150, liveSd: 0, modelMean: 229.3, logLift: 0.5, liveIntegrality: 1,
+    liveNonCritHits: 5, liveNonCritMin: 230, liveNonCritMax: 230, modelNonCrit: 229.3, liveCritHits: 0, modelCrit: null, modelCritRate: 0,
+    modelNonCritMin: 229.3, modelNonCritMax: 229.3, modelCritChanceMin: 0, modelCritChanceMax: 0, ...over,
+  });
+  // Each deterministic way, as the judge takes it: none is a test of the family.
+  const ways = {
+    'MISSING is over the band': judgeLines(cmpOf([row()], { coverage: 0.97 }), {}),
+    'a line is PHANTOM': judgeLines(cmpOf([row()], { phantom: 1 }), {}),
+    'an exact half is not the logged value': judgeLines(cmpOf([row({ modelMean: 231.2, modelNonCrit: 231.2, modelNonCritMin: 231.2, modelNonCritMax: 231.2 })]), {}),
+    'a 0/1 crit rate is broken': judgeLines(cmpOf([row({ liveMean: 255.8, liveDamage: 1279, liveCritHits: 1, liveNonCritHits: 4, liveCritMin: 359, liveCritMax: 359 })]), {}),
+  };
+  ok('premise: each of them makes the window OFF', Object.values(ways).every((j) => j.verdict === 'off'), JSON.stringify(Object.entries(ways).map(([k, j]) => [k, j.verdict, j.why])));
+  const help = spawnSync(process.execPath, [fileURLToPath(new URL('../bin/bench.mjs', import.meta.url)), '--help'], { encoding: 'utf8', env: { ...process.env, NO_COLOR: '1' }, timeout: 60_000 });
+  const said = help.stdout.replace(/\s+/g, ' ');
+  const off = /The window is OFF where a test clears the band at its Holm level among the window's tests, or where ([^;]*);/.exec(said)?.[1] ?? '';
+  ok('verify\'s help says the window is OFF where a test clears the band at its Holm level - and not that it is OFF only there', help.status === 0 && off !== ''
+    && !/The window is OFF only where/.test(said), said.slice(said.indexOf('THE BAR'), said.indexOf('THE BAR') + 900));
+  for (const way of Object.keys(ways)) ok(`...and names ${way}`, off.includes(way), off);
+  ok('...and says a line in a mix of states stays out of the priced hits together where its value lies inside the fight\'s range, and is priced at the range\'s nearest end where it lies outside',
+    /a mix of states: it stays unsettled, and out of the priced hits together where the value lies inside the fight's range - outside it, priced there at the range's nearest end\)/.test(said));
+} catch (e) { crashed(e); }
+
+// --- exact needs one value a half on both sides ------------------------------------------
+// The exact rule took the model's per-half figure as one value, but it is a mean
+// over the model's own fight, which books a line in every state it played it in.
+// On the 2026-10-13 Warrior (Emsai) the window caught Tear Reality's three crits
+// at 571 in one state, and the fight booked its crit anywhere from 561.51 to
+// 782.72 (mean 665.82, moving with the press order under --replay): the bar
+// called it OFF "exactly", and that one line made the whole window OFF.
+group('verify: a line is held exactly only where both sides hold it at one value a half - one logged value against the model fight\'s several is a mix of states, never off');
+if (on) try {
+  const { judgeLines } = await import('../src/verify.mjs');
+  const { foldSplit } = await import('../src/sim.mjs');
+  const cmpOf = (rows) => ({ rows, totals: { coverage: 1, phantom: 0 } });
+  // Tear Reality as the 2026-10-13 window and the model's fight held it:
+  // three crits logged at 571, the fight's crit 561.51 to 782.72 (mean 665.82).
+  const tear = (over = {}) => ({
+    status: 'BOTH', id: 'GA_Demon_Skill1', parts: [], liveHits: 3, liveMean: 571, liveDamage: 1713, liveSd: 0, liveIntegrality: 1, logLift: 0.5,
+    modelMean: 582.36, modelNonCrit: 381.0, modelCrit: 665.82, modelCritRate: 0.707,
+    modelNonCritMin: 365.71, modelNonCritMax: 440.02, modelCritMin: 561.51, modelCritMax: 782.72,
+    liveNonCritHits: 0, liveNonCritMin: null, liveNonCritMax: null, liveCritHits: 3, liveCritMin: 571, liveCritMax: 571, ...over,
+  });
+  for (const at of [571, 562]) {
+    const j = judgeLines(cmpOf([tear({ liveMean: at, liveDamage: 3 * at, liveCritMin: at, liveCritMax: at })]), {});
+    const l = j.lines[0];
+    ok(`three crits logged at ${at} against the fight's 561.51..782.72: not held exactly, not off - unsettled, a mix of states no count of hits settles`,
+      l.kind === 'mean' && l.states === 'model' && l.verdict === 'unsettled' && l.more === null && /no count of hits settles a mix of states; --replay or a one-state window does/.test(l.why)
+        && l.range[0].range[0] === 561.51 && l.range[0].range[1] === 782.72, JSON.stringify(l));
+    ok(`...and the window is not off for it, nor names it among lines off (${at})`, j.counts.off === 0 && j.verdict !== 'off'
+      && !j.why.some((w) => /GA_Demon_Skill1/.test(w) && /off/.test(w)), JSON.stringify([j.verdict, j.why]));
+  }
+  {
+    // (Without a crit rate, so the range's spread is the only one the model names.)
+    const j = judgeLines(cmpOf([tear({ modelCritRate: null })]), {});
+    const l = j.lines[0];
+    ok('one value logged and no spread in the window: the line takes the spread of the model\'s range, (782.72 - 561.51)/sqrt(12), and its interval is not of zero width',
+      Math.abs(l.sd - (782.72 - 561.51) / Math.sqrt(12)) < 1e-9 && l.sdFrom === 'range' && l.ci && l.ci[1] - l.ci[0] > 0.1,
+      JSON.stringify([l.sd, l.ci]));
+    // (A line in a mix of states is not in the per-hit figure - the next
+    // group - so the window's interval is held on the same numbers folded
+    // from two model lines: held by its mean, and priced per hit.)
+    const f = judgeLines(cmpOf([tear({ modelCritRate: null, parts: ['Step2'] })]), {});
+    ok('...the same numbers on a folded line, held by its mean and priced per hit: the same spread, and the window\'s interval is not of zero width either',
+      f.lines[0].kind === 'mean' && !f.lines[0].states && Math.abs(f.lines[0].sd - (782.72 - 561.51) / Math.sqrt(12)) < 1e-9 && f.perHit.lines === 1
+        && f.perHit.ci && f.perHit.ci[1] - f.perHit.ci[0] > 0.1, JSON.stringify([f.lines[0].sd, f.perHit]));
+  }
+  // One value at the log's resolution, on both sides.
+  const plain = (over = {}) => ({
+    status: 'BOTH', id: 'Skill_X', parts: [], liveHits: 5, liveMean: 230, liveDamage: 1150, liveSd: 0, liveIntegrality: 1, logLift: 0.5,
+    modelMean: 229.3, modelNonCrit: 229.3, modelCrit: null, modelCritRate: 0, modelNonCritMin: 229.3, modelNonCritMax: 229.3,
+    liveNonCritHits: 5, liveNonCritMin: 230, liveNonCritMax: 230, liveCritHits: 0, ...over,
+  });
+  const at = (over) => judgeLines(cmpOf([plain(over)]), {}).lines[0];
+  const one = at();
+  ok('a range of one value, 229.3..229.3: held exactly, and the logged 230 is its ceiling - met', one.kind === 'exact' && one.verdict === 'met'
+    && one.halves[0].value === 230 && one.halves[0].exact === true, JSON.stringify(one));
+  const offOne = at({ modelMean: 231.2, modelNonCrit: 231.2, modelNonCritMin: 231.2, modelNonCritMax: 231.2 });
+  ok('...231.2..231.2 against the logged 230: off, and no count of hits changes that', offOne.kind === 'exact' && offOne.verdict === 'off' && offOne.halves[0].value === 232 && offOne.more === null, JSON.stringify(offOne));
+  const spread = at({ modelNonCritMin: 229.1, modelNonCritMax: 229.9 });
+  ok('229.1..229.9 is one value to a whole-number log (230 either end): held exactly, against that value', spread.kind === 'exact' && spread.verdict === 'met' && spread.halves[0].value === 230, JSON.stringify(spread));
+  const two = at({ modelNonCritMin: 229.1, modelNonCritMax: 230.2 });
+  ok('229.1..230.2 is two (230 and 231): a mix of states, unsettled', two.kind === 'mean' && two.states === 'model' && two.verdict === 'unsettled', JSON.stringify(two));
+  const old = at({ modelNonCritMin: undefined, modelNonCritMax: undefined });
+  ok('a row with no range (a ledger from before the fight kept one) is not held exactly', old.kind === 'mean' && !old.halves, JSON.stringify(old));
+  // The fractional stream: the probe writes Fmt.f2, the hit rounded half up to the hundredth.
+  const frac = (lo, hi, logged) => at({ liveIntegrality: 0, logLift: 0, liveMean: logged, liveDamage: 5 * logged, modelMean: (lo + hi) / 2, modelNonCrit: (lo + hi) / 2,
+    modelNonCritMin: lo, modelNonCritMax: hi, liveNonCritMin: logged, liveNonCritMax: logged });
+  ok('a fractional stream: 23.7451 is logged 23.75 (Fmt.f2 rounds half up), 23.7449 is not', frac(23.7451, 23.7451, 23.75).verdict === 'met' && frac(23.7449, 23.7449, 23.75).verdict === 'off',
+    JSON.stringify([frac(23.7451, 23.7451, 23.75).halves, frac(23.7449, 23.7449, 23.75).halves]));
+  ok('...23.751..23.754 is one hundredth, 23.741..23.749 is two', frac(23.751, 23.754, 23.75).kind === 'exact' && frac(23.741, 23.749, 23.75).states === 'model');
+
+  // The fight keeps the extremes, and a row folded from two lines keeps the widest.
+  {
+    const a = { ncDamage: 300, ncHits: 3, cDamage: 300, cHits: 2, ncLo: 90, ncHi: 110, cLo: 140, cHi: 160, pLo: 0.3, pHi: 0.5 };
+    const b = { ncDamage: 200, ncHits: 2, cDamage: 0, cHits: 0, ncLo: 80, ncHi: 120, pLo: 0, pHi: 0 };
+    const ab = foldSplit({ ...a }, b);
+    ok('two tallies folded: the sums add, each half\'s extremes are the wider of the two, a half one side never booked keeps the other\'s',
+      ab.ncDamage === 500 && ab.ncHits === 5 && ab.ncLo === 80 && ab.ncHi === 120 && ab.cLo === 140 && ab.cHi === 160 && ab.pLo === 0 && ab.pHi === 0.5, JSON.stringify(ab));
+    const { ncLo, ncHi, ...noRange } = b;
+    const half = foldSplit({ ...a }, noRange);
+    ok('...and a side that booked hits of a half without extremes drops that half\'s range', half.ncLo === undefined && half.ncHi === undefined && half.cLo === 140, JSON.stringify(half));
+  }
+  const r = compare({
+    modelLines: [
+      { id: 'S', name: 'S', hits: 5, total: { damage: 500 }, interval: null, split: { ncDamage: 300, ncHits: 3, cDamage: 200, cHits: 2, ncLo: 90, ncHi: 110, cLo: 95, cHi: 105, pLo: 0.4, pHi: 0.4 } },
+      { id: 'S#Step', name: 'S', hits: 5, total: { damage: 500 }, interval: null, split: { ncDamage: 300, ncHits: 3, cDamage: 200, cHits: 2, ncLo: 100, ncHi: 100, cLo: 99, cHi: 101, pLo: 0.4, pHi: 0.4 } },
+    ],
+    captureGroups: [{ key: 'S', hits: 2, total: 200, mean: 100, critRate: 0, integrality: 1, nonCrit: { hits: 2, mean: 100, min: 100, max: 100 }, crit: null }],
+  }).rows.find((x) => x.id === 'S');
+  ok('a BOTH row carries the model\'s range of each half, folded across the lines it is made of', r.modelNonCritMin === 90 && r.modelNonCritMax === 110
+    && r.modelCritMin === 95 && r.modelCritMax === 105 && r.modelCritChanceMin === 0.4 && r.modelCritChanceMax === 0.4, JSON.stringify(r));
+  {
+    const engine = createEngine({ quiet: true });
+    const l = emptyLoadout(cat, 'Warrior', 25);
+    l.gear.Slot_Weapon1 = { item: 'GA_Craft', rarity: 'Epic', stars: 3, level: 25 };
+    engine.plan.pruneSelection(l);
+    const kept = engine.evaluate(l, { rank: 3, target: engine.combat.foe('none', 25) }).throughput.lines.filter((x) => x.split && (x.total?.damage ?? 0) > 0);
+    const inside = (lo, m, hi) => lo - 1e-9 <= m && m <= hi + 1e-9;
+    ok('every line the fight keeps a decomposition for keeps its extremes too, and each half\'s mean lies between them',
+      kept.length > 3 && kept.every((x) => (x.split.ncHits <= 1e-9 || inside(x.split.ncLo, x.split.ncDamage / x.split.ncHits, x.split.ncHi))
+        && (x.split.cHits <= 1e-9 || inside(x.split.cLo, x.split.cDamage / x.split.cHits, x.split.cHi))),
+      kept.filter((x) => !(x.split.ncLo <= x.split.ncDamage / x.split.ncHits)).map((x) => x.id).join(','));
+  }
+} catch (e) { crashed(e); }
+
+// --- a mix of states is not in the per-hit figure -----------------------------------------
+// A line the window caught at one value a half where the model's fight booked it
+// at several (Tear Reality above: 571 on every crit against the fight's
+// 561.51..782.72, mean 665.82) is never off at the line - and it was still
+// priced into every priced hit together at the fight's mean. Beside a chain the
+// model has exactly right, 200 of its hits put that figure at +4.6% (+4.1% ..
+// +5.1%) and made the window OFF on a gap the judge itself calls never off: the
+// shape of a window cut warm from a session, replayed on a fight that starts cold.
+group('verify: a line in a mix of states is left out of every priced hit together, named there and held open - beside a chain the model has right, no count of its hits makes the window OFF');
+if (on) try {
+  const { judgeLines } = await import('../src/verify.mjs');
+  const cmpOf = (rows) => ({ rows, totals: { coverage: 1, phantom: 0 } });
+  const tear = (n) => ({
+    status: 'BOTH', id: 'GA_Demon_Skill1', parts: [], liveHits: n, liveMean: 571, liveDamage: 571 * n, liveSd: 0, liveIntegrality: 1, logLift: 0.5,
+    modelMean: 665.82, modelNonCrit: 381.0, modelCrit: 665.82, modelCritRate: 1,
+    modelNonCritMin: 365.71, modelNonCritMax: 440.02, modelCritMin: 561.51, modelCritMax: 782.72, modelCritChanceMin: 1, modelCritChanceMax: 1,
+    liveNonCritHits: 0, liveNonCritMin: null, liveNonCritMax: null, liveCritHits: n, liveCritMin: 571, liveCritMax: 571,
+  });
+  // A rolled swing the model has exactly right (99.5 lifted is the logged 100).
+  const swing = (n, over = {}) => ({
+    status: 'BOTH', id: 'Swing', parts: [], liveHits: n, liveMean: 100, liveDamage: 100 * n, liveSd: 5.8, liveIntegrality: 1, logLift: 0.5,
+    modelMean: 99.5, modelNonCrit: 99.5, modelCrit: null, modelCritRate: 0, modelNonCritMin: 99.5, modelNonCritMax: 99.5, modelCritChanceMin: 0, modelCritChanceMax: 0,
+    liveNonCrit: 100, liveNonCritSd: 5.8, liveNonCritHits: n, liveNonCritMin: 90, liveNonCritMax: 110, liveCritHits: 0, ...over,
+  });
+  const opts = { rolls: (id) => id === 'Swing', rollRange: 0.1, window: { onThisBuild: true, mixed: false, builds: [], played: 'replayed', pressesLogged: true } };
+  for (const nt of [40, 200, 400, 4000]) {
+    const j = judgeLines(cmpOf([tear(nt), swing(3000)]), opts);
+    const t = j.lines.find((l) => l.id === 'GA_Demon_Skill1');
+    ok(`Tear Reality x${nt} logged at 571 against the fight's 561.51..782.72, beside 3000 swings the model has right: a mix of states, and the window not OFF - unsettled, no count named`,
+      t.states === 'model' && t.verdict === 'unsettled' && !t.offAtWindow && j.verdict === 'unsettled' && j.more === null && /GA_Demon_Skill1/.test(j.moreWhy ?? ''),
+      JSON.stringify([j.verdict, j.why, j.perHit]));
+    ok(`...every priced hit together is the swings' alone, and names the line it left out, with its hits and why (x${nt})`,
+      j.perHit.lines === 1 && j.perHit.hits === 3000 && Math.abs(j.perHit.delta) < 1e-12 && j.perHit.verdict === 'met' && !j.perHit.offAtWindow
+        && JSON.stringify(j.perHit.leftOut.map((x) => [x.id, x.hits])) === JSON.stringify([['GA_Demon_Skill1', nt]])
+        && /each inside the model's range, against several in the model's fight: a mix of states - its mean never off/.test(j.perHit.leftOut[0].why) && j.perHit.atRangeEnd.length === 0,
+      JSON.stringify(j.perHit));
+    ok(`...and the line is held open at its share of every line priced (x${nt})`, j.open.length === 1 && j.open[0].id === 'GA_Demon_Skill1' && j.open[0].states === 'model'
+      && Math.abs(j.open[0].share - (571 * nt) / (571 * nt + 100 * 3000)) < 1e-12, JSON.stringify(j.open));
+  }
+  {
+    // Two of its hits, 0.4% of the damage: under the open share, so met - named, not hidden.
+    const j = judgeLines(cmpOf([tear(2), swing(3000)]), opts);
+    ok('two of its hits beside the swings, 0.4% of the damage: met, the line listed open and named as left out', j.verdict === 'met'
+      && j.open[0]?.id === 'GA_Demon_Skill1' && j.perHit.leftOut[0]?.id === 'GA_Demon_Skill1', JSON.stringify([j.verdict, j.why, j.open]));
+  }
+  {
+    // Leaving it out hides no line that is off.
+    const j = judgeLines(cmpOf([tear(200), swing(3000, { modelMean: 104.5, modelNonCrit: 104.5, modelNonCritMin: 104.5, modelNonCritMax: 104.5 })]), opts);
+    ok('a chain 5% off beside it is still found OFF - every priced hit together, and the line', j.verdict === 'off' && j.perHit.offAtWindow === true && j.perHit.lines === 1
+      && j.why.some((w) => /^1 line is off: Swing$/.test(w)), JSON.stringify(j.why));
+  }
+  {
+    const j = judgeLines(cmpOf([tear(200)]), opts);
+    ok('the line alone: every priced hit together holds no hit - no figure, no interval - and the window is unsettled, not "nothing to judge", the line open at its whole share',
+      j.verdict === 'unsettled' && j.perHit.lines === 0 && j.perHit.hits === 0 && j.perHit.delta === null && j.perHit.ci === null && j.perHit.leftOut[0]?.id === 'GA_Demon_Skill1'
+        && j.open[0]?.share === 1 && !j.why.some((w) => /^per hit/.test(w)) && j.why.some((w) => /GA_Demon_Skill1 \(100\.0%, \+16\.7%, a mix of states\)/.test(w)),
+      JSON.stringify([j.verdict, j.why, j.perHit]));
+  }
+} catch (e) { crashed(e); }
+
+// --- a value outside the model's range is priced at its nearest end -----------------------
+// The group above leaves out a line caught at one value a half against the
+// fight's several - and it left one out whatever the value was: Tear Reality
+// logged at 400 against the fight's 561.51..782.72, a value no state of the
+// fight logs, read "a mix of states, never off", and beside 3000 swings the
+// model has right no count of its hits made the window OFF (x4000: unsettled,
+// asking for a cold window, where it read +56.1% OFF priced at the fight's
+// mean). The 2026-10-13 Warrior's Tear Reality under --replay is such a line:
+// three crits at 571 against 573.82..574.2, which the log reads 574..575. And a
+// leftOut said "never off" of a line its own crit check made OFF.
+group('verify: a line in a mix of states logged outside the model\'s range is priced at the range\'s nearest end - with enough of its hits a formula error on it makes the window OFF');
+if (on) try {
+  const { judgeLines } = await import('../src/verify.mjs');
+  const cmpOf = (rows) => ({ rows, totals: { coverage: 1, phantom: 0 } });
+  // Tear Reality as the groups above hold it, every crit logged at `at`.
+  const tear = (n, at, over = {}) => ({
+    status: 'BOTH', id: 'GA_Demon_Skill1', parts: [], liveHits: n, liveMean: at, liveDamage: at * n, liveSd: 0, liveIntegrality: 1, logLift: 0.5,
+    modelMean: 665.82, modelNonCrit: 381.0, modelCrit: 665.82, modelCritRate: 1,
+    modelNonCritMin: 365.71, modelNonCritMax: 440.02, modelCritMin: 561.51, modelCritMax: 782.72, modelCritChanceMin: 1, modelCritChanceMax: 1,
+    liveNonCritHits: 0, liveNonCritMin: null, liveNonCritMax: null, liveCritHits: n, liveCritMin: at, liveCritMax: at, ...over,
+  });
+  const swing = (n) => ({
+    status: 'BOTH', id: 'Swing', parts: [], liveHits: n, liveMean: 100, liveDamage: 100 * n, liveSd: 5.8, liveIntegrality: 1, logLift: 0.5,
+    modelMean: 99.5, modelNonCrit: 99.5, modelCrit: null, modelCritRate: 0, modelNonCritMin: 99.5, modelNonCritMax: 99.5, modelCritChanceMin: 0, modelCritChanceMax: 0,
+    liveNonCrit: 100, liveNonCritSd: 5.8, liveNonCritHits: n, liveNonCritMin: 90, liveNonCritMax: 110, liveCritHits: 0,
+  });
+  const opts = { rolls: (id) => id === 'Swing', rollRange: 0.1, window: { onThisBuild: true, mixed: false, builds: [], played: 'replayed', pressesLogged: true } };
+  // Under the range (the log reads its least hit 561.51 as 562) and over it (782.72 as 783).
+  for (const [at, end] of [[400, 562], [900, 783]]) {
+    for (const nt of [200, 4000]) {
+      const j = judgeLines(cmpOf([tear(nt, at), swing(3000)]), opts);
+      const t = j.lines.find((l) => l.id === 'GA_Demon_Skill1');
+      const want = (3000 * 100 + nt * end) / (3000 * 100 + nt * at) - 1;
+      ok(`Tear Reality x${nt} logged at ${at}, outside the fight's 561.51..782.72: still a mix of states, priced in every priced hit together at ${end}, the range's nearest end`,
+        t.states === 'model' && t.verdict === 'unsettled' && JSON.stringify(t.pricedAt) === JSON.stringify([{ half: 'critical', hits: nt, logged: at, priced: end, inside: false }])
+          && j.perHit.lines === 2 && j.perHit.leftOut.length === 0 && JSON.stringify(j.perHit.atRangeEnd) === JSON.stringify([{ id: 'GA_Demon_Skill1', hits: nt }])
+          && Math.abs(j.perHit.delta - want) < 1e-12, JSON.stringify([t.pricedAt, j.perHit]));
+      ok(`...and beside 3000 swings the model has right, the window is OFF on it (x${nt}, ${at})`, j.verdict === 'off' && j.perHit.offAtWindow === true
+        && j.why.some((w) => /^per hit .* is outside ±1\.0%$/.test(w)), JSON.stringify([j.verdict, j.why]));
+    }
+  }
+  {
+    // The range's end as the log reads it: 562 is a value the fight logs (left out), 561 is not (priced at 562).
+    const inside = judgeLines(cmpOf([tear(200, 562), swing(3000)]), opts);
+    const below = judgeLines(cmpOf([tear(200, 561), swing(3000)]), opts);
+    ok('562, the log\'s reading of the fight\'s least hit 561.51, is inside: left out, no gap; 561 is outside: priced at 562, a point a hit',
+      inside.perHit.leftOut[0]?.id === 'GA_Demon_Skill1' && !inside.lines[0].pricedAt && inside.perHit.atRangeEnd.length === 0
+        && below.perHit.leftOut.length === 0 && below.lines[0].pricedAt?.[0].priced === 562
+        && Math.abs(below.perHit.delta - ((300000 + 200 * 562) / (300000 + 200 * 561) - 1)) < 1e-12, JSON.stringify([inside.perHit, below.perHit]));
+  }
+  {
+    // One half inside its range and one outside: the one inside is priced at its own value, no gap.
+    const j = judgeLines(cmpOf([tear(201, 400, { modelCritRate: 0.7, modelCritChanceMin: 0.7, modelCritChanceMax: 0.7, liveMean: (200 * 400 + 381) / 201, liveDamage: 200 * 400 + 381, liveSd: 1,
+      liveNonCritHits: 1, liveNonCritMin: 381, liveNonCritMax: 381, liveCritHits: 200 })]), {});
+    ok('an ordinary hit at 381, inside the fight\'s 365.71..440.02, and crits at 400 outside 561.51..782.72: the ordinary priced at 381, the crits at 562',
+      JSON.stringify(j.lines[0].pricedAt) === JSON.stringify([{ half: 'ordinary', hits: 1, logged: 381, priced: 381, inside: true }, { half: 'critical', hits: 200, logged: 400, priced: 562, inside: false }])
+        && Math.abs(j.perHit.delta - ((381 + 200 * 562) / (381 + 200 * 400) - 1)) < 1e-12, JSON.stringify([j.lines[0].pricedAt, j.perHit]));
+  }
+  {
+    // A fractional stream: 23.741..23.749 is two hundredths to the log (23.74 and 23.75); 23.80 is past them both.
+    const row = { status: 'BOTH', id: 'Tick', parts: [], liveHits: 5, liveMean: 23.8, liveDamage: 119, liveSd: 0, liveIntegrality: 0, logLift: 0,
+      modelMean: 23.745, modelNonCrit: 23.745, modelCrit: null, modelCritRate: 0, modelNonCritMin: 23.741, modelNonCritMax: 23.749,
+      liveNonCritHits: 5, liveNonCritMin: 23.8, liveNonCritMax: 23.8, liveCritHits: 0 };
+    const j = judgeLines(cmpOf([row]), {});
+    ok('a fractional stream logged at 23.80 against 23.741..23.749: priced at 23.75, the range\'s nearest hundredth', j.lines[0].states === 'model'
+      && j.lines[0].pricedAt?.[0].priced === 23.75 && Math.abs(j.perHit.delta - (23.75 / 23.8 - 1)) < 1e-12, JSON.stringify([j.lines[0].pricedAt, j.perHit]));
+  }
+  {
+    // The line alone, three crits at 400: too few to be OFF - and a count of them is named, at which it is.
+    const j = judgeLines(cmpOf([tear(3, 400)]), opts);
+    ok('three crits at 400 alone: unsettled, and the window names the count of hits in the same mix that makes it OFF, every priced hit together pointing outside the band - not that no count settles it',
+      j.verdict === 'unsettled' && j.more?.off === true && j.more.offBy === 'every priced hit together' && j.more.scale > 1 && !j.moreWhy,
+      JSON.stringify([j.verdict, j.more, j.moreWhy, j.perHit]));
+    const k = judgeLines(cmpOf([tear(Math.ceil(3 * j.more.scale) + 1, 400)]), opts);
+    ok('...and at that count it is OFF', k.verdict === 'off' && k.perHit.offAtWindow === true, JSON.stringify([k.verdict, k.why]));
+  }
+  {
+    // A line its own crit check makes OFF is not said to be never off: its mean is.
+    const j = judgeLines(cmpOf([tear(201, 571, { liveMean: (571 * 200 + 381) / 201, liveDamage: 571 * 200 + 381, liveSd: 13.4, liveNonCritHits: 1, liveNonCritMin: 381, liveNonCritMax: 381,
+      liveCritHits: 200, liveCritMin: 571, liveCritMax: 571 }), swing(3000)]), opts);
+    const t = j.lines.find((l) => l.id === 'GA_Demon_Skill1');
+    ok('200 crits at 571 and one ordinary hit at 381 on a line the model always crits: OFF on its crit rate, and the line left out says its MEAN is never off, its crit rate held all the same',
+      j.verdict === 'off' && t.offAtWindow === true && j.why.some((w) => /^crit rate off: GA_Demon_Skill1 .* a line the model always crits, logged ordinary$/.test(w))
+        && /its mean never off/.test(j.perHit.leftOut[0]?.why ?? '') && /its crit rate is held all the same/.test(j.perHit.leftOut[0].why) && !/a mix of states, never off/.test(j.perHit.leftOut[0].why),
+      JSON.stringify([j.verdict, j.why, j.perHit.leftOut]));
+  }
+} catch (e) { crashed(e); }
+
+// --- what settles a mix of states, said by who played the fight ---------------------------
+// A line in a mix of states, and the window it leaves open, named their way out
+// as "--replay or a one-state window" on a window replayed already as well (the
+// 2026-10-13 Warrior's Tear Reality under --replay printed it), where --replay
+// settles nothing - and since such a line is never off, the way out it names is
+// the only one. A replayed fight, like every fight, opens cold.
+group('verify: what settles a mix of states is said by who played the fight - never --replay on a window replayed already, or one that pressed nothing');
+if (on) try {
+  const { judgeLines } = await import('../src/verify.mjs');
+  const cmpOf = (rows) => ({ rows, totals: { coverage: 1, phantom: 0 } });
+  // Tear Reality as the group above holds it: 200 crits logged at 571 against the fight's 561.51..782.72.
+  const tear = (n) => ({
+    status: 'BOTH', id: 'GA_Demon_Skill1', parts: [], liveHits: n, liveMean: 571, liveDamage: 571 * n, liveSd: 0, liveIntegrality: 1, logLift: 0.5,
+    modelMean: 665.82, modelNonCrit: 381.0, modelCrit: 665.82, modelCritRate: 1,
+    modelNonCritMin: 365.71, modelNonCritMax: 440.02, modelCritMin: 561.51, modelCritMax: 782.72, modelCritChanceMin: 1, modelCritChanceMax: 1,
+    liveNonCritHits: 0, liveNonCritMin: null, liveNonCritMax: null, liveCritHits: n, liveCritMin: 571, liveCritMax: 571,
+  });
+  const of = (played) => {
+    const j = judgeLines(cmpOf([tear(200)]), played === undefined ? {} : { window: { onThisBuild: true, mixed: false, builds: [], played, pressesLogged: true } });
+    return { j, l: j.lines.find((x) => x.id === 'GA_Demon_Skill1') };
+  };
+  for (const [played, how] of [['replayed', 'the window\'s presses are replayed already'], ['none', 'the window pressed nothing to replay']]) {
+    const { j, l } = of(played);
+    ok(`played '${played}': the line names no --replay, and says what settles it - a window that opens as the model's fight does, cold, or one that logs the line in its states`,
+      l?.states === 'model' && !/--replay/.test(l.why ?? '')
+        && l.why === `no count of hits settles a mix of states, and ${how}: a window that opens as the model's fight does (cold, at its fight's start), or one that logs the line in the fight's several states, settles it`,
+      l?.why);
+    ok(`...and the window it leaves open names no --replay either (${played})`, j.verdict === 'unsettled' && /GA_Demon_Skill1/.test(j.moreWhy ?? '') && !/--replay/.test(j.moreWhy ?? '')
+      && (j.moreWhy ?? '').endsWith(`${how}, so a window that opens as the model's fight does (cold, at its fight's start), or one that logs the line in the fight's several states, settles a mix`),
+      j.moreWhy);
+  }
+  for (const played of ['model', undefined]) {
+    const { j, l } = of(played);
+    ok(`played ${played === undefined ? 'not said' : `'${played}'`}: --replay is the way out the line and the window name`,
+      l?.why === 'no count of hits settles a mix of states; --replay or a one-state window does' && /--replay or a one-state window settles a mix$/.test(j.moreWhy ?? ''),
+      JSON.stringify([l?.why, j.moreWhy, j.verdict]));
+  }
+} catch (e) { crashed(e); }
+
+// --- the crit roll, held with its interval -----------------------------------------------
+// An exact line was judged on its two halves only: 200 hits, 180 ordinary at 230
+// and 20 crits at 359, against a model whose halves are 229.3 and 358.2 at a 50%
+// crit rate, read MET while its per-hit mean was 21% off - and the window came
+// out off with no line named. A patch that moves the rating-to-chance
+// conversion leaves every deterministic half right.
+group('verify: each line\'s crit rate is held to the model\'s with its binomial interval, an exact line is met only when its rate is, and a rate off is named');
+if (on) try {
+  const { judgeLines, normalQuantile } = await import('../src/verify.mjs');
+  const judge = (rows) => judgeLines({ rows, totals: { coverage: 1, phantom: 0 } }, {});
+  const row = (n, k, over = {}) => {
+    const live = (n - k) * 230 + k * 359;
+    const mean = live / n;
+    const sd = n > 1 ? Math.sqrt(((n - k) * (230 - mean) ** 2 + k * (359 - mean) ** 2) / (n - 1)) : null;
+    const p = over.modelCritRate ?? 0.5;
+    return {
+      status: 'BOTH', id: 'Skill_Finisher', parts: [], liveHits: n, liveMean: mean, liveDamage: live, liveSd: sd, liveIntegrality: 1, logLift: 0.5,
+      modelMean: (1 - p) * 229.3 + p * 358.2, modelNonCrit: 229.3, modelCrit: 358.2, modelCritRate: p,
+      modelNonCritMin: 229.3, modelNonCritMax: 229.3, modelCritMin: 358.2, modelCritMax: 358.2, modelCritChanceMin: p, modelCritChanceMax: p,
+      liveNonCritHits: n - k, liveNonCritMin: n > k ? 230 : null, liveNonCritMax: n > k ? 230 : null,
+      liveCritHits: k, liveCritMin: k ? 359 : null, liveCritMax: k ? 359 : null, ...over,
+    };
+  };
+  // The reviewer's case.
+  {
+    const j = judge([row(200, 20)]);
+    const l = j.lines[0];
+    // Wilson at 95% for 20 of 200, by hand: 6.57% .. 14.94%.
+    ok('20 crits in 200 against a 50% model: the halves are exact, the rate is not - the line is OFF, its crit check with it',
+      l.kind === 'exact' && l.halves.every((h) => h.exact) && l.verdict === 'off' && l.crit.verdict === 'off'
+        && Math.abs(l.crit.ci[0] - 0.0657) < 5e-4 && Math.abs(l.crit.ci[1] - 0.1494) < 5e-4, JSON.stringify(l));
+    ok('...what the rate moves the hit by: (50% - 10%) x (358.2 - 229.3) / the window\'s mean, +21.2%', Math.abs(l.crit.effect - (0.4 * 128.9) / 242.9) < 1e-9, String(l.crit.effect));
+    ok('...and the window is off and names it, with its rate, interval and the model\'s', j.verdict === 'off'
+      && j.why.includes('crit rate off: Skill_Finisher 10.0% (6.6% .. 14.9%) of 200 hits vs model 50.0%'), JSON.stringify(j.why));
+  }
+  // The right rate over enough hits.
+  {
+    const l = judge([row(4000, 400, { modelCritRate: 0.1 })]).lines[0];
+    ok('400 crits in 4000 against a 10% model: the rate is met, and with exact halves so is the line', l.kind === 'exact' && l.crit.verdict === 'met' && l.verdict === 'met',
+      JSON.stringify(l.crit));
+    const few = judge([row(100, 10, { modelCritRate: 0.1 })]).lines[0];
+    ok('...the same rate over 100 hits: exact halves, but the rate unsettled - the line is unsettled, with the count that settles the rate',
+      few.kind === 'exact' && few.crit.verdict === 'unsettled' && few.verdict === 'unsettled' && few.more === few.crit.more && few.crit.more > 0, JSON.stringify(few.crit));
+    // At the same rate (a tenth of the hits critting): that many more hits
+    // settle it, one fewer does not.
+    const at = (m) => judge([row(100 + m, (100 + m) / 10, { modelCritRate: 0.1 })]).lines[0].crit.verdict;
+    const m = few.crit.more;
+    ok('...and it is the least count at the same rate', at(m) !== 'unsettled' && at(m - 1) === 'unsettled', `${m}: ${at(m)} / ${at(m - 1)}`);
+  }
+  // Five hits, no crit, at a 20% model: not a zero-width "off".
+  {
+    const j = judge([row(5, 0, { modelCritRate: 0.2 })]);
+    const l = j.lines[0];
+    ok('5 hits with no crit at a 20% model: unsettled with how many more settle it, not off', l.verdict === 'unsettled' && l.crit.verdict === 'unsettled'
+      && l.more > 0 && j.verdict !== 'off', JSON.stringify([l, j.verdict]));
+    ok('...its spread is the model\'s crit mix, sqrt(0.2 x 0.8) x (358.2 - 229.3), so the window\'s per-hit interval is not of zero width',
+      Math.abs(l.sd - Math.sqrt(0.16) * 128.9) < 1e-9 && j.perHit.ci[1] - j.perHit.ci[0] > 0.1, JSON.stringify([l.sd, j.perHit]));
+  }
+  // A rule, not a chance.
+  {
+    const never = row(5, 1, { modelCritRate: 0, modelCrit: null, modelCritMin: null, modelCritMax: null, modelMean: 229.3 });
+    const j = judge([never]);
+    ok('a model rate of 0 and one crit: off, named as a line the model never crits', j.lines[0].crit?.structural === true && j.lines[0].crit.verdict === 'off'
+      && j.verdict === 'off' && j.why.some((w) => /^crit rate off: Skill_Finisher 20\.0% .* vs model 0\.0% - a line the model never crits, logged critting$/.test(w)), JSON.stringify(j.why));
+    const always = judge([row(5, 5, { modelCritRate: 1, modelNonCrit: null, modelNonCritMin: null, modelNonCritMax: null, modelMean: 358.2 })]);
+    ok('...a model rate of 1 and every hit a crit: met', always.lines[0].crit?.structural === true && always.lines[0].crit.verdict === 'met');
+  }
+  // No split, no claim.
+  {
+    const l = judge([row(50, 10, { modelCritRate: null, modelNonCrit: null, modelCrit: null })]).lines[0];
+    ok('a row with no crit split makes no crit claim', !('crit' in l), JSON.stringify(l));
+  }
+  // A model whose fight booked the line at several crit chances.
+  {
+    const mixed = row(400, 280, { modelCritRate: 0.5, modelCritChanceMin: 0.25, modelCritChanceMax: 0.75 });
+    const l = judge([mixed]).lines[0];
+    ok('a model that booked the line at 25..75% and a window at 70%: never off for being in that mix, and no count settles it',
+      l.crit.verdict === 'unsettled' && l.crit.more === null && l.crit.states === 'model' && l.crit.modelRange[0] === 0.25, JSON.stringify(l.crit));
+  }
+  ok('(the interval\'s z is the bar\'s 95%)', Math.abs(normalQuantile(0.975) - 1.96) < 1e-3);
+} catch (e) { crashed(e); }
+
+// --- a window judged only where it can be ------------------------------------------------
+// The window's verdict ignored what the same ledger knows: that it was recorded
+// on another build, and that it is not one fight (the 2026-10-13 Rogue's span:
+// 9 stretches) - so an automated reader got a confident OFF the ledger's own
+// prose said could not be read that way. A line that is a mix of states
+// promised a hit count more hits of the same mix cannot deliver. And 3000 swings
+// at 0.0% beside one skill +15.0% over 6 hits read MET with an empty why.
+group('verify: a window is judged only where it can be - on this build, one fight, one build - and a met window leaves no large line unsettled');
+if (on) try {
+  const { judgeLines, ACCURACY_BAR } = await import('../src/verify.mjs');
+  const swings = { status: 'BOTH', id: 'Base_Attack', parts: [], liveHits: 3000, liveMean: 100, liveDamage: 300000, liveSd: 5.8, modelMean: 99.5, logLift: 0.5,
+    liveIntegrality: 1, liveNonCritHits: 3000, liveNonCritMin: 90, liveNonCritMax: 110, modelNonCrit: 99.5, liveCritHits: 0 };
+  const big = (hits, over = {}) => ({ status: 'BOTH', id: 'Big_Skill', parts: [], liveHits: hits, liveMean: 500, liveDamage: 500 * hits, liveSd: 150, modelMean: 574.5,
+    logLift: 0.5, liveIntegrality: 1, liveNonCritHits: hits, liveNonCritMin: 300, liveNonCritMax: 700, modelNonCrit: 574.5, liveCritHits: 0, ...over });
+  const opts = { rolls: (id) => id === 'Base_Attack', rollRange: 0.1 };
+  const cmpOf = (rows) => ({ rows, totals: { coverage: 1, phantom: 0 } });
+  {
+    const j = judgeLines(cmpOf([swings, big(6)]), opts);
+    ok('3000 swings at 0.0% and a skill +15.0% over 6 hits holding 1.0% of the damage: not met - unsettled, and the why names the line with its share',
+      j.perHit.verdict === 'met' && j.verdict === 'unsettled' && j.why.some((w) => /Big_Skill \(1\.0%, \+15\.0%/.test(w)) && j.open[0].id === 'Big_Skill'
+        && Math.abs(j.open[0].share - 3000 / 303000) < 1e-12, JSON.stringify([j.verdict, j.why, j.open]));
+    ok('...the most a met window leaves on one unsettled line is half the band\'s share, said beside the bar', j.openShare === ACCURACY_BAR.openOfBand * 0.01 && ACCURACY_BAR.openOfBand === 0.5);
+    ok('...and a line that rolls nothing and shows several values names no count of hits: more of the same mix does not settle it',
+      j.lines.find((l) => l.id === 'Big_Skill').states === true && j.lines.find((l) => l.id === 'Big_Skill').more === null);
+  }
+  {
+    // The same skill over 2 hits holds 0.33% of the damage: under half the band.
+    const j = judgeLines(cmpOf([swings, big(2, { liveSd: 141 })]), opts);
+    ok('...the same skill over 2 hits, 0.3% of the damage: the window is met, and the line is listed as left open', j.verdict === 'met'
+      && j.open.length === 1 && j.open[0].id === 'Big_Skill' && j.why.length === 0, JSON.stringify([j.verdict, j.why, j.open]));
+  }
+  // The window itself.
+  const at = (window) => judgeLines(cmpOf([swings]), { ...opts, window });
+  ok('premise: 3000 swings on this build, one fight, one build: met', at({ onThisBuild: true, mixed: false, stretches: 1, builds: [] }).verdict === 'met');
+  const other = at({ onThisBuild: false, mixed: false, builds: [] });
+  ok('recorded on another build: not judged - never met, never off - with what its lines would read and why', other.verdict === 'unjudged' && other.wouldBe === 'met'
+    && other.why[0] === 'not judged: it was recorded on another build, and a delta there can be the patch\'s', JSON.stringify(other));
+  ok('...a build that cannot be told is not judged either', at({ onThisBuild: null, mixed: false, builds: [] }).verdict === 'unjudged');
+  const notOne = judgeLines(cmpOf([{ ...swings, modelMean: 109.5, modelNonCrit: 109.5 }]), { ...opts, window: { onThisBuild: true, mixed: true, stretches: 9, builds: [] } });
+  ok('not one fight (9 stretches, not played alike): not judged, even where its lines would read OFF', notOne.verdict === 'unjudged' && notOne.wouldBe === 'off'
+    && /^not judged: it is not one fight - 9 stretches of play, not played alike - and a delta there is the mix of states before it is a formula$/.test(notOne.why[0]), JSON.stringify(notOne.why));
+  ok('...nor a window that mixes builds', at({ onThisBuild: true, mixed: false, builds: [3, 4] }).verdict === 'unjudged'
+    && /it mixes builds \(#3, #4 stand inside it\)/.test(at({ onThisBuild: true, mixed: false, builds: [3, 4] }).why[0]));
+
+  // The command: a window recorded on another build says so in its verdict.
+  const { bootFacts } = await import('../src/capture.mjs');
+  const { dirname } = await import('node:path');
+  const boot = bootFacts(dirname(requireBoot()));
+  const engine = createEngine({ quiet: true });
+  const slotIds = ['Slot_Weapon1', 'Slot_Head', 'Slot_Chest', 'Slot_Hands', 'Slot_Legs', 'Slot_Feet'];
+  const gear = slotIds.map((slot) => engine.cat.candidates(slot, { aptitude: 'Fighter', charLevel: 25 })[0]).filter(Boolean);
+  const l = emptyLoadout(cat, 'Warrior', 25);
+  l.gear.Slot_Weapon1 = { item: gear[0].item.id, rarity: gear[0].rarity, stars: 0, level: 25 };
+  const chainId = engine.plan.resolve(l, 3).filler?.[0]?.prof.id ?? null;
+  const t0 = Math.max(Date.now(), boot.mtimeMs + 60_000);
+  const dir = mkdtempSync(join(tmpdir(), 'bench-verify-judged-'));
+  const logOf = (bytes) => {
+    const log = join(dir, `w${bytes}.csv`);
+    writeFileSync(log, [
+      'ts_ms,event,source,target,skill_id,amount,crit,stacks,max_stacks,extra',
+      `${t0},session,,,bench-probe,10,,,,probe=v10;boot_bytes=${bytes};boot_mtime_ms=${Math.floor(boot.mtimeMs / 1000) * 1000}`,
+      `${t0 + 500},snap,Tester,,,,,,,level=25;key=k1`,
+      ...gear.map((g) => `${t0 + 500},snap_gear,Tester,,${g.item.id},,,,,upgrade=0;rarity=${g.rarity};level=25`),
+      ...[0, 1, 2, 3, 4, 5, 6, 7].map((i) => `${t0 + 1000 + 1500 * i},inflict,Tester,Dummy#3,${chainId},${30 + (i % 4)},0,,,affinity=Physical;hits=1;tlvl=1`),
+      '',
+    ].join('\n'));
+    return log;
+  };
+  const BENCH = fileURLToPath(new URL('../bin/bench.mjs', import.meta.url));
+  const run = (log, ...a) => spawnSync(process.execPath, [BENCH, 'verify', '--character', 'Tester', '--class', 'Warrior', '--capture', log, '--target', 'Dummy', ...a],
+    { encoding: 'utf8', env: { ...process.env, NO_COLOR: '1' }, timeout: 180_000 });
+  const asJson = (r) => { try { return JSON.parse(r.stdout); } catch { return null; } };
+  const here = asJson(run(logOf(boot.bytes), '--json'));
+  const away = asJson(run(logOf(boot.bytes + 1), '--json'));
+  ok('the same window, recorded on this build: judged', here?.captureEra?.onThisBuild === true && ['met', 'off', 'unsettled'].includes(here.accuracy.verdict), JSON.stringify(here?.accuracy?.why));
+  ok('...recorded on another: not judged, with what it would read, in --json', away?.captureEra?.onThisBuild === false && away.accuracy.verdict === 'unjudged'
+    && ['met', 'off', 'unsettled'].includes(away.accuracy.wouldBe) && /^not judged: it was recorded on another build/.test(away.accuracy.why[0]), JSON.stringify(away?.accuracy));
+  const text = run(logOf(boot.bytes + 1));
+  ok('...and in the text', /^BAR {2}±1% per hit, 95% intervals; OFF at \d+\.\d+% over its \d+ tests? \(Holm\): not judged \(its lines would read (met|OFF|unsettled)\)/m.test(text.stdout)
+    && /^ {2}why: not judged: it was recorded on another build/m.test(text.stdout), text.stdout.split(/^BAR/m)[1]?.slice(0, 400) ?? text.stderr.slice(-300));
+  rmSync(dir, { recursive: true, force: true });
+} catch (e) { crashed(e); }
+
+// --- the judge, on a model that is exactly right -------------------------------------------
+// Every line's mean and every line's crit rate was its own 95% test, and any
+// one of them clearing the band made the window OFF: on a model exactly right,
+// windows drawn as the game draws them read OFF in one of five (the 2026-10-13
+// Warrior's shape) to one of fourteen (the lane's own 60 s and 120 s
+// protocols). And 'met' needed every line over half a percent of the damage
+// settled, crit luck held again inside every rolled line's mean - so it was
+// never reached at any size a session plans, and the one count printed did not
+// settle the window. No test held the judge to a model known to be right.
+group('verify: the judge on a model exactly right - OFF held to the bar\'s confidence over the window\'s tests, met at the size ACCURACY_BAR states, a count that settles it, and OFF still found where the model is off');
+if (on) try {
+  const { judgeLines, ACCURACY_BAR } = await import('../src/verify.mjs');
+  // The game's rules, drawn: a hit crits at its chance, a base attack rolls by
+  // WeaponAttack_RandomRange either way, and the log writes the ceiling.
+  const range = cdb.byId('constant').get('WeaponAttack_RandomRange')?.v?.float;
+  ok('premise: a base attack rolls by a tenth either way on this install', Math.abs(range - 0.1) < 1e-9, String(range));
+  // [line, hits, ordinary, critical, crit chance, rolls] - each at one state.
+  // Emsey's priced lines on the 2026-10-13 capture (the Dummy, the default
+  // window): their hits and the model's halves as that ledger printed them.
+  const EMSEY = [
+    ['PassiveStatus', 228, 95.86, 156.48, 0.075, false], ['Demondash_Combo', 290, 55.45, 84.23, 0.17, false], ['Sig_Finisher', 32, 289.77, 440.17, 0.17, false],
+    ['Skill1_Status', 52, 160.72, 244.13, 0.17, false], ['Demondash_Skill1', 21, 173.98, 264.28, 0.17, false], ['Base_Attack2', 178, 15.75, 23.93, 0.17, true],
+    ['Base_Attack', 179, 15.75, 23.93, 0.17, true], ['Trinket_Status', 90, 36.25, 55.06, 0.075, false], ['Base_Attack3', 156, 15.75, 23.93, 0.17, true],
+    ['Base_Attack4', 151, 15.73, 23.9, 0.17, true], ['FlamingWeapon', 246, 9.94, 15.09, 0.17, false], ['Skill1', 13, 195.25, 296.58, 0.17, false],
+    ['Shadowstep', 18, 86.9, 132.01, 0.17, false], ['Demondash_Skill2', 11, 72.56, 110.22, 0.17, false],
+  ];
+  // The lane's own protocols: 60 s of four skills pressed alone (15 each), and
+  // 120 s of the base-attack chain (four links and the finisher, 30 each).
+  const SKILLS60 = [['SkillA', 15, 420.3, 630.45, 0.25, false], ['SkillB', 15, 310.6, 465.9, 0.25, false], ['SkillC', 15, 655.2, 982.8, 0.25, false], ['SkillD', 15, 180.4, 270.6, 0.25, false]];
+  const CHAIN120 = [['Base1', 30, 112.2, 168.3, 0.25, true], ['Base2', 30, 110.6, 165.9, 0.25, true], ['Base3', 30, 108.1, 162.15, 0.25, true],
+    ['Base4', 30, 115.3, 172.95, 0.25, true], ['Finisher', 30, 230.4, 345.6, 0.25, false]];
+  let seed = 20261013;
+  const rnd = () => { seed = (Math.imul(seed, 1664525) + 1013904223) >>> 0; return seed / 4294967296; };
+  // One half's figures, as the capture's aggregate reports them.
+  const half = (xs) => {
+    if (!xs.length) return null;
+    let m = 0;
+    let m2 = 0;
+    let lo = Infinity;
+    let hi = -Infinity;
+    xs.forEach((x, i) => { const d = x - m; m += d / (i + 1); m2 += d * (x - m); if (x < lo) lo = x; if (x > hi) hi = x; });
+    return { hits: xs.length, mean: m, min: lo, max: hi, sd: xs.length > 1 ? Math.sqrt(m2 / (xs.length - 1)) : null };
+  };
+  // A window drawn from the shape at `scale` times its hits - `err` is what the
+  // game does that the model does not (a chance, a factor on a line's hits, a
+  // point on its ordinary hit) - and the model's fight of the same shape, each
+  // line booked at its one state; joined by compare(), judged as verify does.
+  const windowOf = (shape, scale, err = {}) => {
+    const captureGroups = [];
+    const modelLines = [];
+    for (const [id, n0, nc, c, p, rolled] of shape) {
+      const e = err[id] ?? {};
+      const n = Math.max(1, Math.round(n0 * scale));
+      const ord = [];
+      const crt = [];
+      for (let i = 0; i < n; i++) {
+        const crit = rnd() < (e.chance ?? p);
+        const u = rolled ? 1 + (2 * rnd() - 1) * range : 1;
+        (crit ? crt : ord).push(Math.ceil((crit ? c : nc) * (e.factor ?? 1) * u + (crit ? 0 : e.ordinaryAdd ?? 0) - 1e-9));
+      }
+      const all = half([...ord, ...crt]);
+      captureGroups.push({ key: id, hits: n, total: all.mean * n, mean: all.mean, sd: all.sd, critRate: crt.length / n, crits: crt.length,
+        nonCrit: half(ord), crit: half(crt), integrality: 1 });
+      modelLines.push({ id, name: id, hits: 1000, total: { damage: 1000 * ((1 - p) * nc + p * c) }, interval: null,
+        split: { ncDamage: 1000 * (1 - p) * nc, ncHits: 1000 * (1 - p), cDamage: 1000 * p * c, cHits: 1000 * p, ncLo: nc, ncHi: nc, cLo: c, cHi: c, pLo: p, pHi: p } });
+    }
+    return compare({ modelLines, captureGroups });
+  };
+  const judge = (shape, scale, err) => {
+    const rolled = new Set(shape.filter((x) => x[5]).map((x) => x[0]));
+    return judgeLines(windowOf(shape, scale, err), { rolls: (id) => rolled.has(id), rollRange: range, window: { onThisBuild: true, mixed: false, builds: [] } });
+  };
+  const tally = (shape, scale, trials, err) => {
+    const v = { met: 0, off: 0, unsettled: 0 };
+    for (let i = 0; i < trials; i++) v[judge(shape, scale, err).verdict]++;
+    return v;
+  };
+  // FALSE OFF: no more than the bar allows, 1 - confidence of windows - 5% at
+  // 95%, with room for the draw (6% of 2,000: two and a half sigma above 5%).
+  const allowed = 1 - ACCURACY_BAR.confidence + 0.01;
+  for (const [name, shape] of [['Emsey\'s window', EMSEY], ['the 60 s skills protocol', SKILLS60], ['the 120 s base-chain protocol', CHAIN120]]) {
+    const v = tally(shape, 1, 2000);
+    ok(`a model exactly right, ${name} drawn 2,000 times: OFF in no more than ${Math.round(100 * allowed)}% of them`, v.off / 2000 <= allowed, JSON.stringify(v));
+  }
+  {
+    const j = judge(EMSEY, 1);
+    ok('...the window says how many tests it makes and the level the strongest is held to, each line whether it makes the window OFF, and the crit groups it judged once',
+      j.tests >= EMSEY.length && Math.abs(j.offLevel - (1 - (1 - ACCURACY_BAR.confidence) / j.tests)) < 1e-12 && j.lines.every((l) => typeof l.offAtWindow === 'boolean')
+        && JSON.stringify(j.groups.map((g) => [g.chance, g.lines.length]).sort()) === JSON.stringify([[0.075, 2], [0.17, 12]])
+        && j.lines.filter((l) => l.kind === 'halves').length === 4 && j.lines.filter((l) => l.kind === 'exact').length === 10, JSON.stringify([j.tests, j.offLevel, j.groups.map((g) => g.lines)]));
+  }
+  // MET, at the size ACCURACY_BAR states.
+  const metScale = ACCURACY_BAR.metAt.hits / EMSEY.reduce((s, x) => s + x[1], 0);
+  {
+    const v = tally(EMSEY, metScale, 200);
+    ok(`...and met in at least ${Math.round(100 * ACCURACY_BAR.confidence)}% of windows at the size ACCURACY_BAR.metAt states (${ACCURACY_BAR.metAt.hits.toLocaleString()} hits in Emsey's shape, 200 drawn)`,
+      /Emsey/.test(ACCURACY_BAR.metAt.shape) && v.met / 200 >= ACCURACY_BAR.confidence, JSON.stringify(v));
+  }
+  // A COUNT THAT SETTLES IT: a window short of met, drawn again at the scale its
+  // `more` names (where that is under twenty times), is no longer unsettled in
+  // most draws.
+  {
+    let followed = 0;
+    let settled = 0;
+    for (let i = 0; i < 60; i++) {
+      const j = judge(EMSEY, 10);
+      if (j.verdict !== 'unsettled' || !j.more || j.more.scale > 20) continue;
+      followed++;
+      if (judge(EMSEY, 10 * j.more.scale).verdict !== 'unsettled') settled++;
+    }
+    ok('a window short of met names the scale-up of its own mix that settles it, and drawing that many settles most of them', followed >= 20 && settled / followed >= 0.6,
+      `${settled} of ${followed}`);
+  }
+  // POWER, at the same size: a model off by a crit chance of three points, a
+  // rolled line 3% off, an exact half one point off - each reads OFF in most
+  // draws.
+  const critOff = Object.fromEntries(EMSEY.map((x) => [x[0], { chance: x[4] + 0.03 }]));
+  for (const [what, err] of [['a crit chance three points under the game\'s', critOff], ['a rolled line 3% under the game\'s', { Base_Attack: { factor: 1.03 } }],
+    ['an exact half a point under the game\'s', { Sig_Finisher: { ordinaryAdd: 1 } }]]) {
+    const v = tally(EMSEY, metScale, 40, err);
+    ok(`a model with ${what}: OFF in most windows of that size`, v.off / 40 >= 0.75, JSON.stringify(v));
+  }
+  // THE MODEL'S HIT AS THE LOG READS IT: a line that rolls nothing, booked at
+  // 20.1 and logged as its ceiling 21 forty times, is exact - and so is the
+  // window's per-hit figure, where the half-point lift read it -1.9% and OFF.
+  {
+    const row = { id: 'Tick', skill: 'Tick', status: 'BOTH', parts: [], liveIntegrality: 1, logLift: 0.5, modelMean: 20.1, modelNonCrit: 20.1, modelCrit: null, modelCritRate: 0,
+      modelNonCritMin: 20.1, modelNonCritMax: 20.1, liveHits: 40, liveDamage: 840, liveMean: 21, liveSd: 0, liveNonCritHits: 40, liveNonCritMin: 21, liveNonCritMax: 21, liveCritHits: 0 };
+    const j = judgeLines({ rows: [row], totals: { coverage: 1, phantom: 0 } }, {});
+    ok('a line booked at 20.1 and logged 21 forty times: exact, and every priced hit together reads 0.0% - met', j.lines[0].kind === 'exact' && j.lines[0].verdict === 'met'
+      && Math.abs(j.perHit.delta) < 1e-12 && j.verdict === 'met', JSON.stringify([j.perHit, j.why]));
+  }
+} catch (e) { crashed(e); }
+
+// --- metAt is a planning figure for one shape ---------------------------------------
+// ACCURACY_BAR.metAt (50,000 hits) is the size at which a model exactly right
+// reads met on ONE capture's line shape (the 2026-10-13 Rogue's), found by the
+// simulation above - and a session planner was told to size sessions from it.
+// Another class's shape, or the next build's, can need far fewer or far more
+// (the dummy protocols' shapes: about 6,000 and 15,000). It says what it is,
+// and no verdict reads it: a window's own `more` is the count for that window.
+group('verify: ACCURACY_BAR.metAt says it is a planning figure fitted to one capture\'s shape, and no verdict reads it');
+if (on) try {
+  const { judgeLines, ACCURACY_BAR } = await import('../src/verify.mjs');
+  ok('metAt says it was fitted by simulation to one capture of one class, that no verdict reads it, and that another class or build needs its own',
+    /fitted by simulation to one capture of one class/.test(ACCURACY_BAR.metAt.fitted ?? '') && /no verdict reads it/.test(ACCURACY_BAR.metAt.fitted ?? '')
+      && /another class or build needs its own/.test(ACCURACY_BAR.metAt.fitted ?? ''), JSON.stringify(ACCURACY_BAR.metAt));
+  // The same windows judged with metAt moved: nothing they say moves with it.
+  const swing = (n, mean) => ({ status: 'BOTH', id: 'Swing', parts: [], liveHits: n, liveMean: 100, liveDamage: 100 * n, liveSd: 5.8, liveIntegrality: 1, logLift: 0.5,
+    modelMean: mean, modelNonCrit: mean, modelCrit: null, modelCritRate: 0, modelNonCritMin: mean, modelNonCritMax: mean, modelCritChanceMin: 0, modelCritChanceMax: 0,
+    liveNonCrit: 100, liveNonCritSd: 5.8, liveNonCritHits: n, liveNonCritMin: 90, liveNonCritMax: 110, liveCritHits: 0 });
+  const windows = [[40, 99.5], [3000, 99.5], [3000, 101.5], [3000, 104.5]];
+  const judgeAll = () => JSON.stringify(windows.map(([n, m]) => judgeLines({ rows: [swing(n, m)], totals: { coverage: 1, phantom: 0 } }, { rolls: (id) => id === 'Swing', rollRange: 0.1 })));
+  const was = ACCURACY_BAR.metAt.hits;
+  let before;
+  let after;
+  try {
+    before = judgeAll();
+    ACCURACY_BAR.metAt.hits = 1;
+    after = judgeAll();
+  } finally {
+    ACCURACY_BAR.metAt.hits = was;
+  }
+  ok('...four windows - unsettled, met, and two off - judged alike with metAt at 50,000 and at 1', before === after && before.includes('"verdict":"met"') && before.includes('"verdict":"off"'),
+    before?.slice(0, 300));
+} catch (e) { crashed(e); }
+
+// --- a window's own met-at figure --------------------------------------------------------
+// A session was to be sized from a window's `more`, read off its own point
+// estimates - which near the band's edge ask for counts no session reaches (a
+// median scale of about 600 on Emsey's 2026-10-13 shape at 1,665 hits) - since
+// the simulation that fitted ACCURACY_BAR.metAt was called too dear to run per
+// window. A judgeLines call costs about a tenth of a millisecond: verify draws
+// that simulation on each window's own lines, and writes the size it needs.
+group('verify: a window\'s own met-at figure - its lines drawn as a model exactly right would have the game deal them, judged alike, at the size that reads met in the bar\'s confidence of windows');
+if (on) try {
+  const { metAtOf, judgeLines, ACCURACY_BAR } = await import('../src/verify.mjs');
+  const range = cdb.byId('constant').get('WeaponAttack_RandomRange')?.v?.float;
+  ok('premise: a base attack rolls by a tenth either way on this install', Math.abs(range - 0.1) < 1e-9, String(range));
+  // The three shapes the group above draws: [line, hits, ordinary, critical, crit chance, rolls].
+  const EMSEY = [
+    ['PassiveStatus', 228, 95.86, 156.48, 0.075, false], ['Demondash_Combo', 290, 55.45, 84.23, 0.17, false], ['Sig_Finisher', 32, 289.77, 440.17, 0.17, false],
+    ['Skill1_Status', 52, 160.72, 244.13, 0.17, false], ['Demondash_Skill1', 21, 173.98, 264.28, 0.17, false], ['Base_Attack2', 178, 15.75, 23.93, 0.17, true],
+    ['Base_Attack', 179, 15.75, 23.93, 0.17, true], ['Trinket_Status', 90, 36.25, 55.06, 0.075, false], ['Base_Attack3', 156, 15.75, 23.93, 0.17, true],
+    ['Base_Attack4', 151, 15.73, 23.9, 0.17, true], ['FlamingWeapon', 246, 9.94, 15.09, 0.17, false], ['Skill1', 13, 195.25, 296.58, 0.17, false],
+    ['Shadowstep', 18, 86.9, 132.01, 0.17, false], ['Demondash_Skill2', 11, 72.56, 110.22, 0.17, false],
+  ];
+  const SKILLS60 = [['SkillA', 15, 420.3, 630.45, 0.25, false], ['SkillB', 15, 310.6, 465.9, 0.25, false], ['SkillC', 15, 655.2, 982.8, 0.25, false], ['SkillD', 15, 180.4, 270.6, 0.25, false]];
+  const CHAIN120 = [['Base1', 30, 112.2, 168.3, 0.25, true], ['Base2', 30, 110.6, 165.9, 0.25, true], ['Base3', 30, 108.1, 162.15, 0.25, true],
+    ['Base4', 30, 115.3, 172.95, 0.25, true], ['Finisher', 30, 230.4, 345.6, 0.25, false]];
+  // A ledger of the shape: only its hits, its model fields and its stream are read.
+  const ledgerOf = (shape) => ({ totals: { coverage: 1, phantom: 0 }, rows: shape.map(([id, n, nc, c, p]) => ({
+    status: 'BOTH', id, parts: [], liveHits: n, liveMean: 1, liveDamage: n, liveIntegrality: 1, logLift: 0.5,
+    modelMean: (1 - p) * nc + p * c, modelNonCrit: nc, modelCrit: c, modelCritRate: p, modelNonCritMin: nc, modelNonCritMax: nc, modelCritMin: c, modelCritMax: c,
+    modelCritChanceMin: p, modelCritChanceMax: p })) });
+  const rollsOf = (shape) => { const rolled = new Set(shape.filter((x) => x[5]).map((x) => x[0])); return (id) => rolled.has(id); };
+  const figure = (shape, o = {}) => metAtOf(ledgerOf(shape), { rolls: rollsOf(shape), rollRange: range, ...o });
+  const emsey = figure(EMSEY);
+  ok(`Emsey's shape: met in ${Math.round(100 * ACCURACY_BAR.confidence)}% of windows at a size within a fifth of the ${ACCURACY_BAR.metAt.hits.toLocaleString()} ACCURACY_BAR.metAt was fitted at`,
+    emsey?.hits >= 0.8 * ACCURACY_BAR.metAt.hits && emsey.hits <= 1.2 * ACCURACY_BAR.metAt.hits && emsey.met >= ACCURACY_BAR.confidence && emsey.trials === 200,
+    JSON.stringify(emsey));
+  ok('...the size is the least tried that reads it: every size it tried below it reads met in fewer windows than that',
+    emsey.sizes.some(([s]) => s === emsey.scale) && emsey.sizes.filter(([s]) => s < emsey.scale).every(([, v]) => v < ACCURACY_BAR.confidence)
+      && emsey.sizes.some(([s]) => s < emsey.scale && s > emsey.scale / 1.2), JSON.stringify(emsey.sizes));
+  ok('...and it is the same figure on every run (one seed)', JSON.stringify(figure(EMSEY)) === JSON.stringify(emsey));
+  const skills = figure(SKILLS60);
+  const chain = figure(CHAIN120);
+  ok('the two dummy protocols\' shapes, put at about 6,000 and 15,000 by the same simulation: within a fifth of each', skills?.hits >= 4800 && skills.hits <= 7200
+    && chain?.hits >= 12000 && chain.hits <= 18000, JSON.stringify([skills?.hits, chain?.hits]));
+  // HELD BY A SECOND DRAW: windows of the shape drawn hit by hit, joined by
+  // compare() and judged - met in the bar's confidence of them at the figure
+  // (with room for the draw), and short of it at two thirds of it.
+  let seed = 7;
+  const rnd = () => { seed = (Math.imul(seed, 1664525) + 1013904223) >>> 0; return seed / 4294967296; };
+  const drawn = (shape, hits) => {
+    const scale = hits / shape.reduce((s, x) => s + x[1], 0);
+    const captureGroups = [];
+    const modelLines = [];
+    for (const [id, n0, nc, c, p, rolled] of shape) {
+      const n = Math.max(1, Math.round(n0 * scale));
+      const ord = [];
+      const crt = [];
+      for (let i = 0; i < n; i++) {
+        const crit = rnd() < p;
+        const u = rolled ? 1 + (2 * rnd() - 1) * range : 1;
+        (crit ? crt : ord).push(Math.ceil((crit ? c : nc) * u - 1e-9));
+      }
+      const half = (xs) => {
+        if (!xs.length) return null;
+        const m = xs.reduce((s, x) => s + x, 0) / xs.length;
+        return { hits: xs.length, mean: m, min: Math.min(...xs), max: Math.max(...xs), sd: xs.length > 1 ? Math.sqrt(xs.reduce((s, x) => s + (x - m) ** 2, 0) / (xs.length - 1)) : null };
+      };
+      const all = half([...ord, ...crt]);
+      captureGroups.push({ key: id, hits: n, total: all.mean * n, mean: all.mean, sd: all.sd, critRate: crt.length / n, crits: crt.length, nonCrit: half(ord), crit: half(crt), integrality: 1 });
+      modelLines.push({ id, name: id, hits: 1000, total: { damage: 1000 * ((1 - p) * nc + p * c) }, interval: null,
+        split: { ncDamage: 1000 * (1 - p) * nc, ncHits: 1000 * (1 - p), cDamage: 1000 * p * c, cHits: 1000 * p, ncLo: nc, ncHi: nc, cLo: c, cHi: c, pLo: p, pHi: p } });
+    }
+    return judgeLines(compare({ modelLines, captureGroups }), { rolls: rollsOf(shape), rollRange: range });
+  };
+  const metShare = (shape, hits, trials) => { let k = 0; for (let i = 0; i < trials; i++) if (drawn(shape, hits).verdict === 'met') k++; return k / trials; };
+  for (const [name, shape, m] of [['the 60 s skills protocol', SKILLS60, skills], ['the 120 s base-chain protocol', CHAIN120, chain]]) {
+    const hits = m?.hits ?? null;
+    const at = hits ? metShare(shape, hits, 200) : null;
+    const under = hits ? metShare(shape, Math.round((2 * hits) / 3), 200) : null;
+    ok(`${name}, drawn hit by hit 200 times: met in at least ${Math.round(100 * (ACCURACY_BAR.confidence - 0.03))}% at the figure (${hits?.toLocaleString() ?? 'none'} hits), and in under ${Math.round(100 * ACCURACY_BAR.confidence)}% at two thirds of it`,
+      hits != null && at >= ACCURACY_BAR.confidence - 0.03 && under < ACCURACY_BAR.confidence, JSON.stringify([at, under]));
+  }
+  // A SHAPE NO SIZE SETTLES: a line the model's fight booked at 15..25 (a mix
+  // of states, its lift's doubt half a point on a 20-point hit, 2.5%) holding
+  // the window. No figure, and the reason a window drawn at the largest size gives.
+  {
+    const mix = { totals: { coverage: 1, phantom: 0 }, rows: [{ status: 'BOTH', id: 'Mixed', parts: [], liveHits: 100, liveMean: 1, liveDamage: 100, liveIntegrality: 1, logLift: 0.5,
+      modelMean: 20, modelNonCrit: 20, modelCrit: null, modelCritRate: 0, modelNonCritMin: 15, modelNonCritMax: 25, modelCritChanceMin: 0, modelCritChanceMax: 0 }] };
+    const m = metAtOf(mix, { maxScale: 64 });
+    ok('a shape held by a line in a mix of states whose lift\'s doubt is wider than the band: no size up to the largest tried reads met, and the reason a window there gives is said',
+      m?.hits === null && m.scale === null && /^no size up to 64 times this window's reads met in 95% of windows of its shape on a model exactly right - at 64 times, a window drawn reads: .*Mixed/.test(m.why ?? '')
+        && m.sizes.length === 7 && m.sizes.every(([, v]) => v < ACCURACY_BAR.confidence), JSON.stringify(m));
+  }
+  ok('...and nothing to draw where the window prices no line', metAtOf({ rows: [], totals: { coverage: 1, phantom: 0 } }) === null);
+
+  // The command writes it beside `more`, and prints it.
+  const ex = (n) => fileURLToPath(new URL(`../docs/examples/${n}`, import.meta.url));
+  const r = spawnSync(process.execPath, [fileURLToPath(new URL('../bin/bench.mjs', import.meta.url)), 'verify', '--capture', ex('combat-log.jsonl'),
+    '--import', ex('sheet-warrior.json'), '--target', 'Dummy', '--json'], { encoding: 'utf8', env: { ...process.env, NO_COLOR: '1' }, timeout: 180_000 });
+  let j = null;
+  try { j = JSON.parse(r.stdout); } catch { j = null; }
+  const m = j?.accuracy?.metAt;
+  ok('verify --json writes accuracy.metAt beside more: the sizes it drew, and a figure or why there is none', r.status === 0 && 'more' in (j?.accuracy ?? {}) && m?.trials === 200
+    && Array.isArray(m.sizes) && m.sizes.length > 0 && (typeof m.hits === 'number' || (m.hits === null && typeof m.why === 'string')), `${r.status} ${JSON.stringify(m ?? null).slice(0, 400)} ${r.stderr.slice(-300)}`);
+  const text = spawnSync(process.execPath, [fileURLToPath(new URL('../bin/bench.mjs', import.meta.url)), 'verify', '--capture', ex('combat-log.jsonl'),
+    '--import', ex('sheet-warrior.json'), '--target', 'Dummy'], { encoding: 'utf8', env: { ...process.env, NO_COLOR: '1' }, timeout: 180_000 });
+  const said = text.stdout.split('\n').find((l) => /^ {2}(a model exactly right reads met|no size up to)/.test(l)) ?? '';
+  ok('...and the text prints the same figure, or the same reason', text.status === 0 && said !== ''
+    && (m?.hits != null ? said.includes(`about ${m.hits.toLocaleString()} priced hits`) : said.startsWith(`  ${m?.why}`)), said || text.stdout.slice(-600));
+} catch (e) { crashed(e); }
+
+// --- who played the model's fight -------------------------------------------------------
+// The default window is not replayed - and every protocol the lane wrote used
+// one - so the model played its own rotation of what the window pressed, and
+// each line's mean was that rotation's mix of buffs, stacks and armed presses,
+// not the player's: on the 2026-10-13 Warrior GA_Base_Attack read +11.5% OFF,
+// and +3.1% (unsettled) replayed; Emsey's Daggers_DuplicatePoison_PassiveStatus
+// +19.4% OFF, and -0.8% replayed. Lines right in every value read OFF. And a
+// line that rolls nothing, held by its mean, was compared with a fixed half-
+// point lift: logged in the model's own mix at 21 and 22 for 20.1 and 21.1, it
+// read -1.86% OFF from the lift alone (the true lift there is 0.9).
+group('verify: a window is judged only where the model played it as it was played - its presses replayed, or nothing pressed - and a line held by its mean allows the ceiling its whole lift');
+if (on) try {
+  const { judgeLines } = await import('../src/verify.mjs');
+  const cmpOf = (rows) => ({ rows, totals: { coverage: 1, phantom: 0 } });
+  const exactRow = { status: 'BOTH', id: 'Skill_X', parts: [], liveHits: 5, liveMean: 230, liveDamage: 1150, liveSd: 0, modelMean: 229.3, logLift: 0.5, liveIntegrality: 1,
+    liveNonCritHits: 5, liveNonCritMin: 230, liveNonCritMax: 230, modelNonCrit: 229.3, modelCrit: null, modelCritRate: 0, modelNonCritMin: 229.3, modelNonCritMax: 229.3, liveCritHits: 0 };
+  const at = (played, pressesLogged) => judgeLines(cmpOf([exactRow]), { window: { onThisBuild: true, mixed: false, builds: [], played, ...(pressesLogged === undefined ? {} : { pressesLogged }) } });
+  const model = at('model');
+  ok('the model played its own rotation: not judged - never met, never off - with what it would read, the reason, and the code a judge reruns --replay on',
+    model.verdict === 'unjudged' && model.wouldBe === 'met' && JSON.stringify(model.unjudgedBy) === '["rotation"]'
+      && model.unjudged[0] === 'the model played its own rotation of what the window pressed, not the window\'s presses: each line\'s mean is that rotation\'s mix of states (buffs, stacks, armed presses, a ramp over --fight); --replay plays the window\'s own',
+    JSON.stringify(model.unjudged));
+  ok('...a log that records no press at all says so - its windows cannot be replayed', /^the log records no press, so the model played its own rotation/.test(at('model', false).unjudged[0] ?? '')
+    && at('model', false).unjudgedBy[0] === 'rotation');
+  ok('its presses replayed, or nothing pressed and the chain alone: judged', at('replayed').verdict === 'met' && at('none').verdict === 'met'
+    && at('replayed').unjudgedBy.length === 0 && at('none').unjudgedBy.length === 0);
+  ok('...and with no word on who played it (a direct call, an older ledger), as before', judgeLines(cmpOf([exactRow]), { window: { onThisBuild: true, mixed: false, builds: [] } }).verdict === 'met'
+    && judgeLines(cmpOf([exactRow]), {}).verdict === 'met');
+  // THE LIFT. The model books a tick at 20.1 and 21.1 in its own 50/50 mix and
+  // the window logs 21 and 22 in that same mix: right in every value and in its
+  // mix. Held by its mean, the half-point lift reads it -1.86%; the ceiling's
+  // true lift there is 0.9, anywhere in (0, 1] for a mix of fixed fractions.
+  const tick = (n) => {
+    const hits = [...Array(n / 2).fill(21), ...Array(n / 2).fill(22)];
+    const mean = 21.5;
+    const sd = Math.sqrt(hits.reduce((s, x) => s + (x - mean) ** 2, 0) / (n - 1));
+    return { status: 'BOTH', id: 'Tick', skill: 'Tick', parts: [], liveIntegrality: 1, logLift: 0.5, modelMean: 20.6, modelNonCrit: 20.6, modelCrit: null, modelCritRate: 0,
+      modelNonCritMin: 20.1, modelNonCritMax: 21.1, liveHits: n, liveMean: mean, liveDamage: mean * n, liveSd: sd, liveNonCritHits: n, liveNonCritMin: 21, liveNonCritMax: 22, liveCritHits: 0 };
+  };
+  for (const n of [40, 400]) {
+    const j = judgeLines(cmpOf([tick(n)]), { window: { onThisBuild: true, mixed: false, builds: [], played: 'replayed' } });
+    const l = j.lines[0];
+    ok(`a tick right in every value and in its mix, ${n} hits: its interval allows the ceiling its whole lift, half a point either side - unsettled, not OFF, and no count of hits settles it`,
+      l.kind === 'mean' && l.verdict === 'unsettled' && Math.abs(l.liftDoubt - 0.5 / 21.5) < 1e-12 && l.ci[0] < -0.0186 - 0.5 / 21.5 + 1e-9 && l.more === null
+        && j.verdict === 'unsettled' && j.perHit.liftDoubt > 0, JSON.stringify([l.delta, l.ci, l.liftDoubt, j.verdict]));
+  }
+  // A rolled swing of about 16 is not widened: the roll spreads the fraction
+  // under the ceiling, and the half-point lift is its mean to about 0.2% of a
+  // swing (widened by half a point, a 16 could never be held to ±1%). Drawn
+  // as the game draws it - here one that never crits, so the lift alone is on
+  // trial (crit luck is its group's) - 2,000 swings are met.
+  {
+    let seed = 1613;
+    const rnd = () => { seed = (Math.imul(seed, 1664525) + 1013904223) >>> 0; return seed / 4294967296; };
+    const range = cdb.byId('constant').get('WeaponAttack_RandomRange')?.v?.float;
+    const nc = 15.75;
+    const xs = Array.from({ length: 2000 }, () => Math.ceil(nc * (1 + (2 * rnd() - 1) * range)));
+    const m = xs.reduce((s, x) => s + x, 0) / xs.length;
+    const ord = { hits: xs.length, mean: m, min: Math.min(...xs), max: Math.max(...xs), sd: Math.sqrt(xs.reduce((s, x) => s + (x - m) ** 2, 0) / (xs.length - 1)) };
+    const cmp = compare({
+      modelLines: [{ id: 'Swing', name: 'Swing', hits: 1000, total: { damage: 1000 * nc }, interval: null,
+        split: { ncDamage: 1000 * nc, ncHits: 1000, cDamage: 0, cHits: 0, ncLo: nc, ncHi: nc, pLo: 0, pHi: 0 } }],
+      captureGroups: [{ key: 'Swing', hits: 2000, total: m * 2000, mean: m, sd: ord.sd, critRate: 0, crits: 0, nonCrit: ord, crit: null, integrality: 1 }],
+    });
+    const j = judgeLines(cmp, { rolls: (id) => id === 'Swing', rollRange: range, window: { onThisBuild: true, mixed: false, builds: [], played: 'none' } });
+    const l = j.lines[0];
+    ok('a rolled swing of about 16, 2,000 of them: held by its mean with no lift doubt, and met - the line and the window', l.kind === 'halves' && !('liftDoubt' in l)
+      && l.verdict === 'met' && !('liftDoubt' in j.perHit) && j.verdict === 'met', JSON.stringify([l.halves.map((h) => [h.half, h.delta, h.ci]), j.why]));
+  }
+  // A value logged outside the model's range is said, not made OFF: the fight
+  // prices a chance state at its expectation, and the window can hold a state
+  // the model does not play.
+  {
+    const vals = [[101, 100], [151, 100], [300, 2]];
+    const xs = vals.flatMap(([v, k]) => Array(k).fill(v));
+    const mean = xs.reduce((s, x) => s + x, 0) / xs.length;
+    const sd = Math.sqrt(xs.reduce((s, x) => s + (x - mean) ** 2, 0) / (xs.length - 1));
+    const nonCrit = { hits: xs.length, mean, min: 101, max: 300, sd, values: vals };
+    const cmp = compare({
+      modelLines: [{ id: 'Two', name: 'Two', hits: 100, total: { damage: 12520 }, interval: null, split: { ncDamage: 12520, ncHits: 100, cDamage: 0, cHits: 0, ncLo: 100.2, ncHi: 150.2, pLo: 0, pHi: 0 } }],
+      captureGroups: [{ key: 'Two', hits: xs.length, total: mean * xs.length, mean, sd, critRate: 0, crits: 0, nonCrit, crit: null, integrality: 1 }],
+    });
+    const row = cmp.rows.find((r) => r.id === 'Two');
+    const j = judgeLines(cmp, { window: { onThisBuild: true, mixed: false, builds: [], played: 'replayed' } });
+    const l = j.lines[0];
+    ok('a line the model books at 100.2..150.2 that logged 300 twice: the 300s are named, with their hits and why, and the values inside the range are not',
+      JSON.stringify(l.outside) === JSON.stringify([{ half: 'ordinary', hits: 2, values: [[300, 2]] }]) && l.outsideWhy === 'a state the model does not play, or plays at its expectation',
+      JSON.stringify([l.outside, l.outsideWhy]));
+    ok('...the line is held by its mean, not made OFF for them, and the window\'s ledger row carries the values only for the judge (not in what is written)',
+      l.kind === 'mean' && l.verdict !== 'off' && !l.offAtWindow && !('liveNonCritValues' in JSON.parse(JSON.stringify(row))) && Array.isArray(row.liveNonCritValues),
+      JSON.stringify([l.kind, l.verdict, l.ci]));
+  }
+
+  // The command: a window with presses is priced on the model's own rotation
+  // unless --replay plays it, and says which.
+  const { bootFacts } = await import('../src/capture.mjs');
+  const { dirname } = await import('node:path');
+  const boot = bootFacts(dirname(requireBoot()));
+  const engine = createEngine({ quiet: true });
+  const slotIds = ['Slot_Weapon1', 'Slot_Head', 'Slot_Chest', 'Slot_Hands', 'Slot_Legs', 'Slot_Feet'];
+  const gear = slotIds.map((slot) => engine.cat.candidates(slot, { aptitude: 'Fighter', charLevel: 25 })[0]).filter(Boolean);
+  const l = emptyLoadout(cat, 'Warrior', 25);
+  l.gear.Slot_Weapon1 = { item: gear[0].item.id, rarity: gear[0].rarity, stars: 0, level: 25 };
+  const plan = engine.plan.resolve(l, 3);
+  const chainId = plan.filler?.[0]?.prof.id ?? null;
+  const pressId = plan.active?.[0]?.prof.id ?? null;
+  ok('premise: the weapon holds a skill to press and a chain to swing', chainId != null && pressId != null, `${chainId} ${pressId}`);
+  const t0 = Math.max(Date.now(), boot.mtimeMs + 60_000);
+  const dir = mkdtempSync(join(tmpdir(), 'bench-verify-played-'));
+  const log = join(dir, 'played.csv');
+  writeFileSync(log, [
+    'ts_ms,event,source,target,skill_id,amount,crit,stacks,max_stacks,extra',
+    `${t0},session,,,bench-probe,10,,,,probe=v10;boot_bytes=${boot.bytes};boot_mtime_ms=${Math.floor(boot.mtimeMs / 1000) * 1000}`,
+    `${t0 + 500},snap,Tester,,,,,,,level=25;key=k1`,
+    ...gear.map((g) => `${t0 + 500},snap_gear,Tester,,${g.item.id},,,,,upgrade=0;rarity=${g.rarity};level=25`),
+    ...[0, 1, 2, 3, 4, 5].flatMap((i) => [
+      `${t0 + 1000 + 2500 * i},press,Tester,,${pressId},,,,,`,
+      `${t0 + 1400 + 2500 * i},inflict,Tester,Dummy#3,${pressId},${200 + i},0,,,affinity=Physical;hits=1;tlvl=1`,
+      `${t0 + 2000 + 2500 * i},inflict,Tester,Dummy#3,${chainId},${30 + (i % 3)},0,,,affinity=Physical;hits=1;tlvl=1`,
+    ]),
+    '',
+  ].join('\n'));
+  const BENCH = fileURLToPath(new URL('../bin/bench.mjs', import.meta.url));
+  const run = (out, ...a) => spawnSync(process.execPath, [BENCH, 'verify', '--character', 'Tester', '--class', 'Warrior', '--capture', log, '--target', 'Dummy', '--json', out, ...a],
+    { encoding: 'utf8', env: { ...process.env, NO_COLOR: '1' }, timeout: 180_000 });
+  const readJson = (p) => { try { return JSON.parse(readFileSync(p, 'utf8')); } catch { return null; } };
+  const plainOut = join(dir, 'plain.json');
+  const plain = run(plainOut);
+  const pj = readJson(plainOut);
+  ok('the window as verify reads it by default: the model played its own rotation of what was pressed - not judged, by that code, and the text says why',
+    plain.status === 0 && pj?.replay === null && pj.accuracy.verdict === 'unjudged' && pj.accuracy.unjudgedBy.includes('rotation')
+      && /^ {2}why: not judged: the model played its own rotation of what the window pressed/m.test(plain.stdout), `${plain.status} ${JSON.stringify(pj?.accuracy?.why)} ${plain.stderr.slice(-300)}`);
+  const replayOut = join(dir, 'replay.json');
+  const replayed = run(replayOut, '--replay', '--window', `${t0}..${t0 + 20000}`);
+  const rj = readJson(replayOut);
+  ok('...replayed with --replay --window: its presses played as they were, and judged on who played it', replayed.status === 0 && rj?.replay != null
+    && !rj.accuracy.unjudgedBy.includes('rotation') && rj.accuracy.verdict !== 'unjudged', `${replayed.status} ${JSON.stringify(rj?.accuracy?.why)} ${replayed.stderr.slice(-300)}`);
+  rmSync(dir, { recursive: true, force: true });
+} catch (e) { crashed(e); }
+
+// --- what rolls: the type's index, as the bytecode reads it -----------------------------
+// The judge held a line exactly, or by its mean, by whether its skill.type NAME
+// read Attack..Attack4 - and getEffectRange@21204 switches on the type's INDEX
+// (cases 0 to 3), with no name in it. A patch that reordered or inserted types
+// in that list would move what rolls in the game without changing the body the
+// citation gate watches, and the judge would hold the wrong lines exactly. And
+// the cases themselves were then a list written down from build 26790459's
+// switch: a patch that changed them needed a hand edit that only a red suite
+// group revealed. They are read off the installed bytecode at run time now.
+group('verify: what rolls is the skill.type index getEffectRange switches on, read off the installed bytecode at run time - not a type\'s name, and not a list written down');
+if (on) try {
+  const { rollsByType, rollingTypes, judgeLines } = await import('../src/verify.mjs');
+  const { readHlb } = await import('../src/lib/hl.mjs');
+  const code = readHlb(requireBoot([]));
+  const fn = [...code.fnNames].find(([, n]) => n === '$HSkill.getEffectRange')?.[0];
+  // The switch read here off the raw ops, not off the listing the bench reads:
+  // the Switch op's offsets, and the op that sets a register true.
+  const f = fn != null ? code.byFindex.get(fn) : null;
+  const at = f ? f.ops.findIndex((o) => o.op === 'Switch') : -1;
+  const yes = f ? f.ops.findIndex((o) => o.op === 'Bool' && o.args[1] === 1) : -1;
+  const cases = at >= 0 && yes >= 0 ? f.ops[at].extra.map((x, k) => [k, at + 1 + x]).filter(([, to]) => to === yes).map(([k]) => k) : [];
+  ok('premise: this install\'s getEffectRange holds a switch whose cases answer true for some skill.type indices', fn != null && cases.length > 0,
+    `${fn} ${at} ${yes} ${JSON.stringify(f?.ops[at])}`);
+  const read = rollingTypes(code);
+  ok('the bench reads the same cases off the installed bytecode, and says where it read them', JSON.stringify(read.indices) === JSON.stringify(cases)
+    && read.from === `$HSkill.getEffectRange@${fn}` && read.op === at, JSON.stringify(read));
+  // A build whose switch sends case 1 to the op after it (false), and one whose
+  // bytecode has no getEffectRange at all.
+  const doctored = { ...code, byFindex: new Map(code.byFindex) };
+  doctored.byFindex.set(fn, { ...f, ops: f.ops.map((o, i) => (i === at ? { ...o, extra: o.extra.map((x, k) => (k === 1 ? 0 : x)) } : o)) });
+  const moved = rollingTypes(doctored);
+  ok('a patch that changes the case list moves what rolls with it, with no edit here', JSON.stringify(moved.indices) === JSON.stringify(cases.filter((k) => k !== 1)),
+    JSON.stringify(moved));
+  const gone = rollingTypes({ ...code, fnNames: new Map([...code.fnNames].filter(([, n]) => n !== '$HSkill.getEffectRange')) });
+  ok('...and one that cannot be read gives no indices, with why - and then nothing rolls by name or by guess: whether a row rolls is unknown',
+    gone.indices === null && /no \$HSkill\.getEffectRange/.test(gone.why) && rollsByType(cdb, null)('Anything') === null && rollingTypes(null).indices === null, JSON.stringify(gone));
+  // Unknown: no line is held exactly, and the ledger says why.
+  const row = { status: 'BOTH', id: 'Skill_X', parts: [], liveHits: 5, liveMean: 230, liveDamage: 1150, liveSd: 0, modelMean: 229.3, logLift: 0.5, liveIntegrality: 1,
+    liveNonCritHits: 5, liveNonCritMin: 230, liveNonCritMax: 230, modelNonCrit: 229.3, liveCritHits: 0, modelNonCritMin: 229.3, modelNonCritMax: 229.3 };
+  const cmpOf = { rows: [row], totals: { coverage: 1, phantom: 0 } };
+  const known = judgeLines(cmpOf, { rolls: rollsByType(cdb, read.indices), rolling: read });
+  const unknown = judgeLines(cmpOf, { rolls: rollsByType(cdb, null), rolling: gone, rollRange: 0.1 });
+  ok('premise: a line that rolls nothing, at one value a half on both sides, is held exactly where what rolls was read', known.lines[0].kind === 'exact' && known.rolls?.read === true
+    && JSON.stringify(known.rolls.indices) === JSON.stringify(cases) && known.notes.length === 0, JSON.stringify([known.lines[0].kind, known.rolls]));
+  ok('...where it was not, the same line is held by its mean at no less than the roll\'s spread, and the ledger says what could not be read',
+    unknown.lines[0].kind === 'mean' && unknown.lines[0].sd >= (230 * 0.1) / Math.sqrt(3) - 1e-9 && unknown.rolls?.read === false
+      && unknown.notes.some((n) => /^what rolls could not be read - the installed bytecode has no \$HSkill\.getEffectRange: no line is held exactly/.test(n)),
+    JSON.stringify([unknown.lines[0], unknown.rolls, unknown.notes]));
+  // A stand-in data set whose type list is reordered: index 0 is named
+  // Secondary, and the value named Attack sits at index 5.
+  const rows = new Map([['A', { id: 'A', type: 0 }], ['B', { id: 'B', type: 5 }], ['C', { id: 'C', type: 3 }], ['D', { id: 'D' }]]);
+  const fake = { byId: () => rows, enumValues: () => ['Secondary', 'Block', 'Exit', 'Jump', 'Mount', 'Attack'] };
+  const rolls = rollsByType(fake, cases);
+  ok('a row rolls by its index: index 0 whatever it is named, index 3 too, and not the one named Attack at index 5, nor a row with no type or no row',
+    cases.includes(0) && cases.includes(3) && !cases.includes(5)
+      && rolls('A') === true && rolls('C') === true && rolls('B') === false && rolls('D') === false && rolls('Nope') === false);
+  const real = rollsByType(cdb, read.indices);
+  const types = cdb.enumValues('skill', 'type');
+  const ofType = (i) => cdb.lines('skill').find((s) => s.type === i)?.id;
+  const next = Math.max(...cases) + 1;
+  ok('on this install\'s rows: a row of each rolling index rolls, and a row of the next index does not',
+    cases.every((i) => !ofType(i) || real(ofType(i))) && ofType(next) != null && real(ofType(next)) === false,
+    `${types.slice(0, next + 1).join(', ')}: ${[...cases, next].map((i) => `${ofType(i)}=${ofType(i) ? real(ofType(i)) : '-'}`).join(', ')}`);
+} catch (e) { crashed(e); }
+
+// --- two gear sets: the paired difference -------------------------------------------------
+// A session that tries gear measures one set on the dummy, then another, and
+// what the bench is for is which is better and by how much. verify held one
+// window against the model and nothing compared two measured windows with the
+// model's predicted difference. --pair holds two ledgers as one difference,
+// per hit on a fixed basket of the lines both price, with its interval.
+group('verify --pair: two windows of one character on one target held as a paired difference, with its interval, against the model\'s');
+if (on) try {
+  const { pairLedgers, tQuantile } = await import('../src/verify.mjs');
+  const rowOf = (id, hits, liveMean, liveSd, modelMean) => ({ id, status: 'BOTH', liveHits: hits, liveMean, liveSd, liveDamage: hits * liveMean, modelMean, logLift: 0.5 });
+  const ledger = (rows, over = {}) => ({
+    game: { cdbSha: 'abc' }, character: 'Tester', level: 25, target: { filter: 'Dummy', pricedAs: 'Dummy' },
+    captureEra: { onThisBuild: true }, totals: { rate: { liveDps: 100 }, phantom: 0 }, modelDps: 110,
+    // Each window judged by itself, with nothing against judging it.
+    accuracy: { verdict: 'met', unjudged: [] }, rows, ...over,
+  });
+  const A = ledger([rowOf('Swing', 400, 100, 6, 99.5), rowOf('Finisher', 100, 230, 0, 229.5), rowOf('OnlyA', 10, 50, 2, 49.5)]);
+  const B = ledger([rowOf('Swing', 400, 103, 6, 102.5), rowOf('Finisher', 120, 236.9, 0, 236.4), rowOf('OnlyB', 9, 70, 2, 69.5)], { totals: { rate: { liveDps: 104 } }, modelDps: 113.3 });
+  const pr = pairLedgers(A, B);
+  const w1 = 800;
+  const w2 = 220;
+  const LA = w1 * 100 + w2 * 230;
+  const LB = w1 * 103 + w2 * 236.9;
+  const MA = w1 * 100 + w2 * 230;
+  const MB = w1 * 103 + w2 * 236.9;
+  ok('per hit, on the lines both windows price, each weighed by its hits in the two together: B over A, measured and the model\'s',
+    Math.abs(pr.index.measured - (LB / LA - 1)) < 1e-12 && Math.abs(pr.index.predicted - (MB / MA - 1)) < 1e-12 && pr.index.lines === 2
+      && pr.index.hitsA === 500 && pr.index.hitsB === 520, JSON.stringify(pr.index));
+  const se = Math.sqrt((w1 * w1 * 36) / 400 / LA ** 2 + (w1 * w1 * 36) / 400 / LB ** 2);
+  const q = tQuantile(0.975, 500 - 2);
+  ok('...the measured interval from both windows\' spreads, on the log of the ratio', Math.abs(pr.index.ci[0] - (Math.exp(Math.log(LB / LA) - q * se) - 1)) < 1e-12
+    && Math.abs(pr.index.ci[1] - (Math.exp(Math.log(LB / LA) + q * se) - 1)) < 1e-12, JSON.stringify(pr.index.ci));
+  ok('...the gap is the model minus the measured, its interval the measured one turned round', Math.abs(pr.index.gap) < 1e-12
+    && Math.abs(pr.index.gapCi[0] - (pr.index.predicted - pr.index.ci[1])) < 1e-12 && Math.abs(pr.index.gapCi[1] - (pr.index.predicted - pr.index.ci[0])) < 1e-12);
+  ok('...and held to the bar: inside ±1% here, so met', pr.index.verdict === 'met' && pr.index.more === null && pr.bar.provisional === true, JSON.stringify(pr.index.gapCi));
+  ok('a line in one window only is named, and in no figure', JSON.stringify(pr.onlyA) === '["OnlyA"]' && JSON.stringify(pr.onlyB) === '["OnlyB"]');
+  ok('each shared line is said the same way', pr.lines.length === 2 && Math.abs(pr.lines.find((l) => l.id === 'Swing').measured - 0.03) < 1e-12
+    && Math.abs(pr.lines.find((l) => l.id === 'Swing').predicted - 0.03) < 1e-12);
+  ok('damage a second beside it, with no interval', Math.abs(pr.dps.measured - 0.04) < 1e-12 && Math.abs(pr.dps.predicted - (113.3 / 110 - 1)) < 1e-12);
+  const wrongModel = pairLedgers(A, ledger(B.rows.map((r) => ({ ...r, modelMean: r.modelMean * 1.03 }))));
+  ok('a model that claims 3% more of a change than the windows show: off', wrongModel.index.verdict === 'off' && wrongModel.index.gap > 0.02, JSON.stringify(wrongModel.index));
+  // A model that moves differently from the measurement, worked by hand: one
+  // line, 400 hits a window at a spread of 6, measured 100 -> 101 (+1.0%,
+  // interval exp(ln 1.01 -/+ 1.966 x 0.0042217) - 1 = +0.165% .. +1.842%).
+  // The model moves it +5.0%: the gap is +4.0% (+3.16% .. +4.83%), outside
+  // ±1% - off. +1.5%: +0.5% (-0.34% .. +1.33%), across the edge - unsettled.
+  // +1.0%: 0 (-0.84% .. +0.83%), inside - met.
+  const byHand = (modelB) => pairLedgers(ledger([rowOf('Swing', 400, 100, 6, 99.5)]), ledger([rowOf('Swing', 400, 101, 6, modelB - 0.5)])).index;
+  const h5 = byHand(105);
+  ok('by hand: measured +1.0% (+0.17% .. +1.84%), the model +5.0% - a gap of +4.0% (+3.16% .. +4.83%): off',
+    h5.verdict === 'off' && Math.abs(h5.measured - 0.01) < 1e-12 && Math.abs(h5.ci[0] - 0.001652) < 2e-5 && Math.abs(h5.ci[1] - 0.018417) < 2e-5
+      && Math.abs(h5.gap - 0.04) < 1e-12 && Math.abs(h5.gapCi[0] - 0.031583) < 2e-5 && Math.abs(h5.gapCi[1] - 0.048348) < 2e-5, JSON.stringify(h5));
+  const h15 = byHand(101.5);
+  ok('...the model +1.5%: a gap of +0.5% (-0.34% .. +1.33%), across the band\'s edge - unsettled', h15.verdict === 'unsettled'
+    && Math.abs(h15.gapCi[0] + 0.003417) < 2e-5 && Math.abs(h15.gapCi[1] - 0.013348) < 2e-5 && h15.more?.a > 0, JSON.stringify(h15));
+  const h1 = byHand(101);
+  ok('...the model +1.0%: no gap (-0.84% .. +0.83%) - met', h1.verdict === 'met' && Math.abs(h1.gapCi[0] + 0.008417) < 2e-5 && Math.abs(h1.gapCi[1] - 0.008348) < 2e-5, JSON.stringify(h1));
+  const few = pairLedgers(ledger([rowOf('Swing', 20, 100, 6, 99.5)]), ledger([rowOf('Swing', 20, 100.4, 6, 99.9)]));
+  ok('twenty swings a window: unsettled, with how many more hits in each would settle it', few.index.verdict === 'unsettled' && few.index.more?.a > 0 && few.index.more?.b > 0,
+    JSON.stringify(few.index));
+  ok('another character, another target, other game data, or a ledger with no spread in it: refused, each with why',
+    /two characters/.test(pairLedgers(A, ledger(B.rows, { character: 'Other' })).refuse ?? '')
+      && /two targets/.test(pairLedgers(A, ledger(B.rows, { target: { filter: 'Ratsar', pricedAs: 'Ratsar' } })).refuse ?? '')
+      && /same game data/.test(pairLedgers(A, ledger(B.rows, { game: { cdbSha: 'def' } })).refuse ?? '')
+      && /no spread for its rows/.test(pairLedgers(A, ledger(B.rows.map(({ liveSd, ...r }) => r))).refuse ?? ''));
+
+  // The command reads the two files and nothing else.
+  const dir = mkdtempSync(join(tmpdir(), 'bench-verify-pair-'));
+  const fa = join(dir, 'a.json');
+  const fb = join(dir, 'b.json');
+  writeFileSync(fa, JSON.stringify(A));
+  writeFileSync(fb, JSON.stringify(B));
+  const BENCH = fileURLToPath(new URL('../bin/bench.mjs', import.meta.url));
+  const run = (...a) => spawnSync(process.execPath, [BENCH, 'verify', ...a], { encoding: 'utf8', env: { ...process.env, NO_COLOR: '1' }, timeout: 120_000 });
+  const out = join(dir, 'pair.json');
+  const text = run('--pair', fa, '--pair', fb, '--json', out);
+  let pj = null;
+  try { pj = JSON.parse(readFileSync(out, 'utf8')); } catch { pj = null; }
+  ok('bench verify --pair A --pair B prints the difference and the bar, and --json writes it', text.status === 0 && /^PAIR {2}/m.test(text.stdout)
+    && /measured \+[\d.]+% \(.*\) {3}the model \+[\d.]+% {3}model minus measured/.test(text.stdout) && /^ {2}BAR {2}±1% on the difference, 95% intervals: met/m.test(text.stdout)
+    && pj?.index?.verdict === 'met' && pj.files?.a === fa, `${text.status} ${text.stdout.slice(0, 600)} ${text.stderr}`);
+  const one = run('--pair', fa);
+  const extra = run('--pair', fa, '--pair', fb, '--character', 'Tester');
+  ok('one ledger, or a flag beside the two it would not read, is refused with a sentence', one.status !== 0 && /--pair takes two ledgers/.test(one.stderr)
+    && extra.status !== 0 && /--pair compares two ledgers already written and prices nothing, so --character has nothing to do beside it/.test(extra.stderr),
+    `${one.stderr.trim()} | ${extra.stderr.trim()}`);
+  rmSync(dir, { recursive: true, force: true });
+} catch (e) { crashed(e); }
+
+// --- a pair over a window the single judge refuses ------------------------------------------
+// pairLedgers read neither ledger's own 'unjudged' reasons: Emsey #4 against #5
+// (each recorded on another build, each 'unjudged' alone) read "OFF" as a pair
+// once B's model was 6% higher, and #1 against #2 (another build, not one
+// fight) read 'unsettled' with a note that said only the first of those. A gear
+// swap inside window A is exactly "another build standing inside it".
+group('verify --pair: a difference is judged only where both windows are - each window\'s own reasons are the pair\'s, marked as A\'s or B\'s');
+if (on) try {
+  const { pairLedgers } = await import('../src/verify.mjs');
+  const rowOf = (id, hits, liveMean, liveSd, modelMean) => ({ id, status: 'BOTH', liveHits: hits, liveMean, liveSd, liveDamage: hits * liveMean, modelMean, logLift: 0.5 });
+  const ledger = (rows, unjudged = [], over = {}) => ({
+    game: { cdbSha: 'abc' }, character: 'Tester', level: 25, target: { filter: 'Dummy', pricedAs: 'Dummy' },
+    captureEra: { onThisBuild: true }, totals: { rate: { liveDps: 100 }, phantom: 0 }, modelDps: 110,
+    accuracy: { verdict: unjudged.length ? 'unjudged' : 'met', unjudged }, rows, ...over,
+  });
+  const builds = 'it mixes builds (#3 stand inside it), and a row dealt under another is not evidence about this one';
+  const era = 'it was recorded on another build, and a delta there can be the patch\'s';
+  // The cases worked by hand in the group above: one line, 400 hits a window
+  // at a spread of 6, measured 100 -> 101. The model +5.0% is off (gap +3.16%
+  // .. +4.83%); +1.0% is met (-0.84% .. +0.83%).
+  const A = (unjudged) => ledger([rowOf('Swing', 400, 100, 6, 99.5)], unjudged);
+  const B = (modelB, unjudged) => ledger([rowOf('Swing', 400, 101, 6, modelB - 0.5)], unjudged);
+  const swap = pairLedgers(A([builds]), B(105, []));
+  ok('A mixes builds (a gear swap inside it) and B\'s model is off: not judged, the difference would read off, and the reason is A\'s', swap.index?.verdict === 'unjudged'
+    && swap.index.wouldBe === 'off' && JSON.stringify(swap.index.unjudged) === JSON.stringify([`A: ${builds}`]), JSON.stringify(swap.index));
+  const away = pairLedgers(A([]), B(101, [era]));
+  ok('B recorded on another build, and nothing else: not judged, would read met, the reason B\'s', away.index?.verdict === 'unjudged' && away.index.wouldBe === 'met'
+    && JSON.stringify(away.index.unjudged) === JSON.stringify([`B: ${era}`]) && !away.notes.some((n) => /recorded on this build/.test(n)), JSON.stringify([away.index, away.notes]));
+  const both = pairLedgers(A([era]), B(101.5, [era]));
+  ok('...both windows\' reasons, A\'s first, and a count that would settle it kept, as a single window keeps its own', both.index?.verdict === 'unjudged' && both.index.wouldBe === 'unsettled'
+    && JSON.stringify(both.index.unjudged) === JSON.stringify([`A: ${era}`, `B: ${era}`]) && both.index.more?.a > 0, JSON.stringify(both.index));
+  const plainOff = pairLedgers(A([]), B(105, []));
+  const plainMet = pairLedgers(A([]), B(101, []));
+  ok('both lists empty: the verdicts worked by hand stand - off, met - with no reason and nothing it would read', plainOff.index.verdict === 'off' && plainMet.index.verdict === 'met'
+    && plainOff.index.unjudged.length === 0 && !('wouldBe' in plainOff.index) && !('wouldBe' in plainMet.index), JSON.stringify([plainOff.index, plainMet.index]));
+  const refused = 'a ledger carries no judgement of its window (accuracy.unjudged) - it was written before verify judged whether a window can be judged: run verify --json on that window again';
+  const { accuracy, ...noAccuracy } = A([]);
+  ok('a ledger with no accuracy, or one whose accuracy has no unjudged list, is refused with the sentence', pairLedgers(noAccuracy, B(101, [])).refuse === refused
+    && pairLedgers(A([]), { ...B(101, []), accuracy: { verdict: 'met' } }).refuse === refused, JSON.stringify(pairLedgers(noAccuracy, B(101, [])).refuse));
+
+  // The command.
+  const dir = mkdtempSync(join(tmpdir(), 'bench-verify-pair-unjudged-'));
+  const fa = join(dir, 'a.json');
+  const fb = join(dir, 'b.json');
+  const out = join(dir, 'pair.json');
+  writeFileSync(fa, JSON.stringify(A([builds])));
+  writeFileSync(fb, JSON.stringify(B(105, [])));
+  const BENCH = fileURLToPath(new URL('../bin/bench.mjs', import.meta.url));
+  const text = spawnSync(process.execPath, [BENCH, 'verify', '--pair', fa, '--pair', fb, '--json', out], { encoding: 'utf8', env: { ...process.env, NO_COLOR: '1' }, timeout: 120_000 });
+  let pj = null;
+  try { pj = JSON.parse(readFileSync(out, 'utf8')); } catch { pj = null; }
+  ok('the text says not judged, what the difference would read, and why, by window; --json carries index.unjudged and wouldBe', text.status === 0
+    && /^ {2}BAR {2}±1% on the difference, 95% intervals: not judged \(its difference would read OFF\)/m.test(text.stdout)
+    && text.stdout.includes(`  why: not judged: A: ${builds}`) && pj?.index?.verdict === 'unjudged' && pj.index.wouldBe === 'off'
+    && JSON.stringify(pj.index.unjudged) === JSON.stringify([`A: ${builds}`]), `${text.status} ${text.stdout.slice(0, 700)} ${text.stderr}`);
+  rmSync(dir, { recursive: true, force: true });
+} catch (e) { crashed(e); }
 
 // --- one skill id, two hits -------------------------------------------------------
 // A status's tick and the step its re-application plays are logged under the
@@ -47644,6 +49274,943 @@ if (on) await (async () => { try {
   ok('a replay of two windows is refused: it is one fight', two2.status !== 0 && /--replay plays ONE/.test(two2.stderr + two2.stdout), tail(two2));
   rmSync(dir, { recursive: true, force: true });
 } catch (e) { crashed(e); } })();
+
+// --- the SHEET check, as data ------------------------------------------------------------
+// The SHEET block held the model's sheet to the game's own affix arithmetic
+// (base + the snapshot's affix rows) and printed at most ten rows that were
+// off - and only in the text: `verify --json` returned before it, so a judge
+// reading the JSON never saw the one check that can confirm an item re-bake.
+// No fixture wrote an affix row, so neither output was tested at all. The
+// arithmetic is verify.mjs sheetCheck now, and both outputs are its result.
+group('verify: the SHEET check is in --json as it is in the text - every attribute, a status\'s row out of both sides, a derived one, a clamped one and one the model has no line for said');
+if (on) try {
+  const { sheetCheck, SHEET_TOLERANCE } = await import('../src/verify.mjs');
+  // --- the arithmetic ------------------------------------------------------------------
+  const attrs = [
+    { id: 'Strength', roundUp: true, negativeAllowed: false, scaling: [] },
+    { id: 'SpellPenetrationRating', negativeAllowed: false, scaling: [] },
+    { id: 'Debt', negativeAllowed: true, scaling: [] },
+    { id: 'CritChance', negativeAllowed: false, scaling: [{ from: 'CritChanceRating' }] },
+  ];
+  const base = new Map([['Strength', 33.97]]);
+  const affixes = [
+    { target: 'ETAttribute:Strength', value: 10, source: 'EItem:A' },
+    { target: 'ETAttribute:Strength', value: 5, source: 'EItem:B' },
+    { target: 'ETAttribute:Strength', value: 1000, source: 'ESkill:Some_Status' },
+    { target: 'ETAttribute:SpellPenetrationRating', value: -83, source: 'EItem:A' },
+    { target: 'ETAttribute:Debt', value: -10, source: 'EItem:A' },
+    { target: 'ETAttribute:CritChance', value: 5, source: 'EItem:A' },
+    { target: 'ETAttribute:Made_Up', value: 3, source: 'EItem:A' },
+    { target: '', value: 4, source: 'EItem:Bag' },
+  ];
+  const isStatus = (a) => a.source === 'ESkill:Some_Status';
+  const model = new Map([['Strength', 49], ['SpellPenetrationRating', 0], ['Debt', -10], ['CritChance', 0.1]]);
+  const s = sheetCheck({ affixes, base, model, attrs, isStatus });
+  ok('base plus the affix rows, a status\'s row left out and the sheet\'s rounding applied: Strength 33.97 + 15 reads 49',
+    s?.rows.find((r) => r.attr === 'Strength')?.live === 49 && s.statusRows === 1, JSON.stringify(s?.rows));
+  ok('...an attribute that may go negative is compared negative; one that may not is floored at 0 and said, with the model\'s figure',
+    s?.rows.find((r) => r.attr === 'Debt')?.rel === 0 && JSON.stringify(s.zeroLive) === JSON.stringify([{ attr: 'SpellPenetrationRating', model: 0 }]));
+  ok('...a derived attribute and one the model has no line for are named, not compared, and a row on no attribute is not counted',
+    JSON.stringify(s?.derived) === '["CritChance"]' && JSON.stringify(s.noModel) === '["Made_Up"]' && s.of === 2 && s.within === 2 && s.tolerance === SHEET_TOLERANCE);
+  const offBy = sheetCheck({ affixes, base, model: new Map([...model, ['Strength', 50]]), attrs, isStatus });
+  ok('a model 1/49 above the game is off the 1% line, most negative first', offBy?.within === 1
+    && offBy.rows.map((r) => `${r.attr}:${r.within}`).join() === 'Debt:true,Strength:false' && Math.abs(offBy.rows[1].rel - 1 / 49) < 1e-12);
+  ok('no affix row, no check', sheetCheck({ affixes: [], base, model, attrs }) === null);
+
+  // --- the command -------------------------------------------------------------------
+  const { bootFacts } = await import('../src/capture.mjs');
+  const { dirname } = await import('node:path');
+  const game = dirname(requireBoot());
+  const boot = bootFacts(game);
+  const engine = createEngine({ quiet: true });
+  const slotIds = ['Slot_Weapon1', 'Slot_Head', 'Slot_Chest', 'Slot_Hands', 'Slot_Legs', 'Slot_Feet'];
+  const gear = slotIds.map((slot) => engine.cat.candidates(slot, { aptitude: 'Fighter', charLevel: 25 })[0]).filter(Boolean);
+  const natures = engine.cdb.enumValues('skill', 'nature');
+  const statusSkill = engine.cdb.lines('skill').find((r) => natures[r.nature] === 'Status')?.id;
+  const table = engine.ctx.attrTable.attrs;
+  const derivedAttr = table.find((a) => (a.scaling ?? []).length)?.id;
+  const sheet0 = engine.evaluate(emptyLoadout(engine.cat, 'Warrior', 25), {}).sheet;
+  const base25 = engine.baseStatsFor('Warrior', 25);
+  const clampable = table.find((a) => a.id === 'SpellPenetrationRating' && !a.negativeAllowed && !(a.scaling ?? []).length) ?? null;
+  // Twelve more attributes, each pushed far off: more than the ten the text prints.
+  const far = table.filter((a) => !(a.scaling ?? []).length && sheet0.has(a.id) && !['Strength', 'SpellPenetrationRating'].includes(a.id)).slice(0, 12).map((a) => a.id);
+  ok('premise: gear, a status skill, a derived attribute, the clamped one and twelve more on this install', gear.length >= 5 && !!statusSkill
+    && !!derivedAttr && !!clampable && far.length === 12, `${gear.length} ${statusSkill} ${derivedAttr} ${!!clampable} ${far.length}`);
+  const t0 = Math.max(Date.now(), boot.mtimeMs + 60_000);
+  const HEADER = 'ts_ms,event,source,target,skill_id,amount,crit,stacks,max_stacks,extra';
+  const affix = (i, attr, value, src) => `${t0 + 500},snap_affix,Tester,ETAttribute:${attr},TAttribute_Flat,${value},,,,uid=${i};src=${src}`;
+  const dir = mkdtempSync(join(tmpdir(), 'bench-verify-sheet-'));
+  const log = join(dir, 'sheet.csv');
+  writeFileSync(log, [
+    HEADER,
+    `${t0},session,,,bench-probe,10,,,,probe=v10;boot_bytes=${boot.bytes};boot_mtime_ms=${Math.floor(boot.mtimeMs / 1000) * 1000}`,
+    `${t0 + 500},snap,Tester,,,,,,,level=25;key=k1`,
+    ...gear.map((g) => `${t0 + 500},snap_gear,Tester,,${g.item.id},,,,,upgrade=0;rarity=${g.rarity};level=25`),
+    affix(1, 'Strength', 12, `EItem:${gear[1].item.id}`),
+    affix(2, 'Strength', 900, `ESkill:${statusSkill}`),
+    affix(3, derivedAttr, 5, `EItem:${gear[1].item.id}`),
+    affix(4, 'SpellPenetrationRating', -83, `EItem:${gear[2].item.id}`),
+    ...far.map((a, i) => affix(10 + i, a, 777, `EItem:${gear[2].item.id}`)),
+    ...[1, 2, 3, 4, 5, 6].map((i) => `${t0 + 1000 * i},inflict,Tester,Dummy#3,Not_A_Model_Skill,${90 + i},0,,,affinity=Physical;hits=1;tlvl=1`),
+    '',
+  ].join('\n'));
+  const out = join(dir, 'ledger.json');
+  const run = spawnSync(process.execPath, [fileURLToPath(new URL('../bin/bench.mjs', import.meta.url)), 'verify', '--character', 'Tester', '--class', 'Warrior',
+    '--capture', log, '--target', 'Dummy', '--json', out], { encoding: 'utf8', env: { ...process.env, NO_COLOR: '1' }, timeout: 180_000 });
+  let j = null;
+  try { j = JSON.parse(readFileSync(out, 'utf8')); } catch { j = null; }
+  const head = /^SHEET {2}(\d+)\/(\d+) within 1% of the game's own affix arithmetic$/m.exec(run.stdout);
+  ok('the run prints a SHEET header and writes the same counts as data', run.status === 0 && !!head && j?.sheet?.within === Number(head[1])
+    && j.sheet.of === Number(head[2]), `${run.status}: ${run.stderr.slice(-400)} ${JSON.stringify(j?.sheet ?? null).slice(0, 300)}`);
+  const strength = j?.sheet?.rows.find((r) => r.attr === 'Strength');
+  ok('...Strength is the class base plus the item\'s row, rounded, the status\'s 900 in neither side',
+    strength?.live === Math.round(base25.get('Strength') + 12) && j.sheet.statusRows === 1, JSON.stringify(strength));
+  ok('...the derived attribute and the clamped one are named in the data', j?.sheet?.derived.includes(derivedAttr)
+    && j.sheet.zeroLive.some((z) => z.attr === 'SpellPenetrationRating'), JSON.stringify([j?.sheet?.derived, j?.sheet?.zeroLive]));
+  const off = (j?.sheet?.rows ?? []).filter((r) => !r.within);
+  const printed = [...run.stdout.matchAll(/^ {2}(\w+)\s+(-?[\d.]+)\s+(-?[\d.]+)\s+([+-]?[\d.]+)%$/gm)].map((m) => m[1]);
+  ok('...the text prints the first ten rows that are off, in the data\'s order, and says how many more the data holds',
+    off.length > 10 && JSON.stringify(printed) === JSON.stringify(off.slice(0, 10).map((r) => r.attr))
+      && new RegExp(`\\.\\.\\. and ${off.length - 10} more off by over 1% \\(--json lists every row\\)`).test(run.stdout),
+    `${off.length} off, printed ${printed.join(',')}`);
+  ok('...and every row the data holds is the arithmetic\'s own: rel is model minus game over game, within is |rel| <= 1%',
+    (j?.sheet?.rows ?? []).every((r) => Math.abs(r.rel - (r.model - r.live) / r.live) < 1e-12 && r.within === (Math.abs(r.rel) <= 0.01)));
+  const ex = (n) => fileURLToPath(new URL(`../docs/examples/${n}`, import.meta.url));
+  const imported = spawnSync(process.execPath, [fileURLToPath(new URL('../bin/bench.mjs', import.meta.url)), 'verify', '--capture', ex('combat-log.jsonl'),
+    '--import', ex('sheet-warrior.json'), '--target', 'Dummy', '--json'], { encoding: 'utf8', env: { ...process.env, NO_COLOR: '1' }, timeout: 180_000 });
+  let ij = null;
+  try { ij = JSON.parse(imported.stdout); } catch { ij = null; }
+  ok('a build with no affix row to check says so: sheet null, and the reason', ij !== null && ij.sheet === null && /character sheet, which carries no affix rows/.test(ij.sheetReason ?? ''),
+    JSON.stringify([ij?.sheet, ij?.sheetReason]));
+  rmSync(dir, { recursive: true, force: true });
+} catch (e) { crashed(e); }
+
+// --- a row that is not flat is in no SHEET sum ------------------------------------------
+// The SHEET check summed every affix row on an attribute whatever its kind:
+// TAttribute_ARatio 0.5 on Strength read as +0.5 Strength (base 33.97 + 12 +
+// 0.5, shown 46), where the bake takes it as a ratio - and the gaps said of the
+// same row that no check here reads it. Two rows of the 2026-10-13 captures
+// are of that kind (a passive's TAttribute_ARatio 0.1 on Emsei's Armor and on
+// Emsey's MoveSpeedFactor). Base plus a sum is the sheet only where every row
+// on the attribute is flat; one that carries another kind is named, not
+// compared.
+group('verify: an affix row of a kind the bake does not take as flat is in no SHEET sum - the attribute it stands on is named, not compared, in --json and in the text');
+if (on) try {
+  const { sheetCheck } = await import('../src/verify.mjs');
+  const engine = createEngine({ quiet: true });
+  const kindOf = (id) => engine.ctx.affix.kindOf(id);
+  ok('premise: the bake takes TAttribute_Flat as flat, TAttribute_ARatio as an added ratio, and knows no Synthetic_Ratio',
+    kindOf('TAttribute_Flat') === 'flat' && kindOf('TAttribute_ARatio') === 'addRatio' && kindOf('Synthetic_Ratio') == null);
+  const attrs = [{ id: 'Strength', roundUp: true, negativeAllowed: false, scaling: [] }, { id: 'Vitality', roundUp: true, negativeAllowed: false, scaling: [] },
+    { id: 'Faith', roundUp: true, negativeAllowed: false, scaling: [] }];
+  const base = new Map([['Strength', 33.97], ['Vitality', 20], ['Faith', 10]]);
+  const model = new Map([['Strength', 46], ['Vitality', 25], ['Faith', 10]]);
+  const s = sheetCheck({
+    affixes: [
+      { id: 'TAttribute_Flat', target: 'ETAttribute:Strength', value: 12, source: 'EItem:A' },
+      { id: 'TAttribute_ARatio', target: 'ETAttribute:Strength', value: 0.5, source: 'EItem:A' },
+      { id: 'TAttribute_Flat', target: 'ETAttribute:Vitality', value: 5, source: 'EItem:A' },
+      { id: 'Synthetic_Ratio', target: 'ETAttribute:Faith', value: 3, source: 'ESkill:B' },
+    ],
+    base, model, attrs, kindOf,
+  });
+  ok('Strength carries a ratio row: not compared, and named with the row - not 33.97 + 12 + 0.5 read as 46', s && !s.rows.some((r) => r.attr === 'Strength')
+    && JSON.stringify(s.notFlat) === JSON.stringify({ rows: 2, ids: { TAttribute_ARatio: 1, Synthetic_Ratio: 1 }, attrs: { Strength: 1, Faith: 1 } }), JSON.stringify(s));
+  ok('...an id the bake does not know is not flat either (Faith), and an attribute of flat rows alone is compared as before (Vitality 20 + 5)',
+    !s.rows.some((r) => r.attr === 'Faith') && s.rows.find((r) => r.attr === 'Vitality')?.live === 25 && s.of === 1 && s.within === 1, JSON.stringify(s?.rows));
+
+  // The command, on the snapshot that showed it: a piece's ratio row on Strength.
+  const { bootFacts } = await import('../src/capture.mjs');
+  const { dirname } = await import('node:path');
+  const boot = bootFacts(dirname(requireBoot()));
+  const slotIds = ['Slot_Weapon1', 'Slot_Head', 'Slot_Chest', 'Slot_Hands', 'Slot_Legs', 'Slot_Feet'];
+  const gear = slotIds.map((slot) => engine.cat.candidates(slot, { aptitude: 'Fighter', charLevel: 25 })[0]).filter(Boolean);
+  ok('premise: gear', gear.length === 6);
+  const t0 = Math.max(Date.now(), boot.mtimeMs + 60_000);
+  const dir = mkdtempSync(join(tmpdir(), 'bench-verify-sheet-ratio-'));
+  const log = join(dir, 'ratio.csv');
+  writeFileSync(log, [
+    'ts_ms,event,source,target,skill_id,amount,crit,stacks,max_stacks,extra',
+    `${t0},session,,,bench-probe,10,,,,probe=v10;boot_bytes=${boot.bytes};boot_mtime_ms=${Math.floor(boot.mtimeMs / 1000) * 1000}`,
+    `${t0 + 500},snap,Tester,,,,,,,level=25;key=k1`,
+    ...gear.map((g) => `${t0 + 500},snap_gear,Tester,,${g.item.id},,,,,upgrade=0;rarity=${g.rarity};level=25`),
+    `${t0 + 500},snap_affix,Tester,ETAttribute:Strength,TAttribute_Flat,12,,,,uid=1;src=EItem:${gear[1].item.id}`,
+    `${t0 + 500},snap_affix,Tester,ETAttribute:Strength,TAttribute_ARatio,0.5,,,,uid=2;src=EItem:${gear[1].item.id}`,
+    '',
+  ].join('\n'));
+  const out = join(dir, 'ledger.json');
+  const r = spawnSync(process.execPath, [fileURLToPath(new URL('../bin/bench.mjs', import.meta.url)), 'verify', '--character', 'Tester', '--class', 'Warrior', '--capture', log, '--snapshot', '1', '--json', out],
+    { encoding: 'utf8', env: { ...process.env, NO_COLOR: '1' }, timeout: 180_000 });
+  const j = (() => { try { return JSON.parse(readFileSync(out, 'utf8')); } catch { return null; } })();
+  ok('--json: Strength is not among the sheet\'s rows, and the ratio row is in its notFlat with the attribute', r.status === 0 && !!j?.sheet
+    && !j.sheet.rows.some((x) => x.attr === 'Strength') && JSON.stringify(j.sheet.notFlat) === JSON.stringify({ rows: 1, ids: { TAttribute_ARatio: 1 }, attrs: { Strength: 1 } }),
+    `${r.status} ${JSON.stringify(j?.sheet ?? null).slice(0, 400)} ${r.stderr.slice(-300)}`);
+  ok('...the text names it beside the SHEET check, and the gap says it is in no SHEET sum as well as in no bake',
+    /^ {2}1 affix row of a kind that is not flat, in no sum \(TAttribute_ARatio 1\): Strength is not base plus a sum, so not compared$/m.test(r.stdout)
+      && (j?.gaps ?? []).includes('1 affix row a piece applied is of a kind the affix sheet does not call flat, in no piece\'s bake and in no SHEET sum (the attribute it stands on is not compared): TAttribute_ARatio 1'),
+    r.stdout.split('\n').filter((l) => /SHEET|affix row|Strength/.test(l)).join(' | '));
+  rmSync(dir, { recursive: true, force: true });
+} catch (e) { crashed(e); }
+
+// --- a snapshot with no fight, and each worn piece ------------------------------------
+// An equip change and a snapshot, with no fight after it, is the cheapest gear
+// measurement there is - and the SHEET check summed affix rows per attribute,
+// so it could not name the piece that was off, and two errors could cancel.
+// The snapshot logs each piece's level and item level, and which piece applied
+// each affix row; the level a piece arrives at was fed in as an input and never
+// tested (Necklace_Z2_Ap logged 17 in every 2026-10-13 Rogue snapshot, the
+// model priced 15). And a snapshot with no damage under it printed a table of
+// lines the model claimed beside nothing.
+group('verify: a snapshot with no fight under it is judged on its sheet and its pieces - each worn piece\'s level, item level and bake against the snapshot\'s own rows');
+if (on) try {
+  const { bootFacts } = await import('../src/capture.mjs');
+  const { dirname } = await import('node:path');
+  const game = dirname(requireBoot());
+  const boot = bootFacts(game);
+  const engine = createEngine({ quiet: true });
+  const C = engine.cat;
+  const slotIds = ['Slot_Weapon1', 'Slot_Head', 'Slot_Chest', 'Slot_Hands', 'Slot_Legs', 'Slot_Feet'];
+  const gear = slotIds.map((slot) => C.candidates(slot, { aptitude: 'Fighter', charLevel: 25 })[0]).filter(Boolean);
+  ok('premise: six pieces of Fighter gear', gear.length === 6, String(gear.length));
+  // What the bench makes of each piece as the snapshot will describe it: the
+  // level it gives one unpinned, the item level at level 25, its bake.
+  const want = gear.map((g, i) => {
+    const item = g.item;
+    const rarity = C.instanceRarity(item, { item: item.id, rarity: g.rarity });
+    const mods = { flat: new Map(), addRatio: new Map(), mulRatio: new Map() };
+    C.contribute(item, slotIds[i], { aptitude: 'Fighter', charLevel: 25, armorReduction: C.armorReductionFor('Fighter'), stars: 0, rarity, level: 25, socketed: [] }, mods);
+    return {
+      item, level: C.instanceLevel(item, { charLevel: 25 }),
+      iLevel: Math.round(10 * C.effectiveLevel(item, { charLevel: 25, stars: 0, rarity, level: 25, socketed: [] })),
+      bake: [...mods.flat].filter(([, v]) => v !== 0),
+    };
+  });
+  ok('premise: the chest bakes something to compare', want[2].bake.length > 0, JSON.stringify(want[2].bake));
+  const t0 = Math.max(Date.now(), boot.mtimeMs + 60_000);
+  const rowsOf = (i, doctor = 0) => want[i].bake.map(([attr, v], k) => `${t0 + 500},snap_affix,Tester,ETAttribute:${attr},TAttribute_Flat,${k === 0 ? v + doctor : v},,,,uid=${i * 100 + k};src=EItem:${want[i].item.id}`);
+  // What is flat is the affix sheet's word (ctx.affix.kindOf, as the bake
+  // reads it), not an id's spelling: InventorySize_Flat ends in _Flat and the
+  // data gives it no attribute kind. A row of it on the chest's own attribute
+  // is not the chest's bake.
+  ok('premise: InventorySize_Flat ends in _Flat and the affix sheet gives it no kind, where TAttribute_Flat is flat',
+    engine.ctx.affix.kindOf('InventorySize_Flat') == null && engine.ctx.affix.kindOf('TAttribute_Flat') === 'flat');
+  const notFlatRow = `${t0 + 500},snap_affix,Tester,ETAttribute:${want[2].bake[0][0]},InventorySize_Flat,7,,,,uid=299;src=EItem:${want[2].item.id}`;
+  const dir = mkdtempSync(join(tmpdir(), 'bench-verify-pieces-'));
+  const log = join(dir, 'pieces.csv');
+  writeFileSync(log, [
+    'ts_ms,event,source,target,skill_id,amount,crit,stacks,max_stacks,extra',
+    `${t0},session,,,bench-probe,10,,,,probe=v10;boot_bytes=${boot.bytes};boot_mtime_ms=${Math.floor(boot.mtimeMs / 1000) * 1000}`,
+    `${t0 + 500},snap,Tester,,,,,,,level=25;key=k1`,
+    // The head logs 10 more item levels than the bench gives it; the hands a
+    // level the bench would not give an unpinned one. The weapon is at
+    // upgrade 2 and the feet Flawless, each logged as the game records the
+    // piece: level x 10 + the rarity's bonus, no star or Flawless in it
+    // (Gear.updateInf@10119, $HItem.getBaseILevel@21155).
+    ...gear.map((g, i) => `${t0 + 500},snap_gear,Tester,,${g.item.id},,,,,upgrade=${i === 0 ? 2 : 0};rarity=${g.rarity};level=${i === 3 ? want[3].level + 2 : 25};ilevel=${want[i].iLevel + (i === 1 ? 10 : 0)}${i === 5 ? ';flawless=1' : ''}`),
+    // The chest's rows are its bake (and a row of a kind that is not flat); the
+    // legs' one point off on their first line. (And a flat row a skill
+    // applied - no piece's - for the sheet to compare: the row that is not
+    // flat stands on the chest's attribute, which the SHEET check then does
+    // not compare.)
+    ...rowsOf(2),
+    notFlatRow,
+    ...rowsOf(4, 1),
+    `${t0 + 500},snap_affix,Tester,ETAttribute:Strength,TAttribute_Flat,5,,,,uid=500;src=ESkill:Not_A_Skill_Here`,
+    '',
+  ].join('\n'));
+  const BENCH = fileURLToPath(new URL('../bin/bench.mjs', import.meta.url));
+  const run = (...a) => spawnSync(process.execPath, [BENCH, 'verify', '--character', 'Tester', '--class', 'Warrior', '--capture', log, '--snapshot', '1', ...a],
+    { encoding: 'utf8', env: { ...process.env, NO_COLOR: '1' }, timeout: 180_000 });
+  let j = null;
+  const r = run('--json');
+  try { j = JSON.parse(r.stdout); } catch { j = null; }
+  const piece = (id) => j?.pieces?.find((p) => p.item === id);
+  ok('a snapshot with nothing under it runs, and says there was no fight', r.status === 0 && j?.noFight === true && Array.isArray(j.pieces) && j.pieces.length === 6,
+    `${r.status} ${r.stderr.slice(-400)}`);
+  ok('...the weapon: logged as the bench makes it - level, item level', piece(gear[0].item.id)?.iLevelAgrees === true && piece(gear[0].item.id).levelAgrees === (want[0].level === 25),
+    JSON.stringify(piece(gear[0].item.id)));
+  const up = engine.ctx.consts.gearUpgradeILevelBonus;
+  const fl = engine.ctx.consts.flawlessILevelBonus;
+  ok('premise: the weapon holds two stars, and a star and Flawless each add item levels to the bake', C.maxStars(gear[0].item, gear[0].rarity) >= 2 && up > 0 && fl > 0,
+    `${C.maxStars(gear[0].item, gear[0].rarity)} ${up} ${fl}`);
+  ok('...at upgrade 2 the record has no star in it, so the logged base agrees - and the bake is made two stars higher', piece(gear[0].item.id)?.logged?.upgrade === 2
+    && piece(gear[0].item.id).model.iLevel === want[0].iLevel && piece(gear[0].item.id).model.bakeILevel === want[0].iLevel + 2 * up, JSON.stringify(piece(gear[0].item.id)));
+  ok('...the Flawless feet: logged at the record, and the check agrees - the bake is made Item_FlawlessILevelBonus higher', piece(gear[5].item.id)?.logged?.flawless === true
+    && piece(gear[5].item.id).iLevelAgrees === true && piece(gear[5].item.id).model.bakeILevel === want[5].iLevel + fl, JSON.stringify(piece(gear[5].item.id)));
+  ok('...the head: an item level 10 above the bench\'s is said, with both', piece(gear[1].item.id)?.iLevelAgrees === false
+    && piece(gear[1].item.id).logged.ilevel === want[1].iLevel + 10 && piece(gear[1].item.id).model.iLevel === want[1].iLevel, JSON.stringify(piece(gear[1].item.id)));
+  ok('...the hands: logged at a level the bench would not give it unpinned, both said', piece(gear[3].item.id)?.levelAgrees === false
+    && piece(gear[3].item.id).logged.level === want[3].level + 2 && piece(gear[3].item.id).model.level === want[3].level, JSON.stringify(piece(gear[3].item.id)));
+  ok('...the chest: its affix rows are its bake, line for line - the InventorySize_Flat row beside them is no part of it', piece(gear[2].item.id)?.bakeAgrees === true
+    && piece(gear[2].item.id).bake.length === want[2].bake.length, JSON.stringify(piece(gear[2].item.id)?.bake));
+  ok('...the legs: one row a point off is named, with both figures', piece(gear[4].item.id)?.bakeAgrees === false
+    && piece(gear[4].item.id).bake.some((b) => b.attr === want[4].bake[0][0] && b.live === want[4].bake[0][1] + 1 && b.model === want[4].bake[0][1]), JSON.stringify(piece(gear[4].item.id)?.bake));
+  ok('...a piece with no affix row logged is not called right or wrong', piece(gear[5].item.id)?.bakeAgrees === null && piece(gear[5].item.id).bake === null);
+  ok('...and the sheet is judged as well', j?.sheet?.of > 0, JSON.stringify(j?.sheet ?? null).slice(0, 200));
+  ok('...its Strength compared, and the chest\'s attribute, which the InventorySize_Flat row stands on, named as not flat and not compared',
+    (j?.sheet?.rows ?? []).some((x) => x.attr === 'Strength') && !(j?.sheet?.rows ?? []).some((x) => x.attr === want[2].bake[0][0])
+      && j?.sheet?.notFlat?.attrs?.[want[2].bake[0][0]] === 1 && j.sheet.notFlat.ids.InventorySize_Flat === 1, JSON.stringify(j?.sheet ?? null).slice(0, 400));
+  const text = run();
+  ok('the printed ledger says there was no fight, prints no damage table, and prints the sheet and the pieces that disagree', text.status === 0
+    && /^no damage row of Tester's in this window: there is no fight to hold the model to/m.test(text.stdout) && !/^SKILL\s+STATUS/m.test(text.stdout)
+    && /^SHEET {2}/m.test(text.stdout) && /^PIECES {2}\d+\/\d+ worn pieces agree with the snapshot/m.test(text.stdout)
+    && new RegExp(`^ {2}Head\\s+${gear[1].item.id}\\s+item level ${want[1].iLevel + 10}, the bench ${want[1].iLevel}`, 'm').test(text.stdout),
+    text.stdout.split('\n').slice(-30).join(' | '));
+  rmSync(dir, { recursive: true, force: true });
+} catch (e) { crashed(e); }
+
+// --- an affix row neither check reads is named --------------------------------------
+// The pieces check counted a piece's rows of a kind that is not flat and the
+// ledger never wrote the count; both checks passed over a row whose target is
+// not an attribute without counting it at all. A patch that adds a target kind
+// (a currency, a skill) or an affix kind would be noticed by neither: a
+// snapshot carrying such a row beside an attribute row printed and wrote nothing
+// of it.
+group('verify: an affix row neither check reads is counted and named - one on a target that is not an attribute, by its kind, and a piece\'s of a kind that is not flat - in --json, in the text and in the gaps');
+if (on) try {
+  const { affixTargets } = await import('../src/verify.mjs');
+  // (Target kinds no build has written: invented here.)
+  const counted = affixTargets([
+    { id: 'TAttribute_Flat', target: 'ETAttribute:Strength', value: 12 },
+    { id: 'Synthetic_Affix', target: 'ETSynthetic:Thing', value: 250 },
+    { id: 'Synthetic_Affix', target: 'ETSynthetic:Other', value: 1 },
+    { id: 'Synthetic_Other', target: 'ETSynthetic:Thing', value: 2 },
+    { id: 'Synthetic_Bare', target: 'NoColon', value: 3 },
+    { id: 'Synthetic_None', target: '', value: 4 },
+    { id: 'Synthetic_Proto', target: '__proto__:x', value: 5 },
+  ]);
+  // (With nothing said of the data, every row is open: none is authored.)
+  const all = (rows, ids) => ({ rows, ids, open: { rows, ids }, authored: { rows: 0, ids: {} } });
+  ok('the rows on a target that is not an attribute, by the target\'s kind with the affix ids that wrote them - an attribute row not among them',
+    JSON.stringify(counted) === JSON.stringify({
+      ETSynthetic: all(3, { Synthetic_Affix: 2, Synthetic_Other: 1 }), NoColon: all(1, { Synthetic_Bare: 1 }),
+      '(no target)': all(1, { Synthetic_None: 1 }), ['__proto__']: all(1, { Synthetic_Proto: 1 }),
+    }) && Object.getPrototypeOf(counted) === Object.prototype, JSON.stringify(counted));
+  ok('...and nothing where every row is on an attribute', JSON.stringify(affixTargets([{ id: 'TAttribute_Flat', target: 'ETAttribute:Strength', value: 12 }])) === '{}');
+
+  const { bootFacts } = await import('../src/capture.mjs');
+  const { dirname } = await import('node:path');
+  const boot = bootFacts(dirname(requireBoot()));
+  const engine = createEngine({ quiet: true });
+  const slotIds = ['Slot_Weapon1', 'Slot_Head', 'Slot_Chest', 'Slot_Hands', 'Slot_Legs', 'Slot_Feet'];
+  const gear = slotIds.map((slot) => engine.cat.candidates(slot, { aptitude: 'Fighter', charLevel: 25 })[0]).filter(Boolean);
+  ok('premise: gear, and InventorySize_Flat is a row the affix sheet gives no kind, where TAttribute_Flat is flat', gear.length === 6
+    && engine.ctx.affix.kindOf('InventorySize_Flat') == null && engine.ctx.affix.kindOf('TAttribute_Flat') === 'flat');
+  // The real captures' one such row: a bag's InventorySize_Flat, which its item
+  // row authors with no target, logged with none (src=EItem:LinenBag).
+  const bag = engine.cdb.byId('item').get('LinenBag');
+  ok('premise: LinenBag\'s affix is InventorySize_Flat, on no target', (bag?.affixes ?? []).some((a) => a.ref === 'InventorySize_Flat' && !Object.keys(a.target ?? {}).length),
+    JSON.stringify(bag?.affixes ?? null));
+  const t0 = Math.max(Date.now(), boot.mtimeMs + 60_000);
+  const dir = mkdtempSync(join(tmpdir(), 'bench-verify-affix-unread-'));
+  const log = join(dir, 'unread.csv');
+  writeFileSync(log, [
+    'ts_ms,event,source,target,skill_id,amount,crit,stacks,max_stacks,extra',
+    `${t0},session,,,bench-probe,10,,,,probe=v10;boot_bytes=${boot.bytes};boot_mtime_ms=${Math.floor(boot.mtimeMs / 1000) * 1000}`,
+    `${t0 + 500},snap,Tester,,,,,,,level=25;key=k1`,
+    ...gear.map((g) => `${t0 + 500},snap_gear,Tester,,${g.item.id},,,,,upgrade=0;rarity=${g.rarity};level=25`),
+    `${t0 + 500},snap_affix,Tester,ETAttribute:Strength,TAttribute_Flat,12,,,,uid=1;src=EItem:${gear[1].item.id}`,
+    `${t0 + 500},snap_affix,Tester,ETSynthetic:Thing,Synthetic_Affix,250,,,,uid=2;src=EItem:${gear[1].item.id}`,
+    `${t0 + 500},snap_affix,Tester,ETAttribute:Strength,InventorySize_Flat,7,,,,uid=3;src=EItem:${gear[2].item.id}`,
+    `${t0 + 500},snap_affix,Tester,,InventorySize_Flat,8,,,,uid=4;src=EItem:LinenBag`,
+    '',
+  ].join('\n'));
+  const out = join(dir, 'ledger.json');
+  const r = spawnSync(process.execPath, [fileURLToPath(new URL('../bin/bench.mjs', import.meta.url)), 'verify', '--character', 'Tester', '--class', 'Warrior', '--capture', log, '--snapshot', '1', '--json', out],
+    { encoding: 'utf8', env: { ...process.env, NO_COLOR: '1' }, timeout: 180_000 });
+  const j = (() => { try { return JSON.parse(readFileSync(out, 'utf8')); } catch { return null; } })();
+  ok('--json: the sheet counts the rows on a target that is not an attribute by its kind (the bag\'s as no target, which the data authors so), and the pieces\' row of a kind that is not flat is written with its id',
+    r.status === 0 && j?.noFight === true
+      && JSON.stringify(j.sheet?.otherTargets) === JSON.stringify({
+        ETSynthetic: { rows: 1, ids: { Synthetic_Affix: 1 }, open: { rows: 1, ids: { Synthetic_Affix: 1 } }, authored: { rows: 0, ids: {} } },
+        '(no target)': { rows: 1, ids: { InventorySize_Flat: 1 }, open: { rows: 0, ids: {} }, authored: { rows: 1, ids: { InventorySize_Flat: 1 } } },
+      })
+      && JSON.stringify(j.piecesNotFlat) === JSON.stringify({ rows: 1, ids: { InventorySize_Flat: 1 } }), `${r.status} ${JSON.stringify([j?.sheet?.otherTargets, j?.piecesNotFlat])} ${r.stderr.slice(-300)}`);
+  ok('...the gaps name both, the bag\'s row not among them', (j?.gaps ?? []).includes('the snapshot carries affix rows on targets that are not attributes, which no check here reads and the game\'s data does not explain: '
+      + 'ETSynthetic (1: Synthetic_Affix 1) - nothing in them reached the sheet or the pieces')
+    && (j?.gaps ?? []).includes('1 affix row a piece applied is of a kind the affix sheet does not call flat, in no piece\'s bake and in no SHEET sum (the attribute it stands on is not compared): InventorySize_Flat 1')
+    && !(j?.gaps ?? []).some((g) => /\(no target\)/.test(g)), JSON.stringify(j?.gaps));
+  ok('...and the text prints one line beside each check, the bag\'s row named as the data authors it', /^ {2}1 affix row on a target that is not an attribute, in no sum here: ETSynthetic 1 \(Synthetic_Affix\)$/m.test(r.stdout)
+    && /^ {2}1 affix row the game's data authors with no target, in no sum: InventorySize_Flat 1 - neither the affix nor the item or skill that applied it names one$/m.test(r.stdout)
+    && /^ {2}1 affix row a piece applied is of a kind the affix sheet does not call flat, in no bake here nor in a SHEET sum: InventorySize_Flat 1$/m.test(r.stdout),
+    r.stdout.split('\n').filter((l) => /SHEET|PIECES|affix row/.test(l)).join(' | '));
+  rmSync(dir, { recursive: true, force: true });
+} catch (e) { crashed(e); }
+
+// --- a row the data authors with no target is not a gap ------------------------------
+// Every real snapshot carries five rows of a bag's InventorySize_Flat with an
+// empty target, and the group above made each of them a gap and a warning on
+// every real verify - a gap meant to flag a target kind a patch adds. The data
+// explains them: the affix row names no target and the bag lists it with none.
+// And an affix row no check reads was footnoted "arrives as MISSING", which it
+// does not: the game applied it, so one that bears on damage is in the hits.
+group('verify: an affix row the game\'s data authors with no target - a bag\'s InventorySize_Flat - is named as such and is no gap; one the data does not explain stays a gap, said to move PER-HIT, not MISSING');
+if (on) try {
+  const { affixTargets, authoredNoTarget } = await import('../src/verify.mjs');
+  const engine = createEngine({ quiet: true });
+  const data = engine.cat.cdb;
+  const affixRow = data.byId('affix');
+  const noTarget = (e) => !Object.values(e?.target ?? {}).some((v) => v != null);
+  // (Every item the data has that lists InventorySize_Flat, and one that lists TAttribute_Flat.)
+  const bags = data.lines('item').filter((it) => (it.affixes ?? []).some((e) => e.ref === 'InventorySize_Flat')).map((it) => it.id);
+  const sword = data.lines('item').find((it) => (it.affixes ?? []).some((e) => e.ref === 'TAttribute_Flat' && !noTarget(e)))?.id;
+  const plain = data.lines('item').find((it) => it.affixes?.length && !(it.affixes ?? []).some((e) => e.ref === 'InventorySize_Flat'))?.id;
+  // (A skill that lists an affix the data gives no target, with none.)
+  const skill = data.lines('skill').find((s) => (s.affixes ?? []).some((e) => affixRow.get(e.ref) && affixRow.get(e.ref).target == null && noTarget(e)));
+  const skillAffix = skill?.affixes.find((e) => affixRow.get(e.ref)?.target == null && noTarget(e))?.ref;
+  ok('premise: InventorySize_Flat\'s affix row names no target and LinenBag lists it with none; TAttribute_Flat\'s names one; an item and a skill to hold it to',
+    affixRow.get('InventorySize_Flat') && affixRow.get('InventorySize_Flat').target == null && bags.includes('LinenBag')
+      && (data.byId('item').get('LinenBag').affixes ?? []).every((e) => e.ref !== 'InventorySize_Flat' || noTarget(e))
+      && affixRow.get('TAttribute_Flat')?.target != null && !!sword && !!plain && !!skillAffix,
+    JSON.stringify({ bags, sword, plain, skill: skill?.id, skillAffix }));
+  const by = authoredNoTarget(data);
+  const row = (id, source, target = '') => ({ id, target, value: 8, source });
+  ok('a bag\'s InventorySize_Flat with no target, from every item the data has that lists it: authored so', bags.length > 0 && bags.every((b) => by(row('InventorySize_Flat', `EItem:${b}`))), bags.join());
+  ok('...and a skill\'s affix the data gives no target, from that skill: authored so', by(row(skillAffix, `ESkill:${skill?.id}`)));
+  ok('the same affix from an item that does not list it, or from an item the data does not have, or with no source: not explained',
+    !by(row('InventorySize_Flat', `EItem:${plain}`)) && !by(row('InventorySize_Flat', 'EItem:No_Such_Item_Here')) && !by(row('InventorySize_Flat', null)));
+  ok('...an affix whose row names a target, logged with none: not explained', !by(row('TAttribute_Flat', `EItem:${sword}`)));
+  ok('...an affix the data does not have, or a row logged with a target: not explained',
+    !by(row('No_Such_Affix_Here', 'EItem:LinenBag')) && !by(row('InventorySize_Flat', 'EItem:LinenBag', 'ETSynthetic:x')));
+  const split = affixTargets([
+    row('InventorySize_Flat', 'EItem:LinenBag'), row('InventorySize_Flat', 'EItem:LinenBag'),
+    row('InventorySize_Flat', `EItem:${plain}`), row('Synthetic_Affix', 'EItem:LinenBag', 'ETSynthetic:x'),
+    { id: 'TAttribute_Flat', target: 'ETAttribute:Strength', value: 12, source: `EItem:${sword}` },
+  ], { authored: by });
+  ok('affixTargets splits each kind: the rows the data authors with no target, and the open rest - a row on another target kind always open',
+    JSON.stringify(split) === JSON.stringify({
+      '(no target)': { rows: 3, ids: { InventorySize_Flat: 3 }, open: { rows: 1, ids: { InventorySize_Flat: 1 } }, authored: { rows: 2, ids: { InventorySize_Flat: 2 } } },
+      ETSynthetic: { rows: 1, ids: { Synthetic_Affix: 1 }, open: { rows: 1, ids: { Synthetic_Affix: 1 } }, authored: { rows: 0, ids: {} } },
+    }), JSON.stringify(split));
+
+  // The command, on a snapshot with two bag rows the data explains and one row it does not.
+  const { bootFacts } = await import('../src/capture.mjs');
+  const { dirname } = await import('node:path');
+  const boot = bootFacts(dirname(requireBoot()));
+  const slotIds = ['Slot_Weapon1', 'Slot_Head', 'Slot_Chest', 'Slot_Hands', 'Slot_Legs', 'Slot_Feet'];
+  const gear = slotIds.map((slot) => engine.cat.candidates(slot, { aptitude: 'Fighter', charLevel: 25 })[0]).filter(Boolean);
+  ok('premise: gear, and its chest piece does not list InventorySize_Flat', gear.length === 6
+    && !(data.byId('item').get(gear[2].item.id)?.affixes ?? []).some((e) => e.ref === 'InventorySize_Flat'));
+  const t0 = Math.max(Date.now(), boot.mtimeMs + 60_000);
+  const dir = mkdtempSync(join(tmpdir(), 'bench-verify-affix-authored-'));
+  const log = join(dir, 'authored.csv');
+  writeFileSync(log, [
+    'ts_ms,event,source,target,skill_id,amount,crit,stacks,max_stacks,extra',
+    `${t0},session,,,bench-probe,10,,,,probe=v10;boot_bytes=${boot.bytes};boot_mtime_ms=${Math.floor(boot.mtimeMs / 1000) * 1000}`,
+    `${t0 + 500},snap,Tester,,,,,,,level=25;key=k1`,
+    ...gear.map((g) => `${t0 + 500},snap_gear,Tester,,${g.item.id},,,,,upgrade=0;rarity=${g.rarity};level=25`),
+    `${t0 + 500},snap_affix,Tester,ETAttribute:Strength,TAttribute_Flat,12,,,,uid=1;src=EItem:${gear[1].item.id}`,
+    `${t0 + 500},snap_affix,Tester,,InventorySize_Flat,8,,,,uid=2;src=EItem:LinenBag`,
+    `${t0 + 500},snap_affix,Tester,,InventorySize_Flat,8,,,,uid=3;src=EItem:LinenBag`,
+    `${t0 + 500},snap_affix,Tester,,InventorySize_Flat,8,,,,uid=4;src=EItem:${gear[2].item.id}`,
+    '',
+  ].join('\n'));
+  const out = join(dir, 'ledger.json');
+  const r = spawnSync(process.execPath, [fileURLToPath(new URL('../bin/bench.mjs', import.meta.url)), 'verify', '--character', 'Tester', '--class', 'Warrior', '--capture', log, '--snapshot', '1', '--json', out],
+    { encoding: 'utf8', env: { ...process.env, NO_COLOR: '1' }, timeout: 180_000 });
+  const j = (() => { try { return JSON.parse(readFileSync(out, 'utf8')); } catch { return null; } })();
+  ok('--json: the two bag rows authored, the third open, in the sheet\'s otherTargets', r.status === 0
+    && JSON.stringify(j?.sheet?.otherTargets) === JSON.stringify({
+      '(no target)': { rows: 3, ids: { InventorySize_Flat: 3 }, open: { rows: 1, ids: { InventorySize_Flat: 1 } }, authored: { rows: 2, ids: { InventorySize_Flat: 2 } } },
+    }), `${r.status} ${JSON.stringify(j?.sheet?.otherTargets)} ${r.stderr.slice(-300)}`);
+  const gap = 'the snapshot carries affix rows on targets that are not attributes, which no check here reads and the game\'s data does not explain: (no target) (1: InventorySize_Flat 1) - nothing in them reached the sheet or the pieces';
+  ok('...the gap counts the open row alone', (j?.gaps ?? []).includes(gap) && (j?.gaps ?? []).filter((g) => /affix rows on targets/.test(g)).length === 1, JSON.stringify(j?.gaps));
+  ok('...the text warns of the open row, and names the two as the data authors them', /^ {2}1 affix row on a target that is not an attribute, in no sum here: \(no target\) 1 \(InventorySize_Flat\)$/m.test(r.stdout)
+    && /^ {2}2 affix rows the game's data authors with no target, in no sum: InventorySize_Flat 2 - neither the affix nor the item or skill that applied it names one$/m.test(r.stdout),
+    r.stdout.split('\n').filter((l) => /affix row/.test(l)).join(' | '));
+  // (The JSON says which gaps are in the hits, as the text's own sentence does.)
+  ok('...--json lists that gap in gapsInHits, the affix rows the game applied, and no gap of what the dump cannot see',
+    JSON.stringify(j?.gapsInHits) === JSON.stringify((j?.gaps ?? []).filter((g) => g === gap || /a piece applied is of a kind the affix sheet does not call flat/.test(g)))
+      && (j?.gapsInHits ?? []).includes(gap) && !(j?.gapsInHits ?? []).some((g) => /recorded no|not captured|not read|rank/.test(g)),
+    JSON.stringify([j?.gapsInHits, j?.gaps]));
+  // Printed under its own consequence: PER-HIT, after the MISSING sentence of the other gaps (if any).
+  const lines = r.stdout.split('\n');
+  const at = lines.indexOf(`  - ${gap}`);
+  const missing = lines.findIndex((l) => /Damage from any of these arrives as MISSING/.test(l));
+  // (This snapshot has no fight under it: the sentence says it holds no hit -
+  // the next group holds the one a window with a fight prints.)
+  ok('...and the gap is printed under its own sentence - on this window with no fight, that it holds no hit, and that under a fight it moves PER-HIT, not MISSING - never under the MISSING one',
+    j?.noFight === true && at > 0 && /^ {2}An affix row no check here reads was applied by the game all the same\. This$/.test(lines[at + 1] ?? '')
+      && /^ {2}window holds no hit, so nothing here moved with it; under a fight, one that$/.test(lines[at + 2] ?? '')
+      && /^ {2}bears on damage is in the hits and moves PER-HIT, not MISSING\.$/.test(lines[at + 3] ?? '')
+      && (missing === -1 || missing < at), lines.slice(Math.max(0, at - 4), at + 5).join(' | '));
+  rmSync(dir, { recursive: true, force: true });
+} catch (e) { crashed(e); }
+
+// --- the consequence of an unread affix row, by whether the window has hits ----------
+// The gaps an affix row no check reads were printed under "one that bears on
+// damage is in the window's hits and moves PER-HIT ... a window OFF while one
+// stands may be that affix" - on a snapshot with no fight under it as well,
+// which holds no hit and has no window to be OFF. And the same sentence said
+// "no check here reads" of a piece's ratio row which the SHEET check summed as
+// flat (the group after the SHEET one holds that sum).
+group('verify: an unread affix row\'s consequence is said of the window\'s hits only where it has some - a snapshot with no fight says it holds none');
+if (on) try {
+  const { bootFacts } = await import('../src/capture.mjs');
+  const { dirname } = await import('node:path');
+  const boot = bootFacts(dirname(requireBoot()));
+  const engine = createEngine({ quiet: true });
+  const slotIds = ['Slot_Weapon1', 'Slot_Head', 'Slot_Chest', 'Slot_Hands', 'Slot_Legs', 'Slot_Feet'];
+  const gear = slotIds.map((slot) => engine.cat.candidates(slot, { aptitude: 'Fighter', charLevel: 25 })[0]).filter(Boolean);
+  ok('premise: gear', gear.length === 6);
+  const t0 = Math.max(Date.now(), boot.mtimeMs + 60_000);
+  const dir = mkdtempSync(join(tmpdir(), 'bench-verify-affix-consequence-'));
+  // One row on a target kind no build has written (invented), so the gap stands.
+  const head = [
+    'ts_ms,event,source,target,skill_id,amount,crit,stacks,max_stacks,extra',
+    `${t0},session,,,bench-probe,10,,,,probe=v10;boot_bytes=${boot.bytes};boot_mtime_ms=${Math.floor(boot.mtimeMs / 1000) * 1000}`,
+    `${t0 + 500},snap,Tester,,,,,,,level=25;key=k1`,
+    ...gear.map((g) => `${t0 + 500},snap_gear,Tester,,${g.item.id},,,,,upgrade=0;rarity=${g.rarity};level=25`),
+    `${t0 + 500},snap_affix,Tester,ETAttribute:Strength,TAttribute_Flat,12,,,,uid=1;src=EItem:${gear[1].item.id}`,
+    `${t0 + 500},snap_affix,Tester,ETSynthetic:Thing,Synthetic_Affix,250,,,,uid=2;src=EItem:${gear[1].item.id}`,
+  ];
+  const fight = [1, 2, 3, 4, 5, 6].map((i) => `${t0 + 1000 * i},inflict,Tester,Dummy#3,Not_A_Model_Skill,${90 + i},0,,,affinity=Physical;hits=1;tlvl=1`);
+  const gapRe = /^ {2}- the snapshot carries affix rows on targets that are not attributes, which no check here reads/;
+  for (const [name, rows] of [['no fight', []], ['a fight', fight]]) {
+    const log = join(dir, `${name.replace(' ', '-')}.csv`);
+    writeFileSync(log, [...head, ...rows, ''].join('\n'));
+    const out = join(dir, `${name.replace(' ', '-')}.json`);
+    const r = spawnSync(process.execPath, [fileURLToPath(new URL('../bin/bench.mjs', import.meta.url)), 'verify', '--character', 'Tester', '--class', 'Warrior', '--capture', log,
+      '--snapshot', '1', ...(rows.length ? ['--target', 'Dummy'] : []), '--json', out], { encoding: 'utf8', env: { ...process.env, NO_COLOR: '1' }, timeout: 180_000 });
+    const j = (() => { try { return JSON.parse(readFileSync(out, 'utf8')); } catch { return null; } })();
+    const lines = r.stdout.split('\n');
+    const at = lines.findIndex((l) => gapRe.test(l));
+    const said = lines.slice(at + 1, at + 4).join('\n');
+    ok(`${name}: the window ${rows.length ? 'has' : 'has no'} fight, and the gap stands in gapsInHits`, r.status === 0 && j?.noFight === !rows.length && at > 0
+      && (j?.gapsInHits ?? []).length === 1, `${r.status} ${JSON.stringify([j?.noFight, j?.gapsInHits])} ${r.stderr.slice(-300)}`);
+    if (rows.length) {
+      ok('...under a fight: the row is in the window\'s hits, moves PER-HIT, and a window OFF beside it may be that affix',
+        said === '  An affix row no check here reads was applied by the game all the same: one\n'
+          + '  that bears on damage is in the window\'s hits and moves PER-HIT, not MISSING,\n'
+          + '  so a window OFF while one stands may be that affix rather than the formula.', said);
+    } else {
+      ok('...with no fight: the window holds no hit, nothing moved with the row, and it is not said to be in the window\'s hits',
+        said === '  An affix row no check here reads was applied by the game all the same. This\n'
+          + '  window holds no hit, so nothing here moved with it; under a fight, one that\n'
+          + '  bears on damage is in the hits and moves PER-HIT, not MISSING.'
+          && !/window's hits|a window OFF while one stands/.test(said), said);
+    }
+  }
+  rmSync(dir, { recursive: true, force: true });
+} catch (e) { crashed(e); }
+
+// --- the pieces check, held to what the game logged ----------------------------------
+// The no-fight group above builds what it expects with the same catalog calls the check
+// makes, so a wrong item level would pass both. These rows are the 2026-10-13
+// Rogue's own, copied from its capture as the probe wrote them: every Rare
+// piece at level 25 logged item level 260, and the level-17 Uncommon necklace
+// 170 - numbers the game wrote, which the check must reproduce, not recompute.
+group('verify: the pieces check reproduces the item levels the game logged - rows copied from the 2026-10-13 capture');
+if (on) try {
+  const { bootFacts } = await import('../src/capture.mjs');
+  const { dirname } = await import('node:path');
+  const boot = bootFacts(dirname(requireBoot()));
+  ok('premise: this install gives Rare the item-level bonus the recording build did (10), and Uncommon none - the rows below were logged under those',
+    cdb.byId('rarity').get('Rare')?.props?.iLevelBonus === 10 && (cdb.byId('rarity').get('Uncommon')?.props?.iLevelBonus ?? 0) === 0);
+  // As the probe wrote them on 2026-10-13 (skill_id, then extra), under another name.
+  const logged = [
+    ['Daggers_Demondash', 'upgrade=3;level=25;rarity=Epic;ilevel=300'],
+    ['Daggers_DuplicatePoison', 'upgrade=4;level=25;rarity=Legendary;ilevel=320'],
+    ['Head_RManfish_Ass', 'upgrade=0;level=25;rarity=Rare;ilevel=260'],
+    ['Necklace_Z2_Ap', 'upgrade=0;level=17;rarity=Uncommon;ilevel=170'],
+    ['Shoulders_RKobold_Ass', 'upgrade=0;level=25;rarity=Rare;ilevel=260'],
+    ['Chest_RDemon_Ass', 'upgrade=0;level=25;rarity=Rare;ilevel=260'],
+    ['Back_RKobold_Ass', 'upgrade=0;level=25;rarity=Rare;ilevel=260'],
+    ['Hands_RManfish_Ass', 'upgrade=0;level=25;rarity=Rare;ilevel=260'],
+    ['Waist_RKobold_Ass', 'upgrade=0;level=25;rarity=Rare;ilevel=260'],
+    ['Legs_RBee_Ass', 'upgrade=0;level=25;rarity=Rare;ilevel=260'],
+    ['Feet_RCrimson_Ass', 'upgrade=0;level=25;rarity=Rare;ilevel=260'],
+    ['Trinket_Demon', 'upgrade=0;level=25;rarity=Rare;ilevel=260'],
+  ];
+  const t0 = Math.max(Date.now(), boot.mtimeMs + 60_000);
+  const dir = mkdtempSync(join(tmpdir(), 'bench-verify-logged-'));
+  const log = join(dir, 'logged.csv');
+  writeFileSync(log, [
+    'ts_ms,event,source,target,skill_id,amount,crit,stacks,max_stacks,extra',
+    `${t0},session,,,bench-probe,10,,,,probe=v10;boot_bytes=${boot.bytes};boot_mtime_ms=${Math.floor(boot.mtimeMs / 1000) * 1000}`,
+    `${t0 + 500},snap,Tester,,,,,,,level=25;key=k1`,
+    ...logged.map(([id, extra]) => `${t0 + 500},snap_gear,Tester,,${id},,,,,${extra}`),
+    '',
+  ].join('\n'));
+  const BENCH = fileURLToPath(new URL('../bin/bench.mjs', import.meta.url));
+  const r = spawnSync(process.execPath, [BENCH, 'verify', '--character', 'Tester', '--class', 'Rogue', '--capture', log, '--snapshot', '1', '--json'],
+    { encoding: 'utf8', env: { ...process.env, NO_COLOR: '1' }, timeout: 180_000 });
+  let j = null;
+  try { j = JSON.parse(r.stdout); } catch { j = null; }
+  const piece = (id) => j?.pieces?.find((p) => p.item === id);
+  const rare = logged.filter(([, x]) => /rarity=Rare/.test(x)).map(([id]) => id);
+  ok('every Rare piece logged at level 25 and item level 260: the check gives 260 and agrees', r.status === 0 && rare.length === 9
+    && rare.every((id) => piece(id)?.logged?.ilevel === 260 && piece(id).model.iLevel === 260 && piece(id).iLevelAgrees === true),
+    `${r.status} ${JSON.stringify(rare.map((id) => [id, piece(id)?.model?.iLevel, piece(id)?.iLevelAgrees]))} ${r.stderr.slice(-300)}`);
+  ok('...and the necklace logged at level 17 and item level 170: 170 at that level', piece('Necklace_Z2_Ap')?.logged?.level === 17
+    && piece('Necklace_Z2_Ap').model.iLevel === 170 && piece('Necklace_Z2_Ap').iLevelAgrees === true, JSON.stringify(piece('Necklace_Z2_Ap')));
+  // The two upgraded daggers. The game records a piece at its level x 10 + its
+  // rarity's iLevelBonus and nothing else (Gear.updateInf@10119 ops 2-12,
+  // $HItem.getBaseILevel@21155): no star, Flawless or socket. So the model's
+  // record is 250 + this install's Epic or Legendary bonus, and what the game
+  // logged differs from it by exactly what the patch moved: the recording
+  // build's bonus less this one's. The recording build's are Epic 50 and
+  // Legendary 70 - the accepted fingerprint's rarity rows, which hash the same
+  // as custody build 25632706's.
+  const bonus = (r) => cdb.byId('rarity').get(r)?.props?.iLevelBonus ?? 0;
+  const recording = { Epic: 50, Legendary: 70 };
+  for (const [id, rarity] of [['Daggers_Demondash', 'Epic'], ['Daggers_DuplicatePoison', 'Legendary']]) {
+    const p = piece(id);
+    ok(`${id}, ${rarity} at upgrade ${p?.logged?.upgrade}: the record is 250 + this install's ${rarity} bonus (${bonus(rarity)}), with no star and no socket in it`,
+      p?.model?.iLevel === 250 + bonus(rarity) && p.logged.upgrade > 0, JSON.stringify(p));
+    ok(`...and logged minus the model is the recording build's ${rarity} bonus less this install's (${recording[rarity]} - ${bonus(rarity)}): the patch's, and nothing else`,
+      p?.logged?.ilevel - p?.model?.iLevel === recording[rarity] - bonus(rarity), JSON.stringify(p));
+  }
+  // The 2026-10-13 Priest's spear, as the probe wrote it: Rare, upgrade 3,
+  // logged at 260 - which the stars would have made 290.
+  const priest = join(dir, 'priest.csv');
+  writeFileSync(priest, [
+    'ts_ms,event,source,target,skill_id,amount,crit,stacks,max_stacks,extra',
+    `${t0},session,,,bench-probe,10,,,,probe=v10;boot_bytes=${boot.bytes};boot_mtime_ms=${Math.floor(boot.mtimeMs / 1000) * 1000}`,
+    `${t0 + 500},snap,Tester,,,,,,,level=25;key=k1`,
+    ...[
+      ['Spear_Eruption', 'upgrade=3;level=25;rarity=Rare;ilevel=260'],
+      ['Head_RCrimson_Cle', 'upgrade=0;level=25;rarity=Rare;ilevel=260'],
+      ['Chest_RManfish_Cle', 'upgrade=0;level=25;rarity=Rare;ilevel=260'],
+      ['Hands_RBee_Cle', 'upgrade=0;level=25;rarity=Rare;ilevel=260'],
+      ['Legs_RCrimson_Cle', 'upgrade=0;level=25;rarity=Rare;ilevel=260'],
+      ['Feet_RBee_Cle', 'upgrade=0;level=25;rarity=Rare;ilevel=260'],
+    ].map(([id, extra]) => `${t0 + 500},snap_gear,Tester,,${id},,,,,${extra}`),
+    '',
+  ].join('\n'));
+  const rp = spawnSync(process.execPath, [BENCH, 'verify', '--character', 'Tester', '--class', 'Priest', '--capture', priest, '--snapshot', '1', '--json'],
+    { encoding: 'utf8', env: { ...process.env, NO_COLOR: '1' }, timeout: 180_000 });
+  let jp = null;
+  try { jp = JSON.parse(rp.stdout); } catch { jp = null; }
+  const spear = jp?.pieces?.find((x) => x.item === 'Spear_Eruption');
+  ok('Spear_Eruption, Rare at upgrade 3 and logged at 260: the check gives 260 and agrees - the stars are in the bake\'s item level, not the record',
+    rp.status === 0 && spear?.logged?.upgrade === 3 && spear.model.iLevel === 260 && spear.iLevelAgrees === true && spear.model.bakeILevel > 260,
+    `${rp.status} ${JSON.stringify(spear)} ${rp.stderr.slice(-300)}`);
+  rmSync(dir, { recursive: true, force: true });
+} catch (e) { crashed(e); }
+
+// --- the rank a weapon skill was priced at -------------------------------------------
+// A script that opens `if (rank >= 3)` is invisible below it, and a weapon skill
+// the character holds no rank for is rank 1 (Progress.getWeaponSkillRank@9384
+// answers 1 for a skill it has no entry for). No snapshot row, dump or combat
+// log records a rank, so verify priced every weapon skill at the default 3 -
+// 6 to 39% of the model's dps on the 2026-10-13 characters - and said nothing:
+// the snapshot's gaps named conduits and consumables, never the rank.
+group('verify: the rank a weapon skill is priced at, and where it came from, is said - and a source that records none names the gap');
+if (on) try {
+  const { bootFacts } = await import('../src/capture.mjs');
+  const { dirname } = await import('node:path');
+  const game = dirname(requireBoot());
+  const boot = bootFacts(game);
+  const engine = createEngine({ quiet: true });
+  const max = engine.ctx.consts.weaponSkillMaxRank;
+  // The gap, in both readers, worded by the rank that applies.
+  const snapOf = (gear) => ({ actor: 'Tester', ts: 1, level: 25, gear, talents: [], arsenals: [], attrs: {}, hattrs: {}, sheet: {}, affixes: [], sockets: [], errors: [] });
+  const g0 = engine.cat.candidates('Slot_Weapon1', { aptitude: 'Fighter', charLevel: 25 })[0];
+  const fromDefault = fromSnapshot(cat, snapOf([{ kind: g0.item.id, level: 25, upgrade: 0, rarity: g0.rarity }]), { unit: 'Warrior', rank: { value: max, from: 'default' } });
+  const fromFlag = fromSnapshot(cat, snapOf([{ kind: g0.item.id, level: 25, upgrade: 0, rarity: g0.rarity }]), { unit: 'Warrior', rank: { value: 1, from: 'flag' } });
+  ok('a snapshot names the rank as in no row this bench reads, with the default that applies, or the --rank typed',
+    fromDefault.gaps.includes(`no weapon-skill rank is in a field this bench reads - the bench's default rank (${max}) applies`)
+      && fromFlag.gaps.includes('no weapon-skill rank is in a field this bench reads - --rank 1 applies'), JSON.stringify([fromDefault.gaps, fromFlag.gaps]));
+  const { toLoadout } = await import('../src/inventory.mjs');
+  const dumped = toLoadout(cat, { character: 'Tester', inventory: { equipped: [{ kind: g0.item.id, level: 25, upgrade: 0, rarity: -1 }] }, jobs: null },
+    { unit: 'Warrior', level: 25, rank: { value: max, from: 'default' } });
+  ok('...and so does a modkit dump', dumped.gaps.includes(`weapon-skill ranks are not recorded - the bench's default rank (${max}) applies`), JSON.stringify(dumped.gaps));
+
+  // The command.
+  const slotIds = ['Slot_Weapon1', 'Slot_Head', 'Slot_Chest', 'Slot_Hands', 'Slot_Legs', 'Slot_Feet'];
+  const gear = slotIds.map((slot) => engine.cat.candidates(slot, { aptitude: 'Fighter', charLevel: 25 })[0]).filter(Boolean);
+  const t0 = Math.max(Date.now(), boot.mtimeMs + 60_000);
+  const dir = mkdtempSync(join(tmpdir(), 'bench-verify-rank-'));
+  const log = join(dir, 'rank.csv');
+  writeFileSync(log, [
+    'ts_ms,event,source,target,skill_id,amount,crit,stacks,max_stacks,extra',
+    `${t0},session,,,bench-probe,10,,,,probe=v10;boot_bytes=${boot.bytes};boot_mtime_ms=${Math.floor(boot.mtimeMs / 1000) * 1000}`,
+    `${t0 + 500},snap,Tester,,,,,,,level=25;key=k1`,
+    ...gear.map((g) => `${t0 + 500},snap_gear,Tester,,${g.item.id},,,,,upgrade=0;rarity=${g.rarity};level=25`),
+    ...[1, 2, 3, 4].map((i) => `${t0 + 1000 * i},inflict,Tester,Dummy#3,Not_A_Model_Skill,${90 + i},0,,,affinity=Physical;hits=1;tlvl=1`),
+    '',
+  ].join('\n'));
+  const BENCH = fileURLToPath(new URL('../bin/bench.mjs', import.meta.url));
+  const run = (...a) => spawnSync(process.execPath, [BENCH, 'verify', ...a], { encoding: 'utf8', env: { ...process.env, NO_COLOR: '1' }, timeout: 180_000 });
+  const asJson = (r) => { try { return JSON.parse(r.stdout); } catch { return null; } };
+  const plain = run('--character', 'Tester', '--class', 'Warrior', '--capture', log, '--target', 'Dummy');
+  const plainJ = asJson(run('--character', 'Tester', '--class', 'Warrior', '--capture', log, '--target', 'Dummy', '--json'));
+  ok('the ledger says the rank priced, of how many, and that it is the default because the snapshot holds no rank row the bench reads',
+    plain.status === 0 && new RegExp(`^rank: the \\d+ weapon skills? this build holds (is|are) priced at rank ${max} of ${max}, the bench's default - the snapshot holds no rank in a field this bench reads, and`, 'm').test(plain.stdout)
+      && plainJ?.rank?.value === max && plainJ.rank.from === 'default' && plainJ.rank.held.length > 0 && JSON.stringify(plainJ.rank.unread) === '[]'
+      && plainJ.gaps.includes(`no weapon-skill rank is in a field this bench reads - the bench's default rank (${max}) applies`), `${plain.status} ${JSON.stringify(plainJ?.rank)}`);
+  const typed = asJson(run('--character', 'Tester', '--class', 'Warrior', '--capture', log, '--target', 'Dummy', '--rank', '1', '--json'));
+  ok('...a typed --rank is said as typed', typed?.rank?.value === 1 && typed.rank.from === 'flag' && typed.gaps.includes('no weapon-skill rank is in a field this bench reads - --rank 1 applies'),
+    JSON.stringify(typed?.rank));
+  const ex = (n) => fileURLToPath(new URL(`../docs/examples/${n}`, import.meta.url));
+  const sheetRun = run('--capture', ex('combat-log.jsonl'), '--import', ex('sheet-warrior.json'), '--target', 'Dummy');
+  ok('...and a sheet that records the ranks is said to', sheetRun.status === 0 && /^rank: .* priced at rank \d of \d, as .*sheet-warrior\.json records it$/m.test(sheetRun.stdout),
+    sheetRun.stdout.split('\n').filter((l) => /^rank:/.test(l)).join(' | ') || sheetRun.stderr.slice(-300));
+  rmSync(dir, { recursive: true, force: true });
+} catch (e) { crashed(e); }
+
+// The ledger said "a weapon not yet mastered (one just bought starts at rank 1)".
+// The game keeps a rank per SKILL id - Progress.getWeaponSkillRank reads
+// this.weaponSkills.map by the skill's id and answers 1 only where it has no
+// entry, and its caller Progress.getSkillRank raises it to a reputation's rank
+// (the sentence credited that raise to getWeaponSkillRank) - so a bought copy of a
+// weapon whose skills the character has ranked keeps those ranks. A planner
+// taking the sentence at its word priced such a copy at --rank 1, too low.
+group('verify: the rank sentence says a rank is kept per skill - rank 1 only for a skill the character holds no rank for - and not that a bought weapon starts at rank 1');
+if (on) try {
+  const { bootFacts } = await import('../src/capture.mjs');
+  const { dirname } = await import('node:path');
+  const boot = bootFacts(dirname(requireBoot()));
+  const engine = createEngine({ quiet: true });
+  const slotIds = ['Slot_Weapon1', 'Slot_Head', 'Slot_Chest', 'Slot_Hands', 'Slot_Legs', 'Slot_Feet'];
+  const gear = slotIds.map((slot) => engine.cat.candidates(slot, { aptitude: 'Fighter', charLevel: 25 })[0]).filter(Boolean);
+  const t0 = Math.max(Date.now(), boot.mtimeMs + 60_000);
+  const dir = mkdtempSync(join(tmpdir(), 'bench-verify-rank-said-'));
+  const log = join(dir, 'rank.csv');
+  writeFileSync(log, [
+    'ts_ms,event,source,target,skill_id,amount,crit,stacks,max_stacks,extra',
+    `${t0},session,,,bench-probe,10,,,,probe=v10;boot_bytes=${boot.bytes};boot_mtime_ms=${Math.floor(boot.mtimeMs / 1000) * 1000}`,
+    `${t0 + 500},snap,Tester,,,,,,,level=25;key=k1`,
+    ...gear.map((g) => `${t0 + 500},snap_gear,Tester,,${g.item.id},,,,,upgrade=0;rarity=${g.rarity};level=25`),
+    ...[1, 2, 3, 4].map((i) => `${t0 + 1000 * i},inflict,Tester,Dummy#3,Not_A_Model_Skill,${90 + i},0,,,affinity=Physical;hits=1;tlvl=1`),
+    '',
+  ].join('\n'));
+  const r = spawnSync(process.execPath, [fileURLToPath(new URL('../bin/bench.mjs', import.meta.url)), 'verify', '--character', 'Tester', '--class', 'Warrior', '--capture', log, '--target', 'Dummy'],
+    { encoding: 'utf8', env: { ...process.env, NO_COLOR: '1' }, timeout: 180_000 });
+  const said = r.stdout.split('\n').find((l) => /^rank: /.test(l)) ?? '';
+  ok('the default rank\'s sentence: a skill with no rank entry is rank 1, the function that answers it and the caller that raises it to a reputation\'s rank each named, ranks kept per skill so a bought copy keeps them',
+    r.status === 0 && /a weapon skill this character holds no rank for is rank 1 \(Progress\.getWeaponSkillRank answers 1 for a skill with no entry, and Progress\.getSkillRank raises it to a reputation's rank\)/.test(said)
+      && /ranks are kept per skill, so a bought copy of a weapon keeps the ranks its skills already hold; --rank <n> prices another$/.test(said), said || r.stderr.slice(-300));
+  ok('...and the reputation\'s raise is not credited to getWeaponSkillRank, which reads the weapon-skill map alone', said !== '' && !/getWeaponSkillRank(?:(?!Progress\.getSkillRank)[^)])*reputation/.test(said), said);
+  ok('...and it no longer says a bought weapon starts at rank 1', said !== '' && !/just bought|bought one starts|starts at rank 1/.test(said), said);
+  rmSync(dir, { recursive: true, force: true });
+} catch (e) { crashed(e); }
+
+// --- a snapshot shape nobody has seen -----------------------------------------------------
+// The snapshot reader dropped a row kind it had no case for (`default: break;`)
+// and mapped only the gear keys it knew, so a probe rebuilt for the patch with
+// rank rows in the very shape proposed for them (snap_wrank, rank in `stacks`)
+// was read without a word - and verify said "the snapshot records no rank" and
+// priced rank 3 beside three rows saying rank 1. A bought piece's merchant,
+// price and currency keys vanished the same way.
+group('verify: a snapshot that carries rows or gear keys this bench does not read names them, and never says it records no rank beside them');
+if (on) try {
+  const { bootFacts, snapshots: snapsOf } = await import('../src/capture.mjs');
+  const { heldRankable } = await import('../src/charsheet.mjs');
+  const { dirname } = await import('node:path');
+  const boot = bootFacts(dirname(requireBoot()));
+  const engine = createEngine({ quiet: true });
+  const slotIds = ['Slot_Weapon1', 'Slot_Head', 'Slot_Chest', 'Slot_Hands', 'Slot_Legs', 'Slot_Feet'];
+  const gear = slotIds.map((slot) => engine.cat.candidates(slot, { aptitude: 'Fighter', charLevel: 25 })[0]).filter(Boolean);
+  const l = emptyLoadout(engine.cat, 'Warrior', 25);
+  l.gear.Slot_Weapon1 = { item: gear[0].item.id, rarity: gear[0].rarity, stars: 0, level: 25 };
+  const held = heldRankable(engine, l).map((h) => h.skill);
+  ok('premise: the weapon holds skills a rank decides', held.length > 0, String(held.length));
+  const t0 = Math.max(Date.now(), boot.mtimeMs + 60_000);
+  const dir = mkdtempSync(join(tmpdir(), 'bench-verify-unread-'));
+  // `gearExtra` rides every snap_gear row; `rows` are written in the burst.
+  const write = (name, { probe = 11, gearExtra = '', rows = [] } = {}) => {
+    const log = join(dir, `${name}.csv`);
+    writeFileSync(log, [
+      'ts_ms,event,source,target,skill_id,amount,crit,stacks,max_stacks,extra',
+      `${t0},session,,,bench-probe,${probe},,,,probe=v${probe};boot_bytes=${boot.bytes};boot_mtime_ms=${Math.floor(boot.mtimeMs / 1000) * 1000}`,
+      `${t0 + 500},snap,Tester,,,,,,,level=25;key=k1`,
+      ...gear.map((g) => `${t0 + 500},snap_gear,Tester,,${g.item.id},,,,,upgrade=0;rarity=${g.rarity};level=25${gearExtra}`),
+      ...rows.map((r) => `${t0 + 500},${r}`),
+      ...[1, 2, 3, 4, 5, 6].map((i) => `${t0 + 1000 * i},inflict,Tester,Dummy#3,Not_A_Model_Skill,${90 + i},0,,,affinity=Physical;hits=1;tlvl=1`),
+      '',
+    ].join('\n'));
+    return log;
+  };
+  const wrankRows = [...held.map((id) => `snap_wrank,Tester,,${id},,,1,,`), 'snap_wallet,Tester,,Gold,1234,,,,'];
+  const wrank = write('wrank', { rows: wrankRows });
+  const newkeys = write('newkeys', { rows: wrankRows, gearExtra: ';source=merchant;price=1500;currency=Gold' });
+  const v10 = write('v10', { probe: 10 });
+  // (The second status is an invented id: a real row's name here is a citation
+  // the patch-day pipeline reads, and routes as model work when the row goes.)
+  const buffs = write('buffs', { probe: 10, rows: ['snap_buff,Tester,,Enchant_Devote_Status,,,4,,dur=18.13;src=Tester', 'snap_buff,Tester,,Some_Status,,,1,,dur=0;src=World#-1'] });
+  const acceptedSkills = JSON.parse(readFileSync(fileURLToPath(new URL('../model/fingerprint.json', import.meta.url)), 'utf8')).sheets?.skill ?? {};
+  ok('premise: the statuses those rows name cite no row a patch can take away unnoticed - one this install holds, one no data holds (not this install\'s, not the accepted build\'s)',
+    cdb.byId('skill').has('Enchant_Devote_Status') && !cdb.byId('skill').has('Some_Status') && !('Some_Status' in acceptedSkills) && Object.keys(acceptedSkills).length > 0);
+
+  const s1 = (await snapsOf(newkeys, { source: 'Tester' })).snapshots[0];
+  ok('the reader counts each row kind it has no case for, and each gear key it does not map, on the snapshot',
+    JSON.stringify(s1.unread) === JSON.stringify({ snap_wrank: held.length, snap_wallet: 1 })
+      && JSON.stringify(s1.unreadGearKeys) === JSON.stringify({ source: gear.length, price: gear.length, currency: gear.length }), JSON.stringify([s1.unread, s1.unreadGearKeys]));
+  const s0 = (await snapsOf(v10, { source: 'Tester' })).snapshots[0];
+  ok('...and a snapshot of the shapes it reads carries neither key - the object it always was', !('unread' in s0) && !('unreadGearKeys' in s0) && !('buffs' in s0), Object.keys(s0).join(','));
+  const sb = (await snapsOf(buffs, { source: 'Tester' })).snapshots[0];
+  ok('snap_buff is read: each status standing, its stacks, its seconds left and who put it there', JSON.stringify(sb.buffs) === JSON.stringify([
+    { id: 'Enchant_Devote_Status', stacks: 4, dur: 18.13, src: 'Tester' }, { id: 'Some_Status', stacks: 1, dur: 0, src: 'World#-1' }]) && !('unread' in sb), JSON.stringify(sb.buffs));
+
+  const BENCH = fileURLToPath(new URL('../bin/bench.mjs', import.meta.url));
+  const run = (log, ...a) => spawnSync(process.execPath, [BENCH, 'verify', '--character', 'Tester', '--class', 'Warrior', '--capture', log, '--target', 'Dummy', ...a],
+    { encoding: 'utf8', env: { ...process.env, NO_COLOR: '1' }, timeout: 180_000 });
+  const asJson = (r) => { try { return JSON.parse(r.stdout); } catch { return null; } };
+  const kinds = `snap_wrank (${held.length}), snap_wallet (1)`;
+  const wj = asJson(run(wrank, '--json'));
+  ok('verify names the kinds and their counts in the gaps and in --json snapshotUnread', wj?.gaps?.includes(`the snapshot carries rows this bench does not read: ${kinds} - a newer probe's; nothing in them reached the build`)
+    && JSON.stringify(wj.snapshotUnread) === JSON.stringify({ kinds: { snap_wrank: held.length, snap_wallet: 1 }, gearKeys: {} }), JSON.stringify([wj?.gaps, wj?.snapshotUnread]));
+  ok('...the rank it priced says it is the default beside rows it did not read, which may hold one, and --json names them',
+    wj?.rank?.from === 'default' && JSON.stringify(wj.rank.unread) === '["snap_wrank","snap_wallet"]'
+      && wj.gaps.includes(`no weapon-skill rank is in a field this bench reads - the bench's default rank (${engine.ctx.consts.weaponSkillMaxRank}) applies - the snapshot carries what it does not read (snap_wrank ${held.length}, snap_wallet 1), which may hold one`),
+    JSON.stringify([wj?.rank, wj?.gaps]));
+  const wt = run(wrank);
+  const rankLine = wt.stdout.split('\n').find((x) => /^rank:/.test(x)) ?? '';
+  ok('...and the printed rank line never says "records no rank": it names snap_wrank as read as no evidence', wt.status === 0 && !/records no rank/.test(wt.stdout)
+    && /holds no rank in a field this bench reads; it carries what this bench does not read \(snap_wrank \d+, snap_wallet 1\), and none of it was read as evidence/.test(rankLine), rankLine || wt.stderr.slice(-300));
+  const nj = asJson(run(newkeys, '--json'));
+  ok('a bought piece\'s merchant, price and currency keys are named, with the rows carrying each', nj?.gaps?.includes(`the snapshot's gear rows carry keys this bench does not read: source (${gear.length}), price (${gear.length}), currency (${gear.length})`)
+    && JSON.stringify(nj.snapshotUnread.gearKeys) === JSON.stringify({ source: gear.length, price: gear.length, currency: gear.length }), JSON.stringify(nj?.gaps));
+  const vj = asJson(run(v10, '--json'));
+  const vt = run(v10);
+  ok('a v10-shaped snapshot: no unread kind, snapshotUnread null, and the plain "no rank in a field this bench reads"', vj?.snapshotUnread === null && JSON.stringify(vj.rank.unread) === '[]'
+    && !vj.gaps.some((g) => /does not read/.test(g)) && /the snapshot holds no rank in a field this bench reads, and a weapon/.test(vt.stdout) && !/carries what/.test(vt.stdout),
+    JSON.stringify([vj?.snapshotUnread, vj?.gaps]));
+  const bj = asJson(run(buffs, '--json'));
+  ok('the statuses a snapshot names are said as not read, not as "not captured"', bj?.gaps?.includes('consumables and persistent buffs are not read - the snapshot names 2 statuses standing when it was written (Enchant_Devote_Status, Some_Status), and none of them reached the build')
+    && vj.gaps.includes('consumables and persistent buffs are still not captured'), JSON.stringify(bj?.gaps));
+  const listed = spawnSync(process.execPath, [BENCH, 'verify', '--character', 'Tester', '--capture', newkeys, '--snapshots'], { encoding: 'utf8', env: { ...process.env, NO_COLOR: '1' }, timeout: 180_000 });
+  const listedJ = asJson(spawnSync(process.execPath, [BENCH, 'verify', '--character', 'Tester', '--capture', newkeys, '--snapshots', '--json'], { encoding: 'utf8', env: { ...process.env, NO_COLOR: '1' }, timeout: 180_000 }));
+  ok('--snapshots marks a snapshot that carries what this bench does not read, in the text and in --json',
+    /carries what this bench does not read: snap_wrank \(\d+\), snap_wallet \(1\), snap_gear source/.test(listed.stdout) && listedJ?.[0]?.unread?.kinds?.snap_wallet === 1
+      && listedJ[0].unread.gearKeys.price === gear.length, listed.stdout.slice(-600));
+  rmSync(dir, { recursive: true, force: true });
+} catch (e) { crashed(e); }
+
+// --- a field a newer probe adds to a row this bench reads ---------------------------------
+// Only snap_gear's keys were counted. Every other kind read its known fields and
+// dropped the rest: a probe that writes each slotted weapon skill's rank on
+// snap_wskill - `rank=1`, or 1 in `stacks`, the audit's first proposal - had
+// rank 3 priced beside it, with nothing in the gaps, snapshotUnread or
+// rank.unread. The rank moves the model 6 to 39% of dps.
+group('verify: a key or a column a newer probe adds to a row this bench reads is named - a rank on snap_wskill, as a key or in stacks - and a snapshot shaped as the real captures names nothing');
+if (on) try {
+  const { bootFacts, snapshots: snapsOf } = await import('../src/capture.mjs');
+  const { heldRankable } = await import('../src/charsheet.mjs');
+  const { dirname } = await import('node:path');
+  const boot = bootFacts(dirname(requireBoot()));
+  const engine = createEngine({ quiet: true });
+  const slotIds = ['Slot_Weapon1', 'Slot_Head', 'Slot_Chest', 'Slot_Hands', 'Slot_Legs', 'Slot_Feet'];
+  const gear = slotIds.map((slot) => engine.cat.candidates(slot, { aptitude: 'Fighter', charLevel: 25 })[0]).filter(Boolean);
+  const l = emptyLoadout(engine.cat, 'Warrior', 25);
+  l.gear.Slot_Weapon1 = { item: gear[0].item.id, rarity: gear[0].rarity, stars: 0, level: 25 };
+  const held = heldRankable(engine, l).map((h) => h.skill);
+  const n = held.length;
+  ok('premise: the weapon holds skills a rank decides', n > 0, String(n));
+  const t0 = Math.max(Date.now(), boot.mtimeMs + 60_000);
+  const dir = mkdtempSync(join(tmpdir(), 'bench-verify-fields-'));
+  const write = (name, rows, probe = 11) => {
+    const log = join(dir, `${name}.csv`);
+    writeFileSync(log, [
+      'ts_ms,event,source,target,skill_id,amount,crit,stacks,max_stacks,extra',
+      `${t0},session,,,bench-probe,${probe},,,,probe=v${probe};boot_bytes=${boot.bytes};boot_mtime_ms=${Math.floor(boot.mtimeMs / 1000) * 1000}`,
+      `${t0 + 500},snap,Tester,,,,,,,level=25;key=k1`,
+      ...gear.map((g) => `${t0 + 500},snap_gear,Tester,,${g.item.id},,,,,upgrade=0;rarity=${g.rarity};level=25;ilevel=250`),
+      ...rows.map((r) => `${t0 + 500},${r}`),
+      ...[1, 2, 3, 4, 5, 6].map((i) => `${t0 + 1000 * i},inflict,Tester,Dummy#3,Not_A_Model_Skill,${90 + i},0,,,affinity=Physical;hits=1;tlvl=1`),
+      '',
+    ].join('\n'));
+    return log;
+  };
+  // The rank as a key on the row, and in the row's stacks column.
+  const asKey = write('rank-key', held.map((id) => `snap_wskill,Tester,,${id},,,,,host=${gear[0].item.id};rank=1`));
+  const inStacks = write('rank-stacks', held.map((id) => `snap_wskill,Tester,,${id},,,1,,host=${gear[0].item.id}`));
+  // Every kind as the real captures write it (2026-10-13), and the probe's own
+  // markers: nothing in it is a field this bench does not read.
+  const real = write('real', [
+    'snap_err,Tester,,slots,,,,,no_slots_field', 'snap_err,Tester,,conduit,,,,,mage=n',
+    'snap_rune,Tester,,none,,,,,count=0', 'snap_rune,Tester,,Warrior_Charge_M1,,,,,host=spec',
+    'snap_conduit,Tester,,Mage_Conduit_Projectile,,,0,,', 'snap_conduit,Tester,,Mage_Conduit_Power,,,1,,',
+    `snap_socket,Tester,,FormulaWeaponDevote,,,0,,host=${gear[0].item.id}`,
+    `snap_affix,Tester,ETAttribute:Strength,TAttribute_Flat,4,,,,uid=178785;src=EItem:${gear[0].item.id}`,
+    'snap_buff,Tester,,Enchant_Devote_Status,,,4,,dur=18.13;src=Tester',
+    'snap_talent,Tester,,Warrior_Talent_SeasonedSoldier,,,1,,',
+    `snap_wskill,Tester,,${held[0]},,,,,host=${gear[0].item.id}`, `snap_arsenal,Tester,,${gear[0].item.id},,,,,`,
+    'snap_sheet,Tester,,63,1105,,,,', 'snap_attr,Tester,,strength,0,,,,', 'snap_hattr,Tester,,rage,19,,,,',
+  ], 10);
+  const sk = (await snapsOf(asKey, { source: 'Tester' })).snapshots[0];
+  const ss = (await snapsOf(inStacks, { source: 'Tester' })).snapshots[0];
+  const sr = (await snapsOf(real, { source: 'Tester' })).snapshots[0];
+  ok('the reader counts a key a known kind does not read, and a column it does not read, per kind - not as an unread kind',
+    JSON.stringify(sk.unreadKeys) === JSON.stringify({ snap_wskill: { rank: n } }) && !('unreadColumns' in sk) && !('unread' in sk)
+      && JSON.stringify(ss.unreadColumns) === JSON.stringify({ snap_wskill: { stacks: n } }) && !('unreadKeys' in ss) && !('unread' in ss),
+    JSON.stringify([sk.unreadKeys, sk.unreadColumns, ss.unreadKeys, ss.unreadColumns]));
+  ok('...and the real captures\' shapes carry none: snap_err\'s reason, snap_rune\'s none marker with count=0, conduit slots, socket hosts, affix rows, buffs, talents',
+    !('unreadKeys' in sr) && !('unreadColumns' in sr) && !('unread' in sr) && !('unreadGearKeys' in sr) && sr.errors.length === 2 && (sr.conduits ?? []).length === 2,
+    JSON.stringify([sr.unreadKeys, sr.unreadColumns, sr.unread]));
+
+  const BENCH = fileURLToPath(new URL('../bin/bench.mjs', import.meta.url));
+  const run = (log, out, ...a) => spawnSync(process.execPath, [BENCH, 'verify', '--character', 'Tester', '--class', 'Warrior', '--capture', log, '--target', 'Dummy', '--json', out, ...a],
+    { encoding: 'utf8', env: { ...process.env, NO_COLOR: '1' }, timeout: 180_000 });
+  const readJson = (p) => { try { return JSON.parse(readFileSync(p, 'utf8')); } catch { return null; } };
+  const max = engine.ctx.consts.weaponSkillMaxRank;
+  for (const [what, log, field] of [['as a key', asKey, 'rank'], ['in stacks', inStacks, 'stacks']]) {
+    const out = join(dir, `${field}.json`);
+    const t = run(log, out);
+    const j = readJson(out);
+    const rankLine = t.stdout.split('\n').find((x) => /^rank:/.test(x)) ?? '';
+    ok(`a rank on snap_wskill ${what}: named in the gaps, with the rows carrying it`, t.status === 0
+      && j?.gaps?.includes(`the snapshot's rows carry fields this bench does not read: snap_wskill ${field} (${n})`), `${t.status} ${JSON.stringify(j?.gaps)} ${t.stderr.slice(-300)}`);
+    ok(`...beside the rank that applies, which it may hold - in the gap, in rank.unread and in snapshotUnread.fields`,
+      j?.gaps?.includes(`no weapon-skill rank is in a field this bench reads - the bench's default rank (${max}) applies - the snapshot carries what it does not read (snap_wskill ${field} ${n}), which may hold one`)
+        && JSON.stringify(j.rank.unread) === JSON.stringify([`snap_wskill ${field}`])
+        && JSON.stringify(j.snapshotUnread) === JSON.stringify({ kinds: {}, gearKeys: {}, fields: { snap_wskill: { [field]: n } } }), JSON.stringify([j?.rank, j?.snapshotUnread]));
+    ok('...and the printed rank line names it as read as no evidence', new RegExp(`it carries what this bench does not read \\(snap_wskill ${field} ${n}\\), and none of it was read as evidence`).test(rankLine),
+      rankLine);
+  }
+  const listOut = join(dir, 'list.json');
+  const listed = spawnSync(process.execPath, [BENCH, 'verify', '--character', 'Tester', '--capture', asKey, '--snapshots', '--json', listOut], { encoding: 'utf8', env: { ...process.env, NO_COLOR: '1' }, timeout: 180_000 });
+  const lj = readJson(listOut);
+  ok('--snapshots names it, in the text and in --json', new RegExp(`carries what this bench does not read: snap_wskill rank \\(${n}\\)`).test(listed.stdout)
+    && lj?.[0]?.unread?.fields?.snap_wskill?.rank === n, listed.stdout.slice(-400));
+  const realOut = join(dir, 'real.json');
+  const rt = run(real, realOut);
+  const rj = readJson(realOut);
+  ok('a snapshot shaped as the real captures: snapshotUnread null, rank.unread empty, no gap of fields not read, and the plain rank line', rt.status === 0
+    && rj?.snapshotUnread === null && JSON.stringify(rj.rank.unread) === '[]' && !rj.gaps.some((g) => /does not read/.test(g))
+    && /the snapshot holds no rank in a field this bench reads, and a weapon/.test(rt.stdout) && !/carries what/.test(rt.stdout), `${rt.status} ${JSON.stringify([rj?.snapshotUnread, rj?.gaps])} ${rt.stderr.slice(-300)}`);
+  rmSync(dir, { recursive: true, force: true });
+} catch (e) { crashed(e); }
+
+// --- the rank gap says the rank that applies, whatever gave it --------------------------
+// The gap told 'flag' apart from everything else: a rank a --build file gave was
+// called "the bench's default rank (2)" (the default is 3), and an imported
+// sheet's own gap still said the default applied beside the line saying --rank
+// did.
+group('verify: the rank gap names the rank that applies and what gave it - a typed --rank, a --build file, an imported sheet, or the default');
+if (on) try {
+  const { rankGap } = await import('../src/inventory.mjs');
+  const { toLoadout } = await import('../src/inventory.mjs');
+  const engine = createEngine({ quiet: true });
+  const max = engine.ctx.consts.weaponSkillMaxRank;
+  ok('each source in its own words', rankGap({ value: 1, from: 'flag' }) === 'weapon-skill ranks are not recorded - --rank 1 applies'
+    && rankGap({ value: 2, from: 'build' }) === 'weapon-skill ranks are not recorded - the --build file\'s rank (2) applies'
+    && rankGap({ value: 2, from: 'sheet' }) === 'weapon-skill ranks are not recorded - the imported sheet\'s rank (2) applies'
+    && rankGap({ value: max, from: 'default' }) === `weapon-skill ranks are not recorded - the bench's default rank (${max}) applies`);
+  const g0 = engine.cat.candidates('Slot_Weapon1', { aptitude: 'Fighter', charLevel: 25 })[0];
+  const snap = { actor: 'Tester', ts: 1, level: 25, gear: [{ kind: g0.item.id, level: 25, upgrade: 0, rarity: g0.rarity }], talents: [], arsenals: [], attrs: {}, hattrs: {}, sheet: {}, affixes: [], sockets: [], errors: [] };
+  const fromBuild = fromSnapshot(cat, snap, { unit: 'Warrior', rank: { value: 2, from: 'build' } });
+  const dumped = toLoadout(cat, { character: 'Tester', inventory: { equipped: [{ kind: g0.item.id, level: 25, upgrade: 0, rarity: -1 }] }, jobs: null },
+    { unit: 'Warrior', level: 25, rank: { value: 2, from: 'build' } });
+  ok('a --build file\'s rank is the --build file\'s in a snapshot\'s gaps and a dump\'s, and never "the bench\'s default"',
+    fromBuild.gaps.includes('no weapon-skill rank is in a field this bench reads - the --build file\'s rank (2) applies')
+      && dumped.gaps.includes('weapon-skill ranks are not recorded - the --build file\'s rank (2) applies')
+      && ![...fromBuild.gaps, ...dumped.gaps].some((g) => /default rank/.test(g)), JSON.stringify([fromBuild.gaps, dumped.gaps]));
+  const BENCH = fileURLToPath(new URL('../bin/bench.mjs', import.meta.url));
+  const run = (...a) => spawnSync(process.execPath, [BENCH, ...a], { encoding: 'utf8', env: { ...process.env, NO_COLOR: '1' }, timeout: 180_000 });
+  const asJson = (r) => { try { return JSON.parse(r.stdout); } catch { return null; } };
+  const ex = (n) => fileURLToPath(new URL(`../docs/examples/${n}`, import.meta.url));
+  const typed = run('verify', '--capture', ex('combat-log.jsonl'), '--import', ex('sheet-minimal.json'), '--target', 'Dummy', '--rank', '1');
+  const typedJ = asJson(run('verify', '--capture', ex('combat-log.jsonl'), '--import', ex('sheet-minimal.json'), '--target', 'Dummy', '--rank', '1', '--json'));
+  ok('an imported sheet that records no rank, with --rank 1: its own gap says --rank 1 applies, in the import\'s report and in the ledger\'s gaps',
+    typed.status === 0 && /^ {2}Gap: weapon-skill ranks are not recorded - --rank 1 applies\.$/m.test(typed.stdout) && /^rank: .* priced at rank 1 of \d \(--rank\)$/m.test(typed.stdout)
+      && typedJ?.gaps?.includes('weapon-skill ranks are not recorded - --rank 1 applies') && !typedJ.gaps.some((g) => /default rank/.test(g)) && !/default rank/.test(typed.stdout),
+    `${typed.status} ${JSON.stringify(typedJ?.gaps)}`);
+  const plain = asJson(run('verify', '--capture', ex('combat-log.jsonl'), '--import', ex('sheet-minimal.json'), '--target', 'Dummy', '--json'));
+  ok('...and without --rank it still says the default applies', plain?.gaps?.includes(`weapon-skill ranks are not recorded - the bench's default rank (${max}) applies`), JSON.stringify(plain?.gaps));
+} catch (e) { crashed(e); }
 
 // --- a window that is several stretches of play -------------------------------------
 // The ledger with no window flag reads a snapshot's whole span. On the
@@ -58647,8 +61214,10 @@ if (on) await (async () => { try {
   const typed = asJson(verify('--capture', heroic, '--import', sheet, '--price-as', boss, '--json'));
   ok('...and a typed --price-as wins', typed?.target?.pricedAs === boss && typed.combatLog?.pricedByLog === false);
   const unknown = asJson(verify('--capture', file('unknown.jsonl', onBoss(-1)), '--import', sheet, '--json'));
-  ok('a log that does not say the difficulty is noted and priced as before', unknown?.combatLog?.pricedByLog === false
-    && /does not say which difficulty/.test(unknown.combatLog.note ?? '') && unknown.target.pricedAs === null);
+  // (With no --target its rows name the unit - every one of them is on the
+  // boss - and the model stands on that unit, not on the engine's default.)
+  ok('a log that does not say the difficulty is noted, and priced on the unit its rows land on', unknown?.combatLog?.pricedByLog === false
+    && /does not say which difficulty/.test(unknown.combatLog.note ?? '') && unknown.target.pricedAs === boss && unknown.target.inferred === true);
   // A mode typed on --target is a typed pricing, as --price-as is: the log
   // does not decide over it, and where the two disagree the line says so.
   const vetPath = join(dir, 'veteran.jsonl');
@@ -58669,11 +61238,18 @@ if (on) await (async () => { try {
   ok('a log with no encounter, all on the Dummy, gets no line about the difficulty', noEnc?.combatLog?.difficulty === null && noEnc.combatLog.note === null,
     JSON.stringify(noEnc?.combatLog));
 
-  // verify --json <anything> prints its ledger to stdout, so the import's
-  // report goes to stderr then too (it broke the JSON with a value given).
-  const valued = verify('--capture', LOG, '--import', sheet, '--json', join(dir, 'unused.json'));
-  ok('verify --json <value> keeps stdout the ledger alone, the import\'s report on stderr', asJson(valued)?.build?.from === 'import'
-    && /--import .*warrior\.json/.test(valued.stderr) && !/Read as/.test(valued.stdout), valued.stdout.slice(0, 120));
+  // verify --json <file> writes its ledger to that file and prints the text
+  // one, the import's report above it; a bare --json prints the ledger alone,
+  // and the import's report goes to stderr then (it broke the JSON there).
+  const valuedOut = join(dir, 'valued.json');
+  const valued = verify('--capture', LOG, '--import', sheet, '--json', valuedOut);
+  let valuedJson = null;
+  try { valuedJson = JSON.parse(readFileSync(valuedOut, 'utf8')); } catch { valuedJson = null; }
+  ok('verify --json <file> writes the ledger to the file, and prints the import\'s report above the text ledger', valuedJson?.build?.from === 'import'
+    && /Read as/.test(valued.stdout) && /^coverage /m.test(valued.stdout), valued.stdout.slice(0, 120));
+  const bareLedger = verify('--capture', LOG, '--import', sheet, '--json');
+  ok('...and a bare --json keeps stdout the ledger alone, the import\'s report on stderr', asJson(bareLedger)?.build?.from === 'import'
+    && /--import .*warrior\.json/.test(bareLedger.stderr) && !/Read as/.test(bareLedger.stdout), bareLedger.stdout.slice(0, 120));
 
   // The character the log names, against the build: another class is
   // refused (a Rogue sheet against the Warrior log gave a ledger at exit 0),

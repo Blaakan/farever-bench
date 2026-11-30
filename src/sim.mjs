@@ -129,6 +129,14 @@ const readyAllows = (b, ready) => {
 // `splitOf` withholds a tally that does not add up to its line rather than
 // hand over half of one.
 //
+// Beside each half's sums the tally keeps that half's per-hit EXTREMES over
+// the fight (`ncLo`/`ncHi`, `cLo`/`cHi`) and the crit chance's (`pLo`/`pHi`):
+// a line's mean is a mix of every state it was booked in - a buff up or down,
+// a stack count, an armed press - and only where the fight booked it at one
+// value is that value "the hit" a log can be held to exactly (verify.mjs
+// judgeLines). A half's extremes are kept only while it has weight: the
+// ordinary one while 1 - p is above 0, the critical one while p is.
+//
 // Returns the critical events it booked, in expectation: the fight's own
 // `splitAdd` (in runOne) is this plus what a critical hit of the owner's
 // raises while a use rider's cooldown runs.
@@ -138,13 +146,51 @@ function splitTally(s, out, weight = 1, scale = 1, events = null) {
   const n = (events ?? out.hits ?? 0) * weight;
   const cr = out.critRoll;
   const expected = cr ? cr.fixed + cr.base * (1 + cr.p * (cr.cd - 1)) : 0;
-  if (!cr || !(cr.p > 0) || !(expected > 0)) { sp.ncDamage += dmg; sp.ncHits += n; return 0; }
+  if (!cr || !(cr.p > 0) || !(expected > 0)) {
+    sp.ncDamage += dmg; sp.ncHits += n;
+    if (n > 0) { splitExtreme(sp, 'nc', dmg / n); splitExtreme(sp, 'p', 0); }
+    return 0;
+  }
   const k = dmg / expected;
   sp.ncDamage += (1 - cr.p) * (cr.fixed + cr.base) * k;
   sp.ncHits += (1 - cr.p) * n;
   sp.cDamage += cr.p * (cr.fixed + cr.base * cr.cd) * k;
   sp.cHits += cr.p * n;
+  if (n > 0) {
+    if (cr.p < 1) splitExtreme(sp, 'nc', ((cr.fixed + cr.base) * k) / n);
+    splitExtreme(sp, 'c', ((cr.fixed + cr.base * cr.cd) * k) / n);
+    splitExtreme(sp, 'p', cr.p);
+  }
   return cr.p * n;
+}
+function splitExtreme(sp, half, v) {
+  if (!Number.isFinite(v)) return;
+  if (sp[`${half}Lo`] == null || v < sp[`${half}Lo`]) sp[`${half}Lo`] = v;
+  if (sp[`${half}Hi`] == null || v > sp[`${half}Hi`]) sp[`${half}Hi`] = v;
+}
+// Two tallies of one line folded into one (`into` is changed): the sums add,
+// and each half's extremes are the wider of the two - kept only where every
+// side that booked hits of that half kept its own, since a tally from before
+// the extremes were kept has none, and half a range is not a range. The crit
+// chance's are kept where both sides booked any hit.
+export function foldSplit(into, from) {
+  const had = { nc: into.ncHits > 1e-9, c: into.cHits > 1e-9 };
+  const has = { nc: from.ncHits > 1e-9, c: from.cHits > 1e-9 };
+  had.p = had.nc || had.c;
+  has.p = has.nc || has.c;
+  for (const h of ['nc', 'c', 'p']) {
+    const lo = `${h}Lo`, hi = `${h}Hi`;
+    if (!has[h]) continue;
+    if (had[h] && into[lo] != null && from[lo] != null) {
+      into[lo] = Math.min(into[lo], from[lo]); into[hi] = Math.max(into[hi], from[hi]);
+    } else if (!had[h] && from[lo] != null) {
+      into[lo] = from[lo]; into[hi] = from[hi];
+    } else {
+      delete into[lo]; delete into[hi];
+    }
+  }
+  for (const k of ['ncDamage', 'ncHits', 'cDamage', 'cHits']) into[k] += from[k];
+  return into;
 }
 // The tally as a line carries it - only from the deterministic fight (a
 // rolled cast is one outcome of the die, not its two halves), and only when
@@ -8725,10 +8771,11 @@ function runFight(spec) {
       };
       prior.hits += fires * ((g.out?.hits ?? 0) || 1);
       // Two riders on one line: the decomposition is theirs together or not
-      // at all.
+      // at all - the sums added, each half's per-hit extremes the wider of
+      // the two (foldSplit).
       {
         const mine = splitOf(g, (e.damage ?? 0) / rolls, fightsRolled).split;
-        if (prior.split && mine) for (const k of Object.keys(mine)) prior.split[k] += mine[k];
+        if (prior.split && mine) foldSplit(prior.split, mine);
         else delete prior.split;
       }
       if (g.rule.why && !String(prior.why ?? '').includes(g.rule.why)) prior.why = [prior.why, g.rule.why].filter(Boolean).join('; ');
