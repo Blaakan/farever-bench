@@ -43787,6 +43787,30 @@ if (on) await (async () => { try {
       && src.includes('...deaths.map((t) => ({ at: t, key: keyAt(t), ready: true }))'));
 } catch (e) { crashed(e); } })();
 
+// Sharpen Fangs' Gash is rolled on each damage instance (onInflictDamage),
+// and each success is an addStatus - a stack. Demonic Bite lands two
+// instances (its Physical and Magic effects): on Emsey's public Crabgantua
+// window of 2026-11-29 (v16 boot 1) 84 of the 385 Gash applications rode its
+// 409 rows, 41% a finisher, where the fight laid one at 20% a finisher.
+group('a stacking status its hook applies on each damage instance is applied once an instance');
+if (on) await (async () => { try {
+  const P = (id) => ({ id, name: id, cooldown: 10, occupancy: 0.5, charges: 1, isCombo: false, isFiller: false, type: 'WeaponSkill', costs: [] });
+  const entry = (prof) => ({ prof, source: 't', applies: { self: [], target: [] } });
+  const run = (per, stacks = 5) => simulate({
+    rotation: {
+      active: [entry(P('S'))], filler: [], triggered: [], passive: [], unmodelled: [], runes: [], rank: 3,
+      dots: [{ status: 'G', name: 'G', from: 'S', fromName: 'S', to: 'Target', on: 'weapon-skill', chance: 1, duration: 6, tick: 2, stacks, scaleByStacks: true,
+        types: ['Debuff'], prof: { id: 'G', effects: [] }, trigger: { on: 'weapon-skill', chance: 1, per } }],
+    },
+    cast: () => ({ damage: 1, heal: 0, shield: 0, hits: 2 }), dotOutput: () => ({ damage: 1, heal: 0 }), fight: 5,
+    policy: ({ ready }) => ready[0] ?? -1,
+  }).lines.find((x) => x.id === 'G');
+  const each = run('instance'), once = run('cast'), one = run('instance', 1);
+  near('a cast of two instances lays two stacks where the hook is raised on each', each.total.damage / each.hits, 2, 1e-9);
+  near('...one where it is raised once a cast', once.total.damage / once.hits, 1, 1e-9);
+  near('...and one on a status that holds one stack', one.total.damage / one.hits, 1, 1e-9);
+} catch (e) { crashed(e); } })();
+
 // A dummy window replayed whole swung its chain whenever nothing was
 // pressed: Emsay's 2026-11-28 window swung 214 times with 41 finishers,
 // where she swung 95 times with 19. Its chain is swung where the window's own

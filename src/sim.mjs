@@ -5332,14 +5332,18 @@ function runFight(spec) {
     // `checkProba(vars.chance * cp)`, read at the Finisher's first hit, 0.02 s
     // before the points are consumed) is rolled at the points THIS cast found.
     const put = (list, at, hits = 1, spent = null) => {
-      // (An application the rows say landed is not rolled again.)
-      const chanceOf = (entry, d) => (entry.laid ? 1 : d.perPoint
+      // (An application the rows say landed, or one past an event's first
+      // whose roll is rolled already, is not rolled again.)
+      const chanceOf = (entry, d) => (entry.laid || entry.more ? 1 : d.perPoint
         ? Math.min(1, d.perPoint.chance * (spent?.[d.perPoint.atb] ?? 0))
         : entry.chance ?? d.chance ?? 1);
+      // (The applications past an event's first, where its hook is raised on
+      // each of its damage instances: below.)
+      let more = null;
       for (const entry of list) {
         {
           const u = (entry.d ?? entry).trigger?.uses;
-          if (u) {
+          if (u && !entry.more) {
             const key = entry.d ?? entry;
             const log = useLog.get(key) ?? [];
             useLog.set(key, log);
@@ -5352,10 +5356,9 @@ function runFight(spec) {
         // The APPLICATION CLOCK counts expected applications, per HIT: the
         // script rolls its chance on every damage instance a swing lands, so
         // a dual-dagger swing at 20% is 0.4 expected applications - and the
-        // capture's 2.35 applications/s only reconciles per-hit. The status
-        // instance below still applies at most once per event (the thinning
-        // gate); the rider clock must not be thinned with it.
-        {
+        // capture's 2.35 applications/s only reconciles per-hit. (An
+        // application past an event's first, below, is in this count already.)
+        if (!entry.more) {
           const d0 = entry.d ?? entry;
           const p0 = chanceOf(entry, d0);
           fireDotApply(d0.status, p0 * Math.max(1, hits), at);
@@ -5368,13 +5371,29 @@ function runFight(spec) {
         // the SAME live status instance - which is the whole point.
         const d = entry.d ?? entry;
         const p = chanceOf(entry, d);
+        // ONE APPLICATION A DAMAGE INSTANCE, where the hook that applies it is
+        // raised on each (skills.mjs `hookCountOf`: onInflictDamage, no
+        // first-hit test) and the status stacks: each instance is an
+        // addStatus of its own, and a stack. Sharpen Fangs' Gash is the case:
+        // Demonic Bite lands two (its Physical and its Magic effect), and on
+        // Emsey's public Crabgantua window of 2026-11-29 (v16 boot 1) 84 of
+        // the 385 Gash applications rode its 409 rows - 20% of each row, 41%
+        // of each finisher - where the fight laid one at 20% a finisher.
+        // Elsewhere an event applies it at most once.
+        const n = !entry.more && (d.trigger?.per === 'instance') && (d.stacks ?? 1) > 1 ? Math.max(1, hits) : 1;
+        let reps = 1;
         if (p < 1) {
           if (rand) {
-            if (rand() >= p) continue;
+            reps = 0;
+            for (let i = 0; i < Math.max(1, Math.round(n)); i++) if (rand() < p) reps++;
           } else if (back) {
             // On a timeline the roll is rolled, on the timelines' die (see
-            // "THE APPLICATIONS LANDED ON A ROLL" in `runFight`).
-            if (back(`apply:${d.status}`) >= p) continue;
+            // "THE APPLICATIONS LANDED ON A ROLL" in `runFight`) - a part
+            // instance at its part of the chance.
+            reps = 0;
+            const whole = Math.floor(n);
+            for (let i = 0; i < whole; i++) if (back(`apply:${d.status}`) < p) reps++;
+            if (n > whole && back(`apply:${d.status}`) < p * (n - whole)) reps++;
           } else {
             // Deterministic thinning: let one application through every 1/p
             // events - the same mean gap between applications as the roll,
@@ -5382,11 +5401,13 @@ function runFight(spec) {
             // outlast reads up longer than rolled fights hold it (the
             // timelines roll it instead; this is what --give-back-fights 1
             // plays).
-            entry.credit += p;
-            if (entry.credit < 1) continue;
-            entry.credit -= 1;
+            entry.credit += p * n;
+            reps = entry.credit < 1 ? 0 : Math.floor(entry.credit);
+            entry.credit -= reps;
           }
-        }
+          if (!reps) continue;
+        } else reps = Math.max(1, Math.round(n));
+        if (reps > 1) (more ??= []).push([d, reps - 1]);
         const st = live.get(d);
         const expires = at + (Number.isFinite(d.duration) ? d.duration : fight);
         // Snapshot at application, from whatever is up right now.
@@ -5490,6 +5511,7 @@ function runFight(spec) {
           }
         }
       }
+      for (const [d, k] of more ?? []) for (let i = 0; i < k; i++) put([{ d, chance: 1, credit: 0, more: true }], at);
     };
     // A SHIELD SET ON THE HERO raises onShield on the hero's own scripts
     // (`onShieldSet`, above): wherever the fight prices a shield - a press, a
