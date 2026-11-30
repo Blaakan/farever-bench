@@ -14498,7 +14498,7 @@ if (on) await (async () => { try {
 // texts.refs.ref names WRITES ($HText.skill ops 37-53), and else by its
 // automatic reference (ops 54-62) - which, for a row whose texts.refs.ref
 // names a row, is that same row: $DataCache.initSkills@21115 gives a row its
-// own first reference (ops 125-151). So the client never reads the ref of
+// own first reference (ops 125-151; 121-147 on build 26297974). So the client never reads the ref of
 // the ref, and the bench's reader (cdb.mjs), which went on down the chain, stops there.
 group('a row with no name is named by what its refs.ref row writes, and the reader goes no further, as the client');
 if (on) await (async () => { try {

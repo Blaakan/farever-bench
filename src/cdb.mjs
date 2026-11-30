@@ -191,10 +191,10 @@ export function loadCdb({ game, quiet = false } = {}) {
 //   Gift of Critical Chance.
 //
 //   The automatic references are $DataCache.initSkills@21115 (ops 120-243,
-//   with its closure fn@21319): walking the sheet in order, a row's first
-//   reference - texts.refs ref, ref2, ref3 when `ref` resolves, then each
-//   step's props.status.ref - is ITS automatic reference; and a row that names
-//   none takes the first row that names IT.
+//   with its closure fn@21319; ops 116-239 on build 26297974): walking the
+//   sheet in order, a row's first reference - texts.refs ref, ref2, ref3 when
+//   `ref` resolves, then each step's props.status.ref - is ITS automatic
+//   reference; and a row that names none takes the first row that names IT.
 //
 // Where the game would print something no reader can use, the bench prints the
 // row's own id and says why (`skillNameOf`): a template it cannot fill (a ref
