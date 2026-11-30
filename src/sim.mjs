@@ -2802,7 +2802,8 @@ function runFight(spec) {
     // every other dot still running, every debuff window still open, each
     // dose held, a mark a reset is waiting for, a fed counter.
     //
-    // WHOSE a status is, is the script's own test:
+    // WHOSE a status is, is the script's own test: on build 26297974 (as on
+    // the accepted 25959898)
     // `s.getSourceSkill().owner == owner`. A status a script adds with
     // addStatus carries that script's skill as its source
     // (SkillScript.addStatus@6879 ops 13-16), so it is the owner's. The
@@ -2810,7 +2811,13 @@ function runFight(spec) {
     // enforceStatusCount@6887 passes a null source skill (op 16, handed to
     // addStatus at op 27), Status.getSourceSkill@15829 then falls back to the
     // status itself, and a status's owner is whoever wears it - the target.
-    // So the doses count and the marker does not.
+    // So there the doses count and the marker does not. On build 26954612
+    // the test is `s.getSourceObject() == owner`, the status's instigator,
+    // which enforceStatusCount@38977 sets to the owner (ops 17-28; the null
+    // source skill is still op 16), so the marker counts too (`perOtherBy`
+    // 'object', below); that build's Status.getSourceSkill@12267 answers
+    // null, not the status, for a status with no source skill, and the loop
+    // no longer asks it.
     // MEASURED 2026-10-13 (five stacks, the +10 penetration of the passive
     // up, nothing else on the dummy): Lethal Poison alone 82, with the Chaos
     // Mark 90, with one dose and its marker 97, with two doses 104, and a

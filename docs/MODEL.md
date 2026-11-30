@@ -3574,9 +3574,11 @@ pressed Gaping Wound. A pool's ticks are not credited.
 
 **What Gash counts.** Gash's amount grows with the other statuses of the
 Rogue's on the target. READ and MEASURED: the doses count and so does the
-Chaos Mark; the hidden Lethal Dose marker does not - it is added by
-`SkillScript.enforceStatusCount@6887`, whose op 16 hands `addStatus` a null
-source skill, and the rows read 17 / 20 / 82 / 90 / 97 / 104 / 112 / 115 /
+Chaos Mark; on build 26297974 the hidden Lethal Dose marker does not - it is
+added by `SkillScript.enforceStatusCount@6887`, whose op 16 hands `addStatus`
+a null source skill - and on build 26954612 it does, because Gash's loop there
+asks a status's instigator (`s.getSourceObject() == owner`) and
+`enforceStatusCount@38977` hands it the owner. The rows read 17 / 20 / 82 / 90 / 97 / 104 / 112 / 115 /
 125 by count and stack. Its amount is paid over four ticks (the spread
 divisor is the ticks its step expects, nine seconds at two a tick, floored).
 
