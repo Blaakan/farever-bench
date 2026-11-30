@@ -4972,7 +4972,8 @@ function runFight(spec) {
         }
       }
       // ConduitResidues: +Spark at a chance, once per trigger EVENT (its
-      // hook is onConduitTriggers, raised once by triggerAllConduits@30806).
+      // hook is onConduitTriggers, raised once by triggerAllConduits@30806;
+      // on build 26954612 behind triggerConduits@21171, a stub, see above).
       if (gauge?.residues > 0 && conduitTriggers.length) earn(gauge.atb, gauge.residues, false);
       // ...and a cooldown handed back on that same hook, once a trigger
       // (`on: 'conduit'`: Rekindle, a second off Chrono Reset).

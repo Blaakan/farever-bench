@@ -9102,7 +9102,11 @@ export function buildSkillPlan(cdb, ctx, cat, combat, { classSkillSlots = CLASS_
         // returns when no conduit can trigger (ops 48-52), else plays the
         // conduits (proto 92, ops 55-73) and then calls onConduitTriggers
         // (proto 91) on every skill and status of the hero (ops 74-131), once
-        // a trigger. Rekindle is the row: `if (hasMastery(Mage_ChronoReset_M2))
+        // a trigger. (That is the accepted and the public body. On build
+        // 26954612 triggerAllConduits@21170 only gathers the conduits and
+        // hands them to MageComponent.triggerConduits@21171, a server-only
+        // stub: the once-a-trigger raise is carried over there unread.)
+        // Rekindle is the row: `if (hasMastery(Mage_ChronoReset_M2))
         // reduceCooldown(kind, vars.time)` - a second off Chrono Reset each
         // trigger (Mage_ChronoReset.onConduitTriggers@45432).
         // The build tests the scope lost or cannot read (`lostBuildGates`: a
@@ -16993,7 +16997,9 @@ export function buildSkillPlan(cdb, ctx, cat, combat, { classSkillSlots = CLASS_
 
   /**
    * The Spark a row hands back when the conduits trigger: `onConduitTriggers`
-   * - raised once per trigger EVENT, not per conduit (triggerAllConduits@30806)
+   * - raised once per trigger EVENT, not per conduit (triggerAllConduits@30806;
+   * on build 26954612 behind triggerConduits@21171, a server-only stub, and
+   * carried over unread)
    * - rolling `vars.<chance>` for `addResource(Attribute.Spark, vars.<n>)`.
    * Conduit Residues is the row. The fight carries it on the gauge as an
    * expectation (`sparkGauge.residues`), and the talent table asks here

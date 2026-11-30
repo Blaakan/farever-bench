@@ -1546,7 +1546,9 @@ export function buildCombat(cdb, ctx, assume = {}) {
   // BaseSkill.rpcStart@6143, whose client half, clientStart__impl@6144
   // op 25, is BaseSkill.start alone), an AutoPassive row (Skill.update@9639
   // ops 37-54, rpcStart), a conduit (MageComponent.triggerAllConduits@30806
-  // runs it from the conduit's own script), a passive or a talent (owned,
+  // runs it from the conduit's own script; on build 26954612 that part sits
+  // in MageComponent.triggerConduits@21171, a server-only stub), a passive
+  // or a talent (owned,
   // never used: their hooks run on the owner's events), a poison (a
   // mechanic that fires on an event, `MECHANIC_TYPES` in skills.mjs) and a
   // status (put up by addStatus, never used).
@@ -6571,7 +6573,9 @@ export function buildCombat(cdb, ctx, assume = {}) {
            'Alignment adds forAllClassSkills(owner, s -> if (s.kind != skill.kind) reduceCooldown(s.kind, vars.dur1)) ' +
            '(its other closure: fn@45591 on build 26297974, fn@40611 on build 26954612; 15 s, the rune\'s vars); Rekindle takes vars.time (1 s) off its own cooldown in onConduitTriggers, ' +
            'which ent.hero.MageComponent.triggerAllConduits@30806 calls on every skill once a trigger (ops 74-131, after ' +
-           'the conduits, and only when one could trigger: ops 48-52). The fight plays all three (sim.mjs, \'host\' ' +
+           'the conduits, and only when one could trigger: ops 48-52 - the accepted and the public body; on build 26954612 ' +
+           'triggerAllConduits@21170 only gathers the conduits and hands them to triggerConduits@21171, a server-only stub, ' +
+           'and the raise is carried over unread, as the conduit-volley row says). The fight plays all three (sim.mjs, \'host\' ' +
            'mutations at the press, `atPress`, which its lookahead sees too; \'conduit\' ones in fireConduits). When a ' +
            'player presses it is the press policy\'s. No captured character slotted it. WHAT SETTLES IT, on the Mage at ' +
            'a dummy: press two weapon skills, then Chrono Reset inside their cooldowns - their ready markers should ' +
