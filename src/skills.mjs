@@ -13049,7 +13049,8 @@ export function buildSkillPlan(cdb, ctx, cat, combat, { classSkillSlots = CLASS_
   // 26790459, ops 1-10) is GameObject.hasStatus@4773(owner, X, <the skill's
   // owner>), the method is GameObject.hasStatus@4773(owner, X, null)
   // (StoneOfPower_Trinket.onInflictDamage@48326 ops 21-22), and GameObject.getStatus@4775 asks the
-  // instigator only when one is handed (op 29; ops 30-38 compare it) - and
+  // instigator only when one is handed (op 29; ops 30-38 compare it, 30-31 on
+  // build 26297974, whose status holds its instigator plainly) - and
   // this map is read only for a status the press itself puts on its caster
   // (`cooldownWindowOf`). A hook that names a status and is in no shape read
   // here is kept apart (`cooldownAnswersUnread`, status -> rows), whatever
