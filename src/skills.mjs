@@ -10963,7 +10963,11 @@ export function buildSkillPlan(cdb, ctx, cat, combat, { classSkillSlots = CLASS_
         // A FAN: the site sits in `for (x in <list>)` where the list is
         // `getInflictedStatuses(Skill.S)` - every S the owner has put on
         // anyone (SkillScript.getInflictedStatuses@6873 filters the unit's
-        // instigatedStatuses by kind). Heat Emission is the shape:
+        // instigatedStatuses by kind; on build 26954612 @38957 takes the unit
+        // to ask - the owner when none is named - and hands it to
+        // ent.Unit.getInflictedStatuses, which walks that unit's `combat` list
+        // and keeps each one's status of the kind from this source: one per
+        // wearer, the same fan). Heat Emission is the shape:
         //
         //   var flamies = getInflictedStatuses(Skill.Scepter_Flamie_Flamie);
         //   for (flamie in flamies) {
