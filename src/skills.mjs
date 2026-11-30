@@ -455,6 +455,23 @@ export function hookCountOf(hook, guard, upTo = guard) {
   }
   return unread ? { per: null, own, unread } : { per: cast ? 'cast' : own, own, unread: null };
 }
+// WHOSE A STATUS IS, to a count of the owner's statuses on the target (Gash's
+// `for (s in dmg.target.statuses)`): the loop's own test. On build 26297974
+// it is `s.getSourceSkill().owner == owner` - the owner of the skill the
+// status came from - and the visible Lethal Dose marker, which the talent
+// keeps in step with enforceStatusCount, comes from none (op 16 hands a null
+// source skill; Status.getSourceSkill falls back to the status, whose owner
+// is the target): 'skill'. On build 26954612 it is `s.getSourceObject() ==
+// owner` - the status's instigator (Status.getSourceObject@12240) - and
+// enforceStatusCount hands the owner as that (SkillScript.enforceStatusCount
+// @38977 ops 17-28): 'object', the marker one of them. MEASURED on Emsey's
+// Crabgantua rows (each status's term in a fit of Gash's ordinary tick per
+// stack on what stood on the target): the marker's +0.05 against +0.9 to
+// +2.0 for the doses and poisons on the public sessions of 2026-11-29, and
+// +1.48 against +1.6 to +2.3 on the PTR session of 2026-11-28.
+export function perOtherByOf(text) {
+  return /getSourceObject\s*\(\s*\)\s*==\s*owner\b/.test(String(text ?? '')) ? 'object' : 'skill';
+}
 // The count alone (`hookCountOf`): null where the first-hit test is not read.
 export function hookCount(hook, guard, upTo = guard) {
   return hookCountOf(hook, guard, upTo).per;
@@ -7029,7 +7046,7 @@ export function buildSkillPlan(cdb, ctx, cat, combat, { classSkillSlots = CLASS_
       // the status and fires whoever applied the instance. Gash is applied by
       // Skill2 in this build while the hook lives on the weapon PASSIVE's
       // script, so the winner inherits it from any losing copy.
-      if (d.perOtherStatus && !held.perOtherStatus) held.perOtherStatus = d.perOtherStatus;
+      if (d.perOtherStatus && !held.perOtherStatus) { held.perOtherStatus = d.perOtherStatus; held.perOtherBy = d.perOtherBy ?? null; }
       if (held === d || !canFire(d) || d.on === 'cast') continue;
       // Only the four event clocks can ride another applier as a channel; a
       // gate or a named cast is the status's own schedule or it is nothing.
@@ -7061,7 +7078,7 @@ export function buildSkillPlan(cdb, ctx, cat, combat, { classSkillSlots = CLASS_
           for (const ov of (hs.props?.rankOverride ?? [])) {
             if ((ov.minRank ?? 0) <= rank && ov.vars?.[mm[3]] != null) v = ov.vars[mm[3]];
           }
-          if (typeof v === 'number' && v > 0) { d.perOtherStatus = v; break; }
+          if (typeof v === 'number' && v > 0) { d.perOtherStatus = v; d.perOtherBy = perOtherByOf(mm[1]); break; }
         }
       }
     }
@@ -14361,6 +14378,12 @@ export function buildSkillPlan(cdb, ctx, cat, combat, { classSkillSlots = CLASS_
               if ((ov.minRank ?? 0) <= rank && ov.vars?.[mm[3]] != null) v = ov.vars[mm[3]];
             }
             return typeof v === 'number' && v > 0 ? v : null;
+          })(),
+          // ...and WHOSE a status is, by the loop's own test (`perOtherByOf`).
+          perOtherBy: (() => {
+            const mm = new RegExp('skillId\\s*==\\s*Skill\\.' + statusId
+              + '\\b([\\s\\S]{0,600}?)dmgMult\\s*\\+=').exec(liveScript(s?.script ?? ''));
+            return mm ? perOtherByOf(mm[1]) : null;
           })(),
           pool,
           trigger,

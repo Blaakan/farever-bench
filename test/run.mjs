@@ -43450,7 +43450,7 @@ if (on) await (async () => { try {
   ok('ungated, the chain swings the whole fight', swings(free) === 20, String(swings(free)));
   ok('gated, it swings where the recorded links were, and stands between', swings(gated) === 6, String(swings(gated)));
   const src = readFileSync(fileURLToPath(new URL('../src/sim.mjs', import.meta.url)), 'utf8');
-  ok('the sim asks only a policy that says when the hero swung (or which link, verify.mjs linkGate)', /const noSwing = policy\?\.nextSwing \? !recSwing : policy\?\.swingsAt \? !policy\.swingsAt\(t\) : false;/.test(src));
+  ok('the sim asks only a policy that says when the hero swung (or which link, verify.mjs linkGate)', /const noSwing = policy\?\.nextSwing \? !recSwing : policy\?\.swingsAt \? !policy\.swingsAt\(t, policy\.nextAt \? policy\.nextAt\(t\) : Infinity\) : false;/.test(src));
   // The capture's read: the client's hit rows of the source's links, by the
   // instance each names - where several were fought at once, a swing at one
   // is not the other's (on a Crab Summon, the swings at Crabgantua were).
@@ -43476,7 +43476,7 @@ if (on) await (async () => { try {
   const src2 = readFileSync(fileURLToPath(new URL('../bin/bench.mjs', import.meta.url)), 'utf8');
   ok('...and a replayed window swings at each instance\'s own, its RATE on the window\'s clock, as is a window replayed whole whose swings were gated',
     src2.includes('const wf = windowFight(fights, { swingHits: cap.swingHits ?? {}, awaySwings: cap.awaySwings ?? [] });')
-      && src2.includes('Object.assign(schedule.policy, swingGate(wf.swings, { away: wf.away }));')
+      && src2.includes('Object.assign(schedule.policy, swingGate(wf.swings, { away: wf.away, awayUnits: wf.awayUnits ?? [] }));')
       && src2.includes('if ((perInstance || swungAt?.length) && clocks.liveSeconds > 0) clocks.modelSeconds = clocks.liveSeconds;')
       && src2.includes('if (k === 0) windowSelfBuffs = e.throughput?.selfBuffs ?? null;')
       && src2.includes('...(windowSelfBuffs ? { selfBuffs: windowSelfBuffs } : {})'));
@@ -43527,7 +43527,7 @@ if (on) await (async () => { try {
   ok('...plays each band at its health, weighs its lines by the share every stretch put in it, and swings where the rows did',
     /\.\.\.\(b\.rep < 1 \? \{ targetHealth: b\.rep \} : \{\}\)/.test(src) && /const sl = scaleLine\(l, w\);/.test(src)
       && /pooled\[k\] \+= \(sh\[k\] \?\? 0\) \* x\.seconds;/.test(src)
-      && /Object\.assign\(schedule\.policy, swingGate\(wf\.swings, \{ away: wf\.away \}\)\);/.test(src));
+      && /Object\.assign\(schedule\.policy, swingGate\(wf\.swings, \{ away: wf\.away, awayUnits: wf\.awayUnits \?\? \[\] \}\)\);/.test(src));
 } catch (e) { crashed(e); } })();
 
 // Sharpen Fangs rolls Gash on every damage instance of a base attack OR a
@@ -43830,7 +43830,7 @@ if (on) await (async () => { try {
   const ps = cap.fought.find((x) => x.instance === 'Dummy#1')?.presses ?? [];
   ok('a press named at another unit is filed to the fought instance as made away, unless its own hit row struck the target within AWAY_STRUCK_MS',
     AWAY_STRUCK_MS === 1500 && ps.length === 3 && !ps[0].away && ps[1].away === true && !ps[2].away && ps[2].struck === true, JSON.stringify(ps));
-  ok('...and the link hits on other units than the target and the hero are read apart', JSON.stringify(cap.awaySwings) === '[[4500,"GA_Base_Attack2"]]', JSON.stringify(cap.awaySwings));
+  ok('...and the link hits on other units than the target and the hero are read apart', JSON.stringify(cap.awaySwings) === '[[4500,"GA_Base_Attack2","Crab#5"]]', JSON.stringify(cap.awaySwings));
   ok('...and an instance\'s stretch carries the flag to its presses',
     instanceFights(cap.fought).fights[0].presses.map((x) => x.id + (x.away ? '!' : '')).join(',') === 'GA_Skill,GA_Skill!,GA_Area');
   // A press that names NO unit (`T:<unit>#-1`, `T:` on the v14 probe) is
@@ -43953,6 +43953,209 @@ if (on) await (async () => { try {
   const src = readFileSync(fileURLToPath(new URL('../bin/bench.mjs', import.meta.url)), 'utf8');
   ok('a replayed window reads the hook steps off its own rows and hands them to the fight', src.includes('rowSteps: wfSteps,') && /const ROW_STEP_MS = 100;/.test(src)
     && src.includes('plays(onKill) > 0 && plays(onKill) === plays(script)'));
+} catch (e) { crashed(e); } })();
+
+// A replay ran its own clock behind the game's: a cast held the hero for its
+// whole span where the next recorded press interrupted it (Infernal Plunge
+// is AllButSelf, the Finisher All: Skill.canInterruptOnUse ops 27-80), and a
+// link was swung into a gap where she stood before a press (the press then
+// waited for the link to end) - so the Demonic Bite a Plunge cut after its
+// hit in game was cut before it, laid no Chaos Mark, and the Plunge after
+// it was refused. On Emsey's public Crabgantua window of 2026-11-29 (v16
+// boot 1) Infernal Plunge was refused 61 times.
+group('verify: a replayed cast ends at a recorded press that interrupts it, and no link is swung into the gap before a press');
+if (on) await (async () => { try {
+  const { swingGate } = await import('../src/verify.mjs');
+  const g = swingGate([2.0, 5.0], { window: 1.0, lead: 0.05 });
+  ok('a link may start where the recorded swing after it lands before the next recorded press, and not where it lands after',
+    g.swingsAt(1.5, 2.5) && !g.swingsAt(1.5, 1.8) && g.swingsAt(1.5) && !g.swingsAt(4.5, 4.9) && g.swingsAt(4.5, 5.0));
+  // A (a cast of 1 s, its hit 0.2 s in) and B, pressed 0.4 s and 0.1 s into it.
+  const P = (id, more = {}) => ({ id, name: id, cooldown: 10, occupancy: 0.5, charges: 1, isCombo: false, isFiller: false, type: 'WeaponSkill', costs: [], ...more });
+  const entry = (prof) => ({ prof, source: 't', applies: { self: [], target: [] } });
+  const castRun = (bAt, interrupts) => {
+    const sc = replaySchedule([{ t: 0, id: 'A' }, { t: bAt, id: 'B' }], { fight: 4 });
+    simulate({
+      rotation: { active: [entry(P('A', { occupancy: 1.0, hitTimes: [{ at: 0.2, w: 1 }] })), entry(P('B', { interrupts }))], filler: [], triggered: [], passive: [], dots: [], unmodelled: [], runes: [], rank: 3 },
+      cast: () => ({ damage: 1, heal: 0, shield: 0, hits: 1 }), dotOutput: () => ({ damage: 0, heal: 0 }), fight: 4, policy: sc.policy,
+    });
+    return sc.tally;
+  };
+  const cut = castRun(0.4, 'AllButSelf');
+  ok('a press of a skill that interrupts the running cast, after the cast\'s hit, ends it there and is pressed on time',
+    cut.cut.cast === 1 && cut.replayed === 2 && cut.pressedLate === 0, JSON.stringify(cut));
+  ok('...not one pressed before the cast\'s hit (its damage would be cut), nor one of a skill that interrupts nothing',
+    castRun(0.1, 'AllButSelf').cut.cast === 0 && castRun(0.4, null).cut.cast === 0);
+  // S (cooldown 2) pressed again 1.95 s and 1.5 s after its first press.
+  const { READY_GRACE } = await import('../src/verify.mjs');
+  const again = (second) => {
+    const sc = replaySchedule([{ t: 0, id: 'S' }, { t: second, id: 'S' }], { fight: 4 });
+    simulate({
+      rotation: { active: [entry(P('S', { cooldown: 2 }))], filler: [], triggered: [], passive: [], dots: [], unmodelled: [], runes: [], rank: 3 },
+      cast: () => ({ damage: 1, heal: 0, shield: 0, hits: 1 }), dotOutput: () => ({ damage: 0, heal: 0 }), fight: 4, policy: sc.policy,
+    });
+    return sc.tally;
+  };
+  ok('a press whose cooldown comes back within READY_GRACE waits for it, and one further off is refused',
+    READY_GRACE === 0.1 && again(1.95).replayed === 2 && again(1.95).notReady === 0 && again(1.5).notReady === 1, JSON.stringify([again(1.95), again(1.5)]));
+} catch (e) { crashed(e); } })();
+
+// A press or a swing made at an add played on the fought foe's side, so a
+// Void Fangs throw's Chaos Mark on the add was never there for the Infernal
+// Plunge she pressed at it, and the Plunge after that was refused.
+group('verify: a press or a swing made at another unit finds that unit\'s own side, as the hero last left it');
+if (on) await (async () => { try {
+  const P = (id, more = {}) => ({ id, name: id, cooldown: 10, occupancy: 0.5, charges: 1, isCombo: false, isFiller: false, type: 'WeaponSkill', costs: [], ...more });
+  const entry = (prof) => ({ prof, source: 't', applies: { self: [], target: [] } });
+  // S lays a mark that H's hit spends for its cooldown; each 10 s long.
+  const markRun = (presses) => {
+    const sc = replaySchedule(presses, { fight: 6 });
+    simulate({
+      rotation: {
+        active: [entry(P('S')), entry(P('H'))], filler: [], triggered: [], passive: [], dots: [], unmodelled: [], runes: [], rank: 3,
+        cdMutations: [{ host: 'H', target: 'H', on: 'host', supply: ['S'], mark: { status: 'M', duration: 6, stacks: 1 }, chance: 1, critGated: false, kind: 'reset', seconds: 0, alt: null, via: null, instant: null, why: '' }],
+      },
+      cast: () => ({ damage: 1, heal: 0, shield: 0, hits: 1 }), dotOutput: () => ({ damage: 0, heal: 0 }), fight: 6, policy: sc.policy,
+    });
+    return sc.tally;
+  };
+  const atAdd = markRun([{ t: 0, id: 'S', away: true, unit: 'Add#1' }, { t: 1, id: 'H', away: true, unit: 'Add#1' }, { t: 2, id: 'H' }]);
+  ok('a press at an add finds the mark the hero\'s last press there laid, and is handed its cooldown back', atAdd.notReady === 0 && atAdd.replayed === 3, JSON.stringify(atAdd));
+  const other = markRun([{ t: 0, id: 'S', away: true, unit: 'Add#1' }, { t: 1, id: 'H', away: true, unit: 'Add#2' }, { t: 2, id: 'H' }]);
+  ok('...and one at another add does not', other.notReady === 1, JSON.stringify(other));
+  const foe = markRun([{ t: 0, id: 'S' }, { t: 1, id: 'H', away: true, unit: 'Add#1' }, { t: 2, id: 'H' }]);
+  ok('...nor does a press at an add find the mark the fought foe wears', foe.notReady === 1, JSON.stringify(foe));
+  const src = readFileSync(fileURLToPath(new URL('../src/sim.mjs', import.meta.url)), 'utf8');
+  ok('the fight hands the unit an away press or swing was made at to its bag',
+    src.includes('awayBag(policy.lastAwayUnit?.() ?? null, t)') && src.includes('awayBag(policy.swingAwayUnit?.(t) ?? null, t)'));
+} catch (e) { crashed(e); } })();
+
+// A talent's step played off a press made at another unit (Acidic
+// Splatter's Area off a Finisher at an add, 20 wide) lays its status on the
+// fought instance where its hit row struck it: 566 of the 682 Finishers
+// Emsey pressed at other units on the PTR session of 2026-11-28 splattered
+// Crabgantua, and its ticks there read -20.7% with none of them laid.
+group('verify: a talent\'s step off a press made away lays its status where its hit row struck the target');
+if (on) await (async () => { try {
+  const P = (id) => ({ id, name: id, cooldown: 10, occupancy: 0.5, charges: 1, isCombo: false, isFiller: false, type: 'WeaponSkill', costs: [] });
+  const entry = (prof) => ({ prof, source: 't', applies: { self: [], target: [] } });
+  // G is rolled at 20% a point at S's cast; the rows say it was laid at 1 s.
+  const rotation = {
+    active: [entry(P('S'))], filler: [], triggered: [], passive: [], unmodelled: [], runes: [], rank: 3,
+    dots: [{ status: 'G', name: 'G', from: 'S', fromName: 'S', to: 'Target', on: 'cast', chance: 1, perPoint: { chance: 0.2, atb: 'ComboPoint' }, duration: 6, tick: 2, stacks: 1, scaleByStacks: false,
+      types: ['Debuff'], prof: { id: 'G', effects: [] } }],
+  };
+  const r = simulate({ rotation, cast: () => ({ damage: 1, heal: 0, shield: 0, hits: 1 }), dotOutput: () => ({ damage: 1, heal: 0 }), fight: 10, policy: () => -1, rowSteps: [{ t: 1, statuses: ['G'] }] });
+  ok('a status the rows say a step laid is laid, whatever chance its applier rolls', (r.lines.find((x) => x.id === 'G')?.hits ?? 0) === 3, JSON.stringify(r.lines.map((x) => [x.id, x.hits])));
+  const src = readFileSync(fileURLToPath(new URL('../bin/bench.mjs', import.meta.url)), 'utf8');
+  ok('a replayed window lays a talent\'s step off a press made away where its hit row struck the instance fought then',
+    src.includes('if (awayPressAt.size && hitStepOf(r.skill)) talentHits.push({ ts: r.ts, skill: r.skill, target: r.target });')
+      && src.includes('if (last != null && (awayPressAt.get(press) ?? []).includes(last)) (wfSteps ??= []).push({ t, statuses });'));
+} catch (e) { crashed(e); } })();
+
+// Chaotic Flames goes up on the third Infernal Plunge inside five seconds,
+// its script counting each use in onProc - the ones the replay refuses as
+// not ready among them. On Emsey's PTR Crabgantua window of 2026-11-28 the
+// replay refused 207 of her 2,019 Plunges, and the Flames stood 1,979 s
+// where her rows hold 2,329 s.
+group('verify: a press the replay refuses is a use all the same for a status handed out on the Nth use inside a window');
+if (on) await (async () => { try {
+  const P = (id) => ({ id, name: id, cooldown: 10, occupancy: 0.5, charges: 1, isCombo: false, isFiller: false, type: 'WeaponSkill', costs: [] });
+  const entry = (prof) => ({ prof, source: 't', applies: { self: [], target: [] } });
+  const run = (presses) => {
+    const sc = replaySchedule(presses, { fight: 10 });
+    const r = simulate({
+      rotation: {
+        active: [entry(P('S'))], filler: [], triggered: [], passive: [], unmodelled: [], runes: [], rank: 3,
+        dots: [{ status: 'F', name: 'F', from: 'S', fromName: 'S', to: 'Target', on: 'cast', chance: 1, duration: 6, tick: 1, stacks: 1, scaleByStacks: false,
+          types: ['Debuff'], prof: { id: 'F', effects: [] }, trigger: { on: 'cast', chance: 1, per: 'cast', uses: { count: 3, within: 5 } } }],
+      },
+      cast: () => ({ damage: 1, heal: 0, shield: 0, hits: 1 }), dotOutput: () => ({ damage: 1, heal: 0 }), fight: 10, policy: sc.policy,
+    });
+    return { refused: sc.tally.notReady, ticks: r.lines.find((x) => x.id === 'F')?.hits ?? 0 };
+  };
+  const three = run([{ t: 0, id: 'S' }, { t: 1, id: 'S' }, { t: 2, id: 'S' }]);
+  ok('three presses inside five seconds put it up though the fight refused two of them', three.refused === 2 && three.ticks > 0, JSON.stringify(three));
+  const two = run([{ t: 0, id: 'S' }, { t: 1, id: 'S' }]);
+  ok('...and two do not', two.refused === 1 && two.ticks === 0, JSON.stringify(two));
+} catch (e) { crashed(e); } })();
+
+// The hero's death hands every cooldown back: on Emsey's public Crabgantua
+// windows of 2026-11-29 every gap between two Death Marks or two Urges to
+// Kill shorter than its cooldown spans a death of hers, and the replay
+// refused them where she went back to an instance she had fought.
+group('verify: a death of the hero\'s hands her cooldowns back');
+if (on) await (async () => { try {
+  const P = (id) => ({ id, name: id, cooldown: 10, occupancy: 0.5, charges: 1, isCombo: false, isFiller: false, type: 'WeaponSkill', costs: [] });
+  const entry = (prof) => ({ prof, source: 't', applies: { self: [], target: [] } });
+  const run = (foeSwaps) => {
+    const sc = replaySchedule([{ t: 0, id: 'S' }, { t: 2, id: 'S' }], { fight: 4 });
+    simulate({
+      rotation: { active: [entry(P('S'))], filler: [], triggered: [], passive: [], dots: [], unmodelled: [], runes: [], rank: 3 },
+      cast: () => ({ damage: 1, heal: 0, shield: 0, hits: 1 }), dotOutput: () => ({ damage: 0, heal: 0 }), fight: 4, policy: sc.policy, foeSwaps,
+    });
+    return sc.tally.notReady;
+  };
+  ok('a swap that stays on its foe and says ready hands the cooldowns back, and one that does not hands nothing',
+    run([{ at: 0, key: 'A', ready: true }, { at: 1, key: 'A', ready: true }]) === 0 && run([{ at: 0, key: 'A', ready: true }]) === 1);
+  const src = readFileSync(fileURLToPath(new URL('../bin/bench.mjs', import.meta.url)), 'utf8');
+  ok('a replayed window reads the hero\'s deaths off her own status rows and hands her cooldowns back at each',
+    src.includes("const deaths = (wfFeeds ?? []).filter((f) => f.status === 'Dead' && f.ev === 'on').map((f) => f.t);")
+      && src.includes('...deaths.map((t) => ({ at: t, key: keyAt(t), ready: true }))'));
+} catch (e) { crashed(e); } })();
+
+// Sharpen Fangs' Gash is rolled on each damage instance (onInflictDamage),
+// and each success is an addStatus - a stack. Demonic Bite lands two
+// instances (its Physical and Magic effects): on Emsey's public Crabgantua
+// window of 2026-11-29 (v16 boot 1) 84 of the 385 Gash applications rode its
+// 409 rows, 41% a finisher, where the fight laid one at 20% a finisher.
+group('a stacking status its hook applies on each damage instance is applied once an instance');
+if (on) await (async () => { try {
+  const P = (id) => ({ id, name: id, cooldown: 10, occupancy: 0.5, charges: 1, isCombo: false, isFiller: false, type: 'WeaponSkill', costs: [] });
+  const entry = (prof) => ({ prof, source: 't', applies: { self: [], target: [] } });
+  const run = (per, stacks = 5) => simulate({
+    rotation: {
+      active: [entry(P('S'))], filler: [], triggered: [], passive: [], unmodelled: [], runes: [], rank: 3,
+      dots: [{ status: 'G', name: 'G', from: 'S', fromName: 'S', to: 'Target', on: 'weapon-skill', chance: 1, duration: 6, tick: 2, stacks, scaleByStacks: true,
+        types: ['Debuff'], prof: { id: 'G', effects: [] }, trigger: { on: 'weapon-skill', chance: 1, per } }],
+    },
+    cast: () => ({ damage: 1, heal: 0, shield: 0, hits: 2 }), dotOutput: () => ({ damage: 1, heal: 0 }), fight: 5,
+    policy: ({ ready }) => ready[0] ?? -1,
+  }).lines.find((x) => x.id === 'G');
+  const each = run('instance'), once = run('cast'), one = run('instance', 1);
+  near('a cast of two instances lays two stacks where the hook is raised on each', each.total.damage / each.hits, 2, 1e-9);
+  near('...one where it is raised once a cast', once.total.damage / once.hits, 1, 1e-9);
+  near('...and one on a status that holds one stack', one.total.damage / one.hits, 1, 1e-9);
+  // On a timeline the instances of one event are one draw of the die, read
+  // off the upper tail of their count: one instance succeeds below p.
+  const { binomialTail } = await import('../src/sim.mjs');
+  ok('one instance at 20% succeeds on a draw under 0.2 and not over it',
+    binomialTail(0.1, 1, 0.2) === 1 && binomialTail(0.5, 1, 0.2) === 0);
+  ok('...two: both under 0.04, one under 0.36, none above',
+    binomialTail(0.03, 2, 0.2) === 2 && binomialTail(0.2, 2, 0.2) === 1 && binomialTail(0.5, 2, 0.2) === 0);
+  ok('...and the count stops at the status\'s cap', binomialTail(0.0001, 10, 0.5, 3) === 3 && binomialTail(0.0001, 10, 0.5) > 3);
+  const grid = Array.from({ length: 10000 }, (_, i) => binomialTail((i + 0.5) / 10000, 3, 0.2));
+  near('...and over the die\'s whole range the count averages n x p', grid.reduce((a, b) => a + b, 0) / grid.length, 0.6, 1e-3);
+} catch (e) { crashed(e); } })();
+
+// Gash's count of the owner's statuses on the target asks whose each one is:
+// the owner of the skill it came from on build 26297974, its instigator on
+// build 26954612 (`s.getSourceObject() == owner`). The visible Lethal Dose
+// marker the talent keeps with enforceStatusCount has no source skill and
+// the owner for instigator, so it counts on the second build alone: a fit of
+// Emsey's Gash ticks gives it +0.05 a stack on her public Crabgantua
+// sessions of 2026-11-29 and +1.48 on the PTR session of 2026-11-28.
+group('Gash counts the visible Lethal Dose marker where its loop asks a status\'s instigator');
+if (on) await (async () => { try {
+  const { perOtherByOf } = await import('../src/skills.mjs');
+  ok('the loop\'s test says whose a status is: its instigator, or its source skill\'s owner',
+    perOtherByOf('for (s in dmg.target.statuses) { if (s.getSourceObject() == owner && s.kind != X) n++; }') === 'object'
+      && perOtherByOf('for (s in dmg.target.statuses) { if (s.getSourceSkill().owner == owner && s.kind != X) n++; }') === 'skill');
+  const row = createEngine({ quiet: true }).cdb.byId('skill').get('Daggers_DuplicatePoison_Passive');
+  const asks = /getSourceObject\s*\(\s*\)\s*==\s*owner/.test(row?.script ?? '');
+  ok('premise: this build\'s Sharpen Fangs asks one or the other', !!row && (asks || /getSourceSkill\s*\(\s*\)\s*\.owner\s*==\s*owner/.test(row.script)));
+  const src = readFileSync(fileURLToPath(new URL('../src/sim.mjs', import.meta.url)), 'utf8');
+  ok('...and the fight counts a dose gate\'s marker while a dose is held where it asks the instigator',
+    src.includes("if (except?.perOtherBy === 'object' && g.d.gate?.marker && g.held.size) foeIds.add(g.d.gate.marker);"));
 } catch (e) { crashed(e); } })();
 
 // A dummy window replayed whole swung its chain whenever nothing was

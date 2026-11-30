@@ -1600,7 +1600,7 @@ export async function aggregate(path, {
       // (A hit on another unit only marks the press: an area's next hit may
       // still be the target's, as for a press named at another unit.)
       if (w >= 0 && archetype(r.target) !== target) {
-        if (/#\d+$/.test(r.target)) unnamed[w].elsewhere = true;
+        if (/#\d+$/.test(r.target)) unnamed[w].elsewhere ??= r.target;
       } else if (w >= 0) {
         const [p] = unnamed.splice(w, 1);
         p.struckTarget = true;
@@ -1628,7 +1628,7 @@ export async function aggregate(path, {
           (swingHits.get(r.target) ?? swingHits.set(r.target, []).get(r.target)).push(r.ts);
           (swingLinks.get(r.target) ?? swingLinks.set(r.target, []).get(r.target)).push([r.ts, r.skill]);
         }
-      } else if (r.target !== source && /#\d+$/.test(r.target) && follow.isSwing?.(r.skill)) awayLinks.push([r.ts, r.skill]);
+      } else if (r.target !== source && /#\d+$/.test(r.target) && follow.isSwing?.(r.skill)) awayLinks.push([r.ts, r.skill, r.target]);
     }
   };
 
@@ -1703,9 +1703,9 @@ export async function aggregate(path, {
     // its own hits in that time struck other units only.)
     fought: follow ? [...foughtSpans].map(([instance, spans]) => ({ instance, spans: spans.map((x) => [...x]),
       presses: (pressesOf.get(instance) ?? []).map((p) => (p.named == null
-        ? (p.elsewhere && !p.struckTarget ? { ...p, away: true, strayed: true } : p)
+        ? (p.elsewhere && !p.struckTarget ? { ...p, away: true, strayed: true, unit: p.elsewhere } : p)
         : archetype(p.named) === target ? p
-        : ownIds(p.id).some((id) => (targetHits.get(id) ?? []).some((ts) => ts >= p.ts && ts <= p.ts + AWAY_STRUCK_MS)) ? { ...p, struck: true } : { ...p, away: true }))
+        : ownIds(p.id).some((id) => (targetHits.get(id) ?? []).some((ts) => ts >= p.ts && ts <= p.ts + AWAY_STRUCK_MS)) ? { ...p, struck: true } : { ...p, away: true, unit: p.named }))
         .sort((a, b) => a.ts - b.ts) }))
       .sort((a, b) => a.spans[0][0] - b.spans[0][0]) : [],
     // ...and the source's link hits on each instance, in time order

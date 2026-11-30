@@ -531,6 +531,21 @@ export function giveBackDie(seed, k, K, shared) {
     return (sh.perms[o.i++][k] + o.s()) / K;
   };
 }
+// HOW MANY OF `n` INSTANCES AT `p` SUCCEED, read off one draw `u` of the die:
+// the largest k whose upper tail P(X >= k) of the binomial still lies above
+// u. One instance succeeds where u < p, as a lone roll does, and the n of an
+// event cost the die one draw, not n; `max` stops the count where more would
+// change nothing (a status's stack cap). (Exported for the suite.)
+export function binomialTail(u, n, p, max = n) {
+  let k = 0, pk = Math.pow(1 - p, n), tail = 1;
+  while (k < n && k < max) {
+    tail -= pk;
+    if (!(tail > u)) break;
+    pk *= ((n - k) / (k + 1)) * (p / (1 - p));
+    k++;
+  }
+  return k;
+}
 
 // WHOSE EACH STORE OF A FIGHT IS, when the fight's foe changes. A window of
 // many instances is played as one fight (bench verify, verify.mjs
@@ -598,7 +613,7 @@ export const FIGHT_STORES = {
   subUses: 'hero', subSkillUses: 'report', recastUseOf: 'hero',
   surge: 'fixed', surgeGauge: 'hero', surgeUntil: 'hero', surgeFrom: 'hero', surgeBank0: 'hero', surgeOut: 'report',
   groundHosts: 'fixed', groundsUp: 'foe', throwsOut: 'foe', FIRST_TICK: 'fixed', boltSt: 'hero',
-  landingTally: 'report', swapNext: 'hero', rowStepAt: 'hero', foeNow: 'hero', foeBags: 'hero', FRESH_MARK: 'fixed', FRESH_POOL: 'fixed',
+  landingTally: 'report', swapNext: 'hero', rowStepAt: 'hero', foeNow: 'hero', foeBags: 'hero', awayBags: 'hero', FRESH_MARK: 'fixed', FRESH_POOL: 'fixed',
   fedStatuses: 'fixed', fedMu: 'fixed', scheduled: 'fixed', pressReads: 'fixed', pendingReset: 'hero', resetsRead: 'report', fedRegs: 'fixed', fedRecasts: 'fixed', statusFeedAt: 'hero', feedOffs: 'hero', fedShards: 'fixed', chargeExt: 'hero', feedLastUp: 'hero', FEED_LEAD: 'fixed', rowSpans: 'fixed', spanAt: 'hero',
   dotTicks: 'scratch', meanState: 'scratch',
   shardSt: { side: 'hero', line: ['fires', 'shards', 'damage', 'pillars', 'pillarDamage', 'capped', 'ss', 'ps'] },
@@ -2783,6 +2798,10 @@ function runFight(spec) {
       }
       for (const g of gates) {
         for (const cat of g.held) foeIds.add(g.doseOf.get(cat));
+        // ...and the marker over them, where the count asks a status's
+        // instigator (skills.mjs `perOtherByOf`: 'object'), which the
+        // marker's is: up while a dose is.
+        if (except?.perOtherBy === 'object' && g.d.gate?.marker && g.held.size) foeIds.add(g.d.gate.marker);
         // What the build keeps on the target while the gated status or any
         // of its doses is there (statuses a talent applies off them).
         const up = statusUp(g.d.status, at);
@@ -4714,7 +4733,8 @@ function runFight(spec) {
         const g = gates.find((x) => x.d.status === sid);
         if (g) { convert(g, e.t); continue; }
         const d = dotByStatus.get(sid);
-        if (d && d.to !== 'Self') put([d], e.t);
+        // (Laid: the rows say so, whatever chance its applier rolls.)
+        if (d && d.to !== 'Self') put([{ d, chance: 1, credit: 0, laid: true }], e.t);
       }
       stateDirty = true;
     };
@@ -5428,13 +5448,18 @@ function runFight(spec) {
     // `checkProba(vars.chance * cp)`, read at the Finisher's first hit, 0.02 s
     // before the points are consumed) is rolled at the points THIS cast found.
     const put = (list, at, hits = 1, spent = null) => {
-      const chanceOf = (entry, d) => (d.perPoint
+      // (An application the rows say landed, or one past an event's first
+      // whose roll is rolled already, is not rolled again.)
+      const chanceOf = (entry, d) => (entry.laid || entry.more ? 1 : d.perPoint
         ? Math.min(1, d.perPoint.chance * (spent?.[d.perPoint.atb] ?? 0))
         : entry.chance ?? d.chance ?? 1);
+      // (The applications past an event's first, where its hook is raised on
+      // each of its damage instances: below.)
+      let more = null;
       for (const entry of list) {
         {
           const u = (entry.d ?? entry).trigger?.uses;
-          if (u) {
+          if (u && !entry.more) {
             const key = entry.d ?? entry;
             const log = useLog.get(key) ?? [];
             useLog.set(key, log);
@@ -5447,10 +5472,9 @@ function runFight(spec) {
         // The APPLICATION CLOCK counts expected applications, per HIT: the
         // script rolls its chance on every damage instance a swing lands, so
         // a dual-dagger swing at 20% is 0.4 expected applications - and the
-        // capture's 2.35 applications/s only reconciles per-hit. The status
-        // instance below still applies at most once per event (the thinning
-        // gate); the rider clock must not be thinned with it.
-        {
+        // capture's 2.35 applications/s only reconciles per-hit. (An
+        // application past an event's first, below, is in this count already.)
+        if (!entry.more) {
           const d0 = entry.d ?? entry;
           const p0 = chanceOf(entry, d0);
           fireDotApply(d0.status, p0 * Math.max(1, hits), at);
@@ -5463,13 +5487,31 @@ function runFight(spec) {
         // the SAME live status instance - which is the whole point.
         const d = entry.d ?? entry;
         const p = chanceOf(entry, d);
+        // ONE APPLICATION A DAMAGE INSTANCE, where the hook that applies it is
+        // raised on each (skills.mjs `hookCountOf`: onInflictDamage, no
+        // first-hit test) and the status stacks: each instance is an
+        // addStatus of its own, and a stack. Sharpen Fangs' Gash is the case:
+        // Demonic Bite lands two (its Physical and its Magic effect), and on
+        // Emsey's public Crabgantua window of 2026-11-29 (v16 boot 1) 84 of
+        // the 385 Gash applications rode its 409 rows - 20% of each row, 41%
+        // of each finisher - where the fight laid one at 20% a finisher.
+        // Elsewhere, and where an event's count of instances is no number
+        // (a loop the fight holds open), an event applies it at most once.
+        const n = !entry.more && (d.trigger?.per === 'instance') && (d.stacks ?? 1) > 1 && Number.isFinite(hits) ? Math.max(1, hits) : 1;
+        let reps = 1;
         if (p < 1) {
           if (rand) {
-            if (rand() >= p) continue;
+            reps = 0;
+            for (let i = 0; i < Math.max(1, Math.round(n)) && reps < (d.stacks ?? 1); i++) if (rand() < p) reps++;
           } else if (back) {
             // On a timeline the roll is rolled, on the timelines' die (see
-            // "THE APPLICATIONS LANDED ON A ROLL" in `runFight`).
-            if (back(`apply:${d.status}`) >= p) continue;
+            // "THE APPLICATIONS LANDED ON A ROLL" in `runFight`): the whole
+            // instances on one draw, read off the upper tail of their count
+            // (`binomialTail` - one instance succeeds below p, as before), and
+            // a part instance at its part of the chance.
+            const whole = Math.floor(n);
+            reps = whole > 0 ? binomialTail(back(`apply:${d.status}`), whole, p, d.stacks ?? 1) : 0;
+            if (n > whole && back(`apply:${d.status}`) < p * (n - whole)) reps++;
           } else {
             // Deterministic thinning: let one application through every 1/p
             // events - the same mean gap between applications as the roll,
@@ -5477,11 +5519,13 @@ function runFight(spec) {
             // outlast reads up longer than rolled fights hold it (the
             // timelines roll it instead; this is what --give-back-fights 1
             // plays).
-            entry.credit += p;
-            if (entry.credit < 1) continue;
-            entry.credit -= 1;
+            entry.credit += p * n;
+            reps = entry.credit < 1 ? 0 : Math.floor(entry.credit);
+            entry.credit -= reps;
           }
-        }
+          if (!reps) continue;
+        } else reps = Math.max(1, Math.round(n));
+        if (reps > 1) (more ??= []).push([d, reps - 1]);
         const st = live.get(d);
         const expires = at + (Number.isFinite(d.duration) ? d.duration : fight);
         // Snapshot at application, from whatever is up right now.
@@ -5590,6 +5634,20 @@ function runFight(spec) {
             stateDirty = true;
           }
         }
+      }
+      // (At the instant of the first, each is a stack more on the instance it
+      // laid - the same price, the same expiry - and the buff kept while the
+      // cap stands goes up where they fill it. A stacking policy of its own
+      // is applied once for each.)
+      for (const [d, k] of more ?? []) {
+        const st = live.get(d);
+        if (st && d.stacking !== 'DurationBased' && d.stacking !== 'Override') {
+          st.stacks = Math.min(d.stacks ?? 1, st.stacks + k);
+          if (d.atCap && st.stacks >= (d.stacks ?? 1) && !(upSelf.get(d.atCap) >= st.expires)) {
+            upSelf.set(d.atCap, st.expires);
+            stateDirty = true;
+          }
+        } else for (let i = 0; i < k; i++) put([{ d, chance: 1, credit: 0, more: true }], at);
       }
     };
     // A SHIELD SET ON THE HERO raises onShield on the hero's own scripts
@@ -6587,11 +6645,29 @@ function runFight(spec) {
     // `awayLoad`), and keeps the rest. Nothing moves the clock in between.
     // (Every store that keeps a line's tallies, by its FIGHT_STORES name.)
     const lineStores = () => ({ actives, chain, boltLines, dots, poolDots, triggers, swLines, wsRegs, summonState, cvState, detoState, mcState, shardSt, acSt, golSt });
-    function awayBag() {
+    // ...and WHAT IT FOUND THERE is that unit's own side, where the recording
+    // names the unit (`unit`): what the hero's last press or swing at it left
+    // there (`awayBags`, by unit; a fresh one where she made none), less what
+    // has run out since. A mark a throw laid on an add is the one her next
+    // press at that add consumes, and the fought foe's is not. MEASURED on
+    // Emsey's public Crabgantua window of 2026-11-29 (v16 boot 1): a Void
+    // Fangs throw at an add laid the Chaos Mark there and the Infernal
+    // Plunge she pressed at it 0.6 s later consumed it and was handed its
+    // cooldown back; played on the fought foe's side, the Plunge found the
+    // mark a Plunge had spent there and was not, and the next Plunge was
+    // refused.
+    const awayBags = new Map();
+    function awayBag(unit = null, at = 0) {
       const lines = Object.entries(lineStores()).map(([name, v]) => (Array.isArray(v) ? v : v ? [v] : []).map((o) => lineKept(name).map((f) => tallyCopy(o[f]))));
-      return { foe: foeBag(), lines };
+      const b = { foe: foeBag(), lines, unit };
+      if (unit != null) {
+        foeLoad(awayBags.get(unit) ?? null, at);
+        for (const [d, x] of [...live]) if (wornByFoe(d) && !(x.expires > at)) live.delete(d);
+      }
+      return b;
     }
     function awayLoad(b, at) {
+      if (b.unit != null) awayBags.set(b.unit, foeBag());
       Object.entries(lineStores()).forEach(([name, v], i) => (Array.isArray(v) ? v : v ? [v] : []).forEach((o, j) => lineKept(name).forEach((f, k) => {
         const x = b.lines[i][j][k];
         if (o[f] instanceof Map) for (const [key, y] of x) Object.assign(o[f].get(key), y);
@@ -6600,15 +6676,19 @@ function runFight(spec) {
       foeLoad(b.foe, at);
     }
     function foeTurn(key, at, ready = false) {
-      if (key === foeNow) return;
-      foeBags.set(foeNow, foeBag());
-      const b = foeBags.get(key) ?? null;
-      foeBags.delete(key);
-      foeLoad(b, at);
+      if (key !== foeNow) {
+        foeBags.set(foeNow, foeBag());
+        const b = foeBags.get(key) ?? null;
+        foeBags.delete(key);
+        foeLoad(b, at);
+        foeNow = key;
+      }
       // (`ready`: every skill's charges handed back - not a recast's
-      // window or an ultimate's counter, which have their own clocks.)
+      // window or an ultimate's counter, which have their own clocks. A
+      // swap that stays on its foe hands them back all the same: the hero's
+      // death, read off her own status rows where bench verify builds the
+      // window's fight: "A DEATH OF THE HERO'S".)
       if (ready) actives.forEach((x, i) => { if (!x.recast && !x.ult) state[i].charges = x.maxCharges; });
-      foeNow = key;
     }
     // THE HERO'S OWN STATUS ROWS (spec `statusFeeds`, a replay's: { t,
     // status, ev }). Where the log says a status of the hero's went up or
@@ -6954,6 +7034,19 @@ function runFight(spec) {
         if (refusedNow.length && comboRegs.length) {
           for (const r of refusedNow) if (actives[r.i] && ACTIVE_SKILL_TYPES.has(actives[r.i].prof.type)) countActiveUse(t);
         }
+        // ...and so does a status handed out on the Nth use inside a window
+        // (`trigger.uses`: Chaotic Flames, the third Infernal Plunge inside
+        // five seconds - its script counts each in onProc): the press is one
+        // of the N, and on the Nth the status goes up. MEASURED on Emsey's PTR
+        // Crabgantua window of 2026-11-28: of her 2,019 Plunges the replay
+        // refused 207, and its Chaotic Flames went up 341 times for 1,979 s
+        // where the rows hold 400 times for 2,329 s.
+        if (refusedNow.length) {
+          for (const r of refusedNow) {
+            const counted = (onCast.get(actives[r.i]?.prof.id) ?? []).filter((d) => d.trigger?.uses);
+            if (counted.length) put(counted, t);
+          }
+        }
       } else if (ready.length === 1 || (!lookahead && ready.length)) {
         pressed = ready[0];
       } else if (ready.length) {
@@ -6996,7 +7089,7 @@ function runFight(spec) {
       if (pressed >= 0) {
         const a = actives[pressed], st = state[pressed];
         // (A press made at another unit: the hero's side alone, `awayBag`.)
-        const awayFrom = policy?.lastAway?.() ? awayBag() : null;
+        const awayFrom = policy?.lastAway?.() ? awayBag(policy.lastAwayUnit?.() ?? null, t) : null;
         // AN INSTANT CAST: a reset that came with the status this skill's
         // shouldPlayInstantly waits for, still inside that status's window.
         // The press costs what an instant cast costs (profile().instant - no
@@ -7685,9 +7778,41 @@ function runFight(spec) {
         // The object bank hears the press (`bkPress`).
         if (bk) bkPress(String(a.via ?? a.prof.id).split('#')[0], t);
         if (awayFrom) awayLoad(awayFrom, t);
-        const end = t + occupancy;
+        // A RECORDED PRESS INSIDE THIS CAST. A cast stands until its span
+        // is done unless the next use interrupts it: Skill.canInterruptOnUse
+        // (ops 27-80) lets a row authoring `interruptStyle` All stop any
+        // skill, AllButSelf any but itself - and the game's hero was
+        // interrupted wherever the recorded press of such a skill falls
+        // inside the cast. So a replayed cast ends at that press, where the
+        // press comes after the cast's last hit (its damage stands as
+        // priced) and the pressed skill is ready then (a press the fight
+        // will refuse leaves the hero in the cast). MEASURED on Emsey's
+        // public Crabgantua window of 2026-11-29 (v16 boot 1): 81 Void
+        // Fangs throws were cut by Infernal Plunge 0.21-0.29 s in, 48
+        // Plunges by the Finisher 0.31-0.41 s in and 21 Finishers by the
+        // Plunge 0.37-0.49 s in, where the model held each to its 0.32,
+        // 0.43 and 0.55 s; the hold put her chain behind the game's, and a
+        // Demonic Bite the Plunge cut after its hit in game was cut before
+        // it, so its Chaos Mark was never laid and the Plunge after it was
+        // refused.
+        let end = t + occupancy;
+        if (policy?.peek && !(a.throwTime > 0)) {
+          const nx = policy.peek();
+          const j = nx && nx.t > t + 0.05 && nx.t < end - 1e-9 ? actives.findIndex((x) => x.prof.id === nx.id || x.via === nx.id) : -1;
+          const by = j >= 0 ? actives[j] : null;
+          const style = by?.prof.interrupts ?? null;
+          const kindOf = (x) => x.via ?? x.prof.id;
+          if ((style === 'All' || (style === 'AllButSelf' && kindOf(by) !== kindOf(a)))
+            && (state[j].charges > 0 || state[j].nextCharge <= nx.t + 1e-9)) {
+            const lastHit = Math.max(execOffset, ...(a.prof.hitTimes ?? []).map((h) => h.at ?? execOffset));
+            if (nx.t - t >= lastHit - 1e-9) {
+              end = nx.t;
+              policy.cut?.('cast', a.prof.id, nx.t - t);
+            }
+          }
+        }
         tickTo(end); advanceIncome(end);
-        busy += occupancy;
+        busy += end - t;
         t = end;
         continue;
       }
@@ -7744,7 +7869,9 @@ function runFight(spec) {
           break;
         }
       }
-      const noSwing = policy?.nextSwing ? !recSwing : policy?.swingsAt ? !policy.swingsAt(t) : false;
+      // (...and a recorded swing whose hit lies past the next recorded press
+      // was swung after that press: `swingsAt`'s `before`.)
+      const noSwing = policy?.nextSwing ? !recSwing : policy?.swingsAt ? !policy.swingsAt(t, policy.nextAt ? policy.nextAt(t) : Infinity) : false;
       const link = chain.length && !holdChain && !notOpen && !noSwing ? chain[chainIndex % chain.length] : null;
       if (!link || t + link.occupancy > fight) {
         // No filler, or no room for the next swing: stand there until the next
@@ -7854,7 +7981,7 @@ function runFight(spec) {
         }
       }
       // (A swing made at another unit: the hero's side alone, `awayBag`.)
-      const awaySwing = policy?.swingAway?.(t) ? awayBag() : null;
+      const awaySwing = policy?.swingAway?.(t) ? awayBag(policy.swingAwayUnit?.(t) ?? null, t) : null;
       chainIndex++;
       if (link.prof.isCombo) combos++; else swings++;
       // The object bank hears the link's use first: the finisher's throw

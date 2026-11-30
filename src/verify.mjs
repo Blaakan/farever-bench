@@ -544,6 +544,14 @@ export function chooseSnapshot({ snaps = [], windows = null, want = null, differ
 // tolerance of the replay's for a fight that runs a few frames apart from
 // the game's, not a number of the game's.
 export const HAND_GRACE = 0.5;
+// ...and how long a recorded press whose own cooldown is still running waits
+// for it to come back before it is refused (`replaySchedule`, A PRESS A
+// FRAME EARLY): the same tolerance, for a cooldown the fight started a frame
+// or two after the game did. MEASURED on Emsey's public Crabgantua window of
+// 2026-11-29 (v16 boot 1): of the presses the replay still refused, a
+// Finisher came back 5, 11, 17 and 51 ms after its recorded press, and a
+// Gaping Wound 49 ms after.
+export const READY_GRACE = 0.1;
 // The parent and the sub-skill a status hands its slot, of a fight's active
 // `i` (either of the two), as indices into `actives` - or null.
 function handPair(actives, i) {
@@ -557,7 +565,7 @@ function handPair(actives, i) {
 }
 
 export function replaySchedule(presses = [], { silence = 120, tail = 15, fight: asked = null, opens = null } = {}) {
-  const seq = presses.map((p) => ({ t: p.t, id: p.id, ...(p.away ? { away: true } : {}) })).sort((a, b) => a.t - b.t);
+  const seq = presses.map((p) => ({ t: p.t, id: p.id, ...(p.away ? { away: true, ...(p.unit != null ? { unit: p.unit } : {}) } : {}) })).sort((a, b) => a.t - b.t);
   let cutAtSilence = false;
   for (let i = 1; i < seq.length; i++) {
     if (seq[i].t - seq[i - 1].t > silence) { seq.length = i; cutAtSilence = true; break; }
@@ -567,7 +575,7 @@ export function replaySchedule(presses = [], { silence = 120, tail = 15, fight: 
   // A press at or after the bell is not in the fight.
   let beyond = 0;
   while (seq.length && fight !== null && seq[seq.length - 1].t >= fight) { seq.length--; beyond++; }
-  const tally = { total: seq.length, replayed: 0, notReady: 0, unknown: 0, pressedLate: 0, beyond, cut: { voided: 0, kept: 0 }, fights: 0,
+  const tally = { total: seq.length, replayed: 0, notReady: 0, unknown: 0, pressedLate: 0, beyond, cut: { voided: 0, kept: 0, cast: 0 }, fights: 0,
     // ...and the same two counts by the skill pressed, so a refusal can be
     // traced to the row it fell on: { id: count }.
     notReadyBy: {}, unknownBy: {} };
@@ -598,6 +606,12 @@ export function replaySchedule(presses = [], { silence = 120, tail = 15, fight: 
         if (ready.includes(holds)) i = holds;
         else if (remains(pair.parent) <= HAND_GRACE) return -1;
       }
+      // A PRESS A FRAME EARLY: one whose cooldown is back within
+      // READY_GRACE waits for it (the fight wakes when it is back).
+      if (!ready.includes(i) && remains) {
+        const left = remains(i);
+        if (left > 0 && left <= READY_GRACE) return -1;
+      }
       if (!ready.includes(i)) { refused.push({ i, t: seq[cursor].t }); cursor++; tally.notReady++; bump(tally.notReadyBy, want); continue; }
       cursor++;
       tally.replayed++;
@@ -616,6 +630,8 @@ export function replaySchedule(presses = [], { silence = 120, tail = 15, fight: 
   // unit than the fight's foe (`away`, windowFight): the fight plays it for
   // the hero's side alone.
   policy.lastAway = () => cursor > 0 && seq[cursor - 1].away === true;
+  // ...and the unit it was made at, where the recording names one.
+  policy.lastAwayUnit = () => (cursor > 0 && seq[cursor - 1].away === true ? seq[cursor - 1].unit ?? null : null);
   // Until when the fight stands still at its opening (see `opens`).
   policy.opensAt = () => (opens > 0 ? opens : 0);
   // ...and what it is, for a fight about to start a swing that press falls
@@ -633,7 +649,7 @@ export function replaySchedule(presses = [], { silence = 120, tail = 15, fight: 
     cursor = 0;
     refused = [];
     tally.replayed = 0; tally.notReady = 0; tally.unknown = 0; tally.pressedLate = 0;
-    tally.cut = { voided: 0, kept: 0 };
+    tally.cut = { voided: 0, kept: 0, cast: 0 };
     tally.notReadyBy = {}; tally.unknownBy = {};
     tally.fights++;
   };
@@ -1247,7 +1263,7 @@ export function instanceFights(fought = [], { breakMs = 30_000 } = {}) {
       return {
         instance: x.instance, from: start, to: x.to,
         seconds: Math.max(0.5, (x.to - start) / 1000),
-        presses: x.raw.map((p) => ({ t: (p.ts - start) / 1000, id: p.id, ...(p.away ? { away: true } : {}) })).sort((a, b) => a.t - b.t),
+        presses: x.raw.map((p) => ({ t: (p.ts - start) / 1000, id: p.id, ...(p.away ? { away: true, ...(p.unit != null ? { unit: p.unit } : {}) } : {}) })).sort((a, b) => a.t - b.t),
       };
     }),
   };
@@ -1303,7 +1319,7 @@ export function windowFight(fights = [], { swingHits = {}, awaySwings = [], slac
   const t1 = Math.max(...fights.map((x) => x.to));
   const sec = (ms) => (ms - t0) / 1000;
   const presses = [];
-  for (const x of fights) for (const p of x.presses) presses.push({ t: sec(x.from) + p.t, id: p.id, inst: x.instance, ...(p.away ? { away: true } : {}) });
+  for (const x of fights) for (const p of x.presses) presses.push({ t: sec(x.from) + p.t, id: p.id, inst: x.instance, ...(p.away ? { away: true, ...(p.unit != null ? { unit: p.unit } : {}) } : {}) });
   presses.sort((a, b) => a.t - b.t);
   const swingSet = new Map();
   for (const x of fights) {
@@ -1321,8 +1337,11 @@ export function windowFight(fights = [], { swingHits = {}, awaySwings = [], slac
     while (lo < hi) { const m = (lo + hi) >> 1; if (ownMs[m] < ts - sameMs) lo = m + 1; else hi = m; }
     return lo < ownMs.length && ownMs[lo] <= ts + sameMs;
   };
-  const away = [...new Set(awaySwings.filter(([ts]) => fights.some((x) => ts >= x.from && ts <= x.to) && !near(ts)).map(([ts]) => ts))]
-    .sort((a, b) => a - b).map(sec);
+  const awayAt = new Map();
+  for (const [ts, , unit] of awaySwings) if (fights.some((x) => ts >= x.from && ts <= x.to) && !near(ts) && !awayAt.has(ts)) awayAt.set(ts, unit ?? null);
+  const away = [...awayAt.keys()].sort((a, b) => a - b).map(sec);
+  // (...and the unit each was swung at, where the read names one.)
+  const awayUnits = [...awayAt].sort((a, b) => a[0] - b[0]).map(([, u]) => u);
   const marks = [
     ...[...presses.filter((p) => !p.away), ...swings].map((e) => ({ t: e.t, inst: e.inst, ev: 1 })),
     ...fights.map((x) => ({ t: sec(x.to), inst: x.instance, ev: 0 })),
@@ -1365,9 +1384,10 @@ export function windowFight(fights = [], { swingHits = {}, awaySwings = [], slac
     // (The fight's first instant, in the log's ms, for rows read beside it.)
     from: t0,
     seconds: Math.max(0.5, sec(t1)),
-    presses: presses.map((p) => ({ t: p.t, id: p.id, ...(p.away ? { away: true } : {}) })),
+    presses: presses.map((p) => ({ t: p.t, id: p.id, ...(p.away ? { away: true, ...(p.unit != null ? { unit: p.unit } : {}) } : {}) })),
     swings: swings.map((x) => x.t),
     away,
+    ...(awayUnits.some((u) => u != null) ? { awayUnits } : {}),
     swaps: all.map((x) => {
       const fresh = !seen.has(x.key);
       seen.add(x.key);
@@ -1378,10 +1398,10 @@ export function windowFight(fights = [], { swingHits = {}, awaySwings = [], slac
 
 // ...and the replay tallies of many fights (replaySchedule's `tally`), added.
 export function addTallies(tallies = []) {
-  const out = { total: 0, replayed: 0, notReady: 0, unknown: 0, pressedLate: 0, beyond: 0, cut: { voided: 0, kept: 0 }, fights: 0, notReadyBy: {}, unknownBy: {} };
+  const out = { total: 0, replayed: 0, notReady: 0, unknown: 0, pressedLate: 0, beyond: 0, cut: { voided: 0, kept: 0, cast: 0 }, fights: 0, notReadyBy: {}, unknownBy: {} };
   for (const t of tallies) {
     for (const k of ['total', 'replayed', 'notReady', 'unknown', 'pressedLate', 'beyond', 'fights']) out[k] += t?.[k] ?? 0;
-    out.cut.voided += t?.cut?.voided ?? 0; out.cut.kept += t?.cut?.kept ?? 0;
+    out.cut.voided += t?.cut?.voided ?? 0; out.cut.kept += t?.cut?.kept ?? 0; out.cut.cast += t?.cut?.cast ?? 0;
     for (const k of ['notReadyBy', 'unknownBy']) for (const [id, n] of Object.entries(t?.[k] ?? {})) out[k][id] = (out[k][id] ?? 0) + n;
   }
   return out;
@@ -1430,8 +1450,8 @@ export const BOSS_FIGHT = {
 // seconds after it (and not before `lead`): the game's own cadence, with
 // room for the model's link to run a hair apart. Elsewhere the hero stood,
 // walked or dodged. `nextSwingAt` is the next moment a link may start.
-export function swingGate(ends = [], { window = 1.0, lead = 0.05, away = [] } = {}) {
-  const all = [...ends.map((t) => [t, false]), ...away.map((t) => [t, true])].sort((a, b) => a[0] - b[0] || a[1] - b[1]);
+export function swingGate(ends = [], { window = 1.0, lead = 0.05, away = [], awayUnits = [] } = {}) {
+  const all = [...ends.map((t) => [t, false, null]), ...away.map((t, k) => [t, true, awayUnits[k] ?? null])].sort((a, b) => a[0] - b[0] || a[1] - b[1]);
   const e = all.map((x) => x[0]);
   const atOrAfter = (x) => {
     let lo = 0, hi = e.length;
@@ -1439,11 +1459,22 @@ export function swingGate(ends = [], { window = 1.0, lead = 0.05, away = [] } = 
     return lo;
   };
   return {
-    swingsAt: (t) => { const i = atOrAfter(t + lead); return i < e.length && e[i] <= t + window + 1e-9; },
+    // ...and not where the recorded swing that lets it start lands after
+    // `before`, the next recorded press: the game's hero pressed first and
+    // swung after (a press is logged where its skill starts, so a swing
+    // started before it lands its hit before it, or is cut short by it and
+    // lands none). Swung in that gap, a link held a press that does not
+    // interrupt to its own end: on Emsey's public Crabgantua window of
+    // 2026-11-29 (v16 boot 1) a link swung in the 0.1 s she stood between
+    // an Infernal Plunge and a Void Fangs throw held the throw 0.14 s, and
+    // the Demonic Bite three links on was cut before its hit.
+    swingsAt: (t, before = Infinity) => { const i = atOrAfter(t + lead); return i < e.length && e[i] <= t + window + 1e-9 && e[i] <= before + 1e-9; },
     nextSwingAt: (t) => { const i = atOrAfter(t + window + 1e-6); return i < e.length ? e[i] - window : Infinity; },
     // ...and whether the recorded swing a link started at `t` is was made at
     // another unit (`away`): the fight plays it for the hero's side alone.
     ...(away.length ? { swingAway: (t) => { const i = atOrAfter(t + lead); return i < e.length && all[i][1]; } } : {}),
+    // ...and the unit it was made at, where the read names one.
+    ...(away.length ? { swingAwayUnit: (t) => { const i = atOrAfter(t + lead); return i < e.length && all[i][1] ? all[i][2] : null; } } : {}),
   };
 }
 
