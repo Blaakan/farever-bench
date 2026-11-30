@@ -544,6 +544,14 @@ export function chooseSnapshot({ snaps = [], windows = null, want = null, differ
 // tolerance of the replay's for a fight that runs a few frames apart from
 // the game's, not a number of the game's.
 export const HAND_GRACE = 0.5;
+// ...and how long a recorded press whose own cooldown is still running waits
+// for it to come back before it is refused (`replaySchedule`, A PRESS A
+// FRAME EARLY): the same tolerance, for a cooldown the fight started a frame
+// or two after the game did. MEASURED on Emsey's public Crabgantua window of
+// 2026-11-29 (v16 boot 1): of the presses the replay still refused, a
+// Finisher came back 5, 11, 17 and 51 ms after its recorded press, and a
+// Gaping Wound 49 ms after.
+export const READY_GRACE = 0.1;
 // The parent and the sub-skill a status hands its slot, of a fight's active
 // `i` (either of the two), as indices into `actives` - or null.
 function handPair(actives, i) {
@@ -567,7 +575,7 @@ export function replaySchedule(presses = [], { silence = 120, tail = 15, fight: 
   // A press at or after the bell is not in the fight.
   let beyond = 0;
   while (seq.length && fight !== null && seq[seq.length - 1].t >= fight) { seq.length--; beyond++; }
-  const tally = { total: seq.length, replayed: 0, notReady: 0, unknown: 0, pressedLate: 0, beyond, cut: { voided: 0, kept: 0 }, fights: 0,
+  const tally = { total: seq.length, replayed: 0, notReady: 0, unknown: 0, pressedLate: 0, beyond, cut: { voided: 0, kept: 0, cast: 0 }, fights: 0,
     // ...and the same two counts by the skill pressed, so a refusal can be
     // traced to the row it fell on: { id: count }.
     notReadyBy: {}, unknownBy: {} };
@@ -597,6 +605,12 @@ export function replaySchedule(presses = [], { silence = 120, tail = 15, fight: 
         const holds = charges(pair.child) > 0 ? pair.child : pair.parent;
         if (ready.includes(holds)) i = holds;
         else if (remains(pair.parent) <= HAND_GRACE) return -1;
+      }
+      // A PRESS A FRAME EARLY: one whose cooldown is back within
+      // READY_GRACE waits for it (the fight wakes when it is back).
+      if (!ready.includes(i) && remains) {
+        const left = remains(i);
+        if (left > 0 && left <= READY_GRACE) return -1;
       }
       if (!ready.includes(i)) { refused.push({ i, t: seq[cursor].t }); cursor++; tally.notReady++; bump(tally.notReadyBy, want); continue; }
       cursor++;
@@ -633,7 +647,7 @@ export function replaySchedule(presses = [], { silence = 120, tail = 15, fight: 
     cursor = 0;
     refused = [];
     tally.replayed = 0; tally.notReady = 0; tally.unknown = 0; tally.pressedLate = 0;
-    tally.cut = { voided: 0, kept: 0 };
+    tally.cut = { voided: 0, kept: 0, cast: 0 };
     tally.notReadyBy = {}; tally.unknownBy = {};
     tally.fights++;
   };
@@ -1378,10 +1392,10 @@ export function windowFight(fights = [], { swingHits = {}, awaySwings = [], slac
 
 // ...and the replay tallies of many fights (replaySchedule's `tally`), added.
 export function addTallies(tallies = []) {
-  const out = { total: 0, replayed: 0, notReady: 0, unknown: 0, pressedLate: 0, beyond: 0, cut: { voided: 0, kept: 0 }, fights: 0, notReadyBy: {}, unknownBy: {} };
+  const out = { total: 0, replayed: 0, notReady: 0, unknown: 0, pressedLate: 0, beyond: 0, cut: { voided: 0, kept: 0, cast: 0 }, fights: 0, notReadyBy: {}, unknownBy: {} };
   for (const t of tallies) {
     for (const k of ['total', 'replayed', 'notReady', 'unknown', 'pressedLate', 'beyond', 'fights']) out[k] += t?.[k] ?? 0;
-    out.cut.voided += t?.cut?.voided ?? 0; out.cut.kept += t?.cut?.kept ?? 0;
+    out.cut.voided += t?.cut?.voided ?? 0; out.cut.kept += t?.cut?.kept ?? 0; out.cut.cast += t?.cut?.cast ?? 0;
     for (const k of ['notReadyBy', 'unknownBy']) for (const [id, n] of Object.entries(t?.[k] ?? {})) out[k][id] = (out[k][id] ?? 0) + n;
   }
   return out;
@@ -1439,7 +1453,16 @@ export function swingGate(ends = [], { window = 1.0, lead = 0.05, away = [] } = 
     return lo;
   };
   return {
-    swingsAt: (t) => { const i = atOrAfter(t + lead); return i < e.length && e[i] <= t + window + 1e-9; },
+    // ...and not where the recorded swing that lets it start lands after
+    // `before`, the next recorded press: the game's hero pressed first and
+    // swung after (a press is logged where its skill starts, so a swing
+    // started before it lands its hit before it, or is cut short by it and
+    // lands none). Swung in that gap, a link held a press that does not
+    // interrupt to its own end: on Emsey's public Crabgantua window of
+    // 2026-11-29 (v16 boot 1) a link swung in the 0.1 s she stood between
+    // an Infernal Plunge and a Void Fangs throw held the throw 0.14 s, and
+    // the Demonic Bite three links on was cut before its hit.
+    swingsAt: (t, before = Infinity) => { const i = atOrAfter(t + lead); return i < e.length && e[i] <= t + window + 1e-9 && e[i] <= before + 1e-9; },
     nextSwingAt: (t) => { const i = atOrAfter(t + window + 1e-6); return i < e.length ? e[i] - window : Infinity; },
     // ...and whether the recorded swing a link started at `t` is was made at
     // another unit (`away`): the fight plays it for the hero's side alone.

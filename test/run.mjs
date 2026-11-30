@@ -43210,7 +43210,7 @@ if (on) await (async () => { try {
   ok('ungated, the chain swings the whole fight', swings(free) === 20, String(swings(free)));
   ok('gated, it swings where the recorded links were, and stands between', swings(gated) === 6, String(swings(gated)));
   const src = readFileSync(fileURLToPath(new URL('../src/sim.mjs', import.meta.url)), 'utf8');
-  ok('the sim asks only a policy that says when the hero swung (or which link, verify.mjs linkGate)', /const noSwing = policy\?\.nextSwing \? !recSwing : policy\?\.swingsAt \? !policy\.swingsAt\(t\) : false;/.test(src));
+  ok('the sim asks only a policy that says when the hero swung (or which link, verify.mjs linkGate)', /const noSwing = policy\?\.nextSwing \? !recSwing : policy\?\.swingsAt \? !policy\.swingsAt\(t, policy\.nextAt \? policy\.nextAt\(t\) : Infinity\) : false;/.test(src));
   // The capture's read: the client's hit rows of the source's links, by the
   // instance each names - where several were fought at once, a swing at one
   // is not the other's (on a Crab Summon, the swings at Crabgantua were).
@@ -43664,6 +43664,50 @@ if (on) await (async () => { try {
   const src = readFileSync(fileURLToPath(new URL('../bin/bench.mjs', import.meta.url)), 'utf8');
   ok('a replayed window reads the hook steps off its own rows and hands them to the fight', src.includes('rowSteps: wfSteps,') && /const ROW_STEP_MS = 100;/.test(src)
     && src.includes('plays(onKill) > 0 && plays(onKill) === plays(script)'));
+} catch (e) { crashed(e); } })();
+
+// A replay ran its own clock behind the game's: a cast held the hero for its
+// whole span where the next recorded press interrupted it (Infernal Plunge
+// is AllButSelf, the Finisher All: Skill.canInterruptOnUse ops 27-80), and a
+// link was swung into a gap where she stood before a press (the press then
+// waited for the link to end) - so the Demonic Bite a Plunge cut after its
+// hit in game was cut before it, laid no Chaos Mark, and the Plunge after
+// it was refused. On Emsey's public Crabgantua window of 2026-11-29 (v16
+// boot 1) Infernal Plunge was refused 61 times.
+group('verify: a replayed cast ends at a recorded press that interrupts it, and no link is swung into the gap before a press');
+if (on) await (async () => { try {
+  const { swingGate } = await import('../src/verify.mjs');
+  const g = swingGate([2.0, 5.0], { window: 1.0, lead: 0.05 });
+  ok('a link may start where the recorded swing after it lands before the next recorded press, and not where it lands after',
+    g.swingsAt(1.5, 2.5) && !g.swingsAt(1.5, 1.8) && g.swingsAt(1.5) && !g.swingsAt(4.5, 4.9) && g.swingsAt(4.5, 5.0));
+  // A (a cast of 1 s, its hit 0.2 s in) and B, pressed 0.4 s and 0.1 s into it.
+  const P = (id, more = {}) => ({ id, name: id, cooldown: 10, occupancy: 0.5, charges: 1, isCombo: false, isFiller: false, type: 'WeaponSkill', costs: [], ...more });
+  const entry = (prof) => ({ prof, source: 't', applies: { self: [], target: [] } });
+  const castRun = (bAt, interrupts) => {
+    const sc = replaySchedule([{ t: 0, id: 'A' }, { t: bAt, id: 'B' }], { fight: 4 });
+    simulate({
+      rotation: { active: [entry(P('A', { occupancy: 1.0, hitTimes: [{ at: 0.2, w: 1 }] })), entry(P('B', { interrupts }))], filler: [], triggered: [], passive: [], dots: [], unmodelled: [], runes: [], rank: 3 },
+      cast: () => ({ damage: 1, heal: 0, shield: 0, hits: 1 }), dotOutput: () => ({ damage: 0, heal: 0 }), fight: 4, policy: sc.policy,
+    });
+    return sc.tally;
+  };
+  const cut = castRun(0.4, 'AllButSelf');
+  ok('a press of a skill that interrupts the running cast, after the cast\'s hit, ends it there and is pressed on time',
+    cut.cut.cast === 1 && cut.replayed === 2 && cut.pressedLate === 0, JSON.stringify(cut));
+  ok('...not one pressed before the cast\'s hit (its damage would be cut), nor one of a skill that interrupts nothing',
+    castRun(0.1, 'AllButSelf').cut.cast === 0 && castRun(0.4, null).cut.cast === 0);
+  // S (cooldown 2) pressed again 1.95 s and 1.5 s after its first press.
+  const { READY_GRACE } = await import('../src/verify.mjs');
+  const again = (second) => {
+    const sc = replaySchedule([{ t: 0, id: 'S' }, { t: second, id: 'S' }], { fight: 4 });
+    simulate({
+      rotation: { active: [entry(P('S', { cooldown: 2 }))], filler: [], triggered: [], passive: [], dots: [], unmodelled: [], runes: [], rank: 3 },
+      cast: () => ({ damage: 1, heal: 0, shield: 0, hits: 1 }), dotOutput: () => ({ damage: 0, heal: 0 }), fight: 4, policy: sc.policy,
+    });
+    return sc.tally;
+  };
+  ok('a press whose cooldown comes back within READY_GRACE waits for it, and one further off is refused',
+    READY_GRACE === 0.1 && again(1.95).replayed === 2 && again(1.95).notReady === 0 && again(1.5).notReady === 1, JSON.stringify([again(1.95), again(1.5)]));
 } catch (e) { crashed(e); } })();
 
 // A dummy window replayed whole swung its chain whenever nothing was

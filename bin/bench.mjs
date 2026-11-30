@@ -7883,6 +7883,7 @@ const commands = {
         + (swungAt?.length ? `, the chain swung where the window's ${swungAt.length.toLocaleString()} link hit rows say it was and held between them` : '')
         + (divergence.cut && divergence.cut.kept + divergence.cut.voided > 0
           ? `, ${divergence.cut.kept + divergence.cut.voided} swing${divergence.cut.kept + divergence.cut.voided === 1 ? '' : 's'} cut short by a press that interrupts - ${divergence.cut.voided} before the hit (nothing landed), ${divergence.cut.kept} after it` : '')
+        + (divergence.cut?.cast > 0 ? `, ${divergence.cut.cast} cast${divergence.cut.cast === 1 ? '' : 's'} ended after its hit by a press that interrupts it` : '')
         + (divergence.notReady ? `, ${divergence.notReady} the model refused as not ready` : '')
         + (divergence.unknown ? `, ${divergence.unknown} outside the model's rotation` : '')
         + (divergence.pressedLate ? `, ${divergence.pressedLate} landed >1s late` : '')));

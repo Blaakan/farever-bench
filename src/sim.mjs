@@ -7572,9 +7572,41 @@ function runFight(spec) {
         // The object bank hears the press (`bkPress`).
         if (bk) bkPress(String(a.via ?? a.prof.id).split('#')[0], t);
         if (awayFrom) awayLoad(awayFrom, t);
-        const end = t + occupancy;
+        // A RECORDED PRESS INSIDE THIS CAST. A cast stands until its span
+        // is done unless the next use interrupts it: Skill.canInterruptOnUse
+        // (ops 27-80) lets a row authoring `interruptStyle` All stop any
+        // skill, AllButSelf any but itself - and the game's hero was
+        // interrupted wherever the recorded press of such a skill falls
+        // inside the cast. So a replayed cast ends at that press, where the
+        // press comes after the cast's last hit (its damage stands as
+        // priced) and the pressed skill is ready then (a press the fight
+        // will refuse leaves the hero in the cast). MEASURED on Emsey's
+        // public Crabgantua window of 2026-11-29 (v16 boot 1): 81 Void
+        // Fangs throws were cut by Infernal Plunge 0.21-0.29 s in, 48
+        // Plunges by the Finisher 0.31-0.41 s in and 21 Finishers by the
+        // Plunge 0.37-0.49 s in, where the model held each to its 0.32,
+        // 0.43 and 0.55 s; the hold put her chain behind the game's, and a
+        // Demonic Bite the Plunge cut after its hit in game was cut before
+        // it, so its Chaos Mark was never laid and the Plunge after it was
+        // refused.
+        let end = t + occupancy;
+        if (policy?.peek && !(a.throwTime > 0)) {
+          const nx = policy.peek();
+          const j = nx && nx.t > t + 0.05 && nx.t < end - 1e-9 ? actives.findIndex((x) => x.prof.id === nx.id || x.via === nx.id) : -1;
+          const by = j >= 0 ? actives[j] : null;
+          const style = by?.prof.interrupts ?? null;
+          const kindOf = (x) => x.via ?? x.prof.id;
+          if ((style === 'All' || (style === 'AllButSelf' && kindOf(by) !== kindOf(a)))
+            && (state[j].charges > 0 || state[j].nextCharge <= nx.t + 1e-9)) {
+            const lastHit = Math.max(execOffset, ...(a.prof.hitTimes ?? []).map((h) => h.at ?? execOffset));
+            if (nx.t - t >= lastHit - 1e-9) {
+              end = nx.t;
+              policy.cut?.('cast', a.prof.id, nx.t - t);
+            }
+          }
+        }
         tickTo(end); advanceIncome(end);
-        busy += occupancy;
+        busy += end - t;
         t = end;
         continue;
       }
@@ -7631,7 +7663,9 @@ function runFight(spec) {
           break;
         }
       }
-      const noSwing = policy?.nextSwing ? !recSwing : policy?.swingsAt ? !policy.swingsAt(t) : false;
+      // (...and a recorded swing whose hit lies past the next recorded press
+      // was swung after that press: `swingsAt`'s `before`.)
+      const noSwing = policy?.nextSwing ? !recSwing : policy?.swingsAt ? !policy.swingsAt(t, policy.nextAt ? policy.nextAt(t) : Infinity) : false;
       const link = chain.length && !holdChain && !notOpen && !noSwing ? chain[chainIndex % chain.length] : null;
       if (!link || t + link.occupancy > fight) {
         // No filler, or no room for the next swing: stand there until the next
