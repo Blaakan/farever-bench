@@ -43617,6 +43617,33 @@ if (on) await (async () => { try {
     of2('Dummy#2') === 'GA_Step,GA_Buff,GA_Step!' && of2('Dummy#1') === 'GA_Step,GA_Area', `${of2('Dummy#1')} | ${of2('Dummy#2')}`);
   ok('...its hit is that instance\'s, not one left out', cap2.leftOut.hits === 0 && cap2.groups.find((g) => g.key === 'GA_Step')?.hits === 2,
     JSON.stringify(cap2.leftOut));
+  // A press whose own id deals nothing strikes with what it plays (Judgment's
+  // prayers, logged as Prayer: Smite): a follow-up's hit row on the target is
+  // the press's own (`follow.dealtUnder`), named at an add or at no unit.
+  const path3 = join(dir, 'released.csv');
+  writeFileSync(path3, [
+    'ts_ms,event,source,target,skill_id,amount,crit,stacks,max_stacks,extra',
+    '1000,inflict,Tester,Dummy#1,GA_Base_Attack,20,0,,,affinity=Physical;attack=1',
+    '2000,press,Tester,T:Crab#5,GA_Release,,,,,kind=GA_Release',
+    '2450,hit,Tester,Crab#5,GA_Prayer,,,,,n=1',
+    '2460,hit,Tester,Dummy#1,GA_Prayer,,,,,n=1',
+    '2470,inflict,Tester,Dummy#1,GA_Prayer,90,0,,,affinity=Magic',
+    '3000,press,Tester,T:Crab#5,GA_Release,,,,,kind=GA_Release',
+    '3450,hit,Tester,Crab#5,GA_Prayer,,,,,n=1',
+    '6000,press,Tester,T:Dummy#-1,GA_Release,,,,,kind=GA_Release',
+    '6450,hit,Tester,Dummy#2,GA_Prayer,,,,,n=1',
+    '6460,inflict,Tester,Dummy#2,GA_Prayer,90,0,,,affinity=Magic',
+    '',
+  ].join('\n'));
+  const filed = async (dealtUnder) => {
+    const c = await aggregate(path3, { source: 'Tester', target: 'Dummy', groupBy: 'skill',
+      follow: { isBaseAttack: (id) => /^GA_Base_Attack/.test(id), isSwing: (id) => /^GA_Base_Attack/.test(id), ...(dealtUnder ? { dealtUnder } : {}) } });
+    return c.fought.map((x) => `${x.instance}:` + x.presses.map((p) => p.id + (p.away ? '!' : '') + (p.struck ? '*' : '')).join(',')).join(' | ');
+  };
+  const bare = await filed(null), released = await filed((id) => (id === 'GA_Release' ? ['GA_Release', 'GA_Prayer'] : [id]));
+  ok('a press is not made away where what it releases struck the target: its follow-ups\' hit rows are its own',
+    bare === 'Dummy#1:GA_Release!,GA_Release!,GA_Release' && released === 'Dummy#1:GA_Release*,GA_Release! | Dummy#2:GA_Release',
+    `${bare} -> ${released}`);
   rmSync(dir, { recursive: true, force: true });
   // The window as one fight: a press made away does not turn the foe, and a
   // swing at another unit counts inside a stretch, beside no link of the target's.

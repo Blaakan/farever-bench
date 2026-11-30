@@ -6481,6 +6481,21 @@ const commands = {
         isSwing: (() => {
           try { const ids = new Set((engine.plan.resolve(built.loadout, rank).filler ?? []).map((x) => x.prof.id)); return (id) => ids.has(id); } catch { return null; }
         })(),
+        // ...and the skills whose hit rows are a press's own (capture.mjs
+        // `ownIds`): its own, and every follow-up the build plays off its
+        // press (a `per-parent-cast` rule: the prayers Judgment releases).
+        dealtUnder: (() => {
+          try {
+            const by = new Map();
+            for (const tr of engine.plan.resolve(built.loadout, rank).triggered ?? []) {
+              if (tr.rule?.kind !== 'per-parent-cast' || !tr.rule.parent) continue;
+              const ids = by.get(tr.rule.parent) ?? by.set(tr.rule.parent, [tr.rule.parent]).get(tr.rule.parent);
+              const id = String(tr.prof?.id ?? '').split('#')[0];
+              if (id && !ids.includes(id)) ids.push(id);
+            }
+            return (id) => by.get(id) ?? [id];
+          } catch { return null; }
+        })(),
       } : null,
       // A summon of the build's that the log files under its owner with no
       // skill (the Spark Golem): the statuses its hits lay name them.

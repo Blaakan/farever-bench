@@ -1477,6 +1477,15 @@ export async function aggregate(path, {
   // ([ts, link]): the swings the hero made at the window's other units.
   const targetHits = new Map();
   const awayLinks = [];
+  // A PRESS'S OWN HIT ROWS are its skill's, and those of every skill its
+  // press plays (`follow.dealtUnder(id)`: the build's follow-ups of it,
+  // bench verify). Judgment deals nothing under its own id: what it strikes
+  // with is the prayers it releases, logged as Prayer: Smite. On Emsei's
+  // Crabgantua window of 2026-11-28 ten of her 61 Judgments named a crab
+  // summon, and the Smite of nine of them struck Crabgantua all the same -
+  // filed as made away, the replay kept those nine Smites off the boss and
+  // read the line -17.2% where it reads -1.7% with them.
+  const ownIds = (id) => follow?.dealtUnder?.(id) ?? [id];
   // A PRESS THAT NAMES NO UNIT (`T:<unit>#-1`, `T:` on the v14 probe): the
   // game chose its target, and the press's own first hit row (its skill,
   // within AWAY_STRUCK_MS) says which. Struck on an instance of the target,
@@ -1587,7 +1596,7 @@ export async function aggregate(path, {
       && (since === null || r.ts >= since) && (until === null || r.ts <= until) && inWindows(r.ts)) {
       while (unnamed.length && r.ts - unnamed[0].ts > AWAY_STRUCK_MS) unnamed.shift();
       // (The latest press of the skill before the hit is the one it is of.)
-      const w = r.skill && r.target !== source ? unnamed.findLastIndex((p) => p.id === r.skill && r.ts >= p.ts) : -1;
+      const w = r.skill && r.target !== source ? unnamed.findLastIndex((p) => ownIds(p.id).includes(r.skill) && r.ts >= p.ts) : -1;
       // (A hit on another unit only marks the press: an area's next hit may
       // still be the target's, as for a press named at another unit.)
       if (w >= 0 && archetype(r.target) !== target) {
@@ -1685,8 +1694,8 @@ export async function aggregate(path, {
     // break of more than `gapCeilMs` ending one: [from, to] in ms) and the
     // presses filed to it, in time order. Empty without `follow`.
     // A press named at a unit of another kind than the target (an add's,
-    // `T:<unit>#<n>`) is `away` unless one of its own hit rows (its skill,
-    // `hit`) landed on an instance of the target within AWAY_STRUCK_MS of
+    // `T:<unit>#<n>`) is `away` unless one of its own hit rows (its skill's
+    // or a follow-up's, `ownIds`; `hit`) landed on an instance of the target within AWAY_STRUCK_MS of
     // it: it was made at the other unit, and what it struck was not the
     // target (verify.mjs `windowFight`, sim.mjs `policy.lastAway`).
     // (A press that named no unit was filed where its own first hit on the
@@ -1696,7 +1705,7 @@ export async function aggregate(path, {
       presses: (pressesOf.get(instance) ?? []).map((p) => (p.named == null
         ? (p.elsewhere && !p.struckTarget ? { ...p, away: true, strayed: true } : p)
         : archetype(p.named) === target ? p
-        : (targetHits.get(p.id) ?? []).some((ts) => ts >= p.ts && ts <= p.ts + AWAY_STRUCK_MS) ? { ...p, struck: true } : { ...p, away: true }))
+        : ownIds(p.id).some((id) => (targetHits.get(id) ?? []).some((ts) => ts >= p.ts && ts <= p.ts + AWAY_STRUCK_MS)) ? { ...p, struck: true } : { ...p, away: true }))
         .sort((a, b) => a.ts - b.ts) }))
       .sort((a, b) => a.spans[0][0] - b.spans[0][0]) : [],
     // ...and the source's link hits on each instance, in time order
