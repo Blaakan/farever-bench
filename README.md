@@ -60,7 +60,7 @@ and nothing to install, because the tool has no runtime dependencies:
 ```bash
 git clone https://github.com/Blaakan/farever-bench
 cd farever-bench
-node test/run.mjs                    # about 4,300 checks against your own game data, 40-55 minutes
+node test/run.mjs                    # every check, against your own game data - a long run; it prints its count at the end
 node bin/bench.mjs optimize --class Warrior
 ```
 
@@ -74,12 +74,15 @@ read. If that is not the build the model was last accepted on, the next line
 says so:
 
 ```
-this install is not the build the model was accepted on (2026-08-11) - run bench update
+this install is not the build the model was accepted on (<date>) - run bench update
 ```
 
 The numbers are computed either way; they are not vouched for until
-[`bench update`](#two-more-commands) has been worked through. The UI carries
-the same sentence as a strip across the page.
+[`bench update`](#the-patch-day-commands) has been worked through. The UI
+carries the same sentence as a strip across the page. Which build is
+installed, from which Steam branch, and which build the model was accepted on
+is what `bench update` opens with; [docs/PATCH-DAY.md](docs/PATCH-DAY.md) is
+how a new build is worked through.
 
 ### Finding the game
 
@@ -96,6 +99,19 @@ The path is remembered in `.cache/`, so you answer once. The packaged exe
 unpacks to a fresh temp folder every launch and so keeps its answer in
 `%APPDATA%\farever-bench-ui\settings.json` instead; run it with `--setup` to
 change it.
+
+The bench looks in this order, and the first install it finds is the one it
+reads: `--game <path>`; the `FAREVER_DIR` environment variable; the install it
+found last (`.cache/game-path.txt`); Steam's library list, through the
+registry and then at Steam's default install paths; a few common paths. So
+`--game` or `FAREVER_DIR` is also how a kept copy of another build is read
+instead of the one Steam has installed - `FAREVER_DIR` for every command of a
+shell at once:
+
+```bash
+FAREVER_DIR="<a kept copy of the game>" bench update     # Linux, macOS, Git Bash
+set FAREVER_DIR=<a kept copy of the game>                # Windows cmd, then bench as usual
+```
 
 Everything is read-only. The tool never touches the game process and writes
 nothing to the install directory. It reaches the network in two cases, each
@@ -239,10 +255,11 @@ the things about an item that are not fixed by its row:
   from**: the modkit atlas's coordinates when that file is present, otherwise
   what the install's own loot tables, merchants and recipes say.
 
-The list ends with a **Not offered** section: rows nothing in your install
-hands out (on the September 30 build, 26 Epic pieces that sit only in loot
-tables nothing opens) and rows whose every copy is made above your level,
-dimmed, each with the sentence that says why. You can still equip one. The
+The list ends with a **Not offered** section, dimmed, each row with the
+sentence that says why: rows nothing in your install hands out (`bench
+audit` counts them on your install), rows whose id reads like a dev or test
+row, rows with no name (or a placeholder one) that nothing names, and rows
+whose every copy is made above your level. You can still equip one. The
 optimizer never picks one, and its result lists what it was not offered.
 
 Sockets are their own picker, listing every augment the socket can host with
@@ -278,15 +295,22 @@ nothing.
 
 ![The Warrior tree: three branches, tier thresholds, the sigil-granted node](docs/img/talents.png)
 
-The real tree with the real rules. Left-click a node to spend a point,
-right-click to take one back — and taking a point out of a node that another
-one stands on empties what it fed, because the tier thresholds are counted the
-way the game counts them: points spent **at lower tiers in that branch**, root
-included, `t1=1 t2=2 t3=4 t4=8`.
+The real tree with the real rules, as the client checks them. Left-click a
+node to spend a point, right-click to take one back — and taking a point out
+of a node that another one stands on empties what it fed, because the tier
+thresholds are counted the way the game counts them: points spent **at lower
+tiers in that branch of the node's own tree**, root included, `t1=1 t2=2 t3=4
+t4=8`. A class can have more than one tree; a tree opens with a point in its
+root, all of them draw on one pool of points, and a tree whose root the data
+does not release cannot be entered. The editor draws the tree whose root
+holds a point of the allocation (else the first open one) and names the
+others in a note.
 
-The counter at the top left is what you have left to spend. A node badged
-**SIGIL** was granted outright by a Demon sigil in your head slot: it costs no
-point and does not count toward its branch's thresholds.
+The counter at the top left is what you have left to spend: the client's own
+allowance at the build's level (`level - UnlockLevel_Talents + 1`). A node
+badged **SIGIL** was granted outright by a Demon sigil in your head slot: it
+costs no point, and is taken to count toward no branch threshold - an
+assumption, since no tier sits above 4 for it to open.
 
 Touch any node and the whole allocation becomes a pin — a half-pinned tree is
 not something the search can legally complete.
@@ -300,9 +324,10 @@ it again to empty the slot.
 
 A rune marked with a dot is one **the bench cannot score** — its effect lives
 in a script rather than in a column, so it is shown and described but never
-chosen by the optimizer. 31 of the 84 runes declare something readable (they
-gate a step, suppress one, override a cooldown or charge count, or gate a stat
-affix); the other 53 promise things that live in code. Slotting one by hand
+chosen by the optimizer. A rune is readable when it gates a step, suppresses
+one, overrides a cooldown or charge count, or gates a stat affix; the rest
+promise things that live in code, and `bench talents` counts both on your
+install. Slotting one by hand
 still pins it, which is how you ask *what does the rest of the build look like
 if I take this*.
 
@@ -355,6 +380,7 @@ of the answer worth reading before you trust the rest of it.
 | [`sheet`](#bench-sheet) | the stat sheet a build produces, with rating→percent conversions |
 | [`rank`](#bench-rank) | rank every item that fits one slot against your current build |
 | [`items`](#bench-items) | every item legal in a slot for a class |
+| [`shops`](#bench-shops) | what can be bought, where and for how much, and every way the install hands an item out |
 | [`weapons`](#bench-weapons) | every mainhand, ranked at one stat corner |
 | [`layouts`](#bench-layouts) | the best full build for every ordered (mainhand, arsenal) pair |
 | [`rotation`](#bench-rotation) | search for the rotation a weapon wants, and the kit that goes with it |
@@ -366,16 +392,25 @@ of the answer worth reading before you trust the rest of it.
 | [`rarity`](#bench-rarity) | which rarities each slot can reach, and how that is derived |
 | [`audit`](#bench-audit) | every assumption and gap in the model |
 | [`ui`](#quick-setup) | the same sheet in your own browser |
-| [`update`, `verify`](#two-more-commands) | the patch-day pipeline, and the model against a recorded capture or another program's combat log |
+| [`update`, `verify`](#the-patch-day-commands) | the patch-day pipeline, and the model against a recorded capture or another program's combat log |
+| [`sessions`](#bench-sessions) | the in-game sessions a build owes, planned |
 | [`import`](#importing-a-character-sheet) | what a character sheet or a combat log says, as the bench reads it |
 | [`submit`](#sending-a-fight-to-the-project) | one fight for the project: its log and the build an exporter wrote, checked, names removed, as one zip |
 
 Every command takes `--class`, `--level`, `--target`, `--fight`, `--goal`,
 `--game` and the pins, and every command that builds takes `--import <file>`,
 a [character sheet](#importing-a-character-sheet) as the build to start from;
-`bench --help` prints the lot. A flag the command line
+`bench --help` prints the lot, each flag defined once. A flag the command line
 does not read is refused with the nearest names (`unknown flag --target-lvl -
-did you mean --target-level?`) where it used to run the defaults in silence.
+did you mean --target-level?`) where it used to run the defaults in silence,
+and so is a flag only another command reads (`--branch` outside `shops`, a
+flag of `verify`'s on any other). `--json <file>` writes a command's
+result as JSON wherever there is one to write - a build `--build` reads back
+(`sheet`, `rank`, `optimize`, `rotation`, `layouts`) or a report (`audit`,
+`talents`, `verify`, `import`, `update`, `shops`, `sessions`) - and a bare
+`--json` prints it instead, except where only a file makes sense (`optimize`,
+`rotation` and `layouts` need the file named, and `update` writes
+`bench-drift.json`). A command that writes no JSON refuses the flag.
 Every command prints its
 provenance first — the tool's version, the fingerprint of the `data.cdb` and
 `hlboot.dat` it read, and where it read them:
@@ -386,10 +421,13 @@ cdb bc7ee48e  boot c7173926  game E:\SteamLibrary\steamapps\common\Farever
 ```
 
 That header is elided from the examples below. Long outputs are trimmed, and
-the trim is marked `...`. Every sample on this page was regenerated on
+the trim is marked `...`. The samples on this page were regenerated on
 2026-10-17 from the commands shown, on Farever build 25959898 (the second
-hotfix after the September 30 update) at level 25; your numbers follow your
-own install.
+hotfix after the September 30 update) at level 25, unless one says
+otherwise; your numbers follow your own install. Names are printed as the
+game prints them: one port of the client's own text rule fills every
+templated name, in the command line and the UI alike, and a name the rule
+cannot fill prints the row's id (`bench update` lists those).
 
 ### Pinning
 
@@ -571,8 +609,12 @@ Four things in that output arrived with the September 30 update, and each is
 a statement about what the number does and does not contain:
 
 - **`withheld:`** — rows the item sheet authors and nothing in your install
-  hands out are not offered. `--include-all` offers them; `bench items`
-  prints each one's reason.
+  hands out are not offered, and the line counts them by kind: since that
+  sample it also holds back rows whose id reads like a dev or test row and
+  rows with no name (or a placeholder one) that nothing names. Where a store
+  the reader needs could not be read, the line says so and that no other row
+  could be shown to be unobtainable. `--include-all` offers them all; `bench
+  items` prints each one's reason.
 - **The INFUSION block.** An infusion is a set passive on a piece of Epic
   faction armour, and its rank is the count of pieces carrying the SAME one
   against 2 / 4 / 6. `SCORED` is what of each set is in the number, one row
@@ -609,8 +651,13 @@ enchant there and priced it.
 In TALENTS, `gate point` tags a node the bench cannot read and the
 allocation cannot lose: a tier it took stands on that point. A point in an
 unreadable node that nothing stands on is handed back rather than spent
-blind - the default Mage search prints `14 of 16 points spent, 2 unspent` -
-and `bench talents` says both.
+blind - the default Mage search printed `14 of 16 points spent, 2 unspent` -
+and `bench talents` says both. A talent tree the search does not enter
+because the data does not release its root is named with why (`N points
+unspent: the X tree is not entered - ...`), and so is a Demon sigil whose
+node sits in a tree the client shuts: the search withholds it, one line
+each under AUGMENTS, and `--include-all` or a pin of the socket offers it.
+`--json` carries both as `talentTreesNotEntered` and `withheldSigils`.
 
 `--infusions learnable|all|none|<list>` says which infusions the search may
 hand out (the default leaves out the ones your install shows to be
@@ -780,14 +827,15 @@ ArmorPenetration out of one data row. Gear with no faction has no secondary
 stat at all.
 
 `INFUSE` marks the pieces that can carry an infusion — Epic armour with a
-faction — with the ratings its bonus line can roll. A `SOURCE` column
-appears when nothing in your install hands a row out, with the reason
-printed under the table: the tool reads the loot tables, the level files
-inside the paks and the compiled code to say so, and a row it cannot judge
-is offered, not withheld. No chest is withheld on build 25959898, so the
-column is absent above; on 25782799 two were, the Epic chests of the Heroic
-loot tables of Munster Chuck and Robin Hoof, whose dungeons the hotfix
-opened. On a weapon slot `ROLL` carries the share of each rarity.
+faction — with the ratings its bonus line can roll. Since that sample the
+table always carries a `SOURCE` column, as `bench rank` and `bench weapons`
+do: where a row comes from - a merchant and its price, loot, a recipe - read
+from the loot tables, the level files inside the paks, the merchants' lines
+and the compiled code. A merchant leads only when its copy is the one
+priced; otherwise the cell says the level the merchant makes it at. The rows
+held back are listed under the table with their reasons (nothing hands them
+out, a dev or test id, no name), and a row the tool cannot judge is offered,
+not withheld. On a weapon slot `ROLL` carries the share of each rarity.
 
 `LVL` is the level the piece is priced at, not the one its row authors. A
 weapon and a piece of worn armour stand at the level of the drop, with the
@@ -797,6 +845,40 @@ capture holds it for armour (eight Demon armour rows that author level 1 were
 logged at 25 or 24). Jewellery is priced at its row's level, which is an
 assumption the same capture does not hold - two necklaces that author 15 were
 logged at 17 - and `bench audit` carries both numbers.
+
+### `bench shops`
+
+What can be bought, where and for how much, and every way the install hands
+an item out.
+
+```bash
+bench shops                     # the merchants and their offers, judged for the live server
+bench shops --all               # the shut offers too, and every way of naming an item
+bench shops --branch beta       # judged for another server: live, beta, or a Steam branch name
+bench shops --json <file>       # the whole record, for bench update --acquisition-from on the next build
+```
+
+A merchant's line is read the way the client reads it: the item, the price
+it states or the game's default price, the currency, the conditions
+(reputation, a release gate, whether the merchant is placed in the world at
+all) and the level the piece arrives at - the line's own level where it
+names one, else the item's row's. `MERCHANTS` lists every merchant with its
+gate and what it is paid in, and `GEAR ON OFFER` every stat-bearing row an
+open merchant sells, with the merchant's row (two placements that share a
+name can ask different prices). A merchant's later line for an item it
+already sells is shadowed, and said. The premium currency, and anything
+bought with money, is marked as such and is never a budget - nothing
+downstream spends it. `--branch` places the server by the game's own rule;
+only a merchant gated to the Beta differs between them, and every other
+command judges for the live server.
+
+Underneath is the acquisition record: every place the data and the level
+files name an item or a loot table, keyed by the shape of the path. A shape
+nobody has reviewed - a new sheet, a new column, a new structure in the
+level files - is flagged here, and `bench update` routes it as model work
+on every run until it is read in the client's code and listed in
+`src/sources.mjs`'s reviewed set. That is how a way of obtaining gear the
+game has not shipped yet would arrive: as a shape, before anyone reads it.
 
 ### `bench weapons`
 
@@ -905,13 +987,22 @@ the fights it did before the September 30 update, and a Priest's, which plays
 a build holding Sunlight in several orders, about four fights an evaluation
 where it played one. Its best pair is the default optimum above, 841.7. Drop
 `--main` and it sweeps every mainhand too, which on the Warrior is 14 × 18.
-Which is why **every report is written to disk as it finishes**: the default
-`bench-layouts-<class>-<goal>/` (moved with `--out <dir>`) holds one JSON per
-pair plus a live `index.json`, re-running skips pairs already on disk, and a
-crash or a `Ctrl+C` resumes instead of restarting rather than losing the
-afternoon. `--fresh` recomputes, `--arsenal` narrows the other half,
+Which is why **every report is written to disk as it finishes**: one JSON per
+pair plus a live `index.json`, so a crash or a `Ctrl+C` resumes instead of
+restarting rather than losing the afternoon. Since that sample the default
+folder is `bench-layouts-<class>-<goal>-<run>/` (moved with `--out <dir>`),
+`<run>` naming what the run is computed under less its code and restarts -
+the game's data, bytecode and level files, and every setting - so another
+build, or other settings, sweep beside the last one and not over it.
+Re-running skips only the pair files computed under the same run (the same
+game files and settings, the same model code under `src/` and `bin/`, and at
+least as many restarts); any other pair file is computed again and written
+over, and the run says why before it starts. A pair whose file cannot be
+written is still ranked, marked not saved in `index.json`, and the run exits
+1. `--fresh` recomputes every pair, `--arsenal` narrows the other half,
 `--restarts <n>` trades depth for time (default 3), `--show <n>` prints the top
-layouts in full, and any pair file reloads into a normal run with `--build`.
+layouts in full, `--json <file>` also collates every pair into one file, and
+any pair file reloads into a normal run with `--build`.
 
 ### `bench rotation`
 
@@ -1029,14 +1120,18 @@ Warrior - 22 nodes, 19 this model can read, 16 points at level 25
   3     Right   Hold the Line        status                                                                only while Rage Shield is up; Warrior_Talent_HoldTheLine_Status x1
   ...
 
-RULES   every one of them out of the data
-  tier thresholds  t0=0  t1=1  t2=2  t3=4  t4=8
-                   points needed AT LOWER TIERS in that branch, root included
+RULES   the client's own, every number in them out of the data
+        (the DemonSigil line is not: it is what the game showed)
+  points           level - UnlockLevel_Talents + 1: 16 at level 25, the cap
   unlock level     10
-  points at cap    16   (observed - no constant declares the rate)
+  tier thresholds  t0=0  t1=1  t2=2  t3=4  t4=8
+                   points needed AT LOWER TIERS in that branch of the node's own
+                   tree, root included
+  tree             it opens with a point in its root
   points per node  1 or 2 - props.talent.maxPoints, and it is 2 on 48 of 88
-  DemonSigil       grants one tier-4 talent outright: costs no point, and does
-                   not count toward its branch thresholds
+  DemonSigil       grants one tier-4 talent outright and costs no point - seen in
+                   game, not read from the client; that it counts toward no branch
+                   threshold is an assumption (no tier sits above 4 for it to open)
 
 WHY THIS IS MOSTLY STRUCTURE
   62 of 88 talent nodes declare something this model reads - a stat affix,
@@ -1063,6 +1158,16 @@ WHY THIS IS MOSTLY STRUCTURE
 declares, or `its script` when the row declares nothing and the value was
 read out of the node's hscript. The second paragraph is computed from the
 same table, so it cannot contradict it.
+
+The RULES block is the client's own talent check, read from its code with
+every constant from the data: the points a level gives, a tree opened by its
+root, the tier thresholds inside the node's own tree. (That RULES block is
+of build 26297974 at level 25, a build of one tree a class; the rest of the
+sample is of 25959898.) On a build whose
+classes have several trees it adds that the trees share one pool, and a tree
+whose root's release status the client refuses is printed as shut, its
+nodes refused; `bench optimize` names a tree it did not enter for that
+reason.
 
 ### `bench targets`
 
@@ -1346,55 +1451,100 @@ Raclette Pan's crit chance is one: priced at its row, 62 critical hits of
 385 at ten stacks in the rows, 16.1% where the price says 21.7%). Most of
 the row counts an entry quotes are counted off your installed sheet when the
 list is printed, so they follow a patch; a measurement it quotes is of the
-build it was taken on, and every capture so far is of build 25782799. The
-list is
+build it was taken on, and the entry says which. A `verified` row - or any
+row that carries a measurement - that does not stand on the installed build
+is marked `*`, and its WHY opens with the reason: measured on another build,
+read on code that differs here from the body the accepted build carries, or
+read on code nothing could re-check here. A summary line counts them, and
+`bench update` lists each as a measurement the build owes. The list is
 printed with every `sheet` and `rank` result too, because a number without its
-caveats is the thing this tool is trying not to be.
+caveats is the thing this tool is trying not to be. `--json` keys each entry
+(`key`), the name `bench update --settle measurement-owed:<key>` takes.
 
-### Two more commands
+### The patch-day commands
+
+[docs/PATCH-DAY.md](docs/PATCH-DAY.md) is the order these are used in when
+the game ships a new build, step by step.
 
 **`bench update` is the patch-day pipeline.** It diffs the install against
-the committed fingerprint — every sheet row, every script and the hooks it
-declares, every enum and custom-type case the readers decode by name, the
-talent trees, every bytecode citation — and prints the work list, split into
-what needs an in-game log, what the sheet check can confirm, and what is a
-model re-read. Added ids that share a word across sheets are grouped as a
-possible new system, and added items are counted by rarity and type.
+the committed fingerprint — every sheet row (hashed by what it holds, so a
+key order or an empty list is no change), the schema of every sheet, every
+script and the hooks it declares, every enum and custom-type case the
+readers decode by name, the talent trees, the level files (each merchant's
+list and level, each Heroic gate), every way the install hands an item out,
+every bytecode citation — and prints the work list, split into what needs an
+in-game log, what the sheet check can confirm, and what is a model re-read.
+Added ids that share a word across sheets are grouped as a possible new
+system, and added items are counted by rarity and type.
 
 ```bash
 bench update                          # the report
 bench update --reanchor               # which citations merely moved, and which need a person
 bench update --reanchor --write       # rewrite the ones that merely moved
 bench update --row skill:GA_Craft_Passive --against <an older data.cdb>
+bench update --fn <function>          # one cited function's body against the accepted one
+bench update --reread <function> --note "<what was read, and the verdict>"
+bench update --settle <kind:id> --evidence <a bench verify --json file> --note "<what was played>"
 bench update --accept                 # record the new build, once the work is done
 ```
 
-A citation is opened, not just located, so the report gives five different
-answers where it used to give one. **MOVED**: the function is at another
-number, and `--reanchor --write` fixes it mechanically. **CHANGED**: it is
-where it was and its body is not what was recorded. **STUB**: the client no
-longer carries the body at all — the September 30 build ships 202 server-side
-functions as a bare `throw` — so the sentence that cites it can no longer be
-re-read and has to say which build it was read on. **MISSING** and **ANON**:
-no function has that name, or nothing but a number identifies it. Only the
-first is ever rewritten for you; a fresh number on a sentence nobody re-read
-would be a forged re-read.
+The report opens with `INSTALL` - which build is installed, from which Steam
+branch, and whether Steam lists it as the live one, read from Steam's own
+files - and `ACCEPTED`, the build the model was last accepted on. Then the
+citations. A citation is found by its function's **name** and held to the
+**body** the fingerprint recorded; the number written beside it is only a
+hint, so one set of citations stands on the live build and a preview alike.
+A number that only moved is no fault (`--reanchor --write` rewrites it). A
+body that **CHANGED**, or one cited since the last acceptance and never
+recorded, is owed a re-read: read the formula the sentence states, and record
+it with `--reread`. **RECOMPILED** is the same program compiled otherwise.
+**STUB** is a function the client carries only as a server-only stub (the
+September 30 build ships 202 of them as a bare `throw`): its sentence says so,
+or names the build its read dates from. **ELSEWHERE** is a citation whose
+lines name the build their read dates from, and it is not this one: it is
+judged on that build, not here. **MISSING**, **SUSPECT**, **AMBIGUOUS** and
+**ANON** cannot be placed - no such name, a guess far from its neighbours, a
+bare name several functions answer to, a number with no name - and are
+fixed by writing the name in full. A fresh number on a sentence nobody
+re-read would be a forged re-read, so nothing else is rewritten for you.
 
-`--accept` records the new build and is refused while any citation is stale;
-`--with-stale-citations` defers them, on the record — every later run lists
-what is still owed. Without `--accept` nothing is recorded,
-a missing fingerprint included. `--against <data.cdb or install dir>` diffs
-the data against an older copy instead of the fingerprint (the code half is
-still diffed against the fingerprint), and `--row <sheet>:<id>` prints what
-changed inside one row, a skill's script among its columns. A bytecode the
-reader cannot parse does not hide the data half: the citations are reported
-as unchecked and the rest still prints. The CAPTURE line says whether
-anything has been recorded in game on this build — it reads the probe's own
-session rows, which name the `hlboot.dat` they ran against, and counts every
-session recorded on the installed one, so a last launch that wrote nothing
-does not read as a build nobody measured — and a copy
-downloaded from Releases, which ships the accepted-build stamp but no
+`--accept` records the new build, and is refused on a build Steam does not
+list as the live branch's (`--preview` accepts it, recorded as a preview
+that is never released) or that Steam is still at work on; while a citation
+cannot be placed (`--with-stale-citations` takes it in, on the record); while
+a changed body, or a never-recorded one on another build, has no re-read on
+the record for the body it has now (`--with-unread-citations` takes the
+never-recorded ones in, on the record); and while this install's level files
+cannot be read and the accepted build's could. What it leaves open - every
+work item still owed, and every server-only rule the build cites - goes into
+the ledger `model/worklog.json`, keyed by what each item was raised on, and
+every later report prints it (`OWED`) until it is settled: `--settle <kind:id>
+--note` for a model item, with `--evidence <a bench verify --json file of this
+build>` for an in-game or SHEET one, or `--void` for one raised in error.
+Every recorded re-read is listed until the owner marks it with `--reviewed
+<function|all> --note "<who reviewed them>"`. Without `--accept` nothing is
+recorded, a missing fingerprint included.
+
+`--against <data.cdb or install dir>` diffs the data against an older copy
+instead of the fingerprint (the code half is still diffed against the
+fingerprint), and `--row <sheet>:<id>` prints what changed inside one row, a
+skill's script among its columns, or an added or removed row whole.
+`--acquisition-from <a kept copy of the previous build, or a record bench
+shops --json saved on it>` diffs how items are obtained where nothing stored
+can. A bytecode the reader cannot parse does not hide the data half: the
+citations are reported as unchecked and the rest still prints. The CAPTURE
+line says whether anything has been recorded in game on this build — it
+reads the probe's own session rows, which name the `hlboot.dat` they ran
+against, and counts every session recorded on the installed one, so a last
+launch that wrote nothing does not read as a build nobody measured — and a
+copy downloaded from Releases, which ships the accepted-build stamp but no
 fingerprint, says whether the game was patched since and records nothing.
+The work list opens its in-game items with the audit rows owed a
+measurement on this build (`MEASUREMENTS OWED`), and the report closes with
+the in-game protocols [docs/protocols.json](docs/protocols.json) holds for
+the install's branch, each one whose premise moved marked stale
+(`PROTOCOLS`, and `protocols` in `--json`), and with whether `--accept`
+would be refused, and why.
 
 **`bench verify` holds the model against a recorded capture** and prints the
 per-skill difference, signed; it is the only command that can report the
@@ -1436,16 +1586,23 @@ the formula.
   mostly which hits happened to crit.
 - `--replay` plays one window's recorded presses at their own times instead
   of the model's rotation. It is what holds a register on a cooldown to the
-  presses that really found it ready, and it needs the window's start. The
-  swings between the presses stay the model's, on the model's clock, so a
-  replay is not the referee of a RATE.
+  presses that really found it ready, and it needs the window's start. A
+  replay also reads the window's own rows for what the model cannot know: it
+  swings the chain where the window's link hits were, holds the hero's
+  statuses as long as the rows hold them, ends a cast at the next press that
+  interrupts it, files a press made at another unit to that unit's side, and
+  hands the cooldowns back where the rows say the hero died. A window of many
+  instances of its target is replayed one instance at a time. The ledger
+  says which clock its RATE is read on.
 - `--fight <s>` sets the model fight's length. Where something ramps from
   nothing (a stack counter, a bank of doses) give it the window's own length.
 - `--behind-fraction <0..1>` says which side of the target a window was
   fought from, for a build whose weapon upgrade pays only from behind; the
-  ledger names the perk when the build holds one. The model bills such a perk
-  on 41% of swings by default, an assumption, and nothing in a log marks the
-  side.
+  ledger names the perk when the build holds one. Nothing in a log marks the
+  side, so verify reads a window's own share off its swings (the swing roll
+  falls in one of two bands, the front one or the one the perk lifts), and
+  the ledger prints it with its sample; `bench --help` gives the default
+  elsewhere and what it was measured on.
 - `--target <unit>` holds each row to the INSTANCE being fought at that
   moment (three yard dummies are three targets) and counts what landed on
   the others as left out; `--target <unit>#<n>` names one, `--all-instances`
@@ -1471,22 +1628,45 @@ A direct hit is logged as a whole number, the CEILING of what the formula
 gives, so a whole-number stream is compared with the model's figure lifted
 by a half; `--json` carries the unlifted one as `perHitRaw`.
 
-The ledger opens by saying which build its window was recorded on (the probe
-starts a new log with each build; `--capture <file>` reads another one, and a
-bare name is looked up in `hlx/logs`) and what the target was priced as. On
-build 25959898 every ledger read from the 2026-10-13 capture says it is
-another build's - the probe's session rows name the `hlboot.dat` of
-25782799 - and a disagreement can then also be whatever the hotfixes
-changed; of what they changed only Shred's 10s reaches a line of it, the
-Rogue's.
+The ledger opens by saying which build its window was recorded on and what
+the target was priced as. The probe appends every boot to one log, each
+opened by a session row that names its build's `hlboot.dat` (from probe v15
+on, its Steam build and branch too), so a window is placed on its build by
+that row, whatever build the bench is reading; moving an old log aside is
+optional. `--capture <file>` reads another log, and a bare name is looked up
+in `hlx/logs`. On build 25959898 every ledger read from the 2026-10-13
+capture said it was another build's - the probe's session rows named the
+`hlboot.dat` of 25782799 - and a disagreement could then also be whatever
+the hotfixes changed.
 `--target <unit>` is the FILTER — the capture rows on that unit — and the
 model is priced on it at the level the capture logged; `--price-as <target>`
-prices the model on something else, a mode or `none`. Two cases it will not
-decide for you and says so: a dummy window recorded before the September 30
-build is priced on `none`, because the dummy had no armour then; and a boss
-logged at the level cap stood in Veteran or in Heroic, the capture does not
-say which, and where Heroic reads other armour rows the ledger warns with
-the size of the difference. `--json` writes the whole ledger.
+prices the model on something else, a mode or `none`. Left out, the window's
+own rows name the target: rows all on one unit are read as that unit, and
+rows on several are refused with the list (`--price-as reference` reads
+them all). Two cases it will not decide for you and says so: a dummy window
+recorded before the September 30 build is priced on `none`, because the
+dummy had no armour then; and a boss logged at the level cap stood in
+Veteran or in Heroic, the capture does not say which, and where Heroic
+reads other armour rows the ledger warns with the size of the difference.
+
+**The bar.** Every line is held to a per-hit band with the 95% confidence
+interval of its mean, a line that rolls nothing is held exactly to the log's
+rounding, and crit rates with their binomial interval; the ledger says how
+many hits each line rests on, and whether the window is `met`, `off`,
+`unsettled` (and how many more hits would settle it) or `unjudged` (and
+why). Only a window the model played as it was played is judged: one with
+presses is judged with `--replay --window <from>..<to>`. The band is a
+provisional default the owner sets, printed with the verdict; `--bar
+<percent>` names another, and `bench --help` says exactly how a window is
+judged. A build read off a snapshot is also checked piece by piece
+(`PIECES`: each worn piece's level, item level and bake), and a snapshot with
+no fight under it (`--snapshot <n>`) is judged on its SHEET and PIECES alone.
+`--pair <A.json> --pair <B.json>` holds two ledgers of one character on one
+target, in two builds (a gear swap on the dummy), as one paired difference:
+what the swap moved the hits by, measured with its interval, against what
+the model says it moves them by. `--json <file>` writes the whole ledger,
+every judgement it prints included (the SHEET comparison, `accuracy`, each
+line's `bar`), and a bare `--json` prints it instead.
 
 **A combat log another program wrote is a capture too.** `--capture` reads
 a [`farever-combat-log`](docs/COMBAT-LOG.md), gzipped or not, or a Wink DPS
@@ -1521,6 +1701,36 @@ child starts included, and the bench reads one as a press when no other
 skill started it - whether that matches the presses the bench's own probe
 records, and whether the two see the same hits, has not been checked side by
 side.
+
+### `bench sessions`
+
+The in-game sessions a build owes, planned.
+
+```bash
+bench sessions                          # the plan, on the installed build
+bench sessions --capture <file>         # the characters of another probe log
+bench sessions --json [<file>]          # the plan as data
+```
+
+It reads what only the game can settle - the protocols of
+[docs/protocols.json](docs/protocols.json) for the install's branch, and the
+in-game items the last acceptance left open in `model/worklog.json` - and
+turns each into a session: a character, taken off the capture's snapshots
+(its class read off its own talents and runes, never written down), what to
+wear and what to obtain, with its cost by currency (never the premium one),
+what to press on whom and for how long, the log rows that answer it, and the
+`bench verify` call that judges it against the bar. Bosses come first, the
+training dummy is optional, and a boss fight the capture already holds on
+this build is judged rather than played again. A protocol whose premise
+moved is listed as stale and not planned; a check above every character's
+level is routed to "by reading only". The plan ends with the one question it
+needs: the go for the sessions, with what they cost. It reads and plans and
+nothing else: a player plays the sessions.
+
+A protocol is data: who plays (a class), on which branch, what to wear, take
+and press, on whom and for how long, what answers it, how it is judged, and
+its premise - the rows it was written against, with their hashes on the
+build it was written on - which `bench update` holds to each new build.
 
 ### Importing a build from questlog.gg
 
@@ -1602,7 +1812,7 @@ wins for what it names, and the sheet's weapon-skill rank is the default
 `--rank`. What was read, kept and dropped, and why, is printed before the
 command's own output. `--import` is refused beside `--build` or a questlog
 link, and by the commands that build nothing (`classes`, `slots`, `targets`,
-`talents`, `profiles`, `rarity`, `audit`, `ui`, `update`).
+`talents`, `profiles`, `rarity`, `audit`, `ui`, `update`, `sessions`).
 
 The same reader takes four shapes, told apart by their keys: a character
 sheet (`"format": "farever-character-sheet"`); a build the bench saved
@@ -1814,11 +2024,16 @@ things that make this tool possible:
    1,098 skill rows with timed damage effects, and 93 augments with explicit
    affixes (counted on the September 30 build).
 2. **`hlboot.dat`**, HashLink bytecode **with full debug info** — version 6
-   since that build, with source filenames and per-opcode line numbers across
-   48,047 functions. The repo ships its own reader for it
+   from that build and version 7 from build 26954612, with source filenames
+   and per-opcode line numbers across every function (48,047 on the
+   September 30 build). The repo ships its own reader for both versions
    (`node bin/hl.mjs find/disasm/grep-str`), so the composition rules are read
    out of the compiled game rather than guessed, and every citation
-   reproduces from your install.
+   reproduces from your install. A citation is held to its function's name
+   and body, not to its number, so the same sentence stands on two builds
+   whose functions are numbered otherwise - the bench reads a live build and
+   a test branch's side by side, each from its own code and data, and
+   `bench update` says what differs.
 
 One thing the September 30 build took away: the client no longer carries its
 server half. 202 functions — `applyDamage`, `addStatus`, the status refresh,
@@ -2127,14 +2342,19 @@ using stat weights, because the objective is not linear in the stats — see
 Stated plainly, because a tool that hides its gaps is worse than no tool.
 `bench audit` prints this list with every result.
 
-- **Much of the September 30 build is read, not yet measured.** The update
-  changed how a base attack scales, whose stats a damage-over-time tick
+- **Much of each new build is read before it is measured.** A rule read from
+  a new build's data and compiled code is scored at once, and sits in the
+  audit with the one reading in game that would settle it. What stands on
+  the installed build and what does not is printed, not written here: `bench
+  audit` marks every verified row that does not stand on it, and `bench
+  update` lists the measurements it owes and the in-game sessions that would
+  settle them. The September 30 update is the worked example. It changed how a base attack scales, whose stats a damage-over-time tick
   takes, how a unit's armour is resolved, the Rogue's poison, the Warrior's
   Domination, and added a whole gear system. Each of those rules was read
-  from the new build's data and compiled code, is scored, and sits in the
-  audit with the one reading in game that would settle it. The first capture
+  from the new build's data and compiled code before anything was measured.
+  The first capture
   on the new build (2026-10-13, four level-25 characters on the training
-  dummies, two driven sessions, build 25782799) was then held against the
+  dummies, two sessions, build 25782799) was then held against the
   model block by block. What it SETTLED: the dummy's armour, the new base-attack rule on
   four weapons, Domination's register, the dose gate of Lethal Poison and
   most of the Rogue's poison tree one talent point at a time, whose stats a
@@ -2148,17 +2368,17 @@ Stated plainly, because a tool that hides its gaps is worse than no tool.
   mixes states - Rampage's +42% (three charge levels and armed crits in one
   window), Surging Force's +21% (statuses only a swing applies), most of the
   3 to 12% on base attacks (buffs the chain block never pressed, the crit
-  die, the ceiling). What is still OPEN, each in `bench audit` with both
+  die, the ceiling). What it left OPEN went into `bench audit` with both
   numbers: the Raclette
   Pan's crit chance (62 critical of 385 where the price expects 21.7%), the
   Rogue's rate (the model's own rotation lands +4.5% a second, and Urge to
   Kill is in no number), the Finisher below a full bar, buffs priced at their
-  fight average, and the level of a dropped necklace. Nothing about bosses,
-  heroic targets or crowd-control immunity has been measured at all, and of
-  Infusion only when three sets fire, on other players' rows. Nothing at all
-  has been measured on the two hotfix builds that followed (25933712,
-  25959898): the capture predates them, and every ledger read from it says
-  so. [docs/GROUND-TRUTH.md](docs/GROUND-TRUTH.md) has the record and
+  fight average, and the level of a dropped necklace. That capture measured
+  nothing about bosses, heroic targets or crowd-control immunity, and of
+  Infusion only when three sets fire, on other players' rows; it predates
+  the two hotfix builds that followed (25933712, 25959898), and every ledger
+  read from it says so. Later captures, of later builds, are read the same
+  way. [docs/GROUND-TRUTH.md](docs/GROUND-TRUTH.md) has the record and
   [docs/TODO.md](docs/TODO.md) what is open.
 - **The composition order is READ.** `ent.Unit.computeDamage` is disassembled
   (`node bin/hl.mjs disasm ent.Unit.computeDamage`): one folded multiplier
@@ -2180,8 +2400,9 @@ Stated plainly, because a tool that hides its gaps is worse than no tool.
   which one you are standing in, so you say it (`@veteran`, `@heroic`,
   `@scaled`). Heroic *trash* is rescaled by server code the client no longer
   carries, and is unmodelled beyond its armour.
-- **Partial skill scripts.** 508 of the 1,101 skill rows carry hscript bodies
-  this tool does not execute. What is read out of them, because the data
+- **Partial skill scripts.** Close to half the skill rows carry hscript
+  bodies this tool does not execute (`node tools/hook-coverage.mjs` weighs
+  how much of a capture's damage flows through them). What is read out of them, because the data
   records it nowhere else: the status a skill applies, the *event* that
   applies it, the roll that guards it, the rest of the guard — a rank, a
   talent, a rune, a critical strike, the target's health, the number of
@@ -2215,10 +2436,13 @@ Stated plainly, because a tool that hides its gaps is worse than no tool.
   socket to a tie and says so, and the options are listed under the skill
   with their numbers filled in from the data.
 - **Talents and runes are structure more than value.** The trees are allocated
-  and validated against the real rules; `bench talents` counts what is
-  readable, live — 62 of the 88 nodes and 31 of the 84 runes on this build. A
-  Demon sigil grants a tier-4 talent outright; the search takes one because
-  free beats empty, and says so when the pick is not scoreable.
+  and validated against the client's own rules - its points per level, a
+  tree opened by its root, its release gates; `bench talents` counts what is
+  readable on your install. A Demon sigil grants a tier-4 talent outright;
+  the search takes one because free beats empty, and says so when the pick
+  is not scoreable - except a sigil whose node sits in a tree the client
+  shuts, which the search withholds with why (`--include-all` or a pin of
+  the socket offers it).
 
   **Two trees were walked node by node.** On the Warrior all sixteen points
   land on something the model values: two pool bleeds, six scoped modifiers,
@@ -2259,11 +2483,12 @@ Stated plainly, because a tool that hides its gaps is worse than no tool.
   first cap already switches the set on (assumed not).
 - **What your install hands out is the client's answer.** Rows are withheld
   when no loot table, level file, merchant, recipe or compiled function in
-  your install names them, and two infusions when the Heroic that drops
-  them is marked unreleased in the level files (four before build 25959898
-  opened two Heroics). A server that opened those
-  dungeons anyway would make the list too short; `--include-all` and
-  `--infusions all` offer everything.
+  your install names them, when their id reads like a dev or test row, and
+  when they have no name (or a placeholder one) that nothing names; an
+  infusion is withheld when the Heroic that drops it is marked unreleased in
+  the level files. `bench audit` says which, on your install. A server that
+  opened those dungeons anyway would make the list too short; `--include-all`
+  and `--infusions all` offer everything.
 - **A thin player model.** The fight is simulated, but the priority is derived
   — press the ready skill with the highest damage per second of commitment —
   not authored. There is no movement, no target switching, no interrupt, and
@@ -2271,23 +2496,25 @@ Stated plainly, because a tool that hides its gaps is worse than no tool.
   mitigation-through-avoidance is worth nothing at all. A control is still
   read as a state other effects ask about, and the target's immunity to it is
   read off its unit row. Position is not modelled either: the rear-hit
-  bonuses are billed at a stated share of swings (41% by default,
-  `--behind-fraction`). The 2026-10-13 capture measured what that share
+  bonuses are billed at a stated share of swings (`--behind-fraction`, whose
+  default `bench --help` gives with what it was measured on; `bench verify`
+  reads a window's own off its swings). The 2026-10-13 capture measured what that share
   stands for: the Rogue's base attacks land about ×1.27 harder from behind
   one dummy than from its front, which is her two daggers' upgrade perks
   read off their rows (+12% and +14%, ×1.26).
-- **The model was calibrated on the previous build, extensively, and that
-  calibration is history now.** A naked level-25 character sheet reproduces
-  to the decimal; in August two weapons were measured live on a dummy that
-  then had no armour (swings, crits, bleed ticks, charge timings) and every
-  formula reproduced the displayed integers; six expanded tooltips rendered
-  the weapon-skill mix; a 1.8 GB event capture closed every class's ledger to
-  full coverage. Those readings are still the record of how each rule was
-  found, and the sheet arithmetic they settled still holds — the new capture
-  matches it within 1% on all 40 attributes it checks across the four
-  characters, the Mage's Block once the arsenal's was found to hand out
-  nothing. What they no longer do is vouch
-  for a number on the new build. See [docs/MODEL.md](docs/MODEL.md).
+- **A calibration is of the build it was made on.** The model was calibrated
+  extensively on the build before the September 30 update: a naked
+  level-25 character sheet reproduced to the decimal; in August two weapons
+  were measured live on a dummy that then had no armour (swings, crits,
+  bleed ticks, charge timings) and every formula reproduced the displayed
+  integers; six expanded tooltips rendered the weapon-skill mix; a 1.8 GB
+  event capture closed every class's ledger to full coverage. Those readings
+  are still the record of how each rule was found, and the sheet arithmetic
+  they settled held on the next build — its first capture matched it within
+  1% on all 40 attributes it checked across the four characters, the Mage's
+  Block once the arsenal's was found to hand out nothing. What they no
+  longer do is vouch for a number on a later build: `bench audit` marks
+  every such row. See [docs/MODEL.md](docs/MODEL.md).
 
 ---
 
