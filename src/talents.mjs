@@ -119,6 +119,13 @@ import { skillName, skillNameOrNull } from './cdb.mjs';
 //           held a point; this build's HeroSpecialization.implSetTalentRank@9669,
 //           the one-point edit, dropped that and holds each point to the same
 //           thresholds, tree by tree, and to the same gate.
+//           Build 26297974 has no setTalents and no checkTalentsValidity: its
+//           implSetTalentRank is the one edit, and it still refuses a node
+//           outside the tree whose root holds a point (ops 106-113 find that
+//           tree, ops 142-145 refuse), asks no release gate (no talent row
+//           there authors one) and leaves the edit itself to the server (its
+//           closure is empty); with one tree a class there, the rule above
+//           gives the same verdicts.
 //
 // The constants are the data's, read at run time; the rule's use of them is
 // what the citations watch. A sigil's node is granted, not spent: it is not
