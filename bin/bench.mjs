@@ -91,6 +91,15 @@ import {
   recordAcceptance, owedItems, owedCounts, settleItem, voidItem, requiredStd, captureBlocked, acceptedRowsArchive, premiseUnknownLine, premiseUncheckedLine, writeAcceptance,
   rereadListing, reviewRereads, incompleteAcceptance,
 } from '../src/drift.mjs';
+// From what the bench owes in game to sessions a player plays (`bench
+// sessions`), and the protocols' premises `bench update` holds to this build.
+import {
+  loadProtocols, protocolStates, planSessions, summaryLines, rosterOf, bossUnits,
+} from '../src/sessions.mjs';
+import { premiseHashOf, premiseAt } from '../src/drift.mjs';
+import { talentRules } from '../src/talents.mjs';
+import { classFromRunes } from '../src/inventory.mjs';
+import { foeGating } from '../src/skills.mjs';
 import { fileURLToPath } from 'node:url';
 import * as f from '../src/format.mjs';
 import { FLAGS, REPEATABLE, nearestFlags } from '../src/flags.mjs';
@@ -2443,6 +2452,91 @@ const commands = {
     const unreadCols = Object.entries(rec.offerColumns).filter(([, c]) => c.unread.length);
     for (const [sheet, c] of unreadCols) {
       console.log(f.dim(`  ${sheet}: ${c.unread.join(', ')} - in the data, and not read by the client's shop code this record was ported from`));
+    }
+  },
+
+  /**
+   * The sessions this build owes in game, planned (src/sessions.mjs): the
+   * protocols of docs/protocols.json and the ledger's open in-game items,
+   * each given a character (read off the capture's snapshots: the class is
+   * the data's), what to wear and obtain and for how much, what to press on
+   * whom and for how long, the rows that answer it and the `bench verify`
+   * call that judges it - bosses first, the dummy optional. It reads and
+   * prints; nothing in it sends input to the game.
+   */
+  async sessions(args) {
+    if (args.flags.capture === true) die('--capture needs a file: a bench-probe log (its name alone is looked up in the install\'s hlx/logs folder)');
+    const { engine } = commonSetup(args);
+    const { cdb, cat } = engine;
+    const game = cdb.meta.game;
+    const repoRoot = fileURLToPath(new URL('..', import.meta.url));
+    const identity = installIdentity(game, { meta: cdb.meta });
+    const bosses = bossUnits(cdb);
+    const rules = talentRules(cdb);
+
+    // The characters: the capture's snapshots, and the modkit's dumps.
+    const resolved = resolveCapture(game, typeof args.flags.capture === 'string' ? args.flags.capture : null);
+    let snaps = [], sessionRows = [], captureName = null, captureWhy = null;
+    if (resolved.exists) {
+      const read = await snapshots(resolved.path);
+      snaps = read.snapshots;
+      sessionRows = read.sessionRows ?? [];
+      captureName = basename(resolved.path);
+    } else {
+      captureWhy = resolved.defaulted ? 'no capture on this install (hlx/logs/bench-probe.csv): --capture <file> names one'
+        : `no capture at ${resolved.path}`;
+    }
+    const boot = bootFacts(game);
+    const bootBuild = identity.build ? { steamBuild: identity.build, branch: identity.branch } : null;
+    // A snapshot is of this build when the boot it was written in is (the
+    // probe writes one at every login, so it stands inside one boot).
+    const eraOf = (s) => captureEra({ sessionRows, from: s.ts, to: s.ts, boot, bootSha: cdb.meta.bootSha, bootBuild }).onThisBuild;
+    const dumps = [];
+    for (const name of listCharacters(game)) {
+      try {
+        const d = readDump(game, name);
+        const inv = d.inventory ?? {};
+        const held = [...(inv.equipped ?? []), ...(inv.bags ?? []), ...(inv.bank ?? [])].map((x) => x?.kind).filter(Boolean);
+        if (!(inv.equipped ?? []).length) continue;
+        let date = null;
+        try { date = statSync(join(game, `farever-inventory-${name}.json`)).mtime.toISOString().slice(0, 10); } catch { /* unstated */ }
+        dumps.push({ name: d.character, unit: classFromRunes(cat, d.jobs?.runes ?? []), owns: held, date });
+      } catch { /* a dump that cannot be read names no character */ }
+    }
+    const roster = rosterOf(snaps, { classOf: (s) => classFromSnapshot(cat, rules, s), eraOf, bosses, dumps });
+
+    // What is owed: the ledger's open items, each premise on the data held to
+    // this install (a row that moved since makes the item `moved`, and the
+    // next --accept carries it); with no ledger, the server-only stubs the
+    // accepted build cites are what the standing boss fights stand for.
+    const worklog = loadWorklog(repoRoot);
+    let owed = null, ledgerWhy = null, serverRules = [];
+    if (worklog.error) ledgerWhy = `model/worklog.json is there and ${worklog.error}`;
+    else if (!Object.keys(worklog.items ?? {}).length) ledgerWhy = 'no open item: model/worklog.json holds none (the next --accept writes what it leaves owed)';
+    else {
+      owed = owedItems(worklog, null).items.map((x) => {
+        if (x.state !== 'open') return x;
+        const moved = (x.premise ?? []).filter((p) => { const now = premiseHashOf(cdb, p.at); return now !== undefined && now !== p.hash; });
+        return moved.length ? { ...x, state: 'moved', moved: moved.map((p) => p.at) } : x;
+      });
+    }
+    if (!owed) {
+      // One per function: a function cited at several findexes is one rule.
+      serverRules = [...new Set(Object.values(loadFingerprint(repoRoot)?.citations ?? {}).filter((r) => r?.stub && r.qualified).map((r) => r.qualified))].sort();
+    }
+    // The bar verify holds a line to, where this tree's verify has one.
+    const bar = (await import('../src/verify.mjs')).ACCURACY_BAR ?? null;
+    const plan = planSessions({
+      install: identity, protocols: loadProtocols(repoRoot), hashOf: (at) => premiseHashOf(cdb, at),
+      roster, captureName, capturePath: captureName ? resolved.path : null, captureWhy, owed, ledgerWhy, serverRules,
+      acquisition: acquisitionRecord(cdb, { branch: identity.branch ?? null }), rules, cat, cdb, bosses, bar, foeGating,
+    });
+    if (args.flags.json === true) { console.log(JSON.stringify(plan, null, 1)); return; }
+    console.log(f.header(engine, VERSION, { priced: false }) + '\n');
+    for (const line of summaryLines(plan, f)) console.log(line);
+    if (typeof args.flags.json === 'string') {
+      writeFileSync(args.flags.json, JSON.stringify(plan, null, 1));
+      console.log(f.dim(`\nthe plan -> ${resolvePath(args.flags.json)}`));
     }
   },
 
@@ -4819,6 +4913,15 @@ const commands = {
       console.log(f.dim('  each is settled on the record: bench update --settle <kind:id> --note "<what was checked, and the verdict>" - a model item on its note; an in-game or SHEET item with --evidence <a bench verify --json output of this build that judges it: its own line met against the bar, a SHEET inside its tolerance>;'
         + ' a server-only rule only with --evidence <a reference session\'s record of this build that lists it among the rules it exercised (exercises), its window met against the bar> - no command writes one yet, and a verify --json output alone never settles one'));
     };
+    // The in-game protocols (docs/protocols.json), each premise held to this
+    // install's fingerprint: one whose rows moved is STALE, and `bench
+    // sessions` plans it only once it is written again (src/sessions.mjs).
+    const protocols = protocolStates(loadProtocols(repoRoot), { premiseAt, fp: current, branch: identity.branch ?? null });
+    const printProtocols = () => {
+      if (!protocols.line) return;
+      const stale = protocols.states.some((s) => s.state === 'moved');
+      console.log((stale ? f.warn : f.dim)(`PROTOCOLS  ${protocols.line} (bench sessions plans them)`));
+    };
     const writeJson = (extra) => {
       if (!args.flags.json) return;
       const out = typeof args.flags.json === 'string' ? args.flags.json : 'bench-drift.json';
@@ -4838,6 +4941,8 @@ const commands = {
         // The changed functions and the re-reads on the record, and what the
         // ledger holds owed, each item with its state on this install.
         bodies, rereads: worklog.rereads, owed: owed.items, owedCounts: owed.counts,
+        // The protocols, each premise held to this install (protocolStates).
+        protocols: protocols.states,
         hashes: { stored: stored.hashVersion ?? 1, current: current.hashVersion ?? 1, rehashed: aligned.rehashed, downgraded: aligned.downgraded },
         ...extra,
       }, null, 1));
@@ -4974,6 +5079,7 @@ const commands = {
           + (gate.ok ? '.' : `. Its gate is shut now: ${gate.reason}.`)));
       }
       printOwed();
+      printProtocols();
       writeJson({ clusters: [], itemsAdded: [], work: [], gaps });
       if (args.flags.accept) {
         if (gaps.length) accept(`the fingerprint is rewritten for this build (${gaps.join(', ')}).`);
@@ -5271,6 +5377,7 @@ const commands = {
     if (todo.length) console.log(f.dim(`  ${todo.length} rows are named TODO_: ${todo.map((w) => w.id).join(', ')}`));
 
     printOwed();
+    printProtocols();
     writeJson({ clusters: groups, itemsAdded: kinds, work });
     if (args.flags.accept) accept('the fingerprint now records this build.', work);
     else {
@@ -8279,6 +8386,20 @@ const USAGE = `farever-bench ${VERSION} - a gear bench for Farever
                    budget), and every way the install hands an item out, a
                    way nobody has reviewed flagged. --json [<file>] writes the
                    whole record, --all lists the shut offers and every shape
+  bench sessions   the in-game sessions this build owes, planned: the
+                   protocols of docs/protocols.json and the in-game items the
+                   last acceptance left owed (model/worklog.json), each given
+                   a character off the capture's snapshots (--capture <file>
+                   names the log; its class is read off its own talents and
+                   runes), what to wear and obtain and for how much (never the
+                   premium currency), what to press on whom and for how long,
+                   the rows that answer it and the bench verify call that
+                   judges it - bosses first, the training dummy optional, a
+                   boss fight the capture already holds judged rather than
+                   played. A protocol whose premise moved is listed stale; a
+                   check above every character's level, by reading only. Ends
+                   with the one question the plan needs. --json [<file>]
+                   writes the plan
   bench classes    the playable classes and what they scale off
   bench slots      the slots, their stat share, and which augments they host
   bench rarity     which rarities each slot can reach, and how that is derived
@@ -8814,7 +8935,8 @@ Common flags
                           What was read and dropped is printed first. Not
                           with --build or a questlog link, nor on a command
                           that builds nothing (classes, slots, targets,
-                          talents, profiles, rarity, audit, ui, update)
+                          talents, profiles, rarity, audit, ui, update,
+                          sessions)
   --json <file.json>      write the result as JSON, and read it back with
                           --build to reproduce the run exactly
   --game <path>           the Farever install, if it cannot be found
@@ -9060,9 +9182,10 @@ const READS_CHARACTER = new Set(['verify']);
 
 // The commands that build nothing from a build source, and so refuse
 // --import: they list the data (classes, slots, targets, talents, profiles,
-// rarity, audit), serve the UI, or read the game for a patch. A command that
-// learns to read a build (loadBuild) leaves this list.
-const NO_BUILD = new Set(['classes', 'slots', 'targets', 'talents', 'profiles', 'rarity', 'audit', 'ui', 'update']);
+// rarity, audit), serve the UI, or read the game for a patch (update, and
+// sessions, which plans what the game must settle). A command that learns to
+// read a build (loadBuild) leaves this list.
+const NO_BUILD = new Set(['classes', 'slots', 'targets', 'talents', 'profiles', 'rarity', 'audit', 'ui', 'update', 'sessions']);
 
 // The flags `bench submit` reads and no other command does. Anywhere else
 // they would be stored and never looked at - `bench verify --log <fight>`

@@ -1,0 +1,182 @@
+{
+ "about": "The checks only the game can settle, as data: who plays (a class - which character plays it is the capture's), on which branch, what to wear, take and press, on whom and for how long, the log rows that answer it, the bench verify call that judges it, and the rows it was written against (premise: fingerprint paths and the hashes they held on written.build, by the recipe of hashVersion). Read by bench sessions (src/sessions.mjs), which plans them, and by bench update, which marks one STALE when its premise moves.",
+ "v": 1,
+ "hashVersion": 2,
+ "protocols": [
+  {
+   "id": "boss-fight",
+   "title": "one boss fight on this build",
+   "kind": "boss",
+   "per": "class",
+   "branch": null,
+   "why": "What the fight does on the server - damage applied, statuses added, refreshed and stacked - is a stub in the client (the server-only citations), so a build can change it without a row of the data moving: each class's own fight on each build is the measurement that checks it, bosses first. A fight the capture already holds on this build is judged from it, not played again.",
+   "wear": [],
+   "take": [],
+   "press": [],
+   "on": { "boss": true },
+   "for": { "kill": true },
+   "read": [
+    { "event": "inflict", "target": "the boss's instance" },
+    { "event": "press" },
+    { "event": "snap" }
+   ],
+   "judge": { "split": true, "lines": [] },
+   "premise": []
+  },
+  {
+   "id": "shield-bash-public",
+   "title": "Shield Bash about ten times on the training dummy",
+   "kind": "dummy",
+   "optional": true,
+   "class": "Warrior",
+   "branch": "public",
+   "written": { "build": "26297974", "branch": "public", "at": "2026-11-30" },
+   "why": "Whether a shield's skill takes a share of its shield: this build's $HSkill.getStepEffectScaling gives the weapon ratio to a MainhandWeapon alone (HSkill.hx L212-215), so the bench prices Shield Bash on the hero's whole attributes here. Ten hits of it on the dummy say whether the game does too.",
+   "code": ["$HSkill.getStepEffectScaling"],
+   "wear": [{ "item": "Shield_Start", "slot": "offhand", "skills": ["Shield_Start_Skill1"] }],
+   "take": [],
+   "press": [{ "skill": "Shield_Start_Skill1", "times": 10 }],
+   "on": { "unit": "Dummy" },
+   "for": { "presses": true },
+   "read": [
+    { "event": "press", "skill": "Shield_Start_Skill1" },
+    { "event": "inflict", "skill": "Shield_Start_Skill1", "target": "Dummy" }
+   ],
+   "judge": { "target": "Dummy", "priceAs": "Dummy", "lines": ["Shield_Start_Skill1"] },
+   "premise": [
+    { "at": ["core", "skill", "Shield_Start_Skill1"], "hash": "88b5b7c37c7f" },
+    { "at": ["scripts", "Shield_Start_Skill1"], "hash": "c54446bd1d5b" },
+    { "at": ["core", "item", "Shield_Start"], "hash": "42343f7fa821" }
+   ]
+  },
+  {
+   "id": "depth-shield-ptr",
+   "title": "Depth Shield on the training dummy",
+   "kind": "dummy",
+   "optional": true,
+   "class": "Priest",
+   "branch": "public-test-branch",
+   "written": { "build": "26954612", "branch": "public-test-branch", "at": "2026-11-30" },
+   "why": "The shield's share on this build, whose $HSkill.getStepEffectScaling gives a shield (an OffhandWeapon) the weapon ratio (HSkill.hx L213-216): the bubble's pulses on the dummy say whether the game prices the shield's share as the bench does.",
+   "code": ["$HSkill.getStepEffectScaling"],
+   "wear": [{ "item": "Shield_OrbitWater", "slot": "offhand", "skills": ["Shield_OrbitWater_S1"] }],
+   "take": [],
+   "press": [{ "skill": "Shield_OrbitWater_S1", "times": 6 }],
+   "on": { "unit": "Dummy" },
+   "for": { "presses": true },
+   "read": [
+    { "event": "press", "skill": "Shield_OrbitWater_S1" },
+    { "event": "inflict", "skill": "Shield_OrbitWater_S1_OrbStatus", "target": "Dummy" }
+   ],
+   "judge": { "target": "Dummy", "priceAs": "Dummy", "lines": ["Shield_OrbitWater_S1_OrbStatus"] },
+   "premise": [
+    { "at": ["core", "skill", "Shield_OrbitWater_S1"], "hash": "acadb8c16cae" },
+    { "at": ["scripts", "Shield_OrbitWater_S1"], "hash": "ccf7492d8a7c" },
+    { "at": ["core", "skill", "Shield_OrbitWater_S1_OrbStatus"], "hash": "fe123491e12e" },
+    { "at": ["core", "item", "Shield_OrbitWater"], "hash": "fb5841d32e13" }
+   ]
+  },
+  {
+   "id": "steel-thrust-knock-up-ptr",
+   "title": "Steel Thrust's tornado on the training dummy, Energy Accumulation slotted",
+   "kind": "dummy",
+   "optional": true,
+   "class": "Warrior",
+   "branch": "public-test-branch",
+   "written": { "build": "26954612", "branch": "public-test-branch", "at": "2026-11-30" },
+   "why": "Whether the tornado that knocks the dummy up gives Energy Accumulation a stack: its script adds one in onTryApplyKnockUp, and whether the dummy can be knocked up is in no row the bench reads. It decides most of a main-hand Blade of the Four Winds' number.",
+   "wear": [{ "item": "Katana_Hasaki", "slot": "weapon1", "skills": ["Katana_Hasaki_Skill1", "Katana_Hasaki_Passive"] }],
+   "take": [],
+   "press": [{ "skill": "Katana_Hasaki_Skill1", "times": 15, "until": "five of its tornadoes have hit" }],
+   "on": { "unit": "Dummy" },
+   "for": { "presses": true },
+   "read": [
+    { "event": "press", "skill": "Katana_Hasaki_Skill1" },
+    { "event": "inflict", "skill": "Katana_Hasaki_Skill1", "target": "Dummy" },
+    { "event": "status_stacks", "skill": "Katana_Hasaki_EnergyAccumulation" }
+   ],
+   "judge": { "target": "Dummy", "priceAs": "Dummy", "lines": ["Katana_Hasaki_Skill1"] },
+   "premise": [
+    { "at": ["core", "skill", "Katana_Hasaki_Skill1"], "hash": "e451b660d18f" },
+    { "at": ["scripts", "Katana_Hasaki_Skill1"], "hash": "0ec9bf63e9ce" },
+    { "at": ["core", "skill", "Katana_Hasaki_Passive"], "hash": "9beb08c755f5" },
+    { "at": ["scripts", "Katana_Hasaki_Passive"], "hash": "fd2e18359a17" },
+    { "at": ["core", "item", "Katana_Hasaki"], "hash": "44a1a718b60c" }
+   ]
+  },
+  {
+   "id": "ascendancy-several-dummies-ptr",
+   "title": "Ascendancy entered twice among several training dummies",
+   "kind": "dummy",
+   "optional": true,
+   "class": "Priest",
+   "branch": "public-test-branch",
+   "written": { "build": "26954612", "branch": "public-test-branch", "at": "2026-11-30" },
+   "why": "How Ascendancy's stacks are gained when Judgment triggers Prayers readied on several units: on this build's boss fights the log holds the Ascendancy state far longer than the bench's replay of them, which refuses the Judgments whose Prayers were readied on other units.",
+   "wear": [],
+   "take": [{ "talent": "Priest_Talent_Ascendancy" }],
+   "press": [{ "skill": "Priest_Sig_DivineIntervention", "until": "Ascendancy has been entered twice" }],
+   "on": { "unit": "Dummy", "count": "several" },
+   "for": { "presses": true },
+   "read": [
+    { "event": "press" },
+    { "event": "status_stacks", "skill": "Priest_Talent_Ascendancy_Accum_Status" },
+    { "event": "status_on", "skill": "Priest_Talent_Ascendancy_Status" },
+    { "event": "inflict", "target": "each Dummy instance" }
+   ],
+   "judge": { "target": "Dummy", "priceAs": "Dummy", "lines": [] },
+   "premise": [
+    { "at": ["core", "skill", "Priest_Talent_Ascendancy"], "hash": "697228b83ae3" },
+    { "at": ["scripts", "Priest_Talent_Ascendancy"], "hash": "45dd93064e06" },
+    { "at": ["core", "skill", "Priest_Sig_DivineIntervention"], "hash": "676944b2c515" },
+    { "at": ["scripts", "Priest_Sig_DivineIntervention"], "hash": "2bd2d7d56638" }
+   ]
+  },
+  {
+   "id": "behind-share-dummy",
+   "title": "two minutes on the training dummy",
+   "kind": "dummy",
+   "optional": true,
+   "class": "Rogue",
+   "branch": null,
+   "why": "The share of swings that land from behind on the dummy, which the bench prices the perks that pay there at (src/engine.mjs BEHIND_SHARE.dummy), rests on 25 swings: two minutes of the character's own rotation give verify the swing roll to read it off again. How the dummy is fought is no row of the data, so nothing here can go stale.",
+   "wear": [],
+   "take": [],
+   "press": [],
+   "on": { "unit": "Dummy" },
+   "for": { "seconds": 120 },
+   "read": [
+    { "event": "inflict", "target": "Dummy" },
+    { "event": "press" }
+   ],
+   "judge": { "target": "Dummy", "priceAs": "Dummy", "lines": [] },
+   "premise": []
+  },
+  {
+   "id": "fulminating-mark-ptr",
+   "title": "Fulminating Mark and Spark-Link Resonance on the training dummy",
+   "kind": "dummy",
+   "optional": true,
+   "class": "Mage",
+   "branch": "public-test-branch",
+   "written": { "build": "26954612", "branch": "public-test-branch", "at": "2026-11-30" },
+   "why": "Fulminating Mark triggers the Mage's Conduits for free once the mark has been consumed enough times (its script), and no log has it taken yet: the bench prices it from the script alone. It needs those talents taken, a change of the character's talents, whose cost the bench does not read - play it only if that change is free.",
+   "wear": [],
+   "take": [{ "talent": "Mage_Talent_FulminatingMark" }, { "talent": "Mage_Talent_SparkLinkResonance" }],
+   "press": [],
+   "on": { "unit": "Dummy" },
+   "for": { "seconds": 120 },
+   "read": [
+    { "event": "inflict", "target": "Dummy" },
+    { "event": "press" },
+    { "event": "status_stacks", "skill": "Mage_Talent_FulminatingMark_Accum_Status" }
+   ],
+   "judge": { "target": "Dummy", "priceAs": "Dummy", "lines": [] },
+   "premise": [
+    { "at": ["core", "skill", "Mage_Talent_FulminatingMark"], "hash": "999e02d46f0b" },
+    { "at": ["scripts", "Mage_Talent_FulminatingMark"], "hash": "860c4e1e4883" },
+    { "at": ["core", "skill", "Mage_Talent_SparkLinkResonance"], "hash": "2f0cb98e49eb" }
+   ]
+  }
+ ]
+}

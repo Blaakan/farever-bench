@@ -25433,6 +25433,281 @@ if (on) try {
   }
 } catch (e) { crashed(e); }
 
+// --- bench sessions: what the game must settle, as sessions -----------------------
+// docs/protocols.json holds the in-game checks as data, each with the rows it
+// was written against (src/sessions.mjs). A premise is hashed by the
+// fingerprint's own recipe, read off the one row (drift.mjs premiseHashOf), so
+// `bench sessions` and `bench update` (premiseAt on the whole fingerprint) can
+// never disagree on whether a protocol went stale; and a protocol written on
+// the build installed stands on rows that are there.
+group('bench sessions: docs/protocols.json is data - every protocol well formed, its premise hashed by the fingerprint\'s own recipe and holding on the build it was written on, and one whose premise moved is stale and never planned');
+if (on) await (async () => { try {
+  const S = await import('../src/sessions.mjs');
+  const { talentRules } = await import('../src/talents.mjs');
+  const repoRoot = fileURLToPath(new URL('..', import.meta.url));
+  const loaded = S.loadProtocols(repoRoot);
+  ok('docs/protocols.json reads at this reader\'s version and the fingerprint\'s hash recipe, every entry well formed',
+    !loaded.error && !loaded.missing && loaded.invalid.length === 0 && loaded.hashVersion === drift.HASH_VERSION && loaded.protocols.length > 0,
+    JSON.stringify({ error: loaded.error, invalid: loaded.invalid, hashVersion: loaded.hashVersion }));
+  const fp = buildFingerprint(cdb);
+  const someItem = cdb.lines('item').find((r) => typeof r.id === 'string' && r.id)?.id;
+  const someSkill = cdb.lines('skill').find((r) => r.script && typeof r.id === 'string' && r.id)?.id;
+  const paths = [...new Set(loaded.protocols.flatMap((p) => p.premise.map((x) => JSON.stringify(x.at))))].map((s) => JSON.parse(s));
+  paths.push(['sheets', 'item', someItem], ['numeric', 'item', someItem], ['core', 'skill', someSkill], ['scripts', someSkill],
+    ['numeric', 'skill', someSkill], ['core', 'skill', 'No_Such_Row_Anywhere'], ['scripts', 'No_Such_Row_Anywhere']);
+  const off = paths.filter((at) => drift.premiseHashOf(cdb, at) !== drift.premiseAt(at, fp));
+  ok('a premise path read off its one row hashes as the whole fingerprint holds it - a row the data lacks reads null on both sides',
+    off.length === 0 && paths.length > 7, off.map((a) => `${a.join('.')}: ${drift.premiseHashOf(cdb, a)} vs ${drift.premiseAt(a, fp)}`).join('; '));
+  ok('...and a path only a whole fingerprint can judge (a citation, the boot) is unchecked off the data, never read as moved',
+    drift.premiseHashOf(cdb, ['citation', '$HSkill.getStepEffectScaling']) === undefined && drift.premiseHashOf(cdb, ['build', 'bootSha']) === undefined
+    && S.premiseState({ premise: [{ at: ['citation', 'X.y'], hash: 'h' }] }, (at) => drift.premiseHashOf(cdb, at)).state === 'unchecked');
+
+  // A protocol written on THIS build stands on rows that are here, unmoved,
+  // and every id it names is a row of it.
+  const identity = drift.installIdentity(cdb.meta.game, { meta: cdb.meta });
+  const rules = talentRules(cdb);
+  const skills = cdb.byId('skill');
+  for (const p of loaded.protocols.filter((x) => x.written?.build && x.written.build === identity.build)) {
+    const st = S.premiseState(p, (at) => drift.premiseHashOf(cdb, at), { hashVersion: loaded.hashVersion });
+    ok(`${p.id}: written on this build (${identity.build}), its premise holds on it`, st.state === 'holds', JSON.stringify(st.moved));
+    const named = [...(p.wear ?? []).flatMap((w) => w.skills ?? []), ...(p.press ?? []).map((x) => x.skill), ...(p.judge?.lines ?? [])];
+    const missing = [...named.filter((id) => !skills.has(id)), ...(p.wear ?? []).map((w) => w.item).filter((id) => !cat.itemById.has(id)),
+      ...(p.take ?? []).map((t) => t.talent).filter((id) => !rules.treeFor(p.class).byId.has(id)),
+      ...(p.per === 'class' || cat.classes.some((c) => c.unit === p.class) ? [] : [p.class])];
+    ok(`...and every piece, skill, talent and class it names is one of this build's`, missing.length === 0, missing.join(', '));
+  }
+
+  // A premise that moved: STALE, listed and never planned; another branch's:
+  // listed as such; a file hashed by another recipe: unchecked, never moved.
+  const Warrior = cat.classes[0].unit;
+  const moved = { id: 'synthetic-moved', title: 'synthetic', kind: 'dummy', class: Warrior, branch: null, why: 'a test', on: { unit: 'Dummy' },
+    judge: { lines: [] }, written: { build: '1' }, premise: [{ at: ['core', 'skill', someSkill], hash: 'not-its-hash' }] };
+  const elsewhere = { ...moved, id: 'synthetic-elsewhere', branch: 'a-branch-nobody-installs', premise: [] };
+  const roster = [{ name: 'Tester', unit: Warrior, named: [Warrior], level: 25, snapshot: { onThisBuild: true }, snapshotsOnBuild: 1, bossHits: [], owns: [] }];
+  const plan = S.planSessions({ install: { build: identity.build, branch: 'public' }, protocols: { v: 1, hashVersion: drift.HASH_VERSION, protocols: [moved, elsewhere] },
+    hashOf: (at) => drift.premiseHashOf(cdb, at), roster, cat, cdb, rules, bosses: S.bossUnits(cdb) });
+  ok('a protocol whose premise moved is STALE, with the path and its hash now, and never planned',
+    plan.stale.length === 1 && plan.stale[0].protocol === 'synthetic-moved' && plan.stale[0].moved[0].now === drift.premiseHashOf(cdb, ['core', 'skill', someSkill])
+    && !plan.sessions.some((s) => s.protocol === 'synthetic-moved') && /re-write it against the rows as they are/.test(plan.stale[0].why), JSON.stringify(plan.stale));
+  ok('...one for another branch is listed as that branch\'s, and not planned here',
+    plan.elsewhere.length === 1 && plan.elsewhere[0].branch === 'a-branch-nobody-installs' && !plan.sessions.some((s) => s.protocol === 'synthetic-elsewhere'));
+  const st = S.protocolStates({ protocols: [moved], hashVersion: drift.HASH_VERSION }, { premiseAt: drift.premiseAt, fp, branch: null });
+  ok('bench update\'s line (protocolStates, on its fingerprint) calls the same protocol STALE and names what moved',
+    st.states[0].state === 'moved' && /1 STALE/.test(st.line) && st.line.includes(`synthetic-moved (core.skill.${someSkill})`), st.line);
+  ok('...and a file hashed by another recipe than this bench\'s is unchecked, never moved',
+    S.premiseState(moved, (at) => drift.premiseHashOf(cdb, at), { hashVersion: drift.HASH_VERSION + 1 }).state === 'unchecked');
+  ok('a protocol that names no class and is not per class, or has a premise and no build it was read on, is set aside with why',
+    S.readProtocols({ v: 1, protocols: [{ ...moved, class: undefined }, { ...moved, id: 'no-build', written: undefined }] }).invalid.map((x) => x.why).join(' | ')
+    === 'it names no class and is not per class | it has a premise and does not say which build it was read on (written.build)');
+} catch (e) { crashed(e); } })();
+
+// The plan is read off data: which character plays which class is its own
+// snapshots' (inventory.mjs classFromSnapshot), never a name in the code; the
+// owner's rules are the plan's order - bosses first, the dummy optional,
+// nothing on a world mob; a piece or a talent above the character's level is
+// by reading only; and nothing is bought but with what the acquisition record
+// calls spendable.
+group('bench sessions plans from data: the class off the snapshot, bosses first and the dummy optional, a boss fight the capture holds judged and not played, a piece or talent above the level by reading only, and nothing bought with the premium currency');
+if (on) await (async () => { try {
+  const S = await import('../src/sessions.mjs');
+  const { talentRules } = await import('../src/talents.mjs');
+  const { classFromSnapshot } = await import('../src/inventory.mjs');
+  const rules = talentRules(cdb);
+  const bosses = S.bossUnits(cdb);
+  ok('premise: the data names bosses (units whose row authors a heroic loot table)', bosses.size > 0);
+  const boss = [...bosses.keys()][0];
+  const [A, B] = cat.classes.map((c) => c.unit);
+  const root = (u) => rules.treeFor(u).trees[0].root;
+  const aptA = cat.classes.find((c) => c.unit === A).aptitude;
+  const wearable = cat.items.filter((it) => it.slots.length && !it.isAugment && cat.usableBy(it, aptA) && it.minLevel != null);
+  const low = wearable.find((it) => it.minLevel <= 5);
+  const high = wearable.find((it) => it.minLevel > 10);
+  const other = wearable.find((it) => it !== low && it !== high && it.minLevel <= 5);
+  ok('premise: pieces a first class wears from level 5 and from above 10', !!low && !!high && !!other);
+  const snaps = [
+    { actor: 'Tester', ts: 1000, index: 1, level: 8, talents: [{ id: root(A), rank: 1 }], runes: [], gear: [], targets: { [boss]: 50 } },
+    { actor: 'Tester', ts: 5000, index: 2, level: 10, talents: [{ id: root(A), rank: 1 }], runes: [], gear: [{ kind: 'Owned_Piece' }], targets: { Dummy: 30 } },
+    { actor: 'Emsay', ts: 6000, index: 1, level: 25, talents: [{ id: root(B), rank: 1 }], runes: [], gear: [], targets: { [boss]: 80 } },
+  ];
+  const roster = S.rosterOf(snaps, { classOf: (s) => classFromSnapshot(cat, rules, s), eraOf: (s) => s.ts >= 5000, bosses });
+  const T = roster.find((c) => c.name === 'Tester'), E = roster.find((c) => c.name === 'Emsay');
+  ok('each character\'s class is read off its own snapshot\'s talents', T?.unit === A && E?.unit === B, JSON.stringify(roster.map((c) => [c.name, c.unit])));
+  ok('...its level and what it wears off its latest snapshot of this build', T.level === 10 && T.owns.includes('Owned_Piece') && T.snapshot.index === 2);
+  ok('...and only the hits landed while a snapshot of this build stood make a boss fight', T.bossHits.length === 0 && E.bossHits[0]?.hits === 80 && E.bossHits[0].unit === boss);
+
+  const acquisition = {
+    offers: [
+      { item: low.id, open: true, spendable: true, merchant: 'element:SynthMerchant', merchantName: 'Synthetic merchant', arrives: { level: 1 },
+        price: [{ currency: 'SynthGold', name: 'Synth gold', amount: 500, premium: false }] },
+      { item: other.id, open: true, spendable: false, merchant: 'element:SynthShop', merchantName: 'Synthetic shop', arrives: { level: 1 },
+        price: [{ currency: 'SynthCoin', name: 'Synth coin', amount: 10, premium: true }] },
+    ],
+    items: {},
+  };
+  const tier = rules.treeFor(A).trees[0].nodes.find((n) => n.tier >= 2 && rules.gateOf(n.skill).open !== false);
+  const proto = (id, extra) => ({ id, title: id, kind: 'dummy', optional: true, class: A, branch: null, why: 'a test', on: { unit: 'Dummy' }, judge: { lines: [] }, premise: [], ...extra });
+  const protocols = { v: 1, hashVersion: drift.HASH_VERSION, protocols: [
+    { id: 'boss-fight', title: 'one boss fight on this build', kind: 'boss', per: 'class', branch: null, why: 'a test', on: { boss: true }, judge: { split: true, lines: [] }, premise: [] },
+    proto('buys-a-piece', { wear: [{ item: low.id }] }),
+    proto('premium-piece', { wear: [{ item: other.id }] }),
+    proto('above-level', { wear: [{ item: high.id }] }),
+    proto('high-talent', { take: [{ talent: tier.skill }] }),
+  ] };
+  const plan = S.planSessions({ install: { build: '1', branch: 'public' }, protocols, roster, captureName: 'synthetic.csv', acquisition, rules, cat, cdb, bosses });
+  const ids = plan.sessions.map((s) => s.id);
+  ok('the boss fight of a class whose character has none on this build is planned, required, ahead of every dummy session',
+    ids[0] === `boss-fight:${A}` && plan.sessions[0].optional === false && plan.sessions.slice(1).every((s) => s.kind === 'dummy' && s.optional), ids.join(', '));
+  ok('...one whose character has one on this build is judged from the capture, not played again - the verify call names the boss and the log',
+    plan.inHand.length === 1 && plan.inHand[0].id === `boss-fight:${B}` && plan.inHand[0].judge.command.includes(`--character Emsay --class ${B} --capture synthetic.csv --target ${boss} --split`),
+    JSON.stringify(plan.inHand.map((s) => s.judge.command)));
+  ok('...and a class no character plays is said, not planned', plan.noCharacter.some((s) => s.class === cat.classes[2].unit && s.protocol === 'boss-fight')
+    && !plan.sessions.some((s) => s.class === cat.classes[2].unit));
+  const buy = plan.sessions.find((s) => s.id === 'buys-a-piece');
+  ok('a piece nobody wears or carries is obtained from a spendable offer, and its price is the session\'s cost',
+    buy?.obtain[0]?.offer?.merchant === 'element:SynthMerchant' && JSON.stringify(buy.cost) === JSON.stringify([{ currency: 'SynthGold', name: 'Synth gold', amount: 500 }])
+    && JSON.stringify(plan.cost.optional) === JSON.stringify([{ currency: 'SynthGold', name: 'Synth gold', amount: 500 }]) && plan.cost.required.length === 0, JSON.stringify(buy?.obtain));
+  const prem = plan.readingOnly.find((s) => s.id === 'premium-piece');
+  ok('...one sold only for the premium currency is never a budget: by reading only, and no cost names it',
+    !!prem && /premium currency \(bought with money\) - never a budget/.test(prem.why)
+    && ![...plan.cost.required, ...plan.cost.optional].some((c) => c.currency === 'SynthCoin'), prem?.why);
+  ok('a piece worn from above the character\'s level is by reading only, until the owner levels it',
+    new RegExp(`worn from level ${high.minLevel}, and Tester is 10 - by reading only until the owner levels Tester to ${high.minLevel}`).test(plan.readingOnly.find((s) => s.id === 'above-level')?.why ?? ''),
+    plan.readingOnly.find((s) => s.id === 'above-level')?.why);
+  const need = S.talentNeed(rules, A, tier.skill);
+  ok('a talent\'s points are its tier\'s threshold and its own, and its level the first that gives them (talentRules pointsAt)',
+    need.points === rules.tierThreshold(tier.tier) + 1 && rules.pointsAt(need.level) >= need.points && rules.pointsAt(need.level - 1) < need.points, JSON.stringify(need));
+  ok('...a talent above the character\'s level is by reading only', new RegExp(`is tier ${tier.tier}: ${need.points} points, which level ${need.level} gives - Tester is 10`)
+    .test(plan.readingOnly.find((s) => s.id === 'high-talent')?.why ?? ''), plan.readingOnly.find((s) => s.id === 'high-talent')?.why);
+  ok('the plan ends with one question: this build\'s go, the boss fight first, what each part spends',
+    plan.ask.question === `Will you play these on build 1 (public): Tester one boss fight (spending nothing); and, if you like, on the training dummy: Tester buys-a-piece (spending up to 500 Synth gold, all earned in play)?`,
+    plan.ask.question);
+  const done = S.planSessions({ install: { build: '1', branch: 'public' }, protocols: { ...protocols, protocols: [protocols.protocols[0]] },
+    roster: [E], captureName: 'synthetic.csv', rules, cat, cdb, bosses });
+  ok('...and asks nothing when every session is already in the capture', done.ask.question === null && /^Nothing to ask/.test(done.ask.text), done.ask.text);
+} catch (e) { crashed(e); } })();
+
+// What an acceptance leaves owed is placed by what grants it, as the drift
+// reached it (the ledger's `host`) - a talent of a class, a piece some classes
+// wear, the class itself - and a target's row by what the target is: a boss's
+// is re-measured in the boss fights, the dummy's on the dummy, a world mob's
+// nowhere (the owner's rule). A check whose every hook answers a blow taken
+// needs a foe that attacks, so it rides a boss fight. What the planner cannot
+// place is said with why.
+group('bench sessions places what an acceptance left owed: by the class, talent or piece that grants it, a boss\'s row in the boss fights, a world mob\'s nowhere, a defence-only check in a boss fight, and what it cannot place said');
+if (on) await (async () => { try {
+  const S = await import('../src/sessions.mjs');
+  const { talentRules } = await import('../src/talents.mjs');
+  const { foeGating } = await import('../src/skills.mjs');
+  const rules = talentRules(cdb);
+  const bosses = S.bossUnits(cdb);
+  const boss = [...bosses.keys()][0];
+  const A = cat.classes[0].unit;
+  const tree = rules.treeFor(A);
+  const skillRows = cdb.byId('skill');
+  const offence = (id) => { const g = foeGating(skillRows.get(id)?.script); return !g || g.mixed; };
+  const node = tree.trees.flatMap((x) => x.nodes).find((n) => offence(n.skill) && rules.gateOf(n.skill).open !== false)?.skill;
+  const piece = cat.items.find((it) => it.slots.length && !it.isAugment && cat.usableBy(it, cat.classes[0].aptitude) && it.skills.length && (it.minLevel ?? 0) <= 10);
+  const units = cdb.byId('unit');
+  const world = cdb.lines('unit').find((u) => u.id !== 'Dummy' && !bosses.has(u.id) && !cat.classes.some((c) => c.unit === u.id) && (u.skills ?? []).length && u.props?.foe)?.id
+    ?? cdb.lines('unit').find((u) => u.id !== 'Dummy' && !bosses.has(u.id) && !cat.classes.some((c) => c.unit === u.id) && (u.skills ?? []).length)?.id;
+  const defence = [...skillRows.values()].find((s) => tree.byId.has(s.id) && !offence(s.id) && rules.gateOf(s.id).open !== false);
+  ok('premise: a talent, a piece with a skill, a world unit, and a talent whose every hook is defensive', !!node && !!piece && !!world && units.has('Dummy'));
+  const place = (e) => S.placeItem(e, { cdb, cat, bosses });
+  const t = place({ kind: 'script-changed', id: node, needs: 'in-game', host: `${A} talent tree > ${node}` });
+  ok('a talent\'s item is played by that class, taking that talent', t.to === 'session' && JSON.stringify(t.classes) === JSON.stringify([A]) && t.hangs.talent === node, JSON.stringify(t));
+  const p = place({ kind: 'script-changed', id: piece.skills[0], needs: 'in-game', host: `item ${piece.id}` });
+  ok('...a piece\'s item by the classes that may wear it, wearing it', p.to === 'session' && p.hangs.item === piece.id
+    && JSON.stringify(p.classes) === JSON.stringify(cat.classes.filter((c) => cat.usableBy(piece, c.aptitude)).map((c) => c.unit)), JSON.stringify(p));
+  ok('...a boss\'s row in its fight, the dummy\'s on the dummy, a world mob\'s nowhere',
+    place({ kind: 'unit-changed', id: boss, needs: 'in-game' }).to === 'boss' && place({ kind: 'unit-changed', id: 'Dummy', needs: 'in-game' }).to === 'dummy'
+    && place({ kind: 'unit-changed', id: world, needs: 'in-game' }).to === 'world', world);
+  ok('...a server-only rule in the standing fights, a SHEET item to the login bake, a model item to a re-read, and a host it does not know said',
+    place({ kind: 'server-only', id: 'X.y', needs: 'in-game' }).to === 'reference' && place({ kind: 'item-changed', id: piece.id, needs: 'sheet' }).to === 'bake'
+    && place({ kind: 'skill-changed', id: node, needs: 'model' }).to === 'model'
+    && /names no host/.test(place({ kind: 'script-changed', id: node, needs: 'in-game' }).why ?? '')
+    && /a host this planner does not place yet/.test(place({ kind: 'script-changed', id: node, needs: 'in-game', host: 'gameBeat Something' }).why ?? ''));
+
+  const roster = [{ name: 'Tester', unit: A, named: [A], level: 35, snapshot: { onThisBuild: true }, snapshotsOnBuild: 1, bossHits: [], owns: [piece.id] }];
+  const owed = [
+    { key: `script-changed:${node}`, kind: 'script-changed', id: node, needs: 'in-game', host: `${A} talent tree > ${node}`, state: 'open' },
+    { key: `unit-changed:${boss}`, kind: 'unit-changed', id: boss, needs: 'in-game', state: 'open' },
+    { key: `unit-changed:${world}`, kind: 'unit-changed', id: world, needs: 'in-game', state: 'open' },
+    { key: 'server-only:X.y', kind: 'server-only', id: 'X.y', needs: 'in-game', state: 'open' },
+    { key: `script-changed:${node}-settled`, kind: 'script-changed', id: node, needs: 'in-game', host: `${A} talent tree > ${node}`, state: 'settled' },
+    ...(defence ? [{ key: `script-changed:${defence.id}`, kind: 'script-changed', id: defence.id, needs: 'in-game', host: `${A} talent tree > ${defence.id}`, state: 'open' }] : []),
+  ];
+  const plan = S.planSessions({ install: { build: '1', branch: 'public' }, protocols: { v: 1, hashVersion: drift.HASH_VERSION, protocols: [
+    { id: 'boss-fight', title: 'one boss fight on this build', kind: 'boss', per: 'class', branch: null, why: 'a test', on: { boss: true }, judge: { split: true, lines: [] }, premise: [] }] },
+  roster, owed, rules, cat, cdb, bosses, foeGating });
+  const onTalent = plan.sessions.find((s) => s.items?.includes(`script-changed:${node}`));
+  ok('the open items are grouped into a session of the character of that class, on the dummy, judged on their own lines - a settled one left out',
+    onTalent?.character?.name === 'Tester' && onTalent.kind === 'dummy' && onTalent.optional && onTalent.judge.lines.includes(node)
+    && !plan.sessions.some((s) => s.items?.includes(`script-changed:${node}-settled`)), JSON.stringify(onTalent));
+  ok('...the boss\'s row is re-measured in the boss fight, which stands for the server-only rule owed',
+    plan.sessions.find((s) => s.id === `boss-fight:${A}`)?.remeasures?.includes(`unit-changed:${boss}`)
+    && JSON.stringify(plan.sessions.find((s) => s.id === `boss-fight:${A}`)?.standsFor) === JSON.stringify(['X.y']));
+  ok('...the world mob\'s is planned nowhere, and says why', plan.unplaced.some((u) => u.item === `unit-changed:${world}` && /world mob - nothing is planned on one/.test(u.why)));
+  if (defence) {
+    ok('...a talent whose every hook answers a blow taken or a block rides a boss fight, not the dummy',
+      plan.sessions.some((s) => s.items?.includes(`script-changed:${defence.id}`) && s.kind === 'boss' && !s.optional), defence.id);
+  }
+} catch (e) { crashed(e); } })();
+
+// The command on this install: the characters off a capture (a synthetic one
+// written here, on this install's own boot, so its snapshot is of this build),
+// the plan printed to its one question, --json writing it, and nothing it
+// does not read taken.
+group('bench sessions: on this install it reads the characters off a capture, prints the plan to its one question, writes it with --json, and refuses --import and a bare --capture');
+if (on) await (async () => { try {
+  const S = await import('../src/sessions.mjs');
+  const { talentRules } = await import('../src/talents.mjs');
+  const { bootFacts } = await import('../src/capture.mjs');
+  const { acquisitionRecord } = await import('../src/sources.mjs');
+  const { dirname } = await import('node:path');
+  const rules = talentRules(cdb);
+  const bosses = S.bossUnits(cdb);
+  const boss = [...bosses.keys()][0];
+  const A = cat.classes[0].unit;
+  const game = dirname(requireBoot());
+  const boot = bootFacts(game);
+  const t0 = Math.max(Date.now(), boot.mtimeMs + 60_000);
+  const dir = mkdtempSync(join(tmpdir(), 'bench-sessions-'));
+  try {
+    const log = join(dir, 'synthetic.csv');
+    writeFileSync(log, ['ts_ms,event,source,target,skill_id,amount,crit,stacks,max_stacks,extra',
+      `${t0},session,,,bench-probe,10,,,,probe=v10;boot_bytes=${boot.bytes};boot_mtime_ms=${Math.floor(boot.mtimeMs / 1000) * 1000}`,
+      `${t0 + 500},snap,Tester,,,,,,,level=25;key=k1`,
+      `${t0 + 500},snap_talent,Tester,,${rules.treeFor(A).trees[0].root},,,1,,`,
+      `${t0 + 1000},inflict,Tester,${boss}#1,Not_A_Model_Skill,90,0,,,affinity=Physical;hits=1;tlvl=1`,
+      ''].join('\n'));
+    const out = join(dir, 'plan.json');
+    const run = spawnSync(process.execPath, [fileURLToPath(new URL('../bin/bench.mjs', import.meta.url)), 'sessions', '--capture', log, '--json', out],
+      { cwd: dir, encoding: 'utf8', maxBuffer: 1 << 26, env: { ...process.env, NO_COLOR: '1', FAREVER_BENCH_UPLOAD_LINK: 'none' }, timeout: 600_000 });
+    const lines = String(run.stdout).split('\n').filter((l) => l.trim());
+    const plan = existsSync(out) ? JSON.parse(readFileSync(out, 'utf8')) : null;
+    ok('bench sessions --capture <log> --json <file>: exit 0, and the plan written', run.status === 0 && !!plan, `${run.status} ${String(run.stderr).slice(-400)}`);
+    ok('...the character\'s class read off its snapshot, its boss fight of this build judged from the capture',
+      plan?.characters?.some((c) => c.name === 'Tester' && c.class === A && c.snapshot?.onThisBuild) && plan.inHand.some((s) => s.id === `boss-fight:${A}` && s.on.boss === boss),
+      JSON.stringify(plan?.characters));
+    ok('...printed under JUDGE FROM THE CAPTURE, and the last line the plan\'s one question, as the JSON says it',
+      lines.some((l) => /^JUDGE FROM THE CAPTURE\s+1$/.test(l)) && lines.some((l) => l.startsWith(`  Tester (${A}, level 25): one boss fight on this build - 1 hits on `))
+      && lines.filter((l) => !/^the plan -> /.test(l)).pop() === plan?.ask?.text, lines.slice(-3).join(' | '));
+    // Whatever the plan spends on this install is in currencies the
+    // acquisition record calls spendable: never the premium one.
+    const spendable = new Set(acquisitionRecord(cdb, { branch: drift.installIdentity(game, { meta: cdb.meta }).branch }).currencies.filter((c) => c.spendable).map((c) => c.id));
+    ok('...and every currency it spends is one the acquisition record calls spendable',
+      [...(plan?.cost?.required ?? []), ...(plan?.cost?.optional ?? [])].every((c) => spendable.has(c.currency)), JSON.stringify(plan?.cost));
+    const imp = spawnSync(process.execPath, [fileURLToPath(new URL('../bin/bench.mjs', import.meta.url)), 'sessions', '--import', log],
+      { cwd: dir, encoding: 'utf8', env: { ...process.env, NO_COLOR: '1', FAREVER_BENCH_UPLOAD_LINK: 'none' }, timeout: 120_000 });
+    ok('--import is refused: bench sessions builds nothing from a build', imp.status !== 0 && /`bench sessions` builds nothing from one/.test(imp.stderr), imp.stderr.trim());
+    const bare = spawnSync(process.execPath, [fileURLToPath(new URL('../bin/bench.mjs', import.meta.url)), 'sessions', '--capture'],
+      { cwd: dir, encoding: 'utf8', env: { ...process.env, NO_COLOR: '1', FAREVER_BENCH_UPLOAD_LINK: 'none' }, timeout: 120_000 });
+    ok('...and so is a --capture that names no file', bare.status !== 0 && /--capture needs a file/.test(bare.stderr), bare.stderr.trim());
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+} catch (e) { crashed(e); } })();
+
 // --- a SOURCE cell and the copy it prices ------------------------------------------
 // A bought piece is made at its row's level (sources.mjs shopLines, read off
 // ent.Element.getBuyTransaction@7643 - inferred), and a row that also drops is
