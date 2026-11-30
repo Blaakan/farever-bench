@@ -7544,7 +7544,17 @@ export function buildSkillPlan(cdb, ctx, cat, combat, { classSkillSlots = CLASS_
       // op37, synchronously, after a `playStep` deferred to the next frame:
       // this instance has summoned nothing yet, and the bees still in the air
       // carry the PREVIOUS instance as their `summonSourceSkill`. The set it
-      // extends is empty. Crediting it stretched a 15-second bee to 16.75 and
+      // extends is empty - on build 26297974, as on the accepted 25959898.
+      // On build 26954612 extendSummonDuration@39011 extends the `summons`
+      // of `this.skill.getSummonSkill()`, which for a status is the skill
+      // that applied it (Status.getSourceSkill@12267), and the summon step
+      // files every bee under that same skill (SkillStep.doApply@48499 ops
+      // 1179 and 1311 - the client's copy, run when it simulates the
+      // server; GM_MassGrab_Passive_Status.onStacksChange@39621 calls the
+      // extend at op 35): there it reaches every bee of an earlier cycle
+      // still out whose Buzzing the same skill applied, and this refusal is
+      // a FLOOR on that build, not a statement that nothing is extended.
+      // Crediting it stretched a 15-second bee to 16.75 and
       // the fight's dps with it, which is the flattering direction on a rider
       // the runtime does not appear to deliver. The capture would settle it -
       // lifetimes clustered at 15s confirm, 18s or more refute - and no

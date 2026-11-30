@@ -7152,7 +7152,10 @@ export function buildCombat(cdb, ctx, assume = {}) {
            'rank-2 area puts on a bee standing in it (the status carried it as a x1.5 DamageModifier ' +
            'affix on build 24452851, and carries no affix on build 25632706) - which is a position this fight does not have; and the rank-3 extension, which extendSummonDuration@6916 scopes to one Status ' +
            'INSTANCE (BaseSkill.getSummons@6247 filters summonSourceSkill == this) while every cycle consumes and ' +
-           'rebuilds that instance, so the set it extends is empty. THE CAPTURE CHECKS WHAT IT CAN, on ' +
+           'rebuilds that instance, so the set it extends is empty (build 26297974; on build 26954612 ' +
+           'extendSummonDuration@39011 extends every summon filed under the skill that applied the status, and ' +
+           'SkillStep.doApply@48499 files the bees there, so the extension reaches the bees of earlier cycles still ' +
+           'out and refusing it is a floor on that build). THE CAPTURE CHECKS WHAT IT CAN, on ' +
            'other players\' Pocket Hives: 190 distinct Buzzing owners, 3,470 applications against 3,374 ' +
            'removals, and 9,616 Summon_Bee bolts. Two readings come straight out of it. The bee\'s ' +
            'cadence: 9,063 gaps between consecutive bolts from one bee, median 2.066s, against the 2.0 ' +
