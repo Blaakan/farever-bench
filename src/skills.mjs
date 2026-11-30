@@ -2626,7 +2626,9 @@ export function buildSkillPlan(cdb, ctx, cat, combat, { classSkillSlots = CLASS_
     return out;
   };
   // Does a guard naming status type `guardType` cover a status typed
-  // `types`? Status.isType@15821 walks each type's `parent` chain, so a
+  // `types`? Status.isType@15821 walks each type's `parent` chain (on build
+  // 26954612 Status.isType@12256 reads $DataCache.STATUS_TYPES, which
+  // $DataCache.initSkills@3341 fills at load walking the same chains), so a
   // Bleed guard covers a Hemorage status and a Poison guard does NOT cover a
   // Poison_Dose one (that row authors no parent).
   const typeCovers = (guardType, types) => (types ?? []).some((t) => {
