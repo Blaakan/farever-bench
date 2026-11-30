@@ -7229,7 +7229,7 @@ export function buildCombat(cdb, ctx, assume = {}) {
            ' hands off to GameObject.consumeStatus@12662, which here only throws (ops 4-6); on build ' +
            '24452851 that body (GameObject.consumeStatus@4564 ops 22-72) took the stacks and then raised onStatusConsumed on every ' +
            'skill and status of the consumer, your hero for a talent\'s script (SkillScript.getSource@38909 ' +
-           'ops 24-33; 18-27 on build 26297974); (2) what the volley does - MageComponent.triggerConduits@21171 also only throws here ' +
+           'ops 24-33); (2) what the volley does - MageComponent.triggerConduits@21171 also only throws here ' +
            '(ops 4-6), and triggerAllConduits@21170 only gathers the conduits and calls it; on build 25632706 ' +
            'the body it was split from (triggerAllConduits@30760 ops 55-131) played each conduit\'s ' +
            'onStartConduit and then raised onConduitTriggers once on every skill and status script of the ' +

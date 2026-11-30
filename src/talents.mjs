@@ -119,6 +119,7 @@ import { skillName, skillNameOrNull } from './cdb.mjs';
 //           held a point; this build's HeroSpecialization.implSetTalentRank@9669,
 //           the one-point edit, dropped that and holds each point to the same
 //           thresholds, tree by tree, and to the same gate.
+//
 //           Build 26297974 has no setTalents and no checkTalentsValidity: its
 //           implSetTalentRank is the one edit, and it still refuses a node
 //           outside the tree whose root holds a point (ops 106-113 find that

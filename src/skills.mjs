@@ -4434,8 +4434,7 @@ export function buildSkillPlan(cdb, ctx, cat, combat, { classSkillSlots = CLASS_
     // GameObject.consumeStatus@12662, a stub here (ops 4-6 throw), whose body on build 24452851
     // (GameObject.consumeStatus@4564 ops 22-72) raised onStatusConsumed on every skill and status of
     // the consumer - your hero, for a talent's script (getSource@38909 ops
-    // 24-33; 18-27 on build 26297974); and MageComponent.triggerConduits@21171,
-    // a stub here, is the
+    // 24-33); and MageComponent.triggerConduits@21171, a stub here, is the
     // part of triggerAllConduits that on build 25632706 (@30760 ops 55-131)
     // played each conduit's onStartConduit and then raised onConduitTriggers
     // once on every skill and status script of the hero. getAllConduits(true)
