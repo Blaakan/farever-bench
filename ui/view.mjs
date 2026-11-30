@@ -10,7 +10,7 @@
 
 import { socketsOf, classOf } from '../src/loadout.mjs';
 import { damageReduction } from '../src/model.mjs';
-import { skillNameOf } from '../src/skills.mjs';
+import { skillName } from '../src/cdb.mjs';
 
 // The character-panel rows, in the game's own display order. `more` is the
 // expandable "More Stats" list, `defence` closes the panel with Armor (plus
@@ -296,11 +296,8 @@ function lineIcon(engine, icons, line) {
 }
 
 function skillRef(engine, icons, id) {
-  const skills = engine.cdb.byId('skill');
-  const s = skills.get(id);
-  // The name the game shows (skillNameOf: filled where the data writes it as
-  // a template), the id where it leaves none.
-  return { id, name: skillNameOf(skills, id) ?? id, icon: s?.gfx?.file ? icons.iconRef(s.gfx) : null };
+  const s = engine.cdb.byId('skill').get(id);
+  return { id, name: skillName(engine.cdb, id), icon: s?.gfx?.file ? icons.iconRef(s.gfx) : null };
 }
 
 /**
@@ -611,12 +608,12 @@ export function buildEnvelope({ engine, loadout, options = {}, metrics, ev, pinn
     targetLabel: ev.target.name,
     fervorScope: engine.opts.assume.fervorScope,
     // Which sheet a status tick is priced off. The CLI writes it and reads it
-    // back (`ENVELOPE_KEYS`); nothing in the UI sets it, so this is the
+    // back (bin/bench.mjs commonSetup); nothing in the UI sets it, so this is the
     // engine's default - recorded because the numbers below were computed
     // under it and the envelope is field for field the CLI's.
     tickSource: engine.opts.assume.tickSource,
     // The frame rate every cast was priced at (damage.mjs `frameCost`), read
-    // back by --build the same way (`ENVELOPE_KEYS`).
+    // back by --build the same way (commonSetup).
     fps: engine.opts.assume.fps,
     stars: options.stars ?? 'max',
     rank: options.rank ?? 3,

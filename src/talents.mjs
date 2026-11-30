@@ -81,7 +81,8 @@
 // ---------------------------------------------------------------------------
 
 import { judgeReleaseStatus } from './sources.mjs';
-import { ADD_STATUS, SKILL_ALIAS, liveScript, skillNameOf } from './skills.mjs';
+import { ADD_STATUS, SKILL_ALIAS, liveScript } from './skills.mjs';
+import { skillName, skillNameOrNull } from './cdb.mjs';
 
 // ---------------------------------------------------------------------------
 // THE RULE is the client's, transcribed from its bytecode and cited by name,
@@ -135,50 +136,10 @@ export const TALENT_CONSTANTS = {
   MaxLevel: 'the level the bench prices at by default, and so the talent points a default run spends',
 };
 
-// A tree goes by its root's name, and a root's texts.name can be a term link:
-// Mage_Talent_SparkGolem's is "[Mage_SparkGolem]", which the game prints
-// "Spark Golem". The link names the first row with that id in these sheets,
-// in this order - the table ui/api.mjs `fillLinks` walks, which is the
-// game's own link pass, and is read here in its plain form: `[id]`, no
-// option, no declension letters (a name in its `v` form). Until src/ has a
-// link pass of its own that this module can import, this is the table
-// ui/api.mjs `fillLinks` walks - ui/api.mjs itself cannot be imported here
-// (it imports engine.mjs, which imports this module). A link no sheet holds
-// keeps its id, as in game. Each sheet is read by its literal name, so the
-// suite's sheet lint sees it.
-const TERM_SHEETS = [
-  [(cdb, id) => cdb.byId('gameTerm').get(id), (r) => r.texts?.name],
-  [(cdb, id) => cdb.byId('attribute').get(id), (r) => r.name],
-  [(cdb, id) => cdb.byId('affinity').get(id), (r) => r.name],
-  [(cdb, id) => cdb.byId('unit').get(id), (r) => r.texts?.name],
-  [(cdb, id) => cdb.byId('faction').get(id), (r) => r.texts?.name],
-  [(cdb, id) => cdb.byId('icon').get(id), (r) => r.name],
-  [(cdb, id) => cdb.byId('item').get(id), (r) => r.texts?.name],
-  [(cdb, id) => cdb.byId('rarity').get(id), (r) => r.name],
-  [(cdb, id) => cdb.byId('itemType').get(id), (r, cdb) => {
-    let t = r;
-    for (let hops = 0; t && t.texts?.name == null && hops < 16; hops++) t = t.inherit ? cdb.byId('itemType').get(t.inherit) : null;
-    return t?.texts?.name;
-  }],
-  [(cdb, id) => cdb.byId('skill').get(id), (r, cdb) => r.texts?.name ?? cdb.byId('skill').get(r.texts?.refs?.ref)?.texts?.name],
-  [(cdb, id) => cdb.byId('statusType').get(id), (r) => r.texts?.name],
-  [(cdb, id) => cdb.byId('gameBeat').get(id), (r) => r.texts?.name],
-  [(cdb, id) => cdb.byId('aptitude').get(id), (r) => r.name],
-];
-function linkedName(cdb, text) {
-  return String(text).replace(/\[([!;A-Za-z0-9][A-Za-z0-9_]+)\]/g, (whole, raw) => {
-    const id = raw.replace(/[!;]/g, '');
-    for (const [rowOf, nameOf] of TERM_SHEETS) {
-      let row = null;
-      try { row = rowOf(cdb, id); } catch { /* a sheet this data.cdb does not have */ }
-      if (!row) continue;
-      const n = nameOf(row, cdb);
-      const plain = typeof n === 'string' ? n : n?.v;
-      return typeof plain === 'string' && plain ? plain : id;
-    }
-    return id;
-  });
-}
+// A tree goes by its root's name, by the client's rule (cdb.mjs skillName):
+// a root's texts.name can be a term link - Mage_Talent_SparkGolem's is
+// "[Mage_SparkGolem]", which the game prints "Spark Golem" - and the rule
+// fills it through the game's link pass, as every printed name is.
 
 /**
  * The trees of every class and each node's release gate, out of the data
@@ -231,7 +192,7 @@ export function talentTreeReader(cdb) {
   // Every tree of a class, each with its own root and nodes, in the data's
   // order (the order the client looks in), and the nodes of all of them
   // together. A node carries its tree: its index, its root and the name the
-  // tree goes by (its root's, links filled - `linkedName` above).
+  // tree goes by (its root's, by the client's rule - above).
   const treeCache = new Map();
   function treeFor(unitId) {
     let t = treeCache.get(unitId);
@@ -239,18 +200,17 @@ export function talentTreeReader(cdb) {
     const trees = [];
     const nodes = [];
     (units.get(unitId)?.talentTrees ?? []).forEach((tr, index) => {
-      const raw = skills.get(tr.root)?.texts?.name;
-      const name = typeof raw === 'string' && raw ? linkedName(cdb, raw) : tr.root;
+      const name = skillNameOrNull(cdb, tr.root) ?? tr.root;
       const own = (tr.talents ?? []).filter((x) => x?.skill).map((x) => ({
         skill: x.skill,
         tier: x.tier ?? 0,
         // The branch's NAME is for printing. The rule asks its INDEX, as the
-        // client does: checkTalentsValidity@9673 (ops 257-266) compares each
+        // client does: checkTalentsValidity@9673 (ops 257-266, build 26790459) compares each
         // node's branch with the literal 0 and with the other's, so index 0 is
         // the Root branch whatever the enum calls it.
         branch: branchNames?.[x.branch ?? 0] ?? ((x.branch ?? 0) === 0 ? 'Root' : `#${x.branch}`),
         branchIndex: x.branch ?? 0,
-        name: skills.get(x.skill)?.texts?.name ?? x.skill,
+        name: skillName(cdb, x.skill),
         root: tr.root,
         tree: index,
         treeName: name,
@@ -524,7 +484,7 @@ export function buildTalentPlan(cdb, ctx, cat, combat, plan) {
   for (const row of cdb.lines('skill')) {
     if (!row.props?.status || !row.script) continue;
     const kept = combat.profile(row.id, 1)?.swingPlay?.keptBy;
-    if (kept) keeps.set(kept, row.texts?.name ?? row.id);
+    if (kept) keeps.set(kept, skillName(cdb, row.id));
   }
   // A status's rows in words: "+15% DamageModifier, +5 MagicMastery".
   const gives = (affixes) => (affixes ?? []).map((a) => {
@@ -545,7 +505,7 @@ export function buildTalentPlan(cdb, ctx, cat, combat, plan) {
         if (!name && plan.releaseCounterOf(tr.root, 1)?.status === statusId) name = skills.get(tr.root)?.texts?.name ?? null;
       }
     }
-    name ??= skillNameOf(skills, statusId) ?? statusId;
+    name ??= skillName(cdb, statusId);
     stateNames.set(statusId, name);
     return name;
   };
@@ -573,8 +533,8 @@ export function buildTalentPlan(cdb, ctx, cat, combat, plan) {
     const body = liveScript(s?.script ?? '');
     const vars = combat.profile(skillId, rank)?.vars ?? s?.vars ?? {};
     const pc = (x) => `${+(x * 100).toFixed(2)}%`;
-    const nm = (id) => skills.get(id)?.texts?.name ?? id;
-    const sn = (id) => skillNameOf(skills, id) ?? id;
+    const nm = (id) => skillName(cdb, id);
+    const sn = (id) => skillName(cdb, id);
     const val = (x) => { const m = /^\s*vars\.(\w+)\s*$/.exec(x ?? ''); return m ? vars[m[1]] : Number(x); };
     const alias = new Map([...body.matchAll(new RegExp(SKILL_ALIAS.source, 'g'))].map((m) => [m[1], m[2]]));
     const idOf = (tok) => { const t = String(tok ?? '').replace(/^Skill\./, ''); return skills.has(t) ? t : (alias.get(t) ?? null); };
@@ -823,7 +783,7 @@ export function buildTalentPlan(cdb, ctx, cat, combat, plan) {
       const find = (list) => list.find((x) => x.id === skillId);
       let label = null;
       if (named) part = { named: true, label: `named - ${named.kind}`, what: named.why };
-      else if (skillId === b.host) label = `a blade per movement press and ${b.laidBy.map((id) => skills.get(id)?.texts?.name ?? id).join(', ')}, `
+      else if (skillId === b.host) label = `a blade per movement press and ${b.laidBy.map((id) => skillName(cdb, id)).join(', ')}, `
         + `${b.cap} at most for ${b.life}s, thrown by the chain's finisher (${fx(b.host, b.shotStep)} each)`;
       else if (b.phantom?.id === skillId) label = `${pct(b.phantom.chance)} of attacks throw an orbiting ${b.orbit?.name ?? 'blade'}, which stays`;
       else {
@@ -971,7 +931,7 @@ export function buildTalentPlan(cdb, ctx, cat, combat, plan) {
     const unpaidLabel = (g) => `+${g.amount} ${g.atb} `
       + (g.hook === 'onUpdate' ? 'on a clock its own script keeps (onUpdate), which this reader does not follow'
         : g.needsSkill
-          ? `on a use of ${skills.get(g.needsSkill)?.texts?.name ?? `the row ${g.needsSkill}`}, an event this reader does not put on the fight's clock`
+          ? `on a use of ${skills.has(g.needsSkill) ? skillName(cdb, g.needsSkill) : `the row ${g.needsSkill}`}, an event this reader does not put on the fight's clock`
           : `on an event this fight does not raise${g.hook ? ` (${g.hook})` : ''}`);
     // WHAT THE FIGHT PRICES THROUGH A CHANNEL OF ITS OWN, which is neither an
     // affix nor an effect nor a modifier and so read "nothing" here while the
@@ -1027,7 +987,7 @@ export function buildTalentPlan(cdb, ctx, cat, combat, plan) {
     // A heal share of ONE NAMED ROW's damage names the row: "of it healed
     // back one-skill" says neither what "it" is nor which skill.
     const healOf = (m) => (m.field === 'healShare' && m.scope === 'one-skill' && m.skill
-      ? `${Math.round(m.amount * 100)}% of ${cdb.byId('skill').get(m.skill)?.texts?.name ?? m.skill}'s damage healed back` : null);
+      ? `${Math.round(m.amount * 100)}% of ${skillName(cdb, m.skill)}'s damage healed back` : null);
     const modLabel = readMods.length
       ? [...new Set(readMods.map((m) => healOf(m) ?? (`${m.amount > 0 ? '+' : ''}${Math.round(m.amount * 100)}% `
         + `${FIELD[m.field] ?? m.field} ${SCOPE[m.scope] ?? m.scope}`.trim()
@@ -1068,9 +1028,9 @@ export function buildTalentPlan(cdb, ctx, cat, combat, plan) {
       // lays none. Said with it: the fight plays it so, sim.mjs `auraLay`.)
       ...companions.filter((c) => c.affixes.length).map((c) => `${gives(c.affixes)} while ${stateName(c.while)} stands`
         + (c.evalGated ? `, laid only when ${stateName(c.while)} is added while it already stands (never on the count's fresh entry)` : '')),
-      ...gain.resets.map((r) => `resets ${r.mainWeapon ? 'your main-hand weapon skills' : (skills.get(r.target)?.texts?.name ?? r.target)} on entering ${stateName(r.on)}`),
+      ...gain.resets.map((r) => `resets ${r.mainWeapon ? 'your main-hand weapon skills' : (skillName(cdb, r.target))} on entering ${stateName(r.on)}`),
       ...gain.statuses.filter((g) => g.via === 'step' && skills.get(g.status)?.duration > 0)
-        .map((g) => `${skillNameOf(skills, g.status) ?? g.status} for ${skills.get(g.status).duration}s on entering ${stateName(g.on)}`),
+        .map((g) => `${skillName(cdb, g.status)} for ${skills.get(g.status).duration}s on entering ${stateName(g.on)}`),
       ...lengthens.map((x) => `+${x.amount}s to ${stateName(x.status)} per combo finisher while it stands`),
     ];
     // A CHAIN A SWING'S HIT SETS OFF, which the fight plays (skills.mjs
@@ -1085,23 +1045,23 @@ export function buildTalentPlan(cdb, ctx, cat, combat, plan) {
     const pcOf = (x) => `${+(x * 100).toFixed(2)}%`;
     const chainLabels = [
       ...(chainOwn ? [`${pcOf(chainOwn.share)} of each hit of your combo finisher`
-        + (chainOwn.by && have?.has(chainOwn.by) ? `, and of a base attack on ${skills.get(chainOwn.by)?.texts?.name ?? chainOwn.by}'s roll,` : '')
+        + (chainOwn.by && have?.has(chainOwn.by) ? `, and of a base attack on ${skillName(cdb, chainOwn.by)}'s roll,` : '')
         + ` while ${stateName(chainOwn.while)} stands, as a ${chainOwn.affinity ?? 'Physical'} hit on the enemy hit and up to ${chainOwn.count - 1} more within ${chainOwn.range}`] : []),
-      ...(chainBy ? [`${pcOf(chainBy.c.byChance)} of your base attacks set off ${skills.get(chainBy.x)?.texts?.name ?? chainBy.x}'s chain while ${stateName(chainBy.c.while)} stands`] : []),
+      ...(chainBy ? [`${pcOf(chainBy.c.byChance)} of your base attacks set off ${skillName(cdb, chainBy.x)}'s chain while ${stateName(chainBy.c.while)} stands`] : []),
       // ...and what a node does on such a row's hits, which the fight plays
       // where that row's line fires (`playedHitRiders`).
       ...playedHitRiders(skillId, rank).map((h) => {
-        const row = skillNameOf(skills, h.on) ?? h.on;
+        const row = skillName(cdb, h.on);
         if (h.kind === 'weapon-cooldown') return `${h.seconds}s off your weapon skills each time ${row} deals damage`;
         const st = skills.get(h.status);
-        return `${skillNameOf(skills, h.status) ?? h.status} (${gives(st?.affixes)}, ${st?.duration}s) on the enemy ${row} hits`
+        return `${skillName(cdb, h.status)} (${gives(st?.affixes)}, ${st?.duration}s) on the enemy ${row} hits`
           + (h.chance < 1 ? `, ${pcOf(h.chance)} of the time` : '');
       }),
       // ...and the armour a talent takes off one named row's hits, which the
       // fight carries to that row (skills.mjs, Piercing Light on Sunlight).
       ...(s?.type != null && (cdb.enumValues('skill', 'type')[s.type] ?? '') === 'Talent'
         ? (combat.profile(skillId, rank)?.armorIgnores ?? []).filter((a) => a.skill && a.skill !== skillId)
-          .map((a) => `${pcOf(a.amount)} of the target's ${a.field === 'armorIgnore' ? 'Armor' : 'MagicArmor'} ignored on ${skillNameOf(skills, a.skill) ?? a.skill}'s hits`)
+          .map((a) => `${pcOf(a.amount)} of the target's ${a.field === 'armorIgnore' ? 'Armor' : 'MagicArmor'} ignored on ${skillName(cdb, a.skill)}'s hits`)
         : []),
     ];
     const fightLabels = [
@@ -1180,7 +1140,7 @@ export function buildTalentPlan(cdb, ctx, cat, combat, plan) {
       // press, not a buff worn.)
       kind: affixes.length ? 'affix'
         : buffs.length ? (buffs.every((b) => b.trigger?.on === 'cast-of' && b.duration > 0)
-          ? buffs.map((b) => `enters ${stateName(b.status)} for ${b.duration}s on every ${skills.get(b.trigger.skill)?.texts?.name ?? b.trigger.skill} you cast (${gives(b.affixes)})`).join(', ')
+          ? buffs.map((b) => `enters ${stateName(b.status)} for ${b.duration}s on every ${skillName(cdb, b.trigger.skill)} you cast (${gives(b.affixes)})`).join(', ')
           : 'status')
         : dots.length ? `${Math.round(dots[0].pool.fraction * 100)}% of `
           + `${dots[0].pool.magic ? 'magic' : dots[0].pool.physical ? 'physical' : 'its'} `
@@ -1647,7 +1607,7 @@ export function buildTalentPlan(cdb, ctx, cat, combat, plan) {
     {
       const bare = plan.cooldownWindowOf(skillId, { rank: 3, runes: new Set() });
       const w = plan.cooldownWindowOf(skillId, { rank: 3, runes: new Set([runeId]) });
-      const named = (id) => w?.overrides?.find((o) => o.target === id)?.targetName ?? skills.get(id)?.texts?.name ?? id;
+      const named = (id) => w?.overrides?.find((o) => o.target === id)?.targetName ?? skillName(cdb, id);
       if (w?.rampUp && !bare?.rampUp) {
         what.push(`inside ${w.statusName}, each ${named(w.rampUp.target)} adds a stack before its hit, `
           + `+${Math.round(w.rampUp.per * 100)}% ${named(w.rampUp.target)} damage a stack`);
@@ -1790,7 +1750,7 @@ export function buildTalentPlan(cdb, ctx, cat, combat, plan) {
       if (runes.length < 2) continue;
       out.push({
         key: `rune/${id}`, skill: id,
-        name: skills.get(id)?.texts?.name ?? id,
+        name: skillName(cdb, id),
         options: runes, slots: 1,
       });
     }

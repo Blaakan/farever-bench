@@ -28,7 +28,7 @@ import { tmpdir } from 'node:os';
 import { fileURLToPath } from 'node:url';
 import { createIconService, cacheName, fileStamp, parseRect,
          sliceRectRgba } from '../icons.mjs';
-import { openPak } from './pak.mjs';
+import { openPak } from '../../src/lib/pak.mjs';
 import { parseDds } from './dds.mjs';
 import { decodeBc7 } from './bc7.mjs';
 import { encodePng } from './png.mjs';

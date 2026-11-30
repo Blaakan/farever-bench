@@ -5,10 +5,19 @@ The HTTP contract between `ui/server.mjs`+`ui/api.mjs` (backend) and `ui/web/*`
 single source of truth — if an implementation disagrees with it, fix one or the
 other, never silently diverge.
 
-Engine facts referenced here were re-read against the September 30 update
-(Steam build 25782799, cdb 58a792af, hlboot 5f288029); see the pitfalls at the
-bottom. The sample values in the JSON blocks are illustrations of the shape,
-not pins — `ui/lib/check-api.mjs` holds the assertions.
+Engine facts referenced here were last re-read against the September 30
+update (Steam build 25782799); see the pitfalls at the bottom. A count that
+moves with the game - how many rows are withheld, how many infusions can be
+learned - is not written here: the route that serves it, and `bench audit`,
+give it for the install in front of them, and `GET /api/bootstrap`'s
+`meta.accepted` says whether that install's data.cdb and hlboot.dat are the
+ones the model was accepted on (the level files are not compared there, so a
+patch that ships only level files reads as the accepted build; `bench update`
+compares them once an acceptance has recorded them in the fingerprint, and
+says n/a for them until then). The sample values in the JSON blocks are
+illustrations of the shape, not pins — `ui/lib/check-api.mjs` holds the
+assertions, and the suite holds the field names of `meta.accepted` to the
+function that builds it.
 
 ## Conventions
 
@@ -115,14 +124,25 @@ Static-per-session data, fetched once at startup.
 ```jsonc
 {
   "meta": { "version": "0.1.0", "cdbSha": "…", "bootSha": "…", "game": "E:\\…",
-            // null when no fingerprint is committed (model/fingerprint.json)
-            "accepted": null | { "at": "2026-08-11T…", "cdbSame": false,
-                                 "bootSame": false, "same": false },
-            // the CLI's own sentence, word for word, when this install is not
-            // the build the model was accepted on; null when it is. The page
-            // shows it as a strip for the whole session and `bench ui` prints
-            // it under its banner.
-            "notice": null | "this install is not the build the model was accepted on (2026-08-11) - run bench update" },
+            // null when the copy carries neither model/accepted-build.json
+            // nor model/fingerprint.json; `at` is when the model was accepted.
+            // The level files are not read for it, so `levelsSame` is true
+            // (src/drift.mjs acceptedBuild: unread, they are no difference).
+            // `steam` is the Steam build, branch and verdict the acceptance
+            // recorded (null when it predates the bench reading Steam's
+            // files); `owed` the checks it left open, by need (null when it
+            // left none, or no ledger is there).
+            "accepted": null | { "at": "<ISO time>", "cdbSame": false,
+                                 "bootSame": false, "levelsSame": true,
+                                 "same": false,
+                                 "steam": null | { "build": "26297974", "branch": "public", "verdict": "live", … },
+                                 "owed": null | { "in-game": 3, "model": 1, … } },
+            // the CLI's own sentence, word for word, when this install's
+            // data.cdb or hlboot.dat is not the accepted build's (`same`
+            // false; the level files are not compared); null when both are.
+            // The page shows it as a strip for the whole session and `bench
+            // ui` prints it under its banner.
+            "notice": null | "this install is not the build the model was accepted on (<the date of at>) - run bench update" },
   "classes": [ { "unit": "Mage", "aptitude": "Wizard", "name": "Mage",
                  "color": "#48b0c5", "icon": {…}, "flagIcon": {…},
                  "armorReduction": 0.25 } ],
@@ -193,8 +213,10 @@ itself says hands the PATTERN out: the catalog's source reader
 and `why` is its sentence, verbatim. `obtainable` is `state !== "unreleased"`,
 which is the optimizer's own default: an infusion is offered unless it is
 SHOWN to be unobtainable, so one whose source could not be judged
-(`"unknown"`) is offered. On this build 11 of 15 are obtainable; the four that
-are not drop only from Heroic bosses whose Heroic the client refuses to open.
+(`"unknown"`) is offered. How many are obtainable is this list's to say for
+the install it reads, and `bench audit` says it in a sentence, naming the
+ones that are not and why - one a Heroic boss alone drops, in a dungeon whose
+Heroic the client refuses to open, is not.
 `faction` is the pattern item's — the faction whose pieces the infusion
 lights the bonus line of — and `factionName` is the name the `faction` row
 prints: `Bee` is "Apix", and the three `Infusion_Nightling_*` are of faction
@@ -329,10 +351,11 @@ each comes back in `withheld` instead — the same row shape, plus
 | `unreleased` | `cat.release(item).state === "unreleased"` — nothing in the install hands the row out | "nothing in this install hands it out - " + the reader's sentence |
 | `level` | `cat.minInstanceLevel(item) > level` — every open source makes the row above the character | "a copy of it only exists at level N - every source of it makes it there (" + the reader's sentence + ")"; `floor` is N |
 
-On this build that is 26 Epic rows whose only loot tables nothing points at
-(the first kind, whatever the level), and - below level 25 - the Epic armour
-and trinkets a Heroic boss or one of the two gear caches hands out (the
-second: each makes its loot at the cap). A row the character is merely too low to WEAR
+Which rows those are on an install, `withheld` lists (and `bench audit` counts
+the first kind): rows whose only loot tables nothing points at (the first
+kind, whatever the level), and - below the level cap - the Epic armour and
+trinkets a Heroic boss or a gear cache hands out (the second: each makes its
+loot at the cap). A row the character is merely too low to WEAR
 (`item.minLevel`) is in neither list, as before. The picker shows the
 withheld rows apart, dimmed, each with its `why`; they can still be equipped
 — a person may, a search never picks one — and `/api/tooltip/item` repeats
@@ -341,8 +364,8 @@ withholds nothing at all and `withheldNote` says which store and why: an
 empty `withheld` then means "could not tell".
 
 Augments go through the same reader (`cat.augmentCandidates` drops an
-unreleased one from `bootstrap.augments`); none is unreleased on this build,
-and the augment picker has no withheld list.
+unreleased one from `bootstrap.augments`), and the augment picker has no
+withheld list: an augment nothing hands out is not offered at all.
 
 ### Which rows can carry an infusion
 
@@ -701,9 +724,9 @@ Only a piece the game would let carry an infusion can count
 (`HInfusion.canBeInfused`, three tests on the item row): its type chain
 reaches `Armor` — the eight worn-armour types, not jewellery and not a
 trinket — its rarity is at least the constant `Item_InfusionMinRarity`'s
-(Epic on this build), and it has a faction (`props.factionOrigin`, else
-`faction`). A loadout with an `infusion` written on anything else never
-reaches a count: it is an illegal build and the answer is the `illegal`
+(`bootstrap.constants.infusion.minRarity` serves it), and it has a faction
+(`props.factionOrigin`, else `faction`). A loadout with an `infusion`
+written on anything else never reaches a count: it is an illegal build and the answer is the `illegal`
 sentence naming the piece and the test it fails, exactly as `/api/sheet`
 answers it. (A necklace and a ring carrying one used to light "(2) Set".)
 
@@ -738,8 +761,9 @@ attack twice" was described at the blanket rank 3 as 6%.
   `conds.equalRank == rank`, or neither and rank 1; `==`, so a stat line is
   printed once, on the set that turns it on). The affix is printed by the
   `affix` row's own template, not composed: "+2.5% Critical Chance",
-  "-4% Vitality". Every infusion on this build authors an empty second
-  sentence and a `minRank: 2` affix, so its "(4) Set" line is the stat line.
+  "-4% Vitality". An infusion that authors an empty second sentence and a
+  `minRank: 2` affix - every one did on the September 30 update - has the
+  stat line alone as its "(4) Set" line.
 
 `active` is `<held rank> >= <this entry's rank>`; `hiddenWhenMerged` is the
 row's `HiddenWhenMerged` flag, set on lines that merely restate a number the
@@ -1833,8 +1857,9 @@ accepts `atlas:<cellIndex>` as the path for `farever-atlas-icons.dds` cells
 9. Rune display text is `mastery[].text` (singular); statusType/itemType/
    gameTerm names nest `.name.v`.
 10. Desc templates are the GAME's grammar, not a convention — port
-    `HText.makeSkillText` (src/const/HText.hx:1058 on this build; the findexes
-    are in `api.mjs`) rather than inventing one. The token is
+    `HText.makeSkillText` (src/const/HText.hx; `api.mjs` cites its findexes
+    and lines, and `bench update` checks those citations on every build)
+    rather than inventing one. The token is
     `::(-?)(ref([\d]*)_)?([a-zA-Z]+)([\d]*)(%?)(#?)::`, so **trailing digits
     are an index, not part of the name**: `val1` is the name `val` at index 0
     and `dmg2` the name `dmg` at index 1. Resolution runs whole-name specials
@@ -1875,7 +1900,7 @@ accepts `atlas:<cellIndex>` as the path for `farever-atlas-icons.dds` cells
     them as a declension (`[Attack]s` → the row's `plural`), and every other
     sheet — and an unresolved term, which prints its raw id — DROPS them
     (`[Shield]s`, an attribute, prints "Shield").
-    `D:\Gits\farever-mods\tools\gen-atlas.mjs` (~line 1290) has an older,
+    Blaakan/farever-mods `tools/gen-atlas.mjs` (~line 1290) has an older,
     smaller version of the same substitution and no magnitudes at all.
 17. Which effect `::dmgN::` names comes off `HSkill.getEffectIndex`,
     which walks the RAW `steps[].effects[]` with no rank filter and no

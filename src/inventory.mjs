@@ -39,6 +39,53 @@
 import { existsSync, readFileSync, readdirSync } from 'node:fs';
 import { join } from 'node:path';
 import { emptyLoadout, infusionSets } from './loadout.mjs';
+import { unreadFields } from './capture.mjs';
+
+// A WEAPON SKILL'S RANK decides whole hooks - a script that opens `if (rank
+// >= 3)` is invisible below it - and neither source here records one: the
+// dump has the item, and the snapshot's snap_wskill names the slotted skill
+// and its weapon, no rank. The game answers 1 for a skill the character has
+// no entry for (Progress.getWeaponSkillRank@9384 reads the weapon-skill map
+// alone and returns 1 when it has none; its caller, Progress.getSkillRank,
+// raises that to a reputation's rank where one grants more, and floors it at
+// 1). Ranks are kept per SKILL, not per
+// weapon: a weapon whose skills this character holds no rank for is rank 1
+// on them, and a bought copy of a weapon keeps the ranks its skills already
+// hold. The rank the bench prices instead is a choice - said in
+// charsheet.mjs's words for the same gap, with the rank that applies and
+// where it came from.
+//
+//   rank     { value, from }: from 'flag' (a typed --rank), 'build' (a
+//            --build file's), 'sheet' (an imported sheet's) or 'default'
+//   lead     what the source says of ranks: a dump records none; a snapshot
+//            holds no rank in a field this bench reads - which is not the
+//            same as recording none
+//   unread   what a snapshot carries that nothing here reads, name -> rows:
+//            its row kinds (capture.mjs `unread`) and the fields of the rows
+//            it does read ('snap_wskill rank', capture.mjs unreadFields) - a
+//            newer probe's rows or fields may hold the rank, so they are
+//            named beside it
+export function rankGap(rank, { lead = 'weapon-skill ranks are not recorded', unread = null } = {}) {
+  const v = rank?.value != null ? ` (${rank.value})` : '';
+  const applies = rank?.from === 'flag' ? `--rank ${rank.value} applies`
+    : rank?.from === 'build' ? `the --build file's rank${v} applies`
+      : rank?.from === 'sheet' ? `the imported sheet's rank${v} applies`
+        : `the bench's default rank${v} applies`;
+  const kinds = Object.entries(unread ?? {});
+  return `${lead} - ${applies}`
+    + (kinds.length ? ` - the snapshot carries what it does not read (${kinds.map(([k, n]) => `${k} ${n}`).join(', ')}), which may hold one` : '');
+}
+
+// What a snapshot carries that nothing here reads, as rankGap's `unread`: its
+// row kinds, then each field of a row it reads ('snap_wskill rank') - the
+// snap_gear keys left out, which the gear-keys gap names on its own.
+export function unreadNamed(snap) {
+  const out = { ...(snap?.unread ?? {}) };
+  for (const [kind, fields] of Object.entries(unreadFields(snap, { gearKeys: false }))) {
+    for (const [f, n] of Object.entries(fields)) out[`${kind} ${f}`] = n;
+  }
+  return out;
+}
 
 // A loadout from a capture's own build snapshot, which is strictly better
 // evidence than the login-time dump: it was written while the damage rows were
@@ -49,7 +96,7 @@ import { emptyLoadout, infusionSets } from './loadout.mjs';
 // caller can hand to the model, and `attrs` - the hero's live sheet, which is
 // what a stat-level disagreement should be checked against rather than
 // re-derived.
-export function fromSnapshot(cat, snap, { level = null, unit = null } = {}) {
+export function fromSnapshot(cat, snap, { level = null, unit = null, rank = null } = {}) {
   const dumpish = {
     character: snap.actor,
     inventory: {
@@ -263,6 +310,12 @@ export function fromSnapshot(cat, snap, { level = null, unit = null } = {}) {
   // worn, so nothing here prices it (capture.mjs snapshots, THE BAG).
   if (snap.bag) built.bag = snap.bag;
 
+  const unreadKinds = Object.entries(snap.unread ?? {});
+  const unreadKeys = Object.entries(snap.unreadGearKeys ?? {});
+  // ...and every other field of a row this reads (a rank on snap_wskill, as
+  // a key or in `stacks`), named as kind and field.
+  const unreadOther = Object.entries(unreadFields(snap, { gearKeys: false }))
+    .flatMap(([kind, fields]) => Object.entries(fields).map(([f, n]) => [`${kind} ${f}`, n]));
   built.gaps = [
     ...infusionGaps,
     unplacedSockets.length
@@ -280,7 +333,24 @@ export function fromSnapshot(cat, snap, { level = null, unit = null } = {}) {
       : null,
     ...built.gearGaps.map((g) => g.replace(/\bthis dump\b/g, 'this snapshot').replace(/\bthe dump\b/g, 'the snapshot')),
     ...(snap.errors ?? []).map((e) => `the probe reported it could not read ${e.what}: ${e.why}`),
-    'consumables and persistent buffs are still not captured',
+    // What the snapshot carries that nothing here reads (capture.mjs: a row
+    // kind or key a newer probe adds is named, never dropped).
+    unreadKinds.length
+      ? `the snapshot carries rows this bench does not read: ${unreadKinds.map(([k, n]) => `${k} (${n})`).join(', ')} - a newer probe's; nothing in them reached the build`
+      : null,
+    unreadKeys.length
+      ? `the snapshot's gear rows carry keys this bench does not read: ${unreadKeys.map(([k, n]) => `${k} (${n})`).join(', ')}`
+      : null,
+    unreadOther.length
+      ? `the snapshot's rows carry fields this bench does not read: ${unreadOther.map(([k, n]) => `${k} (${n})`).join(', ')}`
+      : null,
+    rankGap(rank, { lead: 'no weapon-skill rank is in a field this bench reads', unread: unreadNamed(snap) }),
+    // Said by what was read: a probe that wrote the statuses standing on the
+    // hero (snap_buff) recorded them, and the build does not read them.
+    snap.buffs?.length
+      ? `consumables and persistent buffs are not read - the snapshot names ${snap.buffs.length} status${snap.buffs.length === 1 ? '' : 'es'} `
+        + `standing when it was written (${snap.buffs.slice(0, 4).map((b) => b.id).join(', ')}${snap.buffs.length > 4 ? ', ...' : ''}), and none of them reached the build`
+      : 'consumables and persistent buffs are still not captured',
   ].filter(Boolean);
   return built;
 }
@@ -368,7 +438,7 @@ const DUMP_RARITY = ['Common', 'Uncommon', 'Rare', 'Epic', 'Legendary'];
 // Anything that is not combat gear (a pickaxe, a teleport stone, a bag) has no
 // combat slot and is skipped; it is reported in `ignored` rather than dropped
 // silently, so a piece the catalog fails to recognise cannot hide there.
-export function toLoadout(cat, dump, { level = null, unit = null } = {}) {
+export function toLoadout(cat, dump, { level = null, unit = null, rank = null } = {}) {
   const equipped = dump.inventory?.equipped ?? [];
   const runes = dump.jobs?.runes ?? [];
 
@@ -524,6 +594,7 @@ export function toLoadout(cat, dump, { level = null, unit = null } = {}) {
       'talents are not in the dump - only runes are',
       'consumables and persistent buffs are not in the dump',
       level === null ? `character level assumed ${lvl} from the highest equipped item` : null,
+      rankGap(rank),
       ...gearGaps,
     ].filter(Boolean),
   };

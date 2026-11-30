@@ -55,7 +55,7 @@ function rng(seed) {
   };
 }
 
-export const ALWAYS = { kind: 'always' };
+const ALWAYS = { kind: 'always' };
 
 /** A condition as a short string, which is also how it is printed. */
 export function condLabel(c, nameOf = (x) => x) {
@@ -81,7 +81,7 @@ const condKey = (c) => JSON.stringify(c);
 // use two constantly - `buff.x.up & rage>=10` - and three occasionally; past
 // that a list stops being something a person can follow, and every extra term
 // multiplies the neighbourhood.
-export const MAX_TERMS = 3;
+const MAX_TERMS = 3;
 
 const terms = (c) => (c.kind === 'and' ? c.all : c.kind === 'always' ? [] : [c]);
 

@@ -142,8 +142,9 @@
 // ---------------------------------------------------------------------------
 
 import { randomBytes, createHash } from 'node:crypto';
-import { deflateRawSync, inflateRawSync } from 'node:zlib';
+import { inflateRawSync } from 'node:zlib';
 import { readFileSync } from 'node:fs';
+import { zipBytes, ZipError, crc32, toBytes } from './lib/zip.mjs';
 import {
   readSheet, recordedSheet, reportItems as sheetReportItems, SheetError, benchVersion, logClass,
   dumpClassFromLog, classVouch, detectSheetDialect, heldRankable, SHEET_FORMAT,
@@ -324,121 +325,21 @@ export function formUrl(pub = null) {
 // The zip
 // =============================================================================
 
-// CRC-32 (the zip and gzip polynomial, reflected), by table. node:zlib has
-// crc32 only from Node 22, and the bench runs on 18.
-const CRC_TABLE = (() => {
-  const t = new Uint32Array(256);
-  for (let n = 0; n < 256; n++) {
-    let c = n;
-    for (let k = 0; k < 8; k++) c = c & 1 ? 0xedb88320 ^ (c >>> 1) : c >>> 1;
-    t[n] = c >>> 0;
-  }
-  return t;
-})();
-function crc32(buf) {
-  let c = 0xffffffff;
-  for (let i = 0; i < buf.length; i++) c = CRC_TABLE[(c ^ buf[i]) & 0xff] ^ (c >>> 8);
-  return (c ^ 0xffffffff) >>> 0;
-}
-
-// The MS-DOS time and date a zip entry carries, from a Date's UTC fields: a
-// zip has no time zone, and reading the local one would make the same
-// bundle's bytes depend on the machine that built it. Clamped to what the
-// format can hold (1980 to 2107, even seconds).
-function dosStamp(date) {
-  let d = date instanceof Date ? date : new Date(date ?? Date.now());
-  if (!Number.isFinite(d.getTime()) || d.getUTCFullYear() < 1980) d = new Date(Date.UTC(1980, 0, 1));
-  if (d.getUTCFullYear() > 2107) d = new Date(Date.UTC(2107, 11, 31, 23, 59, 58));
-  const time = (d.getUTCHours() << 11) | (d.getUTCMinutes() << 5) | (d.getUTCSeconds() >> 1);
-  const day = ((d.getUTCFullYear() - 1980) << 9) | ((d.getUTCMonth() + 1) << 5) | d.getUTCDate();
-  return { time, day };
-}
-
-function asBuffer(data) {
-  if (Buffer.isBuffer(data)) return data;
-  if (typeof data === 'string') return Buffer.from(data, 'utf8');
-  if (data instanceof ArrayBuffer) return Buffer.from(data);
-  if (ArrayBuffer.isView(data)) return Buffer.from(data.buffer, data.byteOffset, data.byteLength);
-  return null;
-}
-
-/**
- * A zip of `files` ([{name, data}], data a Buffer, bytes or text), in the
- * order given. Each entry is deflated (node:zlib, raw) unless that would not
- * make it smaller, when it is stored; names are UTF-8 (flag bit 11); every
- * entry carries the one time `date` gives (a Date, epoch ms or ISO text), so
- * the same files and date make the same bytes. No zip64: an entry or the
- * whole archive past 4 GB is refused, as is a name that is a path.
- */
+// The zip itself is src/lib/zip.mjs's - the writer the release download is
+// made with too. A bundle's entries carry the one time `date` gives, read in
+// UTC (the writer's default): a zip has no time zone, and reading the local
+// one would make the same bundle's bytes depend on the machine that built it,
+// and a receipt holds those bytes to their SHA-256. Each entry is deflated at
+// zlib's own level unless that would not make it smaller; no entry carries a
+// UNIX mode. What the writer refuses is refused here with its sentence, 413
+// for a size and 400 for the rest.
 function zipFiles(files, { date = null } = {}) {
-  if (!Array.isArray(files) || !files.length) throw fail(400, 'A zip needs at least one file.');
-  if (files.length > 0xfffe) throw fail(413, `A zip of ${fmt(files.length)} files is past what this writer makes.`);
-  const { time, day } = dosStamp(date);
-  const locals = [];
-  const centrals = [];
-  const seen = new Set();
-  let offset = 0;
-  for (const f of files) {
-    const name = f?.name;
-    if (typeof name !== 'string' || !name || name.length > 255 || /[\\\u0000-\u001f]/.test(name) || name.startsWith('/')
-      || name.split('/').some((p) => p === '..' || p === '')) {
-      throw fail(400, `${JSON.stringify(String(name).slice(0, 80))} is not a name a zip entry is given here (a relative path of plain parts).`);
-    }
-    if (seen.has(name)) throw fail(400, `The zip would hold ${name} twice.`);
-    seen.add(name);
-    const raw = asBuffer(f.data);
-    if (raw === null) throw fail(400, `${name} holds neither text nor bytes.`);
-    if (raw.length >= 0xffffffff) throw fail(413, `${name} is past the 4 GB a zip entry holds without zip64.`);
-    const crc = crc32(raw);
-    const packed = deflateRawSync(raw);
-    const deflate = packed.length < raw.length;
-    const body = deflate ? packed : raw;
-    const nameBytes = Buffer.from(name, 'utf8');
-
-    const local = Buffer.alloc(30);
-    local.writeUInt32LE(0x04034b50, 0);
-    local.writeUInt16LE(20, 4);                 // version needed: 2.0 (deflate)
-    local.writeUInt16LE(0x0800, 6);             // flags: names are UTF-8
-    local.writeUInt16LE(deflate ? 8 : 0, 8);
-    local.writeUInt16LE(time, 10);
-    local.writeUInt16LE(day, 12);
-    local.writeUInt32LE(crc, 14);
-    local.writeUInt32LE(body.length, 18);
-    local.writeUInt32LE(raw.length, 22);
-    local.writeUInt16LE(nameBytes.length, 26);
-    local.writeUInt16LE(0, 28);
-    locals.push(local, nameBytes, body);
-
-    const central = Buffer.alloc(46);
-    central.writeUInt32LE(0x02014b50, 0);
-    central.writeUInt16LE(20, 4);               // made by: 2.0, MS-DOS attributes
-    central.writeUInt16LE(20, 6);
-    central.writeUInt16LE(0x0800, 8);
-    central.writeUInt16LE(deflate ? 8 : 0, 10);
-    central.writeUInt16LE(time, 12);
-    central.writeUInt16LE(day, 14);
-    central.writeUInt32LE(crc, 16);
-    central.writeUInt32LE(body.length, 20);
-    central.writeUInt32LE(raw.length, 24);
-    central.writeUInt16LE(nameBytes.length, 28);
-    // extra, comment, disk, internal and external attributes: all 0
-    central.writeUInt32LE(offset, 42);
-    centrals.push(central, nameBytes);
-
-    offset += 30 + nameBytes.length + body.length;
-    if (offset >= 0xffffffff) throw fail(413, 'The zip is past the 4 GB a zip holds without zip64.');
+  try {
+    return zipBytes(files, { date });
+  } catch (e) {
+    if (e instanceof ZipError) throw fail(e.tooBig ? 413 : 400, e.message);
+    throw e;
   }
-  const cdSize = centrals.reduce((a, b) => a + b.length, 0);
-  const end = Buffer.alloc(22);
-  end.writeUInt32LE(0x06054b50, 0);
-  end.writeUInt16LE(0, 4);
-  end.writeUInt16LE(0, 6);
-  end.writeUInt16LE(files.length, 8);
-  end.writeUInt16LE(files.length, 10);
-  end.writeUInt32LE(cdSize, 12);
-  end.writeUInt32LE(offset, 16);
-  end.writeUInt16LE(0, 20);
-  return Buffer.concat([...locals, ...centrals, end]);
 }
 
 /**
@@ -449,7 +350,7 @@ function zipFiles(files, { date = null } = {}) {
  * the size it declares and its CRC-32 checked. Throws SubmissionError (400).
  */
 export function readZip(buf) {
-  const b = asBuffer(buf);
+  const b = toBytes(buf);
   if (b === null) throw fail(400, 'A zip is bytes, and this is not.');
   let dir;
   try { dir = readZipDirectory(b); } catch (e) { throw withStatus(e, 400); }
@@ -520,7 +421,7 @@ function capLog(part, role, fallback) {
     }
     return { name, named, data };
   }
-  data = asBuffer(data);
+  data = toBytes(data);
   if (data === null) throw fail(400, `${label} holds nothing to read - a log is text or bytes.`);
   if (data.length >= 2 && data[0] === 0x1f && data[1] === 0x8b) {
     const out = inflateCapped(data, LOG_MAX_BYTES);
@@ -878,7 +779,7 @@ function notExported(kind) {
 function notExportedKind(data) {
   let obj = data;
   try {
-    if (data instanceof ArrayBuffer || ArrayBuffer.isView(data)) obj = new TextDecoder('utf-8').decode(asBuffer(data));
+    if (data instanceof ArrayBuffer || ArrayBuffer.isView(data)) obj = new TextDecoder('utf-8').decode(toBytes(data));
     if (typeof obj === 'string') obj = JSON.parse(obj.replace(/^\uFEFF/, ''));
   } catch {
     return null;

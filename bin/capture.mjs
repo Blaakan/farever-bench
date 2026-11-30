@@ -20,7 +20,7 @@
 import { existsSync } from 'node:fs';
 import { requireGame } from '../src/lib/game.mjs';
 import {
-  streamCapture, aggregate, sessions, archetype, UNATTRIBUTED, resolveCapture, describeMissingCapture, describeSessionBuild,
+  streamCapture, aggregate, sessions, UNATTRIBUTED, resolveCapture, describeMissingCapture, describeSessionBuild,
 } from '../src/capture.mjs';
 
 const argv = process.argv.slice(2);
@@ -41,8 +41,10 @@ function opt(name, fallback = null) {
 }
 const flag = (name) => argv.includes(`--${name}`);
 
-// The live log is rotated when the game is patched, so the default may not
-// exist yet and the log beside it is another build's: say so and list what is
+// The probe appends every boot to the live log, each opened by a session row
+// that names the hlboot.dat it ran on; a person may move an old log aside
+// before a new build's first boot (nothing has to). So the default may not
+// exist yet and a log beside it is another build's: say so and list what is
 // there, rather than fail on a path. A bare --file name is looked up in the
 // install's log folder; a path that exists needs no install at all.
 const file = (() => {
@@ -141,7 +143,10 @@ if (cmd === 'info') {
   if (asJson) { console.log(JSON.stringify(a.groups.slice(0, top), null, 2)); process.exit(0); }
   console.log(`${a.matched.toLocaleString()} ${a.event} rows, ${a.groups.length.toLocaleString()} distinct sources`);
   console.log('');
-  console.log(`${'SOURCE'.padEnd(24)}${'HITS'.padStart(9)}${'TOTAL'.padStart(12)}${'CRIT'.padStart(8)}${'SKILLS'.padStart(8)}`);
+  // The last column is how many kinds of target each source hit - target
+  // archetypes, the instance dropped (the tally's distinctTargets); `skills
+  // --source <name>` lists its skills.
+  console.log(`${'SOURCE'.padEnd(24)}${'HITS'.padStart(9)}${'TOTAL'.padStart(12)}${'CRIT'.padStart(8)}${'TARGETS'.padStart(8)}`);
   for (const g of a.groups.slice(0, top)) {
     console.log(`${g.key.slice(0, 23).padEnd(24)}${String(g.hits).padStart(9)}${String(g.total).padStart(12)}${pct(g.critRate).padStart(8)}${String(g.distinctTargets).padStart(8)}`);
   }
@@ -192,5 +197,3 @@ if (cmd === 'info') {
     );
   }
 }
-
-export { archetype };

@@ -47,9 +47,11 @@
 
 import { budget, resistForReduction, damageReduction } from './model.mjs';
 import { simulate, GIVE_BACK_FIGHTS } from './sim.mjs';
-import { enclosingBlock, skillNameOf, liveScript, castSkillView } from './skills.mjs';
+import { enclosingBlock, liveScript, castSkillView } from './skills.mjs';
 import { buildSources } from './sources.mjs';
 import { addRateProvenance } from './rate-record.mjs';
+import { skillName, skillNameOf } from './cdb.mjs';
+import { CAPTURE_2026_10, CAPTURE_2026_08, BY_HAND_2026_07, CAPTURE_2026_11_PTR } from './claims.mjs';
 
 // Which types swing rather than cast. Only used for the recovery window; the
 // filler/active/triggered split itself lives in skills.mjs.
@@ -702,8 +704,8 @@ export function buildCombat(cdb, ctx, assume = {}) {
       if (rune && !runes?.has(rune)) continue;
       const runeVars = rune ? (s.mastery ?? []).find((x) => x.id === rune)?.vars ?? null : null;
       // `vars` is the RANK-RESOLVED set - `props.rankOverride` restates them
-      // (Domination's 0.15 became 0.25 from rank 2 until build 25782799 gave
-      // the row one flat 0.25; Shockwave's dur1 still goes 3 -> 4). Reading
+      // (Domination's 0.15 became 0.25 from rank 2 on build 24452851; by build
+      // 25632706 the row has one flat 0.25; Shockwave's dur1 still goes 3 -> 4). Reading
       // `s.vars` here would understate every such rider at the ranks bench
       // actually uses.
       //
@@ -938,7 +940,7 @@ export function buildCombat(cdb, ctx, assume = {}) {
         // WHOSE HITS the clause rides, which is the hook's and not the row's.
         // evalDamage@6124 ops 0-5 run the HITTING skill's own onDamageEval
         // (script slot 15); ops 71-123 then run onInflictDamageEval (slot 17,
-        // through BaseSkill.onInflictDamageEval@6126) on EVERY skill and
+        // through BaseSkill.onInflictDamageEval@6126, build 25782799) on EVERY skill and
         // status the instigator carries. So a rider in onDamageEval is this
         // skill's own hits, and one in onInflictDamageEval is every hit its
         // owner lands for as long as the row is owned. Per ENTRY: Raging Smash
@@ -1296,7 +1298,7 @@ export function buildCombat(cdb, ctx, assume = {}) {
         //                          std.math_floor, and AreaStep.initTicks@6070
         //                          leaves that to it unless the area is
         //                          instantiated, which only a type-Area step
-        //                          can be (AreaStep.init@48576 ops
+        //                          can be (AreaStep.init@48576 on build 26954612, ops
         //                          0-9). The same N the loop lands, so the
         //                          declared total is paid exactly once.
         //
@@ -1401,7 +1403,7 @@ export function buildCombat(cdb, ctx, assume = {}) {
       if (!s.texts?.name || !VISUALS_CENSUS_TYPES.has(skillTypeNames[s.type ?? -1] ?? '')) continue;
       if (!(s.steps ?? []).some((st) => holdsAsVisuals(st, s))) continue;
       const hold = profile(s.id, rank)?.visualsHold;
-      if (hold) visualsHeld.push({ id: s.id, name: skillNameOf(cdb.byId('skill'), s.id) ?? s.id, ...hold });
+      if (hold) visualsHeld.push({ id: s.id, name: skillName(cdb, s.id), ...hold });
     }
     return visualsHeld;
   }
@@ -1409,7 +1411,7 @@ export function buildCombat(cdb, ctx, assume = {}) {
   // THE FRAME. Everything above is the game's clock as authored; the hero
   // lives on the client's frames. Every frame the controller polls the input
   // (GameApp.update@12917 op 85: PlayerController.update ->
-  // UnitController.update@13195 -> tryResolveSkillRequests@13253 ->
+  // UnitController.update@13195 -> UnitController.tryResolveSkillRequests@13253 ->
   // Hero.attack@7840 for a held chain, updateSkillInput@13207 for a
   // press) BEFORE the game update
   // that ends a running skill (op 155 gameStateUpdate -> BaseSkill.update@6206
@@ -1526,9 +1528,9 @@ export function buildCombat(cdb, ctx, assume = {}) {
   // other set_goState sites - init, update, lock, refreshSkills, onDie -
   // write Free, Lock or Dead). GameObject.update@4536 ops 9-25 hold it
   // until BaseSkill.isRunning@6102 says the skill stopped, and
-  // canUseSkill@4614 ops 8-15 refuse every use but Free. doUseSkill is
+  // GameObject.canUseSkill@4614 ops 8-15 refuse every use but Free. doUseSkill is
   // reached from a press (UnitController.tryUseSkill@13211 ->
-  // GameObject.useSkill@4736 -> useSkill__impl@4652), from a chain link
+  // GameObject.useSkill@4736 -> GameObject.useSkill__impl@4652), from a chain link
   // (Hero.attack@7840 -> useSkill) and from a forced use
   // (rpcForceUseSkill__impl@4653), and it skips the state for one thing
   // only: a row flagged NonInterupting (ops 20-26, since build 25959898;
@@ -1595,7 +1597,7 @@ export function buildCombat(cdb, ctx, assume = {}) {
   // the exec step: Blazing Beam's rank-3 Blast, `on: CastEnd` after a 0.25 +
   // `dur1` = 3 s channel, is where its slow lands (the profile's `castEnd`).
   // The authored length is the game's: the spell-cast-time modifier that
-  // get_duration@5998 puts on a Cast step is 1 for every hero on this build,
+  // SkillStep.get_duration@5998 puts on a Cast step is 1 for every hero on this build,
   // nothing granting its attribute (the audit, "a cast bar lasts what its row
   // authors").
   function castEndOf(skill, staticOk = () => true, instant = false) {
@@ -1885,7 +1887,7 @@ export function buildCombat(cdb, ctx, assume = {}) {
     // accumulated vars onto the inf first and only then run every step's
     // `duration` (ops 353-355), `range` (356-358), `props.loop.tick`
     // (371-373) and every effect's `duration` (407-409) through evalVar
-    // (fn@21790). Righteous Resolve's heal area loops on `tick: "dur1"`, 3
+    // (fn@21790, build 25959898). Righteous Resolve's heal area loops on `tick: "dur1"`, 3
     // and 2 from rank 2; read against the bare row it ticked every 3 seconds
     // at every rank. (A stun step's `duration: "dur1"` was already resolved
     // at its rank, by the crowd-control reader's own lookup.)
@@ -1966,8 +1968,8 @@ export function buildCombat(cdb, ctx, assume = {}) {
     //
     // On build 25782799 that step is 0.9 x Strength and vars.chance is 0.25 -
     // the tooltip's "has a 25% chance to deal an additional" amount, on the
-    // finisher. Until this build it was 0.3 x Strength at 0.15 behind
-    // `hit.isBaseAttack`, "all your attacks have a 15% chance to deal an
+    // finisher. On build 24452851 it was 0.3 x Strength at 0.15 behind
+    // `hit.isBaseAttack` (build 25632706 already has the new row), "all your attacks have a 15% chance to deal an
     // additional 28", and that is the reading the measured 133-not-161 comes
     // from. Either way the cast is the Area step alone and the Attack step is
     // a separate rider on a separate clock - which is what the model's own
@@ -2309,9 +2311,9 @@ export function buildCombat(cdb, ctx, assume = {}) {
 
     p = {
       id: skillId,
-      // The name the game shows (skills.mjs skillNameOf: a name written as a
-      // template is filled, and one that cannot be is the id).
-      name: skillNameOf(skills, skillId) ?? skillId,
+      // The name the game prints (cdb.mjs `skillName`): a template such as
+      // "::ref_name::" is filled, a row that names nothing takes its ref's.
+      name: skillName(cdb, skillId),
       type: typeName,
       nature: natureName,
       cooldown: num(props.cooldown, num(s.cooldown)),
@@ -3849,7 +3851,7 @@ export function buildCombat(cdb, ctx, assume = {}) {
       // = 36.25) and ceil(36.25 x 1.5196).
       // HISTORY: the accepted 2026-08-11 build's capture read this status at a
       // constant 45.00 a tick, undivided, which fitted 0.2 x the wearer's
-      // standing weaponless primaries; that rule stood here until this build's
+      // standing weaponless primaries; that rule stood here until build 25782799's
       // rows refused it (45.0 priced, 37 logged).
       const itemFlats = !mixFlats ? (opts.tickScaling?.itemFlats?.get(prof.id) ?? null) : null;
       const raw = (itemFlats
@@ -5311,7 +5313,7 @@ export function buildCombat(cdb, ctx, assume = {}) {
   // ...and the arsenal's OWN skills read the arsenal weapon's: `slot` names
   // the hand. The item a WeaponPower entry is priced off is the skill's own
   // (getStepEffectVal@3848 ops 64-106 hand getStepEffectScaling@3850 the
-  // skill's getSourceItem@12037, its originItem, which Weapon.applySkills
+  // skill's BaseSkill.getSourceItem@12037, its originItem, which Weapon.applySkills
   // and Item.createSkill set to the item that grants the skill, and a
   // status copies from the skill that laid it: Status.__constructor__@12233
   // op 19), on build 26954612. The sheet's WeaponPower is this flat for the
@@ -5589,7 +5591,10 @@ export function buildCombat(cdb, ctx, assume = {}) {
     const tf = targetFacts;
     const d = foe('dummy', tf.max);
     const parity = foe('dummy', tf.max, tf.max);
-    return { severity: 'verified', what: `the training dummy is not a zero-mitigation target - it lets ${tf.pct(tf.through(d))} through at level ${tf.max}, read and measured on this build`,
+    return { severity: 'verified', what: `the training dummy is not a zero-mitigation target - it lets ${tf.pct(tf.through(d))} through at level ${tf.max}, read off this install's rows (the pool was measured on build 25782799, at level 25)`,
+      key: 'dummy-mitigation',
+      measured: [{ ...CAPTURE_2026_08, history: true, capture: 'the pre-patch capture\'s 5,013 hits on the dummy, all at level 1', quote: 'the level all 5,013 pre-patch hits' },
+        { ...CAPTURE_2026_10, capture: 'the 2026-10-13 capture\'s 18,665 hits on the three yard dummies in Tyrna', quote: 'MEASURED 2026-10-13 (probe v10, build 25782799, the three yard dummies' }],
       why: `The Dummy unit authors armorReduction ${units.get('Dummy')?.stats?.find((s) => s.attribute === 'Armor')?.specScaling?.armorReduction ?? '?'} ` +
            `and magicReduction ${units.get('Dummy')?.stats?.find((s) => s.attribute === 'MagicArmor')?.specScaling?.magicReduction ?? '?'} since the 2026-10 build ` +
            '(both were 0, which is what every "0-armour dummy" calibration before it stood on). Its row has no lvl, the five spawners ' +
@@ -5695,7 +5700,7 @@ export function buildCombat(cdb, ctx, assume = {}) {
   // The rows that interrupt the running skill when they are used, as the
   // sheet has them today, by name (see `interruptStyleNames`).
   const interrupterRows = cdb.lines('skill').filter((s) => s.props?.interruptStyle != null);
-  const interrupters = [...new Set(interrupterRows.map((s) => skillNameOf(cdb.byId('skill'), s.id) ?? s.id))];
+  const interrupters = [...new Set(interrupterRows.map((s) => skillName(cdb, s.id)))];
 
   // THE ROW COUNTS THE ENTRIES BELOW QUOTE, TAKEN OFF THE SHEET AS THE LIST IS
   // BUILT. They were typed in on the 2026-08-11 data and then printed as
@@ -5709,7 +5714,7 @@ export function buildCombat(cdb, ctx, assume = {}) {
   // from the same rows instead of beside them.
   const census = (() => {
     const rows = cdb.lines('skill');
-    const nameOf = (s) => skillNameOf(cdb.byId('skill'), s.id) ?? s.id;
+    const nameOf = (s) => skillName(cdb, s.id);
     const skillTypes = cdb.enumValues('skill', 'type');
     const policies = (() => { try { return cdb.enumValues('skill@props@status', 'stackingPolicy'); } catch { return []; } })();
     const statusRows = rows.filter((s) => s.props?.status != null);
@@ -5767,6 +5772,31 @@ export function buildCombat(cdb, ctx, assume = {}) {
     const named = uncappedWithAffixes.length ? new RegExp(`\\b(?:${uncappedWithAffixes.map((u) => u.id).join('|')})\\b`) : null;
     const uncappedAffixAppliers = named ? rows.filter((s) => !uncappedWithAffixes.includes(s)
       && (named.test(typeof s.script === 'string' ? s.script : '') || ((s.steps ?? []).length && named.test(JSON.stringify(s.steps))))).map((s) => s.id) : [];
+    // The Spark a sub-skill's use pays, by the getSparkCost rule the entry
+    // cites - round(max(Mage_Spark_SpellMinCost, its cooldown x Mage_Spark_SpellCDCostRatio)) -
+    // off each installed row, the two constants read as skills.mjs reads them
+    // to price that use (its defaults where the sheet has none). The sub-skill
+    // entry states these costs; it said "5 on every sub-skill of this build"
+    // on a build whose Electric Dash authors a 10 s cooldown.
+    const subSkills = rows.filter((s) => skillTypes[s.type] === 'WeaponSubSkill');
+    const subSpark = (() => {
+      const read = (id, dflt) => {
+        const v = cdb.byId('constant').get(id)?.v?.float ?? cdb.byId('constant').get(id)?.v?.int;
+        return v != null ? { v, said: `${v}` } : { v: dflt, said: `${dflt} (${id} is not on the constant sheet: the default the pricing takes)` };
+      };
+      const min = read('Mage_Spark_SpellMinCost', 5), ratio = read('Mage_Spark_SpellCDCostRatio', 1);
+      const byCost = new Map();
+      for (const s of subSkills) {
+        const c = Math.round(Math.max(min.v, (s.cooldown ?? 0) * ratio.v));
+        byCost.set(c, [...(byCost.get(c) ?? []), s]);
+      }
+      const groups = [...byCost].sort((a, b) => b[1].length - a[1].length || a[0] - b[0]);
+      const costs = !groups.length ? 'no sub-skill is installed'
+        : groups.length === 1 ? `${groups[0][0]} on ${subSkills.length === 1 ? 'the one sub-skill installed' : `each of the ${subSkills.length} sub-skills installed`}`
+        : `${groups[0][0]} on ${groups[0][1].length} of the ${subSkills.length} sub-skills installed, `
+          + groups.slice(1).map(([c, l]) => `${c} on ${l.map(nameOf).join(', ')}`).join(', ');
+      return `${min.said} and ${ratio.said} off the constant sheet: ${costs}`;
+    })();
     return {
       nameOf, count,
       skills: rows.length,
@@ -5782,11 +5812,17 @@ export function buildCombat(cdb, ctx, assume = {}) {
       statusStepsWithStacks: statusSteps.filter((x) => x.st.props?.status?.stacks != null).length,
       summonSteps: summonSteps.length,
       summonSkills: new Set(summonSteps.map((x) => x.s.id)).size,
-      subSkills: rows.filter((s) => skillTypes[s.type] === 'WeaponSubSkill'),
+      subSkills, subSpark,
       upgrades: upgrades.length,
       upgradesScripted: upgrades.filter((s) => typeof s.script === 'string' && s.script.trim()).length,
       levelledAugments: levelled,
       halfLoops, maxHealthDamage, countWrites,
+      // The span Expulse's recast holds the hero, as its installed row
+      // authors it (0.35 s on build 25782799, where it was measured).
+      expulseRecastSpan: (() => {
+        const d = cdb.byId('skill').get('Book_WaterOrbs_Skill2_Recast')?.duration;
+        return typeof d === 'number' && d > 0 ? `${d} s` : 'span (the installed row authors none)';
+      })(),
     };
   })();
 
@@ -5807,6 +5843,8 @@ export function buildCombat(cdb, ctx, assume = {}) {
            'Dungeon-flagged unit in Veteran against the same unit in Heroic - both stand at MaxLevel, so the ratio is the ' +
            'server\'s health scaling.' },
     { severity: 'verified', what: 'a unit\'s armour is ONE row - its own, else the nearest inherited - and not a sum over its parents',
+      key: 'unit-armour-one-row',
+      measured: [{ ...CAPTURE_2026_08, capture: 'the pre-patch capture\'s per-hit pairs on units with and without a row of their own', quote: 'Held by the pre-patch capture' }],
       why: 'Read from the client: the unit merge keeps a child\'s reduction row and throws if two rows of one attribute survive ' +
            '(DataCache.initUnits@19817 closure fn@19874 ops 155-264), and ent.Unit.getAtbLevelScaling@4882 builds the pool from the ' +
            'single row DataCache.getStatInfo@19835 returns, times its multiplier, rounded. Held by the pre-patch capture: for one ' +
@@ -5867,20 +5905,25 @@ export function buildCombat(cdb, ctx, assume = {}) {
            'Invulnerable refusals take every other status with them, damage over time included, and this model still prices a ' +
            'bleed, a burn or a poison on such a unit if you name one as the target.' },
     { severity: 'verified', what: 'Fervor and the matching mastery share ONE additive bracket, on everything except Raw damage',
+      key: 'fervor-mastery-bracket',
+      measured: [{ ...BY_HAND_2026_07, on: '2026-08-02', capture: 'a finisher read live on the 2026-08-11 build', quote: 'Measured live on the 2026-08-11 build' }],
       why: 'Read from GameObject.getDamageRatio@4577: ratio = (1 + fervor + mastery) x DamageModifier - additive ' +
            'with each other, multiplicative with the rest - applied to every affinity except Raw ' +
            '(getDamageScale@5238 returns 1 outright; that body was re-read on build 25782799, while ' +
            'the place it is applied per effect, Unit.applyEffect, was read on the 2026-08-11 build and ' +
-           'is a server-only stub since). Measured live on the accepted build: finisher ' +
+           'is a server-only stub since). Measured live on the 2026-08-11 build: finisher ' +
            '133 -> 151 = x(1 + 0.12 + 0.0158) exactly. WHOSE bracket a status tick takes is its own ' +
            'entry below, because that half changed in build 25782799 and is not measured. ' +
            '--fervor-scope and --no-mastery remain as toggles.' },
     { severity: 'verified', what: 'a base attack scales on R x MEAN over the weapon\'s aptitudes of ' +
            `(${shown(itemRatio)} x budget + ${shown(weaponPowerKeep)} x attribute) - read on build 25782799 and measured on its dummy`,
+      key: 'base-attack-scaling',
+      measured: [{ ...CAPTURE_2026_08, history: true, capture: 'the 2026-08-11 build\'s readings of the old rule', quote: 'ON THE 2026-08-11 BUILD the rule was' },
+        { ...CAPTURE_2026_10, capture: 'the 2026-10-13 capture: sixty seconds of the chain alone on each of four weapons', quote: 'MEASURED 2026-10-13 (probe v10, build 25782799), sixty seconds' }],
       why: (wpItemScaled
         ? `That is the ordinary ${shownPct(attrKeep)}/${shownPct(itemRatio)} weapon-skill mix, averaged over the aptitudes the weapon names, and `
         : 'The WeaponPower row carries no ItemScaling flag in this data, so the attribute half is added whole, and ') +
-           'it is NOT the rule the accepted build measured. Read on this build: getStepEffectScaling@21777 ' +
+           'it is NOT the rule the 2026-08-11 build measured. Read on build 25782799: getStepEffectScaling@21777 ' +
            'ops 92-118 make an attribute flagged ItemScaling keep 1 - itemRatio of its ratio, and the ' +
            (wpItemScaled ? 'WeaponPower row carries that flag' : 'WeaponPower row does NOT carry that flag in this data') +
            '; convertWeaponPowerScaling@21781 then spreads that ratio ' +
@@ -5892,13 +5935,13 @@ export function buildCombat(cdb, ctx, assume = {}) {
            'never enter the flat; the level is the WEAPON\'s own (fn@21783 ops 12-14 read item.level and ' +
            'ops 150-152 hand it to the budget curve), priced here at the character\'s, a weapon being ' +
            'trained up to it. ' +
-           'ON THE ACCEPTED 2026-08-11 BUILD the rule was R x (0.4 x the SUM of the budgets + the full ' +
+           'ON THE 2026-08-11 BUILD the rule was R x (0.4 x the SUM of the budgets + the full ' +
            'MEAN of the attributes), and every reading of that build fits it: Beefury 13 = 0.13 x 0.4 x ' +
            '(123.6+123.6), Wingsabers 22 = 0.205 x 0.4 x (123.6+148.3), Judgement 78-95 a swing. Two ' +
            'things changed and both can be seen without the game. The closure gained ONE op: op 159 ' +
            'multiplies the 1 / count factor its predecessor unpacked and never used (a pre-patch dump of ' +
            'that function, 172 ops then, differs from today\'s fn@21783 in exactly that op). And the WeaponPower ' +
-           'attribute row gained ItemScaling: its accepted hash is reproduced only by today\'s row with ' +
+           'attribute row gained ItemScaling: its 2026-08-11 hash is reproduced only by today\'s row with ' +
            'flags 0. The authored swing ratios did not move to compensate (GreatSword went 0.95 -> 0.7 ' +
            'and the Halos swings changed; the other 57 base-attack rows hash as they did), so a ' +
            'dual-aptitude swing prices about 0.53x what it did and a single-aptitude one about 0.76x. ' +
@@ -5911,15 +5954,15 @@ export function buildCombat(cdb, ctx, assume = {}) {
                `${wpWorked.level}, the first swing reads (${wpWorked.mean} + ` +
                wpWorked.atbs.map((a) => `${wpWorked.kept}% ${a}`).join(' + ') + ') under this rule and (' +
                `${wpWorked.sum} + ` + wpWorked.atbs.map(() => `${wpWorked.whole}%`).join(' + ') +
-               `) under the accepted one; ${wpWorked.mean} with ${wpWorked.whole}% terms would mean only ` +
+               `) under the 2026-08-11 one; ${wpWorked.mean} with ${wpWorked.whole}% terms would mean only ` +
                `the new op is live, ${wpWorked.sum} with ${wpWorked.kept}% only the flag` +
                (wpWorked.twin != null
-                 ? ` - and ${wpWorked.mean} with ${wpWorked.whole}% is also exactly what the ACCEPTED rule ` +
+                 ? ` - and ${wpWorked.mean} with ${wpWorked.whole}% is also exactly what the 2026-08-11 rule ` +
                    `shows on a ${wpWorked.name} at weapon level ${wpWorked.twin}, which is why the level ` +
                    'has to be read. '
                  : '. ')
              : 'Under this rule the flat is R x itemRatio x the mean of the aptitude budgets at that level ' +
-               'and each attribute term is R x the keep / the aptitude count; under the accepted one the ' +
+               'and each attribute term is R x the keep / the aptitude count; under the 2026-08-11 one the ' +
                'flat is R x itemRatio x their SUM and each term R / the count. ') +
            'A tooltip is the CLIENT running the very function this was ' +
            'read from, so it checks the reading and not the server: on this client the tooltip ' +
@@ -5945,11 +5988,13 @@ export function buildCombat(cdb, ctx, assume = {}) {
            'Nibsham\'s Liberators (Assassin + Wizard) 14.4 against 15.0 over 69 from the front and 18.1 ' +
            'against 18.4-19.1 over 100 from behind, the two daggers\' upgrade perks apart. Beefury also ' +
            'moved by exactly the half share this rule gives one of two aptitudes: +10 Faith from its ' +
-           'trinket status raised the swing by 0.43 where 0.6 x 10 / 2 x the ratio prices 0.40. The accepted ' +
+           'trinket status raised the swing by 0.43 where 0.6 x 10 / 2 x the ratio prices 0.40. The 2026-08-11 ' +
            'rule prices these swings 1.3x to 1.9x higher. What the earlier ledgers showed as +5..12% on ' +
            'base attacks was the window, not the rule: a model fight pressing cooldowns the block never ' +
            'pressed, crits averaged at another rate, and whole numbers compared with floats.' },
     { severity: 'verified', what: 'a weapon skill\'s attribute scaling is 60% attribute + 40% of that attribute\'s own budget curve - from either hand',
+      key: 'weapon-skill-60-40',
+      measured: [{ ...BY_HAND_2026_07, on: '2026-08-01', capture: 'ten integers read in game on 2026-08-01 and 2026-08-02 (Rampage, Brutal Frenzy, Tear)', quote: 'Ten measured integers reproduce' }],
       why: 'Read from getStepEffectItemScaling@21779 and getStepEffectScaling@21777: itemRatio = ' +
            'WeaponPowerRatio.MainhandWeaponSkill (0.4) for every weapon, the attribute keeps ' +
            '1 - 0.4, and the flat is that attribute\'s own budget at the item\'s level. The gate is ' +
@@ -5958,6 +6003,10 @@ export function buildCombat(cdb, ctx, assume = {}) {
            'integers reproduce (Rampage 233/371/556, Brutal Frenzy 133 + its old 28 rider, Tear 75 through ' +
            'Dexterity\'s own 148.3 curve), and the expanded tooltips render the rule outright.' },
     { severity: shareRule.read?.from === 'code' ? 'verified' : 'assumption',
+      key: 'item-a-skill-shares-with',
+      // (Measured where the code tests OffhandWeapon, as the WHY says.)
+      measured: shareRule.weaponTypes.includes('OffhandWeapon')
+        ? [{ ...CAPTURE_2026_11_PTR, capture: 'Emsai\'s Avalanche on a dummy, 2026-11-28 (probe v14)', quote: 'MEASURED on build 26954612' }] : [],
       what: `the item a skill shares with is read off this install's code: the weapon ratio for ${listOf(shareRule.weaponTypes)}, ` +
             `1 for ${listOf(shareRule.wholeTypes)}, nothing for any other`,
       why: (shareRule.read?.from === 'code'
@@ -5979,6 +6028,8 @@ export function buildCombat(cdb, ctx, assume = {}) {
              ? 'is the mean of the weapon in hand\'s aptitude attributes at the whole ratio, no flat (this code asks ent.Hero for its active weapon).'
              : 'reads the WeaponPower stat off the sheet, which no row of the data grants, so it is worth nothing.') },
     { severity: 'verified', what: 'an item pays every aptitude it names, each divided by how many it names',
+      key: 'item-pays-every-aptitude',
+      measured: [{ ...BY_HAND_2026_07, on: '2026-08-02', capture: 'a Warrior\'s character sheet and three tooltips, read in game', quote: 'A Warrior equipping Cheese Moon' }],
       why: 'Read off the character sheet and then off three tooltips. A Warrior equipping Cheese Moon ' +
            '(Fighter+Assassin) receives BOTH primaries - +15 Strength from the Fighter row and +18 ' +
            'Dexterity from the Assassin one - so the old own-half rule was wrong. But each row is ' +
@@ -5990,6 +6041,8 @@ export function buildCombat(cdb, ctx, assume = {}) {
            '0.325, where the Warrior\'s own 0.4 would read 219. Generic jewellery still pays exactly ' +
            'one named row.' },
     { severity: 'verified', what: 'the gear bake, landed: gear ratio, aptitude divisor, and the item\'s own armour mean',
+      key: 'gear-bake',
+      measured: [{ ...BY_HAND_2026_07, on: '2026-08-02', capture: 'one level-25 Warrior\'s character sheet in four equip states, read in game', quote: 'MEASURED against one level-25 Warrior' }],
       why: 'generateItemAffixes@21736 (HItem.hx:349-499) read end to end and now implemented. Three ' +
            'terms were missing and they only reconcile TOGETHER - each alone makes the other two look ' +
            'wrong, which is why a first attempt at the gear ratio by itself was reverted. (1) The ' +
@@ -6021,6 +6074,8 @@ export function buildCombat(cdb, ctx, assume = {}) {
              ? `this install's ${ctx.consts.biAptitudesRead.at} ${ctx.consts.biAptitudesScale != null ? `scales by it (${ctx.consts.biAptitudesScale})` : 'does not load it, and halves'}.`
              : `this install's code could not be read (${ctx.consts.biAptitudesRead?.why ?? 'not said'}), so the data's word stands: ${ctx.consts.biAptitudesScale != null ? `scaled by ${ctx.consts.biAptitudesScale}` : 'halved'}, unconfirmed.`) },
     { severity: 'verified', what: 'a damage-over-time ticks once per stack, and the count is live',
+      key: 'dot-per-stack',
+      measured: [{ ...CAPTURE_2026_08, capture: 'a Rogue\'s Lethal Poison at five stacks, on the 2026-08-11 build', quote: 'Measured on the 2026-08-11 build, where five stacks' }],
       why: 'Read from getStackFactor@21771, which runs as the LAST line of getStepEffectVal@21774 - ' +
            'after the scaling, after the spread division, after the damage variance - and multiplies ' +
            'the value by Status.stacks whenever the running skill is a Status that is EITHER a DoT ' +
@@ -6032,14 +6087,16 @@ export function buildCombat(cdb, ctx, assume = {}) {
            'than unlimited, replaced by any props.rankOverride at or below the applying skill\'s rank. ' +
            'The game also asks the status\'s own script for the cap (getStatusMaxStacks) and the ' +
            'reader still follows that path, but no row declares the hook on build 25782799 - the ' +
-           'accepted build\'s Lethal Poison did (b + the points in Improved Mixture), and it is a ' +
+           '2026-08-11 build\'s Lethal Poison did (b + the points in Improved Mixture), and it is a ' +
            'one-stack status now. Applications add exactly one stack - ' +
            `props.status.stacks is authored on ${census.statusStepsWithStacks ? `${census.statusStepsWithStacks} of` : 'none of'} the ` +
            `${census.statusSteps} Status steps - and nothing decrements a ` +
-           'stack on a timer: the whole status expires at once. Measured on the accepted build, where ' +
+           'stack on a timer: the whole status expires at once. Measured on the 2026-08-11 build, where ' +
            'five stacks of that Lethal Poison were being priced as one (the Rogue\'s 324 -> 385); the ' +
            'stacking dot a Rogue runs today is Gash.' },
     { severity: 'verified', what: 'Lethal Poison is applied by a COUNT of doses and re-applying it deals a direct hit',
+      key: 'lethal-poison-doses',
+      measured: [{ ...CAPTURE_2026_10, capture: 'the 2026-10-13 capture: a Rogue with the root talent held', quote: 'MEASURED 2026-10-13 (Rogue, probe v10' }],
       why: 'Build 25782799 rebuilt it. The talent\'s onInflictHitNewTarget lays one hidden, one-stack ' +
            'dose per skill category the first time a cast of that category hits a target - weapon ' +
            'skill, class skill, Final Combo Attack (the base chain\'s last link, skill type ' +
@@ -6070,6 +6127,8 @@ export function buildCombat(cdb, ctx, assume = {}) {
            'poison never drops. What a verify ledger shows for them: the tick and the Blast are one ' +
            'skill id in the log and are compared apart, by affinity.' },
     { severity: 'verified', what: 'what rides Lethal Poison\'s hits is read per talent and summed in one bracket - measured talent by talent; Opportunity Strike does nothing',
+      key: 'lethal-poison-riders',
+      measured: [{ ...CAPTURE_2026_10, capture: 'the 2026-10-13 capture: a Rogue on the dummy, one talent point at a time, and the Finisher\'s own taps', quote: 'MEASURED 2026-10-13 (Rogue, dummy; one talent point at a time' }],
       why: 'Every rider is a `+=` hook on the hit, so they add. MEASURED 2026-10-13 (Rogue, dummy; one ' +
            'talent point at a time, three 27.6 s rotations a step): POWERFUL TOXINS x1.10 / x1.20 on ' +
            'the tick (69 -> 76 -> 83) AND the Blast (272 -> 301 -> 327), and on the trinket\'s Raw ' +
@@ -6127,6 +6186,8 @@ export function buildCombat(cdb, ctx, assume = {}) {
            'the use, and the ranged Finisher at all - it is priced on the points found, like the melee ' +
            'one: 20 Finishers at 5 points from range with a ranged main hand should apply it 20 times.' },
     { severity: 'verified', what: 'a crit chance a status on the target hands other statuses\' hits reaches every one of them, Raw included; a pool\'s ticks are still not credited',
+      key: 'status-crit-grant',
+      measured: [{ ...CAPTURE_2026_10, capture: 'the 2026-10-13 capture: a Rogue with Gaping Wound\'s grant', quote: 'MEASURED 2026-10-13 (Rogue, CritChance' }],
       why: 'Gaping Wound\'s status (build 25782799) runs onReceiveDamageEval on its wearer: every hit ' +
            'from a Bleed-, Poison- or Burn-typed status takes the APPLIER\'s CritChance for as long as ' +
            'it is on the target. The fight reads whether it is up at each tick and each Blast, at the ' +
@@ -6147,12 +6208,14 @@ export function buildCombat(cdb, ctx, assume = {}) {
            'before); a Bleed guard keeps the older reading (credited whole while the build runs a ' +
            'bleed at all).' },
     { severity: 'verified', what: 'a spread loop is divided by the ticks its STEP expects: floor(duration / tick), and round only for an instantiated area',
+      key: 'spread-loop-ticks',
+      measured: [{ ...CAPTURE_2026_10, capture: 'the 2026-10-13 capture: a Rogue\'s stack on the level-1 Dummy', quote: 'MEASURED 2026-10-13 (Rogue, Dexterity 175' }],
       why: 'A loop flagged SpreadEffects, and every SelfEffect loop, declares the TOTAL it deals and the ' +
            'game divides it over the ticks: $HSkill.getStepEffectVal@21774 ops 121-138, v / max(1, ' +
            'step.getExpectedTicks()). That count is the step class\'s own. SkillStep.initTicks@5985 ops ' +
            '31-35 store floor(duration / tick); AreaStep.getExpectedTicks@6076 answers round(duration / ' +
            'tick) instead, but only for an instantiated area, which only a step of type Area can be ' +
-           '(AreaStep.init@48576 ops 0-9). The bench rounded for both, which is a ' +
+           '(AreaStep.init@48576 ops 0-9, build 26954612). The bench rounded for both, which is a ' +
            `different number wherever duration / tick ends in a half - ${census.count(census.halfLoops.length, 'step')} of the sheet ` +
            'that deal something, two of them a player\'s: Gash (9 s on a 2 s tick) and Sharpen Arrow\'s status. Gash lands four ' +
            'ticks and was priced at four fifths of its 0.35 x Dexterity. MEASURED 2026-10-13 (Rogue, ' +
@@ -6160,6 +6223,9 @@ export function buildCombat(cdb, ctx, assume = {}) {
            'the target and 20 with three - 16.17 and 19.11 priced over four ticks, where five reads ' +
            '13 and 16.' },
     { severity: 'verified', what: 'a status is scaled through the item that granted it, whatever its affinity; a trinket\'s status is its item\'s alone',
+      key: 'status-scaled-through-item',
+      measured: [{ ...CAPTURE_2026_08, history: true, capture: 'the 2026-08-11 build\'s bleed and curse ticks', quote: 'HISTORY: on the 2026-08-11 build both were measured differently' },
+        { ...CAPTURE_2026_10, capture: 'the 2026-10-13 capture: Gaping Wound\'s bleed and the Finger of Sukuna\'Maatata\'s curse', quote: 'MEASURED 2026-10-13: Gaping' }],
       why: '$HSkill.getStepEffectVal@21774 ops 64-106 hand getStepEffectScaling@21777 the source item ' +
            'when the row whose step hits BaseSkill.isWeaponBased@6164, or its source skill is (a status asks its ' +
            'instigator skill, Status.getSourceSkill@15829), or the item is a GearTrinket - and nothing ' +
@@ -6175,14 +6241,16 @@ export function buildCombat(cdb, ctx, assume = {}) {
            'getExpectedAttributeAtAptitudesLevel@21643). MEASURED: the Finger of Sukuna\'Maatata\'s ' +
            'curse, 0.2 x each of the four main attributes over three ticks, logged 37 on every plain ' +
            'tick of the no-talent capture and 56 on a critical one: 0.2 x (123.58 + 148.30 + 123.58 + ' +
-           '148.30) / 3 = 36.25, and x 1.5196. HISTORY: on the accepted 2026-08-11 build both were ' +
+           '148.30) / 3 = 36.25, and x 1.5196. HISTORY: on the 2026-08-11 build both were ' +
            'measured differently - the bleed at the bare attribute, the curse at a constant 45.00 a ' +
            'tick, undivided, which fitted the wearer\'s standing weaponless primaries - and the bench ' +
-           'carried those two rules until this build\'s rows refused them (175 and 45.0 priced). Only ' +
+           'carried those two rules until build 25782799\'s rows refused them (175 and 45.0 priced). Only ' +
            'the curse is a trinket status this model prices; the rule is the read\'s and would price ' +
            'any other the same way, unmeasured. The UI\'s tooltip for a trinket\'s status still prints ' +
            'the wearer\'s attributes.' },
     { severity: 'verified', what: 'what a status on the target adds to the hits it receives sums with the attacker\'s own riders',
+      key: 'target-status-rider-sum',
+      measured: [{ ...CAPTURE_2026_10, capture: 'the 2026-10-13 capture: a Rogue\'s hits with and without Death Mark', quote: 'MEASURED 2026-10-13 (Rogue, 0.15)' }],
       why: 'Death Mark\'s status has no affix: its script is `dmg.dmgMult += vars.var1` in ' +
            'onReceiveDamageEval, for hits from whoever applied it. That is one more addition to the ' +
            'scalar every rider of the attacker\'s adds to (computeDamage@4920 op 11 seeds modMult from ' +
@@ -6220,8 +6288,8 @@ export function buildCombat(cdb, ctx, assume = {}) {
            'hand (0.350 = 0.25 + 0.10), 26 on 74 with GM_Winter, 46 on 150 with a one-handed Mace_Ice (0.307 against 0.25). ' +
            'READ, and held to the same rows: COMBAT SCIENCE\'S PAIR is put up at every application, a refresh as well as a new life (in ' +
            'the 2026-11-28 capture its pair rows follow every Enraged status_on and status_refresh row), by a sort of a script-level ' +
-           'array the sort leaves in its new order - the client\'s insertion sort (hl.types.ArrayObj.sort@28263, haxe.ds.$ArraySort.rec' +
-           '@27389 ops 3-31: a[j] moves ahead of a[j-1] while the comparator answers below 0). The comparator answers -1 where the first ' +
+           'array the sort leaves in its new order - the client\'s insertion sort (hl.types.ArrayObj.sort@28263, haxe.ds.$ArraySort.rec@27389' +
+           ' ops 3-31: a[j] moves ahead of a[j-1] while the comparator answers below 0). The comparator answers -1 where the first ' +
            'attribute\'s live value is higher and never 1 by value (its second test, `c2 < c1`, repeats the first), then asks the main ' +
            'hand and the off hand, in turn, whether one of the two is among the item\'s primary attributes and the other is not ' +
            '(getItemPrimaryAttributes@39063: the endAtb of the first statGroup-0 atbScaling row of each aptitude). So a lower attribute ' +
@@ -6244,16 +6312,16 @@ export function buildCombat(cdb, ctx, assume = {}) {
     { severity: 'assumption', what: 'Blade of the Four Winds: Steel Storm is a press of its own in Steel Thrust\'s slot, its tornado bounces in Electrified Ground, and Energy Accumulation strikes on its own clock - read and measured; how often a bouncing tornado passes its target, that you stand on the ground, and the passive\'s knock-ups are assumed',
       why: 'READ, and held to Emsai\'s 2026-11-28 rows (snapshot 18, Katana_Hasaki in the arsenal at rank 3). ' +
            '(1) STEEL STORM: Steel Thrust\'s first hit lays Katana_Hasaki_Skill1_Status and at its cap (one from rank 2) the proc status whose ' +
-           'skillOverride puts Steel Storm in Steel Thrust\'s place, CopyCDIn | CopyCDOut (Status.applySkillOverride@12262 copies the charges ' +
+           'skillOverride puts Steel Storm in Steel Thrust\'s place, CopyCDIn | CopyCDOut (on build 26954612 Status.applySkillOverride@12262 copies the charges ' +
            'both ways), stopped by Storm\'s use; so the slot is one cooldown pressed Thrust, Storm, Thrust... (13 and 12 presses alternating ' +
            'in the window, each Storm 3.2-5.4 s after its Thrust). It had been a follow-up the Thrust\'s own cast played at the same instant, ' +
            'which twice-counted the slot in a free fight and spent no Havoc Reaper. ' +
            '(2) WEAPON POWER: an arsenal weapon\'s rows read their OWN weapon\'s (the verified entry on an arsenal weapon\'s WeaponPower, ' +
            'engine.mjs `itemPower`), Energy Accumulation among them: Strength and Dexterity for the Katana, not Chasm-Carver\'s Strength ' +
            'and Intellect, which priced every Katana hit 5-6% high and Electrified Ground\'s 2 x WeaponPower at 407.6 against 369 logged. ' +
-           '(3) THE TORNADO: at rank 3 bounceInArea@39036 holds the nearest of your Electrified Grounds - one standing at its spawn or one ' +
-           'put down while it lives (the centre it first holds is its own position, moved in place by set_posx@12335) - reflects off the ' +
-           'ground\'s 10 m edge at 15 m/s and calls resetLife@48304, which restarts its 2 s life and clears its hit map, so the 5 s wait ' +
+           '(3) THE TORNADO: at rank 3 bounceInArea@39036 (build 26954612) holds the nearest of your Electrified Grounds - one standing at its spawn or one ' +
+           'put down while it lives (the centre it first holds is its own position, moved in place by Entity.set_posx@12335) - reflects off the ' +
+           'ground\'s 10 m edge at 15 m/s and calls resetLife@48304 (build 26954612), which restarts its 2 s life and clears its hit map, so the 5 s wait ' +
            'on a target starts over at every bounce. ASSUMED: one pass over the target per chord, a diameter through it - 0.75 a second - and ' +
            'half a pass after the ground ends. MEASURED share of that on Emsai\'s rows with hit rows (probe v13 and v14): 0.85 in the ' +
            'verify window (39 passes of 45.8), 0.75 and 0.88 on two other dummies, 0.08 on a third (7 of 89.8) - where you stand, which ' +
@@ -6351,6 +6419,8 @@ export function buildCombat(cdb, ctx, assume = {}) {
            'that player\'s points. Urge to Slaughter (rune M3) extends the window on a kill, which a fight ' +
            'against one target to the bell does not have.' },
     { severity: 'verified', what: 'a status a Hit step of a cast lays is on the target for that cast\'s own hit',
+      key: 'hit-step-status-same-cast',
+      measured: [{ ...CAPTURE_2026_10, capture: 'the 2026-10-13 capture: Knives Tempest\'s isolated presses with its Shred', quote: 'MEASURED 2026-10-13: its hit, 1 x Dexterity' }],
       why: 'A Status step authored `on: Hit` runs with the hit that triggers it, ahead of that hit\'s ' +
            `damage. Knives Tempest's Shred (a rune's step, -20% Armor for ${skills.get('Rogue_KnivesTempest_Status2')?.duration ?? '?'} s on this build, 3 s when it was measured) is the one such row ` +
            'that moves its own cast\'s damage. MEASURED 2026-10-13: its hit, 1 x Dexterity, logged 182 ' +
@@ -6369,13 +6439,15 @@ export function buildCombat(cdb, ctx, assume = {}) {
            '- but the guard is there and it says so by name rather than letting the multiplier run. The ' +
            'same -1 used to reach the affix scale through a bare `?? 1`, i.e. a buff worth MINUS its own ' +
            `value; ${census.uncappedWithAffixes.length ? `of those rows ${census.uncappedWithAffixes.length} carry affixes ` +
-             `(${census.uncappedWithAffixes.map((s) => (skillNameOf(cdb.byId('skill'), s.id) ? `${skillNameOf(cdb.byId('skill'), s.id)}, ${s.id}` : s.id)).join('; ')}) and ` +
+             `(${census.uncappedWithAffixes.map((s) => (skillNameOf(cdb, s.id).resolved ? `${skillName(cdb, s.id)}, ${s.id}` : s.id)).join('; ')}) and ` +
              (census.uncappedAffixAppliers.length
                ? `${census.uncappedAffixAppliers.join(', ')} name one of them in a script or a step - read those before trusting the scale`
                : 'no skill row names any of them in a script or a step, so no hero\'s row applies one')
              : 'none of those rows carries an affix'}, ` +
            'so nothing was visibly wrong, which is the kind of bug that waits for a patch.' },
     { severity: 'verified', what: 'a weapon-upgrade script proc can be read - the double-attack one is',
+      key: 'upgrade-double-attack',
+      measured: [{ ...CAPTURE_2026_10, capture: 'the 2026-10-13 capture: a Legendary sword\'s swings', quote: 'measured 2026-10-13: a Legendary sword' }],
       why: `${census.upgradesScripted} of the ${census.upgrades} \`<Type>_Upgrade\` rows carry a script instead of affixes and were refused ` +
            'wholesale. One shape among them is entirely in the data: GreatSword_Upgrade is vars.chance ' +
            '0.04 and `onSkillProc(ctx) { if (ctx.skill?.isBasicAttack() && checkProba(vars.chance)) ' +
@@ -6401,6 +6473,7 @@ export function buildCombat(cdb, ctx, assume = {}) {
            'every `<Type>_Upgrade` are unreachable, because the 3-star unlock floors the rank at the ' +
            'Rare index and no rarity indexes past Legendary.' },
     { severity: 'verified', what: 'what you socket raises the host item\'s gear level',
+      key: 'socket-raises-gear-level', measured: [],
       why: 'Read from Gear.getILevel@9760 (src/st/item/Gear.hx:48-51), which is three lines: the base ' +
            'iLevel plus the rarity bonus (and the flawless bonus, in Item.getILevel@8739), then ' +
            'round(upgradeLevel x Item_GearUpgradeILevelBonus) for the stars, then - the line nothing ' +
@@ -6415,6 +6488,9 @@ export function buildCombat(cdb, ctx, assume = {}) {
            'play ("using a demonic gift on a weapon slightly increases its stats") before the code was ' +
            'read, and worth 1-2% on all four baselines because the search already takes the Epic gift.' },
     { severity: 'verified', what: 'a conduit fires when Spark is spent from above the gauge, and they all fire together',
+      key: 'conduit-spark-gauge',
+      measured: [{ ...CAPTURE_2026_08, history: true, capture: 'a naked Censer Mage in game, 2026-08-02', quote: 'MEASURED IN GAME 2026-08-02' },
+        { ...CAPTURE_2026_10, capture: 'the 2026-10-13 capture: a Mage with three Power conduits', quote: 'MEASURED AGAIN 2026-10-13 on build 25782799' }],
       why: 'Read from Mage_Conduit_SparkBounds ([0.5, 0.5, 0.5], and the test is `bound < ratio`, so ' +
            'all three tiers are the same number and the Low/Medium/High tiering is inert): a conduit ' +
            'fires when Spark is SPENT while the pool BEFORE the spend was strictly above half of ' +
@@ -6448,10 +6524,10 @@ export function buildCombat(cdb, ctx, assume = {}) {
            'next row. The fight had been holding such a press back until the pool could pay.' },
     { severity: 'assumption', what: 'six Mage talents are priced off their own scripts - read on build 25959898, none measured',
       why: 'They read as nothing until now, each a script no reader took; each is its own reader (skills.mjs) and the ' +
-           'fight plays it. NIMBLE FINGERS: onSkillProc on a base attack (isBaseAttack@6153: swings AND the finisher, ' +
+           'fight plays it. NIMBLE FINGERS: onSkillProc on a base attack (BaseSkill.isBaseAttack@6153: swings AND the finisher, ' +
            'each a use - tryConsumeCharge@9631 ops 67-121), vars.chance (7%, 15% at two points), then ' +
            'forAllWeaponSkills(owner, s -> reduceCooldown(s.kind, vars.time)): SkillScript.forAllWeaponSkills@6870 ' +
-           'walks the skills isWeaponSkill@6161 passes, and Skill.reduceCooldown@9609 adds time / getCooldown() to the ' +
+           'walks the skills BaseSkill.isWeaponSkill@6161 passes, and Skill.reduceCooldown@9609 adds time / getCooldown() to the ' +
            'charges, capped - 0.5 s off what is left of every weapon skill\'s recharge, on ONE roll. TEMPORAL ' +
            'COMPRESSION: the same closure, 1 s, from onOwnerConsumeResource - Unit.addResource@4885 raises it ' +
            '(proto 67) with post - prev whenever a pool fell, so the roll is vars.chance (2%, 4%) times what the Spark ' +
@@ -6476,12 +6552,12 @@ export function buildCombat(cdb, ctx, assume = {}) {
     { severity: 'assumption', what: 'Chrono Reset is pressed for the cooldowns it hands back and the Spark it fills - read on build 25959898, not measured',
       why: 'It deals nothing and puts nothing up, so it was filed under a rune\'s description and never pressed. READ: ' +
            'its onStart is forAllWeaponSkills(owner, s -> resetCooldown(s.kind)) (Mage_ChronoReset.onStart@45431 op 10, ' +
-           'closure fn@45433 -> SkillScript.resetCooldown@6849), and a skill runs its script\'s onStart as it starts, ' +
+           'its closure fn@45590 on build 26297974, fn@40610 on build 26954612 -> SkillScript.resetCooldown@6849), and a skill runs its script\'s onStart as it starts, ' +
            'where it simulates the server (BaseSkill.start@6145 ops 32-36, proto 5) - the press; Skill.resetCooldown@9615 ' +
            'sets the charges to min(maxCharges, floor(charges + 1)): one charge back, what had recharged of the next ' +
            'dropped, nothing for a skill already ready. Its GainAtb step is MaxSpark into Spark (the pool filled). ' +
            'Alignment adds forAllClassSkills(owner, s -> if (s.kind != skill.kind) reduceCooldown(s.kind, vars.dur1)) ' +
-           '(fn@45434; 15 s, the rune\'s vars); Rekindle takes vars.time (1 s) off its own cooldown in onConduitTriggers, ' +
+           '(its other closure: fn@45591 on build 26297974, fn@40611 on build 26954612; 15 s, the rune\'s vars); Rekindle takes vars.time (1 s) off its own cooldown in onConduitTriggers, ' +
            'which ent.hero.MageComponent.triggerAllConduits@30806 calls on every skill once a trigger (ops 74-131, after ' +
            'the conduits, and only when one could trigger: ops 48-52). The fight plays all three (sim.mjs, \'host\' ' +
            'mutations at the press, `atPress`, which its lookahead sees too; \'conduit\' ones in fireConduits). When a ' +
@@ -6506,7 +6582,7 @@ export function buildCombat(cdb, ctx, assume = {}) {
            'the Signature slot meanwhile (its lookahead too) - the slot read off the override as each build writes ' +
            'it (on 25959898 `slot`, an input row named for the skill type; on 26790459, the first build read that ' +
            'writes it, `target.type`, a structRef ' +
-           'into skill@type and an index, which st.skill.Status.getSkillTypeOverride@16749 matches and ' +
+           'into skill@type and an index, which st.skill.Status.getSkillTypeOverride@16749 (build 26790459) matches and ' +
            'ent.GameObject.getActiveSkillByType@4805 presses in the slot\'s stead), and one it cannot name is listed ' +
            'as not modelled and blocks nothing - and prices each use like any weapon skill\'s press: ' +
            'its hits at the state they land in, its time (Anger Release held 2.025 s, its hit at 1.36 s; Hidden ' +
@@ -6538,7 +6614,7 @@ export function buildCombat(cdb, ctx, assume = {}) {
            'checkProba, op 28 addStatus), to maxStacks (2; 4 from rank 2); each stack is a hovering projectile ' +
            '(onStacksChange plays one Projectile step a stack the status holds more than it has projectiles). Two ' +
            'spenders: the next weapon skill takes +50% and stops it (DS_Bladeleaf_Combo_Status.onSkillProc@44594), and a ' +
-           'Signature press fires every projectile at the target and consumes it (onUseSkill@44598: isSignature@6159, ' +
+           'Signature press fires every projectile at the target and consumes it (DS_Bladeleaf_Combo_Status.onUseSkill@44598: BaseSkill.isSignature@6159, ' +
            'fireProjectiles@6246, Status.consume@15836; onUseSkill is raised at the press, GameObject.doUseSkill@4651 ops ' +
            '34-36), each projectile the status row\'s Damage step, 0.35 x Strength + 0.35 x Intellect Magic, at the ' +
            'finisher\'s weapon mix. The fight keeps the count, puts the status\'s 6 s life back with each stack and ' +
@@ -6590,7 +6666,7 @@ export function buildCombat(cdb, ctx, assume = {}) {
            'from the last application (11 nothing spent went 12.0 s after it); Sharpened Metal one stack, 6 s from the last ' +
            'critical blade (23 of 24); one throw of eight - five lying, three orbiting - put up Set the Stage at 8 stacks, ' +
            'Ramping Up for 10 s and Skillfull Tricks for 8 s on one millisecond, and every Set the Stage (1 to 5 stacks, and ' +
-           '8) went well inside its life. ASSUMED, not on this client (GameObject.addStatus@12659, addStacks@12660 and ' +
+           '8) went well inside its life. ASSUMED, not on this client (GameObject.addStatus@12659, GameObject.addStacks@12660 and ' +
            'Status.refresh@12255 throw) and not in those rows: every blade thrown reaches the target and hits once, and what ' +
            'each hit is worth (none of that Rogue\'s damage rows are in the capture); a blade is laid from the first press ' +
            '(the guard asks isInCombat); a counter-cast Knives Tempest costs no charge of the skill and plays what a press of ' +
@@ -6627,6 +6703,9 @@ export function buildCombat(cdb, ctx, assume = {}) {
            'THIS BUILD: Radiance at rank 3 on the dummy - count the Magic rows between two Flame Bomb rows: ten, a ' +
            'critical one counting twice.' },
     { severity: 'verified', what: 'a looping area lands a hit at spawn only when it is instantiated, and an aura that follows its wearer for the row\'s life is not',
+      key: 'looping-area-spawn-hit',
+      measured: [{ ...CAPTURE_2026_08, history: true, capture: 'Wild Whirlwind\'s events on the 2026-08-11 build', quote: 'Wild Whirlwind 13 or 14 events' },
+        { ...CAPTURE_2026_10, capture: 'the 2026-10-13 capture: a Priest\'s Hive Swarm and Radiant Verdict', quote: 'MEASURED 2026-10-13 (Priest, Strength 57' }],
       why: 'READ: AreaStep.init@48576 (the constructor\'s up to build 25959898) - isInstantiated = type Area && ' +
            '(telegraph || travelTime > 0 || follow == Target || multi || a status it lays (since build 26790459) || ' +
            '(a loop with a duration && !(follow == Self && (blocking || duration < ' +
@@ -6642,7 +6721,7 @@ export function buildCombat(cdb, ctx, assume = {}) {
            'the spawn hit that block read 48.6 and 106.8 (+10.4% and +12.4% on the first ledgers). The spawn ' +
            'hit itself stands where the area is instantiated: Radiant Verdict\'s floor logged a row 0.34s ' +
            'after the press and three more, and Wild Whirlwind 13 or 14 events for a loop of 12 on the ' +
-           'accepted build. Three rows a build can hold lose the spawn hit by it: Hive Swarm (11 events ' +
+           '2026-08-11 build. Three rows a build can hold lose the spawn hit by it: Hive Swarm (11 events ' +
            'to 10), Swirling Embers (9 to 8) and the Infusion aura Pestilential Aura (7 to 6). Cinder Coat ' +
            'does not move: its area row already says skipFirstTick, so it never had that hit. Pyrh Blessed ' +
            'loses it too (41 to 40) and is in no build: it is the status an affixed gathering node puts on ' +
@@ -6652,6 +6731,8 @@ export function buildCombat(cdb, ctx, assume = {}) {
            'and no area props, which the rule instantiates and the old "carries area props" test passed over. ' +
            'None of the three is measured for its spawn hit; they are the shape of Radiant Verdict\'s floor, which is.' },
     { severity: 'verified', what: 'a slotted rune restates the row\'s vars, and a step that reads one reads the rune\'s',
+      key: 'rune-restates-vars',
+      measured: [{ ...CAPTURE_2026_10, capture: 'the 2026-10-13 capture: seven casts of a Priest\'s rune-slotted floor', quote: 'MEASURED 2026-10-13 (Priest, seven casts)' }],
       why: 'READ: $HSkill.updateSkillInf@21787 ops 62-106 walk the slotted masteries and apply each one\'s props ' +
            '(op 102) and vars (op 105) on top of the rank overrides, before a step\'s duration, range or tick ' +
            'is resolved (ops 353 on). The bench merged the props and not the vars. Six runes restate a key ' +
@@ -6662,19 +6743,24 @@ export function buildCombat(cdb, ctx, assume = {}) {
            'rows of 31. The direct hit beside them logged 182 and 277 on a critical one (181.96 and 276.0 ' +
            'priced).' },
     { severity: 'verified', what: 'a status step a swing plays is "an attack" only where the step carries the BaseAttack flag',
+      key: 'status-step-base-attack-flag',
+      measured: [{ ...CAPTURE_2026_08, history: true, capture: 'the 2026-08-11 build\'s capture of swings and their ticks', quote: 'the 2026-08-11 build\'s capture read' },
+        { ...CAPTURE_2026_10, capture: 'the 2026-10-13 capture: a Priest\'s base attacks, Purging Strikes and Sunlight', quote: 'MEASURED 2026-10-13 on build 25782799 (Priest' }],
       why: 'READ: ScriptHitData.get_isBaseAttack@6292 asks the hit\'s step, and SkillStep.isBaseAttack@6027 ' +
            'answers with the step\'s own flag (ops 0-9) or its base skill\'s type (ops 10-13); the base skill of ' +
            'a status\'s step is the status, which has no type. So a rider written "hit.isBaseAttack || ' +
            'hit.isFinalCombo" (Zealous Fighter\'s crit chance, and Might of the Executioner\'s crit damage ' +
            'behind the same test) does not reach Purging ' +
            'Strikes\' or Sunlight\'s hit, and does reach Abyssal Fury\'s blast, whose step is flagged. The ' +
-           'bench keyed every swing-played status step on its swing\'s category - the accepted 2026-08-11 ' +
+           'bench keyed every swing-played status step on its swing\'s category - the 2026-08-11 ' +
            'build\'s capture read "swings 15.5%, their ticks about 16%". MEASURED 2026-10-13 on build 25782799 ' +
            '(Priest, sheet 7.5% CritChance, Zealous Fighter 2 for +8, Crusader\'s +10 up about a fifth of the ' +
            'rotation): the sword\'s base attacks crit 83 times in 544 (15.3%), Purging Strikes\' hits 30 in ' +
            '302 (9.9%), Sunlight\'s 9 in 65. Priced 17.6%, 9.9% and 10.4%; with the swing\'s key the two ' +
            'statuses had been 17.9% and 18.4%.' },
     { severity: 'verified', what: 'a passive\'s own cooldown opens the fight ready and takes Cooldown Reduction',
+      key: 'passive-cooldown-ready',
+      measured: [{ ...CAPTURE_2026_10, capture: 'the 2026-10-13 capture: Inner Demon\'s ready marker on a Mage', quote: 'MEASURED 2026-10-13 (Mage, Cooldown Reduction 4)' }],
       why: 'Inner Demon hands the next weapon skill its cooldown back on its own cooldown (30s, 20 from rank 2). ' +
            'The fight used to wait a full cooldown before the first one and ran the clock unreduced. MEASURED ' +
            '2026-10-13 (Mage, Cooldown Reduction 4): its ready marker was up at the first weapon skill of every ' +
@@ -6682,6 +6768,8 @@ export function buildCombat(cdb, ctx, assume = {}) {
            'second - 19.2s, where an unreduced 20 could not show under 20.0. Queen\'s Decree\'s marker reads ' +
            'the same way (19.0-19.5s; 13.0-13.5s under Mystic Empowerment\'s +30).' },
     { severity: 'verified', what: 'Chaos Bolts rolls its reset once per bolt',
+      key: 'chaos-bolts-reset-per-bolt',
+      measured: [{ ...CAPTURE_2026_10, capture: 'the 2026-10-13 capture: a Mage\'s finishers and bolts at rank 3', quote: 'MEASURED 2026-10-13 (Mage, rank 3)' }],
       why: 'The finisher\'s onDamage rolls vars.chance (0.15, 0.2 from rank 2) to reset Summon: Vile Imps and, at ' +
            'rank 3, put up its MagicMastery status; onDamage is raised per damage instance and the finisher ' +
            'is four bolts. MEASURED 2026-10-13 (Mage, rank 3): 67 finishers, 268 bolts, 47 applications of the ' +
@@ -6740,6 +6828,8 @@ export function buildCombat(cdb, ctx, assume = {}) {
            'fight or in a replay: a press of an interrupting skill inside another CAST, which stops that ' +
            'cast the same way.' },
     { severity: 'verified', what: 'a damaging status rolled in a damage hook with no predicate is rolled on every damage instance you land',
+      key: 'damage-hook-status-roll',
+      measured: [{ ...CAPTURE_2026_10, capture: 'the 2026-10-13 capture: a Rogue\'s sixteen rotations on the pressed dummy', quote: 'MEASURED 2026-10-13 (Rogue, sixteen rotations' }],
       why: 'The Finger of Sukuna\'Maatata reads `function onInflictDamage(dmg) { if (checkProba(vars.chance) && ' +
            '!hasStatus(dmg.target, <its curse>)) addStatus(...) }`, vars.chance 0.03: no test of what dealt the ' +
            'damage, and no roll while the curse stands. The fight had no such event and put the roll on swings ' +
@@ -6757,6 +6847,8 @@ export function buildCombat(cdb, ctx, assume = {}) {
            'Sprout, on the swing clock) keeps the rate it had, and an application with no roll in front of it ' +
            'is still refused.' },
     { severity: 'verified', what: 'a status rolled behind another status\'s id is applied by that status\'s hits, not by swings',
+      key: 'status-behind-status-id',
+      measured: [{ ...CAPTURE_2026_10, capture: 'the 2026-10-13 capture: a Priest\'s chain and lone presses', quote: 'MEASURED 2026-10-13 (Priest)' }],
       why: 'Swarm Lord\'s rank-3 poison is `if (dmg.skillId == Skill.Sword_Swarm_Passive_Swarm) { if ' +
            '(checkProba(vars.chance) && rank >= 3) addStatus(dmg.target, ...)` - a 25% roll on each hit of ' +
            'Hive Swarm. The reader took the roll and not the test in front of it, and put the poison on ' +
@@ -6767,6 +6859,7 @@ export function buildCombat(cdb, ctx, assume = {}) {
            'the fight now gives 94 for 184. Only a roll is read this way: an unconditional application ' +
            'behind such a test (Melting Faith on Sunlight\'s hit) keeps the reader it had.' },
     { severity: 'verified', what: 'a proc-applied buff that blocks its own renewal never saturates',
+      key: 'blocked-buff-renewal', measured: [],
       why: 'StoneOfPower rolls `checkProba(vars.chance) && !owner.hasStatus(<the status this very call ' +
            'applies>)` on every damage instance you deal. That guard is not a question about live ' +
            'state - it is the applier declining to renew its own buff - so the buff is an ALTERNATING ' +
@@ -6785,6 +6878,8 @@ export function buildCombat(cdb, ctx, assume = {}) {
            'a buff that is refreshed rather than blocked, rolled on an event the fight raises, is counted ' +
            'in the fight (the next entry).' },
     { severity: 'verified', what: 'a stack on the hero is counted, from cold, at the count the fight holds - not at its cap',
+      key: 'hero-stack-count',
+      measured: [{ ...CAPTURE_2026_10, capture: 'the 2026-10-13 capture: the count on every status row against the hits that followed', quote: 'MEASURED 2026-10-13 (probe v10, build 25782799), the count logged' }],
       why: 'The game multiplies each affix of a status by getAffixMultiplier(), its stack count ' +
            '(Status.getAffixMultiplier@15810 ops 0-2 return this.stacks; the multiply was read in ' +
            'applyAffixes on the 2026-08-11 build, and BaseSkill.applyAffixes@6190 is a server-only stub ' +
@@ -6852,6 +6947,10 @@ export function buildCombat(cdb, ctx, assume = {}) {
            'rolled dot is counted: Ravenous Sprout 3 x 0.45 = 1.35 applications a Scatterbloom, not 1 - ' +
            'a move of an infusion line, and not made here.' },
     { severity: 'verified', what: 'a step whose `on` is Code is played by the script, not by the cast',
+      key: 'code-step-played-by-script',
+      measured: [{ ...BY_HAND_2026_07, on: '2026-08-01', history: true, capture: 'Brutal Frenzy\'s additional strike under the old rule, read in game', quote: 'the measured "additional 28"' },
+        { ...BY_HAND_2026_07, on: '2026-08-02', capture: 'Brutal Frenzy\'s cast, read in game', quote: 'the measured 133',
+          settle: 'Brutal Frenzy at rank 3 on the dummy: the cast logs its 1.43 x Strength Area step alone (133 when it was measured), and the strike its script plays on a finisher is a hit of its own - about 0.25 a finisher over 200 finishers is this reading, about 0.33 means it chains' }],
       why: '`skill@steps.on` has a Code case and it means exactly that: the step is played by ' +
            '`playStep(Steps.<id>)` from the row\'s own script and by nothing else - `Steps.<name>` being ' +
            `the step's \`id\` column, which ${census.playOwn} of the ${census.playSites} \`playStep(Steps.<id>\` call sites in the sheet name on their ` +
@@ -6862,7 +6961,8 @@ export function buildCombat(cdb, ctx, assume = {}) {
            'Code` is played by `if (rank >= 3 && hit.isFinalCombo) if (checkProba(vars.chance)) ' +
            'playStep(Steps.Attack, hit.target)` - on build 25782799 a 0.9 x Strength step on a 25% roll ' +
            'per finisher, the tooltip\'s "has a 25% chance to deal an additional" amount (it was 0.3 x ' +
-           'Strength on a 15% roll per base attack until this build, the measured "additional 28"; the ' +
+           'Strength on a 15% roll per base attack on build 24452851, the measured "additional 28", and ' +
+           'build 25632706 already carries the new row; the ' +
            'new amount is read off the row and has not been read off the tooltip in game; and the new ' +
            'guard is one the played strike satisfies itself - it is a hit of the same finisher row - so ' +
            'whether it can re-roll its own 25% is open: about 0.25 secondary hits per finisher over 200 ' +
@@ -6898,6 +6998,8 @@ export function buildCombat(cdb, ctx, assume = {}) {
            'made a second Flamie and the floor is low by one burst for those 8 seconds; one hit means ' +
            'the floor is the solo truth.' },
     { severity: 'verified', what: 'Ice Lance spends the Freezing Cold stacks your other weapon skills leave on its target, and Hand of Frost counts as ten of them',
+      key: 'ice-lance-freezing-cold',
+      measured: [{ ...CAPTURE_2026_11_PTR, capture: 'Emsay\'s 2026-11-28 window (snapshot 21, Dummy, probe v14)', quote: 'MEASURED on Emsay\'s 2026-11-28 window' }],
       why: 'READ (build 26954612, the rows and their compiled twins agree): Freezing Cold\'s onInflictDamage '
         + '(Staff_Magefrost_Passive.onInflictDamage@39999) lays one Freezing Cold stack on what was hit for every '
         + 'damage instance of a weapon skill - BaseSkill.isWeaponSkill@12085, skill types 7 and 8 - except Ice '
@@ -6928,6 +7030,8 @@ export function buildCombat(cdb, ctx, assume = {}) {
         + 'window\'s Ice Lance found Hand of Frost on 46 of 70 casts and the replay\'s on about half, because '
         + 'Snow Dance\'s two recasts - 86 of the 290 applications - are not lines of this fight.' },
     { severity: 'verified', what: 'a damage multiplier scaled by a status COUNT is a bank, and the fight now keeps one',
+      key: 'status-count-bank',
+      measured: [{ ...CAPTURE_2026_08, capture: 'other players\' multi-target Clawdius casts in the pre-patch capture (the only capture held when this was written, 2026-09-07)', quote: 'Only the FIRST resolved target takes it' }],
       why: 'Tide Rising Uppercut is the shape and it was worth NOTHING - not refused, not named, absent '
         + 'from every channel at once. DMG_FIELD is the only regex that finds a damage rider in a '
         + 'script and it demands a bare vars.X on the right of the +=; this clause reads '
@@ -6935,7 +7039,7 @@ export function buildCombat(cdb, ctx, assume = {}) {
         + 'matched, scriptGapsOf returned an empty list, and a weapon skill worth SIX TIMES its base '
         + `hit at the cap priced at exactly its base hit. ${census.count(census.countWrites.length, 'script')} in the sheet `
         + `${census.countWrites.length === 1 ? 'writes' : 'write'} a stack count into dmgMult `
-        + `(${census.countWrites.map((s) => skillNameOf(cdb.byId('skill'), s.id) ?? s.id).join(', ')}). The runtime, read op by op: `
+        + `(${census.countWrites.map((s) => skillName(cdb, s.id)).join(', ')}). The runtime, read op by op: `
         + 'onSkillProc fires once per skill USE (tryConsumeCharge@9631, latched by triggeredCD and '
         + 'cleared by Skill.reset@9627 from BaseSkill.start@6145); ctx.isSkill is '
         + '`isWeaponSkill() || isClassSkill() || isSignature()` (get_isSkill@5193), which is skill '
@@ -6977,6 +7081,7 @@ export function buildCombat(cdb, ctx, assume = {}) {
         + 'a per-fight TOTAL: Clawdius appears in zero of the capture\'s 9,073 snap_gear rows, so '
         + 'bench verify has no ledger to fold this against.' },
     { severity: 'verified', what: 'a summon can be hosted on a status or on a proc, not only on a cast',
+      key: 'summon-host', measured: [],
       why: `${census.count(census.summonSkills, 'skill carries', 'skills carry')} a type-${stepTypeNames.indexOf('Summon')} Summon step ` +
            `(${census.summonSteps} such steps), and three shapes host one. CAST-HOSTED (Start or ` +
            'CastEnd) is the Silhouette of Almaz and Tidal Totem, and the cast schedules it. STATUS-HOSTED ' +
@@ -7015,7 +7120,7 @@ export function buildCombat(cdb, ctx, assume = {}) {
            'the rate a FLOOR; the rank-2 enrage - on build 25782799 a `dmg.dmgMult += vars.damage` ' +
            '(+50%) in Mad Buzz\'s own onProxyDamageEval, for a bee wearing the status Brood Leap\'s ' +
            'rank-2 area puts on a bee standing in it (the status carried it as a x1.5 DamageModifier ' +
-           'affix until this build) - which is a position this fight does not have; and the rank-3 extension, which extendSummonDuration@6916 scopes to one Status ' +
+           'affix on build 24452851, and carries no affix on build 25632706) - which is a position this fight does not have; and the rank-3 extension, which extendSummonDuration@6916 scopes to one Status ' +
            'INSTANCE (BaseSkill.getSummons@6247 filters summonSourceSkill == this) while every cycle consumes and ' +
            'rebuilds that instance, so the set it extends is empty. THE CAPTURE CHECKS WHAT IT CAN, on ' +
            'other players\' Pocket Hives: 190 distinct Buzzing owners, 3,470 applications against 3,374 ' +
@@ -7030,6 +7135,9 @@ export function buildCombat(cdb, ctx, assume = {}) {
            'to fold this against, and live bolts-per-bee is depressed by combat ending rather than by ' +
            'the schedule, which makes it a bound and not a correction.' },
     { severity: 'verified', what: 'a summon\'s hit reaches its owner\'s scripts through the proxy hooks, once per damage event',
+      key: 'summon-proxy-hooks',
+      measured: [{ ...CAPTURE_2026_08, history: true, capture: 'the Almaz feed\'s calibration on the 2026-08-11 build', quote: 'calibrated then at 14.9 charges per press' },
+        { ...CAPTURE_2026_10, capture: 'the 2026-10-13 capture: a Mage with the Silhouette of Almaz at weapon rank 3', quote: 'MEASURED 2026-10-13 (Mage, Silhouette of Almaz' }],
       why: 'Build 25782799 split "damage I deal" in two. READ: BaseSkill.evalDamage@6124 ops 9-13 test ' +
            '`instigator != instigator.resolveProxy()`, and for such a hit ops 14-70 raise onProxyDamageEval ' +
            '(script slot 29) on every skill and status of the proxy-resolved OWNER, while ' +
@@ -7047,7 +7155,7 @@ export function buildCombat(cdb, ctx, assume = {}) {
            'stubs in this client, and no client function calls the slot. All three feeds are priced at ' +
            'one fire per damage event a summon lands, which is what each script\'s one-for-one move from ' +
            'onInflictDamage says (the Almaz feed was `onInflictDamage` + `dmg.sourceUnit != owner` on the ' +
-           'accepted build, calibrated then at 14.9 charges per press) and what the three tooltips say. ' +
+           '2026-08-11 build, calibrated then at 14.9 charges per press) and what the three tooltips say. ' +
            'MEASURED 2026-10-13 (Mage, Silhouette of Almaz at weapon rank 3, so the combat timer runs ' +
            'beside it): of the imps\' 56 swings, 45 came with a charge of Demonic Discharge inside the same ' +
            '3 ms and 8 landed with the bank already at twenty - one charge a pet hit, 45 of the 48 that ' +
@@ -7071,7 +7179,7 @@ export function buildCombat(cdb, ctx, assume = {}) {
            'client goes: Foe.getSkillRecoveryTime@20089 takes the skill\'s aiProps.recoveryTime (ops 0-15), ' +
            'else the unit\'s props.foe.skillRecupTime (ops 16-34), else 0 for a summon whose owner\'s ' +
            'standaloneSummons() is false (ops 35-44: GameObject.standaloneSummons@12723 returns false and only ' +
-           'Element@19669 overrides it), before Skill_RecoveryTime or Skill_RecoveryTime_Boss (1.0 each); ' +
+           'Element.standaloneSummons@19669 overrides it), before Skill_RecoveryTime or Skill_RecoveryTime_Boss (1.0 each); ' +
            'neither field is authored on the golem\'s skills or on its unit\'s chain, so no recovery time ' +
            'applies, and the rows\' 1577 ms at no stack rule out the 1 s. NOT READ, and these are the ' +
            'assumptions: the AI\'s pick (the cooldown cast is taken as soon as the cast in hand ends - ' +
@@ -7110,9 +7218,9 @@ export function buildCombat(cdb, ctx, assume = {}) {
            'function(ctx) { ctx.dmgMult += vars.damage; }); getAllConduits(true) is every slotted conduit with ' +
            'its trigger test skipped (MageComponent.getAllConduits@21169 ops 8-17, fn@21167 ops 1-2). NOT READ ' +
            'on build 26954612, and these are the assumptions (skills.mjs sparkGolemOf, sim.mjs fireConduits): ' +
-           '(1) that the hook reaches your talent when the golem\'s hit spends the mark - SkillScript.consumeStatus' +
-           '@38972 hands off to GameObject.consumeStatus@12662, which here only throws (ops 4-6); on build ' +
-           '24452851 that body (@4564 ops 22-72) took the stacks and then raised onStatusConsumed on every ' +
+           '(1) that the hook reaches your talent when the golem\'s hit spends the mark - SkillScript.consumeStatus@38972' +
+           ' hands off to GameObject.consumeStatus@12662, which here only throws (ops 4-6); on build ' +
+           '24452851 that body (GameObject.consumeStatus@4564 ops 22-72) took the stacks and then raised onStatusConsumed on every ' +
            'skill and status of the consumer, your hero for a talent\'s script (SkillScript.getSource@38909 ' +
            'ops 24-33); (2) what the volley does - MageComponent.triggerConduits@21171 also only throws here ' +
            '(ops 4-6), and triggerAllConduits@21170 only gathers the conduits and calls it; on build 25632706 ' +
@@ -7134,20 +7242,20 @@ export function buildCombat(cdb, ctx, assume = {}) {
            'because a hardcoded coverage figure goes stale the moment the model improves.' },
     { severity: 'assumption', what: 'a weapon SUB-skill is a weapon skill: its hits by a read, its USE by a read and one press row',
       why: 'READ: on build 25782799 BaseSkill.isWeaponSkill@6161 ops 5-11 are `type == 7 || type == 8` - ' +
-           'WeaponSkill or WeaponSubSkill; it tested 7 alone on the accepted build - and ' +
+           'WeaponSkill or WeaponSubSkill; it tested 7 alone on the 2026-08-11 build - and ' +
            'BaseSkillAccess.get_isSkill@5193 is that plus isClassSkill and isSignature, so 7, 8, 9 and ' +
            '17-20. BaseSkill.isActiveSkill@6156 did NOT widen (its switch is still 7, 9 and 17), so the Mage chain ' +
            `counter ignores a sub-skill. ${census.count(census.subSkills.length, 'row is', 'rows are')} type 8, each a weapon's: ` +
-           `${census.subSkills.map((s) => skillNameOf(cdb.byId('skill'), s.id)
-             ?? (/_Recast$/.test(s.id) && skillNameOf(cdb.byId('skill'), s.id.replace(/_Recast$/, ''))
-               ? `${skillNameOf(cdb.byId('skill'), s.id.replace(/_Recast$/, ''))}'s recast` : s.id)).join(', ')}. What follows from ` +
+           `${census.subSkills.map((s) => (skillNameOf(cdb, s.id).resolved ? skillName(cdb, s.id)
+             : /_Recast$/.test(s.id) && skillNameOf(cdb, s.id.replace(/_Recast$/, '')).resolved
+               ? `${skillName(cdb, s.id.replace(/_Recast$/, ''))}'s recast` : s.id)).join(', ')}. What follows from ` +
            'the read alone is per HIT, and is priced: a guard written `dmg.isWeaponSkill` - Sever\'s +20% ' +
            'crit damage, a weapon-skill-scoped pool - now holds on a sub-skill\'s hits, and the modifier ' +
            'scope \'weaponSkill\' is routed to both types. Per USE it is READ on build 25959898, end to ' +
            'end: a recast is started like any press - client.UnitController.tryUseSkill@13211 op 37 sends ' +
-           'the useSkill RPC (GameObject.useSkill@4736), whose body (useSkill__impl@4652 op 28) runs ' +
+           'the useSkill RPC (GameObject.useSkill@4736), whose body (GameObject.useSkill__impl@4652 op 28) runs ' +
            'Hero.doUseSkill@7817 op 145 -> GameObject.doUseSkill@4651, op 18 of which starts the skill ' +
-           '(Skill.start@9625), and that reaches tryConsumeCharge@9631 (op 2, or onStartStep@9630 op 10 for ' +
+           '(Skill.start@9625), and that reaches tryConsumeCharge@9631 (op 2, or Skill.onStartStep@9630 op 10 for ' +
            'a skill with an execution step) - which has no skill-type gate (ops 0-9 test triggeredCD, the ' +
            'cooldown style and simulatingServer) and raises onPreSkillProc (ops 10-66) and onSkillProc (ops ' +
            '67-121) on every script of the owner and then the used skill\'s own onProc (op 124), the only site ' +
@@ -7162,8 +7270,8 @@ export function buildCombat(cdb, ctx, assume = {}) {
            'proc roll), an armed next-weapon-skill register spent by it, a Tide Rising stack banked, and every ' +
            'recast pays its Spark or spends a Mage chain arm ' +
            '(Mage_SparkMaster.onPreSkillProc@45397: ops 9-12 isWeaponSkill || isFinalAttack, ops 14-35 the ' +
-           'chain, ops 81-85 getSparkCost@9623 of the sub-skill itself - round(max(5, its cooldown)), 5 on ' +
-           'every sub-skill of this build); a chain a recast takes fires its volleys and arms High Voltage, ' +
+           'chain, ops 81-85 getSparkCost@9623 of the sub-skill itself - round(max(Mage_Spark_SpellMinCost, its ' +
+           `cooldown x Mage_Spark_SpellCDCostRatio)), ${census.subSpark}); a chain a recast takes fires its volleys and arms High Voltage, ` +
            'and its cooldown reset hands back the SUB-skill\'s cooldown, which buys no cast. VOID FANGS\' ' +
            'RECAST has no line of its own and was played not at all: a press lays one stack per fang ' +
            '(vars.var1, 3 from rank 2) and each recast spends one and throws one. MEASURED 2026-10-13 ' +
@@ -7262,7 +7370,7 @@ export function buildCombat(cdb, ctx, assume = {}) {
            'GameObject.isUnderAnyCC@4635 -> hasStatusFlag@21820(inf, 1), ops 9-19 `hit.dmgMult += ' +
            'vars.var1` (0.25). It is the OWNER\'s rider (evalDamage@6124 ops 71-123 run onInflictDamageEval ' +
            'on every skill and status of whoever lands the hit), so it rides every hit you deal and not ' +
-           'the passive\'s own - a routing the accepted build needed too and did not have: its rider was ' +
+           'the passive\'s own - a routing the 2026-08-11 build needed too and did not have: its rider was ' +
            'read, listed as scored and applied to no cast. It is priced at 1 on the hits of a cast that ' +
            'applies its own crowd control (MEASURED 2026-08-21 on the old script, same hook: five clean-' +
            'dummy Charges at exactly x1.25; WHICH hits of which casts is the next entry) and on every ' +
@@ -7291,11 +7399,11 @@ export function buildCombat(cdb, ctx, assume = {}) {
            'step or an effect the cast itself plays covers every hit of the cast: measured on the ' +
            'Status-step shape (Charge), taken the same way and NOT measured where one effect carries both ' +
            'the damage and the status (Luon Shackles). A stun the script adds in its own onHit covers the ' +
-           'hit that raised it too. READ: st.skill.SkillStep.hitEntity@6061 op 137 hands newHit a closure ' +
-           '(fn@48280) that calls ' +
+           'hit that raised it too. READ: st.skill.SkillStep.hitEntity@6061 op 137 hands newHit a closure (fn@48280) ' +
+           'that calls ' +
            'st.skill.BaseSkill.onHit@6233 at op 10 (ops 80-91 run the script\'s onFirstHit, then onHit, on ' +
            'the server) and ent.GameObject.receiveHit@4540, where the hit\'s damage is applied, at op 13; a ' +
-           'projectile\'s closure fn@34678 hands receiveHit to onHit as the callback it runs after the ' +
+           'projectile\'s closure fn@34678 (build 25959898) hands receiveHit to onHit as the callback it runs after the ' +
            'script. So Iron Cyclone\'s four hits each take the rider whole, and behind `hit.stepId == ' +
            'Steps.X` only step X\'s hits do (Blazing Beam\'s Blast, Ram Trap\'s Explode). A control added ' +
            'anywhere else - onDamage, an owner-wide hook - is counted for the fight and not for the later ' +
@@ -7467,15 +7575,17 @@ export function buildCombat(cdb, ctx, assume = {}) {
            'taken to hit the target - each flies straight (MissileStraight) with a random spread, and on the 41 ' +
            'recasts of those players whose target the log saw 180 of 286 orbs logged a hit, at open-world targets ' +
            'that moved and died (a dummy stands still; no character of ours holds the book). The recast is a ' +
-           'press of its own and holds the hero: billed on the Expulse it fires off, its row\'s 0.5 s and the frames. ' +
+           `press of its own and holds the hero: billed on the Expulse it fires off, its row's ${census.expulseRecastSpan} and the frames. ` +
            'MEASURED 2026-10-13 on build 25782799, whose row authored 0.35 s: 70 recasts by four players held ' +
-           'the Skill state 312-388 ms (median 359, 0.35 s and half a frame) whatever they threw; the 0.5 s of ' +
+           `the Skill state 312-388 ms (median 359, 0.35 s and half a frame) whatever they threw; the ${census.expulseRecastSpan} of ` +
            'this build is read, not measured. Expulse\'s rank-2 refund (a second back per critical orb) rides the ' +
            'orbs. WHAT SETTLES IT ON THIS BUILD: on the Dummy, Abyssal Rise after ten seconds of swinging, ' +
            'then Expulse and its recast: the orbs thrown are min(8, Tide + 1), and the hit rows against them say ' +
            'how many orbs miss a standing target; at rank 3, Aquatic Embrace pressed between the Rise and the ' +
            'Expulse adds a quarter of a sphere a press.' },
     { severity: 'verified', what: 'Cooldown Reduction is read when a cooldown STARTS and held for that cooldown - so a timed status that carries it shortens the cooldowns begun under it',
+      key: 'cdr-held-from-start',
+      measured: [{ ...CAPTURE_2026_10, capture: 'the 2026-10-13 capture: the captured Mage\'s 20 s clocks and Mystic Empowerment', quote: 'MEASURED 2026-10-13 on the captured Mage' }],
       why: 'READ: Skill.onTriggerCD@9634 ops 0-8 write the field cooldownDuration = ' +
            'getEffectiveCooldown(), the row\'s cooldown times GameObject.getCooldownModifier@4600 (max(0, ' +
            '1 - CooldownReduction), off the owner as it stands at that instant); Skill.update@9639 ops ' +
@@ -7504,7 +7614,7 @@ export function buildCombat(cdb, ctx, assume = {}) {
            (() => {
              const rows = cdb.lines('skill').filter((s) => s.props?.status != null && s.duration > 0
                && (s.affixes ?? []).some((a) => a.target?.attribute === 'CooldownReduction' && a.val > 0));
-             const names = [...new Set(rows.map((s) => skillNameOf(cdb.byId('skill'), s.id) ?? s.id))];
+             const names = [...new Set(rows.map((s) => skillName(cdb, s.id)))];
              return `${rows.length} timed status rows of the sheet carry Cooldown Reduction (${names.join(', ')})`;
            })() +
            ' - and such a build presses on other seconds than it did, which this fight is sensitive to: ' +
@@ -7623,6 +7733,7 @@ export function buildCombat(cdb, ctx, assume = {}) {
            '`INSTANT_RIDER_ROWS`), the reset and the instant cast priced; the read stays in the cast\'s own ' +
            'sentence. Pyroclasm and Ram Veil are read, not measured.' },
     { severity: 'verified', what: 'a cast bar lasts what its row authors: the spell-cast-time modifier is read, and nothing on this build grants it',
+      key: 'cast-bar-duration', measured: [],
       why: 'SkillStep.get_duration@5998 ops 21-41 give a step of type Cast its duration times ' +
            'GameObject.getSpellCastTimeModifier@4599 (max(0, 1 - the caster\'s SpellCastTimeReduction), ' +
            'atbVal at that attribute\'s index) times the context\'s castTimeFactor, and Skill.getPlayRate@9584 ' +
@@ -7656,11 +7767,14 @@ export function buildCombat(cdb, ctx, assume = {}) {
            'a setDynVal injection, a conditional rider - is not, and a status whose whole payload is a ' +
            'script-set dynVal is named as unmodelled rather than counted at zero without comment.' },
     { severity: 'verified', what: 'how a re-applied status composes is read from props.status.stackingPolicy',
+      key: 'stacking-policy',
+      measured: [{ ...BY_HAND_2026_07, on: '2026-07-31', capture: 'two crits feeding Hemorrhage, checked by hand in game', quote: 'checked in game on Hemorrhage',
+        settle: 'two crits on the dummy that feed Hemorrhage, the second two ticks after the first: what the first banked and has not ticked yet is added to the second\'s (a 200 crit banked 70 over 8 s, and a crit for 100 two ticks later added the 35 still owed to its own 35)' }],
       why: `Additive | DurationBased | Override, authored on ${census.policyRows} of ${census.statusRows} status rows. DurationBased CARRIES ` +
            'THE REMAINDER - checked in game on Hemorrhage, where a 200 crit banks 70 damage over 8s and a ' +
            'second crit for 100 two ticks later adds the 35 still owed to the new 35 - and ' +
            `${census.count(census.policy('DurationBased').length, 'status declares', 'statuses declare')} it ` +
-           `(${census.policy('DurationBased').map((s) => (skillNameOf(cdb.byId('skill'), s.id) ? `${skillNameOf(cdb.byId('skill'), s.id)}, ${s.id}` : s.id)).join('; ') || 'none'}); ` +
+           `(${census.policy('DurationBased').map((s) => (skillNameOf(cdb, s.id).resolved ? `${skillName(cdb, s.id)}, ${s.id}` : s.id)).join('; ') || 'none'}); ` +
            `${census.policy('Additive').length} declare Additive and ${census.policy('Override').length} Override. ` +
            'A row that authors none refreshes, losing the overflow. Guessing which dots pool ' +
            'from "is the declared amount a total" instead matched nearly every dot in the game and took ' +
@@ -7676,7 +7790,7 @@ export function buildCombat(cdb, ctx, assume = {}) {
            'bank back out as Damage of its own affinity, and that tick is a hit. A Raw pool (Hemorrhage, ' +
            'Virulent Contamination) pays what it banked. A pool that is not Raw - Bonethrow\'s Physical ' +
            'bleed, Spark Hemorrhage\'s Magic one - takes the target\'s armour again on every tick, the ' +
-           'banked hit having paid it once already, and on this build\'s read the applier\'s (1 + Fervor ' +
+           'banked hit having paid it once already, and on build 25782799\'s read the applier\'s (1 + Fervor ' +
            '+ mastery) x DamageModifier as well: against an armoured target Bonethrow\'s bleed is its ' +
            '40% cut by that armour a second time, not 40% of the hit. Those stages, why they are read ' +
            'and not measured, and the one Bonethrow that measures them are the status-tick entry ' +
@@ -7704,6 +7818,9 @@ export function buildCombat(cdb, ctx, assume = {}) {
            'Against everything else ArmorPenetration and SpellPenetration are worth the same, and which one you want is decided ' +
            'by your class and your gear\'s faction, not by the target.' },
     { severity: 'verified', what: 'basic swings vary ±10% over their WHOLE value; nothing else varies at all',
+      key: 'swing-variance',
+      measured: [{ ...BY_HAND_2026_07, history: true, capture: 'the finisher read in game on the 2026-08-11 build', quote: 'which is why the finisher read a constant 133 in game' },
+        { ...CAPTURE_2026_10, capture: 'the 2026-10-13 capture: Judgement\'s swings and finisher in one fixed buff state', quote: 'Measured again 2026-10-13 on build 25782799' }],
       why: 'Read from getEffectRange@21778 (HSkill.hx:193-202): WeaponAttack_RandomRange (0.1) applies only to ' +
            'Damage effects on skill types Attack..Attack4 - the combo finisher, weapon skills, class ' +
            'skills and status ticks all roll nothing, which is why the finisher read a constant 133 in ' +
@@ -7713,6 +7830,7 @@ export function buildCombat(cdb, ctx, assume = {}) {
            '112.3, logged every integer from 102 to 124 over 64 hits and nothing outside; its finisher 230 ' +
            'every plain time; the sword\'s finisher moved only with its stacks.' },
     { severity: 'verified', what: '--fights rolls the crit too, one die per hit, without moving the mean',
+      key: 'fights-roll-crit', measured: [],
       why: 'Crit used to stay at its expectation while everything else rolled, so a crit-bleed build - the ' +
            'one whose whole damage profile is "did the crit land" - reported a spread of essentially zero, ' +
            'which read as a claim about the build and was a fact about the model. A cast decomposes as ' +
@@ -7724,7 +7842,7 @@ export function buildCombat(cdb, ctx, assume = {}) {
            'output is untouched to the last decimal; only the spread changes, and on a crit corner it went ' +
            'from 0.2% to 2.5%.' },
     { severity: 'assumption', what: assume.tickSource === 'carrier'
-      ? 'a status tick is priced off the unit WEARING it - the accepted build\'s rule (--tick-source carrier)'
+      ? 'a status tick is priced off the unit WEARING it - the 2026-08-11 build\'s rule (--tick-source carrier)'
       : 'a status tick is priced off the unit that APPLIED it - read on build 25782799, and measured on one foe-worn poison',
       why: 'A status\'s hits run in the status\'s own SkillContext, built once when it starts ' +
            '(Status.postInit@15818 -> BaseSkill.start@6145), and SkillContext.initVars@5241 seeds that context\'s crit ' +
@@ -7740,11 +7858,11 @@ export function buildCombat(cdb, ctx, assume = {}) {
            'own context - and under either rule the ' +
            'target\'s armour on its own pass - the share it banked was already cut once, in the hit - ' +
            'where the three Raw pools take neither. ' +
-           'ON THE ACCEPTED 2026-08-11 BUILD the same ops read the status OWNER, and the captures agreed: ' +
+           'ON THE 2026-08-11 BUILD the same ops read the status OWNER, and the captures agreed: ' +
            'a foe-worn tick took no bracket and never crit (the Luon Mark, 51 lumps, one integer, no ' +
            'crit), a self-worn Buff took both (the Chaotic Flames aura of Infernal Plunge x1.27, Purging ' +
            'Strikes 11.6% crit). ' +
-           'What is READ on this build is the context. What is NOT readable is its consumer: the old ' +
+           'What is READ on build 25782799 is the context. What is NOT readable is its consumer: the old ' +
            'client multiplied the hit by the context\'s bracket in ent.Unit.applyEffect@4912, which is a ' +
            'server-only stub now - so the consumer is known only by what the ticks logged since (below, ' +
            'on build 25782799). The context is a SNAPSHOT of the moment the status started: ' +
@@ -7763,11 +7881,11 @@ export function buildCombat(cdb, ctx, assume = {}) {
            'WHAT SETTLES IT, on the training Dummy, three readings. (1) One Bonethrow with no damage ' +
            'buff up: the bleed\'s tick total divided by the hit that banked it is 0.4 x (1 + Fervor + ' +
            'PhysicalMastery) x (1 - the Dummy\'s physical reduction after your penetration) under this ' +
-           'rule, 0.4 x that reduction term alone under the accepted one, and exactly 0.4 if a pool ' +
+           'rule, 0.4 x that reduction term alone under the 2026-08-11 one, and exactly 0.4 if a pool ' +
            'tick took neither stage; the three separate because the Dummy now authors 40% armour. ' +
            '(With a DamageModifier above 100% on the sheet this rule\'s figure is that much higher ' +
            'again, and repeating the throw under such a buff checks the second copy by itself: the ' +
-           'ratio rises by the buff under this rule and does not move under the accepted one.) ' +
+           'ratio rises by the buff under this rule and does not move under the 2026-08-11 one.) ' +
            '(2) Pyroball, any rank: a Light Burn tick, compared with what ' +
            'this tool prints for it under --tick-source instigator and --tick-source carrier - the two ' +
            'differ by exactly (1 + Fervor + MagicMastery). If a stat is changed between readings, let ' +
@@ -7785,7 +7903,7 @@ export function buildCombat(cdb, ctx, assume = {}) {
            'under-reads. A bleed-crit talent (Exsanguination) is such a hook too, and that one is priced. ' +
            'MEASURED 2026-10-13 (probe v10, build 25782799): Swarm, the poison of Beefury\'s passive - a DoT-typed status ' +
            'worn by the dummy, applied by the Priest - ticked 25.5 on average over 107 ticks with not one critical strike. ' +
-           'This rule prices it 25.3; the accepted one (--tick-source carrier) 21.7, short by the Priest\'s whole ' +
+           'This rule prices it 25.3; the 2026-08-11 build\'s (--tick-source carrier) 21.7, short by the Priest\'s whole ' +
            '(1 + Fervor + mastery) bracket, x1.166 in that fight. So the instigator\'s bracket is live on a foe-worn tick, ' +
            'and a DoT-typed one does not roll the instigator\'s 15.6% crit (107 in a row at that chance is one in 10^8). ' +
            'Not settled by it: a pool dot\'s tick (the Warrior measured had no bleed talent), the snapshot question (the ' +
@@ -7850,6 +7968,8 @@ export function buildCombat(cdb, ctx, assume = {}) {
            'sheet; the ratio of the two hits is 1 / (1 - the Dummy\'s magic reduction after your ' +
            'spell penetration).' },
     { severity: 'verified', what: 'displayed damage is the ceiling of the raw float; health loses the float',
+      key: 'displayed-damage-ceiling',
+      measured: [{ ...CAPTURE_2026_10, capture: 'the 2026-10-13 capture: lines that do not vary', quote: 'Checked 2026-10-13 on build 25782799' }],
       why: 'Read from applyDamage on the 2026-08-11 build (ent.Unit.applyDamage@4914 is a server-only ' +
            'stub since build 25782799 and cannot be re-read): heroes display ceil ' +
            '(Hero.flattenAtbScaling@7829), foes floor, ' +
@@ -7865,6 +7985,8 @@ export function buildCombat(cdb, ctx, assume = {}) {
            'model for this reason alone, so a whole-number line is compared with the model plus the ' +
            'ceiling\'s expected half point (verify.mjs INTEGER_STREAM).' },
     { severity: 'verified', what: 'an augment socketed in the ARSENAL weapon grants no skill - its enchant does nothing',
+      key: 'arsenal-augment-no-skill',
+      measured: [{ ...CAPTURE_2026_10, capture: 'the 2026-10-13 capture: Devote in the arsenal and in the main hand', quote: 'MEASURED 2026-10-13 (probe v10, build 25782799): a Rogue' }],
       why: 'st.item.Gear.getSkills@9762 adds the skills of what is socketed in an equipped piece from two loops, and ' +
            'the arsenal weapon passes neither: ops 4-75 run only when the piece\'s equip slot is not the string ' +
            '"Slot_Weapon2", and ops 76-133 only when canGiveSlotSkills(hero) - which ' +
@@ -7876,6 +7998,8 @@ export function buildCombat(cdb, ctx, assume = {}) {
            '223 and 326 stack rows. The model had been paying that Rogue five stacks - +30 FervorRating, about 1.4% on ' +
            'every line - and the search had been free to put a second enchant where it does nothing.' },
     { severity: 'verified', what: 'a cooldown-gated passive can carry a finisher bonus and a cooldown its swings shorten - Worldsplitter\'s does',
+      key: 'worldsplitter-passive',
+      measured: [{ ...CAPTURE_2026_10, capture: 'the 2026-10-13 capture: two sixty-second chains at rank 3', quote: 'MEASURED there (rank 3' }],
       why: 'Resilience of the Unkillable Demon King is the "first finisher after each cooldown" shape with two more ' +
            'clauses on the same cooldown, read off its script: onUseSkill adds vars.damage (0.30) to the context of a ' +
            'finisher pressed while the passive is OFF cooldown, and onInflictDamage shortens the cooldown on the first ' +
@@ -7889,6 +8013,8 @@ export function buildCombat(cdb, ctx, assume = {}) {
            'spelling is read here; Queen\'s Decree (DS_Bladeleaf_Passive) gates a different event on its cooldown and has ' +
            'a reader of its own (the next entry).' },
     { severity: 'verified', what: 'a passive that runs its own cooldown as a clock: Queen\'s Decree adds to the next magic skill\'s damage-ratio bracket, and strikes on your critical hits while the cooldown runs',
+      key: 'queens-decree',
+      measured: [{ ...CAPTURE_2026_10, capture: 'the 2026-10-13 capture: a Mage\'s Queen\'s Decree blocks and the Demonic Discharge presses', quote: 'MEASURED 2026-10-13 (Mage, Fervor 7.476' }],
       why: 'READ (build 25782799): DS_Bladeleaf_Passive.onUseSkill@44612 - when a weapon, class or signature skill is ' +
            'used (ops 0-12) whose own row holds an effect of a Magic affinity (op 14, canDoMagicDamage@6930: a status ' +
            'the cast applies does not count) and the passive is not on cooldown (ops 16-17), it adds vars.damage (1) ' +
@@ -7968,6 +8094,9 @@ export function buildCombat(cdb, ctx, assume = {}) {
            'one screenshot each, no statistics: the first says whether her 16.7 is right, the second whether the ' +
            'pan lands on it; failing that, about six hundred more swings at ten stacks.' },
     { severity: 'verified', what: 'a chain link swings at its authored duration - there is no floor',
+      key: 'chain-link-no-floor',
+      measured: [{ ...CAPTURE_2026_08, history: true, capture: 'an instrumented 88-second dummy session, 2026-08-02', quote: 'An INSTRUMENTED CAPTURE settled it' },
+        { ...CAPTURE_2026_10, capture: 'the 2026-10-13 capture: a Rogue holding the button on Nibsham\'s Liberators', quote: 'MEASURED AGAIN 2026-10-13, on build 25782799' }],
       why: 'The 0.70s floor that stood here was the largest error in the model, and it was calibrated ' +
            'from two stopwatches: ten Cheese Moon chains timed at 28s against authored durations summing ' +
            'to 1.81s, and ten Judgement chains at ~30s, which agreed only because Judgement\'s authored ' +
@@ -7987,7 +8116,7 @@ export function buildCombat(cdb, ctx, assume = {}) {
            'links author 200 / 310 / 490 / 250 / 600 ms), off the hero\'s own state rows: a link stays in its ' +
            'Skill state 206 / 316 / 496 / 256 / 619 ms in the second session (n 402-635 a link) and 211 / ' +
            '321 / 502 / 255 / 632 ms in the first (n 60) - its authored time and 5 to 12 ms, 19 and 32 for ' +
-           'the final combo. No floor on this build either. Those few ms, and the Free state between the ' +
+           'the final combo. No floor on build 25782799 either. Those few ms, and the Free state between the ' +
            'links, are the frame: the next entry.' },
     { severity: 'assumption', what: 'a Free state of one frame sits before every link and press, and a cast ends on the first frame past its span: 1.5 frames a cast, priced at --fps (default 60)',
       why: 'READ: every frame the controller polls the input BEFORE the game update that ends a running ' +
@@ -8136,11 +8265,18 @@ export function buildCombat(cdb, ctx, assume = {}) {
            'presses may fall, which is what a player\'s own timing makes of it. WHAT WOULD SETTLE IT: nothing ' +
            'in game - an estimate that does not ride one phase (the fight played on a few offset timelines), or ' +
            'a press policy that prices a chain arm, which is the press policy\'s to answer.' },
-    { severity: 'assumption', what: 'RATE against the capture, like for like: the Rogue\'s own rotation reads +7.0% a second on the dummy it fought - its hits -3.8% in size, +11.3% in number, priced on the installed rows: +0.3 of those points is Shred, which lasts 10 s on them and lasted 3 s in the capture\'s build; a replay of her presses -11.4%, and in the replay every pressed line but Gaping Wound agrees',
+    { severity: 'assumption', what: 'RATE against the capture, like for like: the Rogue\'s own rotation reads +7.0% a second on the dummy it fought - its hits -3.8% in size, +11.3% in number, priced on rows whose build no count on record names: +0.3 of those points is Shred, which lasts 10 s on them and lasted 3 s in the capture\'s build; a replay of her presses -11.4%, and in the replay every pressed line but Gaping Wound agrees',
+      key: 'rate',
+      measured: [{ ...CAPTURE_2026_10, capture: 'the 2026-10-13 capture: the Rogue\'s sixteen talent steps, the windows model/rate-ledger.json counts',
+        settle: 'play the Rogue\'s sixteen talent steps again on this build - three 30 s rotations each on the training dummy, '
+          + 'each rotation\'s start and end noted in the log\'s ts_ms - then count those windows: a count of this build\'s rows, '
+          + 'recorded in model/rate-ledger.json, is the measurement owed (the 2026-10-13 record stays as history). No tool counts a new session yet: '
+          + 'tools/rate-ledger.mjs holds only the 48 windows of the 2026-10-13 journal, so its --write re-prices those rows on this install '
+          + '(verify says they were recorded on another build) and settles nothing' }],
       why: 'A ledger\'s PER-HIT says nothing about how often a line lands. `bench verify` prints that as well ' +
            '(the capture\'s damage a second over its time in play beside the model\'s, and RATE per line), ' +
            'with the rows held to the instance being fought: a unit is not one target. MEASURED 2026-10-13, ' +
-           'the figures here on the installed rows of build 25959898 (Rogue, sixteen talent steps of three ' +
+           'the figures here priced on rows whose build no count on record names (Rogue, sixteen talent steps of three ' +
            '30 s rotations): the capture dealt 505.7 a second on the dummy it pressed, and 36.5 more on the ' +
            'two beside it - rows of Acidic Splatter and of the curse it rolled, which a model of one target ' +
            'has no line for. Read two ways, each priced at the frame each window\'s rows show. OWN, the ' +

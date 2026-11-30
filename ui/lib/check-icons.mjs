@@ -21,7 +21,7 @@ import { tmpdir } from 'node:os';
 import { parseDds } from './dds.mjs';
 import { decodeBc7 } from './bc7.mjs';
 import { encodePng } from './png.mjs';
-import { openPak } from './pak.mjs';
+import { openPak } from '../../src/lib/pak.mjs';
 import { requireGame } from '../../src/lib/game.mjs';
 
 // The install to read: named on the command line (a bare path, or --game

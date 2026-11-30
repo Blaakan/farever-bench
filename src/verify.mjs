@@ -72,6 +72,11 @@
 // ---------------------------------------------------------------------------
 
 import { damageReduction } from './model.mjs';
+// Two model lines folded into one row keep one crit decomposition, by the
+// fight's own rule (sums added, each half's per-hit extremes widened).
+import { foldSplit } from './sim.mjs';
+// What rolls is read off the installed bytecode (rollingTypes).
+import { disasm } from './lib/hl.mjs';
 
 // --- what a capture is evidence OF -------------------------------------------
 // A capture is a record of what ONE BUILD of the game did. Held against the
@@ -233,6 +238,73 @@ export function modelTarget({ filter = null, priceAs = null, unit = null, era = 
       + (heroLevel != null && logged.mode !== heroLevel
         ? `. If that was a rift, the pool is built at YOUR level (${heroLevel}) instead: --price-as ${who}@scaled`
         : ''),
+  };
+}
+
+// --- the target, when none was named -----------------------------------------------
+// Left without --target (and without --price-as), the ledger used to read
+// every row the character landed and price the model on the engine's own
+// default, `reference` (Armor_ExpectedReduction 0.25). A measured session is
+// fought on the training dummy, and every character's default window of the
+// 2026-10-13 capture was all on the Dummy: priced on reference, each read a
+// uniform 8.5% per hit off for that reason alone (Emsei 0 match / 7 miss
+// against 11 match / 0 miss on the Dummy), and a self-running update leaves
+// the flag out. So the window's own rows name the target:
+//
+//   units      [{ unit, rows }] - the units the character's rows in the window
+//              land on (a row with no target is not counted)
+//   bossKind   the unit a combat log's header names as its encounter, or null
+//   accepts    (unit) -> whether the model can stand on that unit
+//
+// Every row on ONE unit: that unit is the filter, exactly as if --target had
+// named it - so the one-target instance rule, a unit's recorded history
+// (TARGET_HISTORY) and the logged level all follow. Rows on several units, in
+// a combat log whose header names one of them as its boss: the boss, the
+// other units' rows left out and counted. Otherwise there is no one answer,
+// and the caller refuses with the list - --target names the one to read, and
+// --price-as prices every row on one target (`reference`, the open-world read
+// this replaced). No row at all: nothing to infer, and nothing to price.
+//
+// A ROW THAT NAMES NO UNIT is not one: the combat log's reader reads a damage
+// row with no targetKind against `?#<uid>` (or `?#-1`), and the probe writes
+// `???` before the client has resolved a name - a unit `?` that no --target
+// can name. Such rows (any unit starting with `?`) are counted apart
+// (`noUnit`) and said beside the answer; they are in no figure once a unit is
+// read. Rows that all name no unit leave nothing --target could read: refused,
+// naming --price-as.
+//
+// Returns { unit, why, leftOut: [{ unit, rows }], noUnit } - unit null when the
+// window holds no row - or { refuse } with the sentence.
+export function inferTarget({ units = [], bossKind = null, accepts = () => true } = {}) {
+  const counted = units.filter((u) => u?.unit && u.rows > 0);
+  const noUnit = counted.filter((u) => u.unit.startsWith('?')).reduce((s, u) => s + u.rows, 0);
+  const seen = counted.filter((u) => !u.unit.startsWith('?'))
+    .sort((a, b) => b.rows - a.rows || (a.unit < b.unit ? -1 : a.unit > b.unit ? 1 : 0));
+  const rowsOf = (n) => `${n.toLocaleString('en-US')} row${n === 1 ? '' : 's'}`;
+  // (What names no unit, said where it was left out.)
+  const how = 'no target kind in the log, or a name not yet resolved';
+  const none = noUnit ? `${rowsOf(noUnit)} ${noUnit === 1 ? 'names' : 'name'} no unit (${how})` : '';
+  const noneBeside = noUnit ? `(${rowsOf(noUnit)} ${noUnit === 1 ? 'names' : 'name'} none: ${how})` : '';
+  if (!seen.length) {
+    if (!noUnit) return { unit: null, why: null, leftOut: [], noUnit: 0 };
+    return {
+      refuse: `the ${noUnit === 1 ? 'one row' : rowsOf(noUnit)} of this window ${noUnit === 1 ? 'names' : 'name'} no unit (${how}), `
+        + 'which --target cannot name - price every row on one target with --price-as <target> (--price-as reference is the open-world read)',
+    };
+  }
+  const list = seen.map((u) => `${u.unit} (${u.rows.toLocaleString('en-US')})`).join(', ');
+  if (seen.length === 1) {
+    if (!accepts(seen[0].unit)) {
+      return { refuse: `every row of the window${noUnit ? ' that names a unit' : ''} is on ${seen[0].unit}, which the model cannot stand on${noUnit ? ` ${noneBeside}` : ''} - price the model on a target with --price-as <target>` };
+    }
+    return { unit: seen[0].unit, why: noUnit ? `every row of the window that names a unit is on ${seen[0].unit} ${noneBeside}` : `every row of the window is on ${seen[0].unit}`, leftOut: [], noUnit };
+  }
+  if (bossKind && seen.some((u) => u.unit === bossKind) && accepts(bossKind)) {
+    return { unit: bossKind, why: `the log's header names ${bossKind} as its encounter`, leftOut: seen.filter((u) => u.unit !== bossKind), noUnit };
+  }
+  return {
+    refuse: `the rows of this window land on ${seen.length} units - ${list}${noUnit ? `, and ${none}` : ''}: name the one to read with --target <unit>, `
+      + 'or price every row on one target with --price-as <target> (--price-as reference is the open-world read)',
   };
 }
 
@@ -683,6 +755,314 @@ export function replaySchedule(presses = [], { silence = 120, tail = 15, fight: 
 // (the status-tick streams) is not quantized, and takes no lift.
 export const INTEGER_STREAM = { lift: 0.5 };
 
+// --- the sheet, against the game's own arithmetic --------------------------------
+// A capture's affix rows ARE the game's derivation: one row per applied affix,
+// carrying the value the sheet was built from and the item or skill that
+// applied it. Base stats plus that sum reproduces the in-game sheet to within
+// rounding on every attribute of every class tested - so where the model
+// disagrees, the model is wrong, and by exactly this much. It belongs in a
+// ledger because a damage delta means nothing until the sheet behind it is
+// known: a skill reading 20% low on a sheet that is itself 12% low is not a
+// 20% damage error.
+//
+//   affixes    the snapshot's affix rows - { target: 'ETAttribute:<id>',
+//              value, source } (capture.mjs, snap_affix)
+//   base       the class's base stats at the build's level (Map id -> value)
+//   model      the model's sheet (Map id -> value)
+//   attrs      the attribute table's rows - { id, scaling, negativeAllowed,
+//              roundUp }
+//   isStatus   (affix row) -> whether a STATUS skill applied it. Such a row is
+//              combat state the probe caught live - Emsey logged one Devote
+//              stack mid-fight (+6 FervorRating), Emsai was mid-dash (+0.3
+//              MoveSpeedFactor) - and the model predicts the STANDING sheet, so
+//              both sides leave statuses out: the model does not fold them in,
+//              and the live sum drops the ones the snapshot caught.
+//
+// Only attributes the affixes fully determine are compared. A DERIVED one -
+// CritChance is computed from CritChanceRating, ArmorPenetration from its
+// rating - is not base plus affixes, and comparing it that way invents a
+// discrepancy out of the conversion the model is supposed to be doing. And the
+// sheet's own floor is applied: an attribute whose row says it cannot go
+// negative does not, in the game either - Emsey's Corrupted Gifts sum
+// SpellPenetrationRating to -83 and the character screen shows Magic
+// Penetration 0% - so an unclamped sum against a clamped sheet would read a
+// -100% error against a model that was right.
+//
+// And base plus a SUM is the sheet only where every row on the attribute is
+// FLAT. A ratio row is not added to the value - the model's own bake keeps
+// flat, addRatio and mulRatio apart (model.mjs buildAffixRules, engine.mjs
+// applyAffix) - and summed as flat, TAttribute_ARatio 0.5 on Strength read
+// +0.5 Strength where it is half again. What is flat is what the bake takes
+// as flat (`kindOf`: ctx.affix.kindOf, as pieceCheck reads it), not the id's
+// spelling. So a row of any other kind is in no sum, and the attribute it
+// stands on is not compared - named in `notFlat`, as a derived one is. (Two
+// rows of the 2026-10-13 captures do: Emsei's Armor and Emsey's
+// MoveSpeedFactor, each a passive's TAttribute_ARatio 0.1.)
+//
+//   kindOf     (affix id) -> the kind the bake takes it as ('flat',
+//              'addRatio', 'mulRatio'; null for an id it does not know, which
+//              is not flat either). Not given, every row is taken as flat.
+//
+// Returns null when there is no affix row to check (an imported sheet, a
+// combat log, a modkit dump, a probe older than v3). Otherwise every compared
+// attribute - { attr, live, model, rel, within } with `rel` model minus game
+// over game, most negative first - and what was left out and why: `derived`
+// (computed from another attribute), `noModel` (no line in the model's sheet),
+// `zeroLive` (the game's value is 0, so no relative difference exists: the
+// model's figure beside it), `statusRows` (how many affix rows a status
+// applied), `notFlat` ({ rows, ids: { <affix id>: rows }, attrs: { <attr>:
+// rows } } - the rows of a kind that is not flat, in no sum, and the
+// attributes they stand on, not compared) and `otherTargets` (affixTargets,
+// below: the rows on a target that is not an attribute, which no sum takes -
+// `open` where the data does not explain them, `authored` where
+// `authored(row)` says the data gives them no target). `within` / `of` count
+// the rows inside `tolerance`.
+export const SHEET_TOLERANCE = 0.01;
+export function sheetCheck({ affixes = [], base = new Map(), model = new Map(), attrs = [], isStatus = () => false, authored = () => false, kindOf = () => 'flat' } = {}) {
+  if (!affixes?.length) return null;
+  const sums = new Map();
+  let statusRows = 0;
+  const notFlatIds = new Map();
+  const notFlatAttrs = new Map();
+  let notFlatRows = 0;
+  for (const a of affixes) {
+    const m = /^ETAttribute:(.+)$/.exec(String(a.target ?? ''));
+    if (!m || a.value == null) continue;
+    if (isStatus(a)) { statusRows++; continue; }
+    if (kindOf(a.id) !== 'flat') {
+      notFlatRows++;
+      notFlatIds.set(String(a.id), (notFlatIds.get(String(a.id)) ?? 0) + 1);
+      notFlatAttrs.set(m[1], (notFlatAttrs.get(m[1]) ?? 0) + 1);
+      continue;
+    }
+    sums.set(m[1], (sums.get(m[1]) ?? 0) + a.value);
+  }
+  const derivedIds = new Set(attrs.filter((a) => (a.scaling ?? []).length).map((a) => a.id));
+  const attrById = new Map(attrs.map((a) => [a.id, a]));
+  const rows = [];
+  const derived = [];
+  const noModel = [];
+  const zeroLive = [];
+  for (const [attr, sum] of sums) {
+    if (derivedIds.has(attr)) { derived.push(attr); continue; }
+    // (Not base plus a sum: a row of another kind stands on it - notFlat.)
+    if (notFlatAttrs.has(attr)) continue;
+    let live = (base.get(attr) ?? 0) + sum;
+    const row = attrById.get(attr);
+    if (row && !row.negativeAllowed && live < 0) live = 0;
+    if (row?.roundUp) live = Math.round(live);
+    const mod = model.get(attr);
+    if (mod == null) { noModel.push(attr); continue; }
+    if (Math.abs(live) < 1e-9) { zeroLive.push({ attr, model: mod }); continue; }
+    const rel = (mod - live) / live;
+    rows.push({ attr, live, model: mod, rel, within: Math.abs(rel) <= SHEET_TOLERANCE });
+  }
+  rows.sort((a, b) => a.rel - b.rel);
+  return {
+    tolerance: SHEET_TOLERANCE,
+    within: rows.filter((r) => r.within).length,
+    of: rows.length,
+    rows, derived, noModel, zeroLive, statusRows,
+    // (Built from entries, so a key spelled __proto__ is a key like any other.)
+    notFlat: { rows: notFlatRows, ids: Object.fromEntries(notFlatIds), attrs: Object.fromEntries(notFlatAttrs) },
+    otherTargets: affixTargets(affixes, { authored }),
+  };
+}
+
+// AN AFFIX ROW ON A TARGET THAT IS NOT AN ATTRIBUTE. The rows the probe has
+// written target `ETAttribute:<id>` - but for a bag's InventorySize_Flat, which
+// names no target (`src=EItem:LinenBag` on the 2026-10-13 captures) - and both
+// checks here read only those: a patch that adds a target kind (a currency, a
+// skill) would leave its rows in no sum and no bake without a word. So they
+// are counted, by the target's kind - what stands before its ':', the whole
+// target where there is none, `(no target)` where it is empty - with the affix
+// ids that wrote them, and split in two: the rows the game's data authors with
+// no target (`authored`, where the caller's `authored(row)` says so -
+// authoredNoTarget, below) and the rest (`open`), which the data does not
+// explain and which no check reads - the gap. Returns
+// { <kind>: { rows, ids, open: { rows, ids }, authored: { rows, ids } } } with
+// `ids` { <affix id>: rows }, empty when every row is on an attribute.
+export function affixTargets(affixes = [], { authored = () => false } = {}) {
+  const kinds = new Map();
+  const add = (part, id) => { part.rows++; part.ids.set(id, (part.ids.get(id) ?? 0) + 1); };
+  for (const a of affixes ?? []) {
+    const target = String(a?.target ?? '');
+    if (/^ETAttribute:/.test(target)) continue;
+    const kind = target === '' ? '(no target)' : target.includes(':') ? target.slice(0, target.indexOf(':')) : target;
+    if (!kinds.has(kind)) kinds.set(kind, { all: { rows: 0, ids: new Map() }, open: { rows: 0, ids: new Map() }, authored: { rows: 0, ids: new Map() } });
+    const k = kinds.get(kind);
+    const id = String(a?.id ?? '(no id)');
+    add(k.all, id);
+    add(target === '' && authored(a) ? k.authored : k.open, id);
+  }
+  // (Built from entries, so a key spelled __proto__ is a key like any other.)
+  const plain = (p) => ({ rows: p.rows, ids: Object.fromEntries(p.ids) });
+  return Object.fromEntries([...kinds].map(([kind, k]) => [kind, { ...plain(k.all), open: plain(k.open), authored: plain(k.authored) }]));
+}
+
+// A ROW THE GAME'S DATA AUTHORS WITH NO TARGET. A bag's InventorySize_Flat is
+// logged with an empty target because the data gives it none: its `affix` row
+// has no target ('::s_value:: inventory size'), and every item that applies it
+// (LinenBag, SmallPouch, MediumPouch, Bag_Z2, Bag_Z4 on build 26954612) lists
+// it with an empty one. That row is the data's, not a target kind a patch
+// added. Returns a test of one snapshot affix row: true only where the row's
+// target is empty, its affix row names no target, and the row of the sheet its
+// `src` names (`EItem:<id>` the item sheet, `ESkill:<id>` the skill sheet)
+// lists that affix with no target. An affix or a source the data does not
+// hold, or one that authors a target, is not explained.
+export function authoredNoTarget(cdb) {
+  let affixRows;
+  try { affixRows = cdb.byId('affix'); } catch { affixRows = new Map(); }
+  return (a) => {
+    if (String(a?.target ?? '') !== '') return false;
+    const row = affixRows.get(String(a?.id ?? ''));
+    if (!row || row.target != null) return false;
+    const m = /^E([A-Z])(\w*):(.+)$/.exec(String(a?.source ?? ''));
+    if (!m) return false;
+    let src;
+    try { src = cdb.byId(m[1].toLowerCase() + m[2]).get(m[3]); } catch { return false; }
+    return (src?.affixes ?? []).some((e) => e?.ref === row.id && !Object.values(e.target ?? {}).some((v) => v != null));
+  };
+}
+
+// --- each worn piece, against the game's own rows -----------------------------------
+// The SHEET check sums every affix row per attribute, so it cannot name the
+// piece that is off, and errors on two pieces can cancel. A snapshot says more
+// than the sums: each worn piece's level and item level (snap_gear), and which
+// piece applied each affix row (`src=EItem:<item>` - a socketed augment's rows
+// report its host, so a piece's rows are its own bake and its sockets'). The
+// level a piece ARRIVES at is the question a bought one asks, and the logged
+// level used to be fed in as an input and never tested: Necklace_Z2_Ap logged
+// level 17, item level 170, in all 18 of the 2026-10-13 Rogue's snapshots,
+// where the model priced 150 - found by hand.
+//
+//   cat        the catalog (instanceLevel, effectiveLevel, contribute,
+//              applyAffixes, socketsFor, instanceRarity, maxStars, slotById)
+//   loadout    the build the snapshot was read into (gear and augments)
+//   placed     [{ slot, item }] in the snapshot's own order (toLoadout)
+//   gear       the snapshot's gear rows ({ kind, level, ilevel, rarity,
+//              flawless, upgrade }), bag included
+//   affixes    the snapshot's affix rows
+//   aptitude   the class's, and `charLevel` the build's level
+//
+// For each worn piece: what the snapshot logged, the level the bench gives the
+// piece when it is not told one (catalog.instanceLevel - what it prices a
+// bought or unpinned piece at), the item level the game RECORDS on the piece,
+// and the bake - the piece's flat affix rows summed per attribute against the
+// model's own for that piece and its sockets (catalog.contribute and the
+// augments' affixes at the slot's factor). Two copies of one item log under
+// one source, so their bake is compared as one sum, and said. An agreement is
+// null where the snapshot does not say (a crafted piece logs no level).
+//
+// THE RECORD IS NOT THE BAKE'S ITEM LEVEL. The probe writes snap_gear `ilevel`
+// off the piece's record (`inf.iLevel`: the item's data row, copied onto the
+// instance by Item.getDef@9035), and Gear.updateInf@10119 ops 2-12 write that
+// record from the instance: while its level is above 0, the level into
+// `def.level`, then `def.iLevel` = $HItem.getBaseILevel@21155 =
+// $HItem.getRequiredLevel@21154 (that level) x 10 + the rarity's
+// `props.iLevelBonus` - where the rarity is the instance's, which
+// Weapon.updateInf@10191 writes into the record before it recomputes. No
+// upgrade star, Flawless or socket is in it (taken on build 26790459). Those
+// reach the BAKE: Item.getItemAffixes@9069 bakes at the virtual getILevel,
+// which on a piece of gear is Gear.getILevel@10122 = Item.getILevel@9048 (the
+// record, + Item_FlawlessILevelBonus when Flawless) + round(upgradeLevel x
+// Item_GearUpgradeILevelBonus) + each socketed item's iLevel -
+// catalog.effectiveLevel's sum, the model's `bakeILevel` beside the record. So
+// the logged item level is held to the record (catalog.effectiveLevel with no
+// star, Flawless or socket, at the logged level and rarity), and only a
+// rarity's bonus can move it between builds. A logged level of 0 skips the
+// write (the row's authored iLevel stands), and the check says nothing there.
+//
+// Returns { pieces, notFlat: { rows, ids: { <affix id>: rows } } } - `notFlat`
+// a piece's rows on an attribute of a kind that is not flat, in no bake.
+export function pieceCheck({ cat, loadout, placed = [], gear = [], affixes = [], aptitude, charLevel } = {}) {
+  const seen = new Map();
+  const rowFor = (kind) => {
+    const n = seen.get(kind) ?? 0;
+    seen.set(kind, n + 1);
+    return gear.filter((g) => g.kind === kind)[n] ?? null;
+  };
+  const armorReduction = cat.armorReductionFor(aptitude);
+  const bakes = new Map();
+  const pieces = [];
+  for (const p of placed) {
+    const g = loadout.gear?.[p.slot];
+    const item = cat.itemById.get(p.item);
+    if (!g || !item) continue;
+    const logged = rowFor(item.id);
+    const socketed = cat.socketsFor(item).map((t) => loadout.augments?.[`${p.slot}/${t}`]).filter(Boolean);
+    const rarity = cat.instanceRarity(item, g);
+    const stars = Math.min(g.stars ?? 0, cat.maxStars(item, rarity));
+    const mods = { flat: new Map(), addRatio: new Map(), mulRatio: new Map() };
+    cat.contribute(item, p.slot, {
+      aptitude, charLevel, armorReduction, stars, rarity, flawless: !!g.flawless, level: g.level ?? null, socketed,
+      generic: g.generic ?? null, infusion: g.infusion ?? null, infusionStat: g.infusionStat ?? null, prismatic: !!g.prismatic,
+    }, mods);
+    const af = cat.slotById.get(p.slot)?.affixFactor ?? 1;
+    for (const augId of socketed) {
+      const aug = cat.itemById.get(augId);
+      if (aug) cat.applyAffixes(aug.affixes, mods, af, af !== 1);
+    }
+    const bake = bakes.get(item.id) ?? { flat: new Map(), slots: [] };
+    for (const [k, v] of mods.flat) bake.flat.set(k, (bake.flat.get(k) ?? 0) + v);
+    bake.slots.push(p.slot);
+    bakes.set(item.id, bake);
+    const level = cat.instanceLevel(item, { charLevel });
+    // The record (above): the logged level x 10 + the instance rarity's bonus.
+    const recorded = logged?.level > 0
+      ? Math.round(10 * cat.effectiveLevel(item, { charLevel, rarity, level: logged.level, stars: 0, flawless: false, socketed: [] })) : null;
+    // ...and the item level the bake is made at: stars, Flawless and sockets in.
+    const bakeILevel = Math.round(10 * cat.effectiveLevel(item, { charLevel, stars, flawless: !!g.flawless, rarity, level: g.level ?? null, socketed }));
+    pieces.push({
+      slot: p.slot, item: item.id,
+      logged: logged ? {
+        level: logged.level || null, ilevel: logged.ilevel ?? null, rarity: logged.rarity ?? null,
+        flawless: !!logged.flawless, upgrade: logged.upgrade ?? null,
+      } : null,
+      model: { level, iLevel: recorded, bakeILevel },
+      levelAgrees: logged?.level ? logged.level === level : null,
+      iLevelAgrees: logged?.ilevel != null && recorded != null ? logged.ilevel === recorded : null,
+    });
+  }
+  // The affix rows per piece: an item's own flat rows on an attribute. What
+  // is flat is the affix sheet's word, read as the bake reads it
+  // (ctx.affix.kindOf, which catalog.applyAffixes feeds each row by), not
+  // the id's spelling: three rows end in _Flat and feed no attribute
+  // (InventorySize_Flat, Craft_FlawlessChance_Flat, OnCraft_FlawlessChance_Flat),
+  // and a flat kind renamed or added is counted as the model counts it.
+  // A piece's row of any other kind is in no bake here: counted with its
+  // affix ids (`notFlat`), never dropped without a word. (A row on a target
+  // that is not an attribute is the sheet check's to count: affixTargets.)
+  const kindOf = (id) => cat.ctx?.affix?.kindOf?.(id) ?? null;
+  const live = new Map();
+  const notFlat = { rows: 0, ids: {} };
+  const notFlatIds = new Map();
+  for (const a of affixes) {
+    const src = /^EItem:(.+)$/.exec(String(a.source ?? ''));
+    const m = /^ETAttribute:(.+)$/.exec(String(a.target ?? ''));
+    if (!src || !m || a.value == null) continue;
+    if (kindOf(a.id) !== 'flat') {
+      notFlat.rows++;
+      notFlatIds.set(String(a.id), (notFlatIds.get(String(a.id)) ?? 0) + 1);
+      continue;
+    }
+    const per = live.get(src[1]) ?? new Map();
+    per.set(m[1], (per.get(m[1]) ?? 0) + a.value);
+    live.set(src[1], per);
+  }
+  for (const pc of pieces) {
+    const model = bakes.get(pc.item)?.flat ?? new Map();
+    const got = live.get(pc.item);
+    const attrs = [...new Set([...model.keys(), ...(got?.keys() ?? [])])]
+      .filter((k) => (model.get(k) ?? 0) !== 0 || (got?.get(k) ?? 0) !== 0).sort();
+    pc.copies = bakes.get(pc.item)?.slots.length ?? 1;
+    pc.bake = got ? attrs.map((attr) => ({ attr, live: got.get(attr) ?? 0, model: model.get(attr) ?? 0 })) : null;
+    pc.bakeAgrees = got ? pc.bake.every((b) => Math.abs(b.live - b.model) < 0.5) : null;
+  }
+  notFlat.ids = Object.fromEntries(notFlatIds);
+  return { pieces, notFlat };
+}
+
 // How close is close enough, per comparison. These are reporting thresholds and
 // nothing branches on them - they exist so a 200-row table can be read.
 export const BANDS = {
@@ -802,18 +1182,19 @@ export function compare({ modelLines = [], captureGroups = [], only = null, pres
     const prev = model.get(id);
     // The crit decomposition of the line, when the fight kept one (sim.mjs
     // `splitAdd`): what its ordinary hits dealt and how many there were, and
-    // the same for its critical ones. A row folded from several lines has
-    // one only when every line it was folded from does - half a
-    // decomposition is not a smaller truth, it is a wrong mean.
+    // the same for its critical ones, with each half's per-hit extremes over
+    // the fight. A row folded from several lines has one only when every
+    // line it was folded from does - half a decomposition is not a smaller
+    // truth, it is a wrong mean - and its extremes are the widest of theirs
+    // (sim.mjs foldSplit: dropped where a side that booked hits kept none).
     const split = l.split ? { ...l.split } : null;
     // The same id can also appear as both an active and a triggered line; the
     // capture cannot tell those apart either, so neither may we.
     if (prev) {
       prev.hits += hits;
       prev.damage += damage;
-      if (prev.split && split) {
-        for (const k of ['ncDamage', 'ncHits', 'cDamage', 'cHits']) prev.split[k] += split[k];
-      } else prev.split = null;
+      if (prev.split && split) foldSplit(prev.split, split);
+      else prev.split = null;
       if (l.id !== host) prev.parts.push(l.petSource ? l.id : l.id.slice(l.id.indexOf('#') + 1));
     } else {
       model.set(id, {
@@ -905,6 +1286,14 @@ export function compare({ modelLines = [], captureGroups = [], only = null, pres
     const modelNonCrit = sp && sp.ncHits > 1e-9 ? sp.ncDamage / sp.ncHits : null;
     const modelCrit = sp && sp.cHits > 1e-9 ? sp.cDamage / sp.cHits : null;
     const modelCritRate = sp && sp.ncHits + sp.cHits > 1e-9 ? sp.cHits / (sp.ncHits + sp.cHits) : null;
+    // ...and what each half's hit ranged over in the model's fight (sim.mjs
+    // splitTally), with the crit chance's: one value where every booking of
+    // it stood in one state, a range where the fight mixed states. Null where
+    // the fight kept none.
+    const range = (half, hits) => (sp && hits > 1e-9 && sp[`${half}Lo`] != null ? [sp[`${half}Lo`], sp[`${half}Hi`]] : [null, null]);
+    const [modelNonCritMin, modelNonCritMax] = range('nc', sp?.ncHits);
+    const [modelCritMin, modelCritMax] = range('c', sp?.cHits);
+    const [modelCritChanceMin, modelCritChanceMax] = range('p', (sp?.ncHits ?? 0) + (sp?.cHits ?? 0));
     const liveNonCrit = c.nonCrit?.mean ?? null;
     const liveCritMean = c.crit?.mean ?? null;
     // Share is already a fraction, so its delta is a difference in percentage
@@ -912,7 +1301,7 @@ export function compare({ modelLines = [], captureGroups = [], only = null, pres
     // calling that "+100%" would rank it above things that matter more.
     const shareDelta = modelShare - liveShare;
 
-    rows.push({
+    const bothRow = {
       id, name: m.name, status: 'BOTH',
       // One affinity of a skill the capture logs under several (see the top).
       ...(skillOf.get(id) ?? {}),
@@ -922,8 +1311,13 @@ export function compare({ modelLines = [], captureGroups = [], only = null, pres
       parts: m.parts,
       liveHits: c.hits, liveDamage: c.total, liveMean: c.mean, liveShare,
       liveCrit: c.critRate, liveP05: c.p05, liveP95: c.p95,
+      // The spread of the window's hits (sample standard deviation, null
+      // under two hits), whole and per half: what a confidence interval on
+      // the mean is made of (judgeLines).
+      liveSd: c.sd ?? null, liveNonCritSd: c.nonCrit?.sd ?? null, liveCritSd: c.crit?.sd ?? null,
       // The split: ordinary hits and critical ones apart, on both sides.
       modelNonCrit, modelCrit, modelCritRate,
+      modelNonCritMin, modelNonCritMax, modelCritMin, modelCritMax, modelCritChanceMin, modelCritChanceMax,
       liveNonCrit, liveNonCritHits: c.nonCrit?.hits ?? 0, liveNonCritMin: c.nonCrit?.min ?? null, liveNonCritMax: c.nonCrit?.max ?? null,
       liveCritMean, liveCritHits: c.crit?.hits ?? 0, liveCritMin: c.crit?.min ?? null, liveCritMax: c.crit?.max ?? null,
       nonCritDelta: modelNonCrit !== null && liveNonCrit !== null ? rel(lifted(modelNonCrit), liveNonCrit) : null,
@@ -963,7 +1357,13 @@ export function compare({ modelLines = [], captureGroups = [], only = null, pres
         : verdict(perHitDelta, BANDS.perHit),
       shareVerdict: Math.abs(shareDelta) <= BANDS.share.match ? 'MATCH'
         : Math.abs(shareDelta) <= BANDS.share.close ? 'CLOSE' : 'MISS',
-    });
+    };
+    // Each half's logged values, [value, hits] (the capture's aggregate), for
+    // the judge to name one logged outside the model's range - carried on the
+    // row, not written with it (not enumerable).
+    Object.defineProperty(bothRow, 'liveNonCritValues', { value: c.nonCrit?.values ?? null, enumerable: false });
+    Object.defineProperty(bothRow, 'liveCritValues', { value: c.crit?.values ?? null, enumerable: false });
+    rows.push(bothRow);
   }
 
   // Worst first, but coverage holes above tuning errors: an unmodelled skill is
@@ -1594,5 +1994,1341 @@ export function scaleLine(l, w) {
     hits: (l.hits ?? 0) * w,
     total: { ...(l.total ?? {}), damage: (l.total?.damage ?? 0) * w, ...(l.total?.heal != null ? { heal: l.total.heal * w } : {}) },
     split: l.split ? { ncDamage: l.split.ncDamage * w, ncHits: l.split.ncHits * w, cDamage: l.split.cDamage * w, cHits: l.split.cHits * w } : l.split,
+  };
+}
+
+// --- the bar: what "right" is held to, as numbers the code checks --------------------
+// MATCH / CLOSE / MISS above are reporting thresholds (±3% per hit is a
+// MATCH), and nothing in them knows how many hits a mean is over: a swing
+// rolls ±10% of its value (WeaponAttack_RandomRange), so its per-hit mean needs
+// about 128 ordinary swings for ±1% at 95%, and a crit rate over 100 hits has a
+// spread wider than the band it was held to. The owner's goal is a model about
+// 99% right, on its own, after a patch; WHAT that is measured on - per hit, a
+// fight's damage a second, the difference between two gear sets - and at what
+// confidence is theirs to say. Until they do, this is the provisional reading,
+// named here and changed here, or per run with --bar <percent>:
+//
+//   perHit       a line is right when the model's hit is within this much of
+//                the capture's mean - its whole confidence interval inside
+//                the band, not just the point - and a window when the same
+//                holds of all its priced hits together
+//   confidence   the level of those intervals
+//
+// A line the model says rolls nothing (everything but the base-attack chain:
+// rollingTypes, below, read off the installed bytecode - where it cannot be
+// read, no line is) is held EXACTLY only where BOTH sides hold it at one
+// value a half: the window logged one value of each half it holds, and the
+// model's own fight booked that half at one value to the log's resolution
+// (sim.mjs splitTally keeps each half's per-hit extremes). The log's whole
+// number is the ceiling of the hit (INTEGER_STREAM); a fractional amount is
+// what the probe writes, `_amount` through `Fmt.f2`,
+// `Std.string(Math.fround(x*100)/100)` - the hit rounded half up to the
+// hundredth (bench-probe.hl v10, BenchProbeMod.hx:1399; v9 at :1339). There
+// either the model's value lands on the logged one or it is off, and no count
+// of hits changes that. The model's fight MEAN is not that value: it averages
+// every state the fight booked the line in (a buff up or down, a stack count,
+// an armed press), so a window caught in one of them is held against the
+// model's range, never against its mean - one value against several is
+// unsettled, and no count of hits settles it (--replay, or a window of one
+// state, does). A window that shows several values is a mix of states, held
+// by its mean like a rolled line.
+//
+// A line that ROLLS (the base-attack chain) is held by each half's mean - its
+// ordinary hits against the model's ordinary hit, its crits against its crit
+// - each half's spread never under the roll's own: which hits happened to
+// crit is the crit roll's luck, not the hit's size, and is judged once, below.
+//
+// And the CRIT RATE is held to the model's, with its binomial interval
+// (Wilson's, at the same confidence), by what the difference moves the hit -
+// judged against the same band: two exact halves say nothing about how often
+// the line crits, and a patch that moves the rating-to-chance conversion
+// leaves every one of them right. It is judged ONCE PER GROUP: the lines the
+// model's fight booked at one and the same chance, pooled (k crits of n hits,
+// the effect weighed by each line's hits x (crit - ordinary) over the group's
+// damage). An exact or a rolled line is met only when its halves are and its
+// group's rate is. Each line's own rate check is made too, so a line with a
+// chance of its own is caught; a line booked at several chances (a crit buff
+// up and down) is held by its own, never off for being in that mix. Proc
+// rates have no interval yet: the ledger does not carry how many events could
+// have triggered each proc.
+//
+// Every one of those - a line's mean or a half's, a line's rate, a group's
+// rate, the per-hit figure below - is a test at the bar's confidence, and a
+// window makes some two a line: were each allowed to make the window OFF, a
+// model exactly right would read OFF in one window of five (the 2026-10-13
+// Warrior's shape). So a window is OFF on the numbers only where a test
+// clears the band at the level its rank in the window's family holds it to
+// (Holm's step-down: 1 - (1 - confidence) / tests for the strongest, then one
+// test fewer for each next) - and, deterministically, where an exact half is
+// not the logged value, a rate the model holds at 0 or 1 is broken, a line is
+// PHANTOM, or MISSING is over the band. Each line keeps its verdict at the
+// bar's confidence, for information, beside whether it makes the window OFF.
+//
+// The per-hit figure leaves out a line the window caught at one value a half
+// where the model's fight booked it at several (a mix of states: its mean is
+// never off, and no count of hits settles it): priced at the fight's mean,
+// enough of its hits would make the window OFF on a gap the line itself is
+// never off for. It is named beside the figure and held open, as below - but
+// only where each value lies inside the model's range as the log reads it.
+// A value outside it no state of the fight logs: that line is priced in the
+// figure at the range's end nearest its value, so a formula error on it still
+// makes the window OFF with enough hits.
+//
+// A WINDOW meets the bar when nothing makes it OFF, its per-hit figure is
+// met, every crit group's rate is met, the damage the model has no line for
+// (MISSING) is within the band's share of what the game recorded, and the
+// lines it has not settled hold together no more than `openOfBand` of the
+// band's share of its priced damage (half: at that share even lines wholly
+// wrong, 100% off, move the window by half the band) - a line left unsettled
+// is a formula nobody has checked, and under that share it is named, not
+// hidden. That takes hits: `metAt` is the window size at which a model
+// exactly right reads met in at least `confidence` of windows on the line
+// shape of the 2026-10-13 Rogue (Emsey: 14 priced lines, four of them base
+// attacks that roll, at crit chances of 17% and 7.5%) - about thirty times
+// that window, which a ±1% band at 95% on each rolled line's crits asks for.
+// `metAt` is a PLANNING FIGURE FITTED BY SIMULATION TO THAT ONE CAPTURE'S
+// SHAPE, and no more: no verdict reads it, and a window of another class, or
+// the next build's lines, can need far fewer hits or far more (the same
+// simulation put two dummy protocols' shapes at about 6,000 and 15,000). A
+// session is sized from its own window's shape, never from this number: that
+// is metAtOf (below), the same simulation drawn on a window's own lines, which
+// verify writes beside `more` as `accuracy.metAt`. A window short of met says
+// how many more hits in its own mix would settle it, or make it OFF
+// (`more`) - read off its own point estimates, which near the band's edge
+// ask for a count no session reaches. RATE is not in it: it is like for like
+// only on a window that is one fight on one target.
+//
+// And a window is JUDGED only where it can be: recorded on the installed
+// build (capture.mjs captureEra - a delta on another build's window can be
+// the patch's), one fight (its stretches of play played alike - otherwise a
+// delta is the mix of states before it is a formula), one build (no other
+// snapshot standing inside it), and played by the model as it was played -
+// its recorded presses replayed (--replay), or nothing pressed and the chain
+// alone. The model's own rotation of what the window pressed books each line
+// in that rotation's mix of buffs, stacks and armed presses, not the
+// window's, and a line right in every value reads OFF for the mix. Otherwise
+// its verdict is 'unjudged', with the reasons, and what its lines would read
+// (`wouldBe`) - never met, never off.
+export const ACCURACY_BAR = {
+  perHit: 0.01, confidence: 0.95, openOfBand: 0.5, provisional: true,
+  metAt: {
+    hits: 50000, shape: 'the 2026-10-13 Rogue (Emsey): 14 priced lines, four of them rolled base attacks, crit chances 17% and 7.5%',
+    fitted: 'a planning figure fitted by simulation to one capture of one class; no verdict reads it, and another class or build needs its own: a window\'s is metAtOf\'s, written as accuracy.metAt',
+  },
+};
+
+// WHAT ROLLS, as getEffectRange@21204 decides it: a step effect of index 0
+// (op 6) on a row whose skill.type INDEX the switch at op 13 sends to `true` -
+// on build 26790459, cases 0, 1, 2 and 3, where they are Damage and
+// Attack..Attack4. The function never reads a type's name, and neither does
+// this: a patch that reorders or inserts values in the skill.type list moves
+// which rows roll without a change to the body the citation gate watches, and
+// an index moves with it where a name would not. Nor are the cases written
+// down here: they are read off the INSTALLED bytecode at run time, so a patch
+// that changes the case list moves what the judge holds exactly with it.
+//
+//   code   readHlb's reading of the install's hlboot.dat (null: none)
+//
+// Returns { indices, from, op } - the skill.type indices that roll, the
+// function and the switch's op they were read from - or { indices: null, why }
+// where they cannot be read: the function is gone, or no longer switches on
+// the row's type the way it did. Then no line is held exactly (judgeLines),
+// and the ledger says why.
+export function rollingTypes(code) {
+  const none = (why) => ({ indices: null, why });
+  if (!code?.fnNames || !code.byFindex) return none('the installed bytecode was not read');
+  const fn = [...code.fnNames].find(([, n]) => n === '$HSkill.getEffectRange')?.[0];
+  if (fn == null) return none('the installed bytecode has no $HSkill.getEffectRange');
+  let text;
+  try { text = disasm(code, fn); } catch (e) { return none(`$HSkill.getEffectRange@${fn} could not be read (${e.message})`); }
+  // The switch, on a register cast from the row's type, and the op that sets
+  // a register true which its cases jump to.
+  const sw = /^\s*(\d+): switch r(\d+) \[([^\]]*)\]/m.exec(text);
+  const typeReg = /^\s*\d+: r(\d+) = r0\.type\b/m.exec(text)?.[1];
+  if (!sw || typeReg == null || !new RegExp(`^\\s*\\d+: SafeCast ${sw[2]}, ${typeReg}\\b`, 'm').test(text)) {
+    return none(`$HSkill.getEffectRange@${fn} no longer switches on the row's skill.type as build 26790459's did`);
+  }
+  const cases = [...sw[3].matchAll(/(\d+):(\d+)/g)];
+  const yes = [...text.matchAll(/^\s*(\d+): r\d+ = true\b/gm)].map((m) => m[1]).find((op) => cases.some((m) => m[2] === op));
+  if (yes == null) return none(`$HSkill.getEffectRange@${fn}'s switch sends no case to a register set true`);
+  return { indices: cases.filter((m) => m[2] === yes).map((m) => Number(m[1])), from: `$HSkill.getEffectRange@${fn}`, op: Number(sw[1]) };
+}
+// (skill id) -> whether that row's damage rolls: true, false, or null where
+// what rolls was not read (`indices` null).
+export function rollsByType(cdb, indices) {
+  if (!indices) return () => null;
+  const rows = cdb.byId('skill');
+  const rolling = new Set(indices);
+  return (id) => rolling.has(rows.get(id)?.type);
+}
+
+// The standard normal quantile (Acklam's rational approximation, relative
+// error under 1.2e-9).
+export function normalQuantile(p) {
+  if (!(p > 0)) return -Infinity;
+  if (!(p < 1)) return Infinity;
+  const a = [-3.969683028665376e+01, 2.209460984245205e+02, -2.759285104469687e+02, 1.383577518672690e+02, -3.066479806614716e+01, 2.506628277459239e+00];
+  const b = [-5.447609879822406e+01, 1.615858368580409e+02, -1.556989798598866e+02, 6.680131188771972e+01, -1.328068155288572e+01];
+  const c = [-7.784894002430293e-03, -3.223964580411365e-01, -2.400758277161838e+00, -2.549732539343734e+00, 4.374664141464968e+00, 2.938163982698783e+00];
+  const d = [7.784695709041462e-03, 3.224671290700398e-01, 2.445134137142996e+00, 3.754408661907416e+00];
+  const tail = (q) => (((((c[0] * q + c[1]) * q + c[2]) * q + c[3]) * q + c[4]) * q + c[5]) / ((((d[0] * q + d[1]) * q + d[2]) * q + d[3]) * q + 1);
+  if (p < 0.02425) return tail(Math.sqrt(-2 * Math.log(p)));
+  if (p > 1 - 0.02425) return -tail(Math.sqrt(-2 * Math.log(1 - p)));
+  const q = p - 0.5;
+  const r = q * q;
+  return ((((((a[0] * r + a[1]) * r + a[2]) * r + a[3]) * r + a[4]) * r + a[5]) * q) / (((((b[0] * r + b[1]) * r + b[2]) * r + b[3]) * r + b[4]) * r + 1);
+}
+
+// Student's t quantile with `df` degrees of freedom: exact for 1 and 2, the
+// Cornish-Fisher expansion of the normal one beyond (within 0.01 of the table
+// from 3 on). A mean over a handful of hits is wider than the normal says.
+export function tQuantile(p, df) {
+  if (!(df >= 1)) return Infinity;
+  if (df === 1) return Math.tan(Math.PI * (p - 0.5));
+  if (df === 2) return (2 * p - 1) / Math.sqrt(2 * p * (1 - p));
+  const z = normalQuantile(p);
+  const z3 = z ** 3;
+  const z5 = z ** 5;
+  const z7 = z ** 7;
+  const z9 = z ** 9;
+  return z + (z3 + z) / (4 * df) + (5 * z5 + 16 * z3 + 3 * z) / (96 * df ** 2)
+    + (3 * z7 + 19 * z5 + 17 * z3 - 15 * z) / (384 * df ** 3)
+    + (79 * z9 + 776 * z7 + 1482 * z5 - 1920 * z3 - 945 * z) / (92160 * df ** 4);
+}
+
+// Hold a compare() ledger to the bar.
+//
+//   cmp         what compare() returned (its rows carry the window's spread)
+//   bar         the per-hit band, a fraction (0.01 is ±1%)
+//   confidence  the level of the intervals
+//   rolls       (skill id) -> whether the model's hits of that skill roll
+//               (the base-attack chain's links): true, false, or null where
+//               what rolls was not read - such a line may roll, so it is
+//               never held exactly and its spread is never under the roll's
+//   rolling     what rollingTypes read (said in `rolls` beside the verdict)
+//   rollRange   the roll's half-width as a fraction (WeaponAttack_RandomRange):
+//               a rolled line's spread is never taken under the roll's own,
+//               range / sqrt(3) of its mean, so three swings that happened to
+//               log one value do not make an interval of zero
+//   window      what the ledger knows of the window itself, when it knows it -
+//               { onThisBuild (captureEra: true, false or null), mixed (the
+//               span's stretches not played alike), stretches, builds (the
+//               other snapshots standing inside it), played (who played the
+//               model's fight: 'replayed' - the window's own presses; 'none'
+//               - nothing was pressed, the chain alone; 'model' - a rotation
+//               of the model's own), pressesLogged (false: the log records
+//               none) }: a window that is not on this build, not one fight,
+//               not one build or not played as it was is 'unjudged'; with no
+//               `played`, who played it is not asked
+//
+// Returns { bar, lines, groups, perHit, coverage, phantom, counts, tests,
+// offLevel, open, openShare, openTotal, more, verdict, why }:
+//   lines     one per line with both sides - { id, kind, verdict, hits, ... }:
+//             kind 'exact' (held to the log's rounding: `halves`, each with the
+//             model's mean, its `range` over the fight, the one `value` that
+//             range is at the log's resolution, the logged one and whether
+//             they agree), 'halves' (a rolled line held by each half's mean:
+//             `halves`, each with its `delta`, `ci`, spread and verdict),
+//             'mean' (`delta` model minus capture over capture, the model's
+//             hit as the log would read it, `ci` its interval, `more` how many
+//             more hits in the same spread would settle it when it is
+//             `unsettled`; `states` true when a line the model says rolls
+//             nothing shows several values in the window, 'model' when the
+//             window shows one a half and the model's fight several - then
+//             `range` says them, the verdict is `unsettled`, `more` null, and
+//             the line is left out of `perHit`, or, logged outside the range,
+//             priced there at its nearest end: `pricedAt` [{ half, hits,
+//             logged, priced, inside }]),
+//             'pool' (held to SHARE, no per-hit claim) or 'none' (nothing to
+//             hold); `verdict` its own at the bar's confidence, for
+//             information - 'met', 'off' or 'unsettled' (null for pool and
+//             none) - and `offAtWindow` whether it makes the window OFF.
+//             Every line with a crit split carries `crit`: { live, model,
+//             modelRange (the fight's crit chances, where they mix), ci (the
+//             live rate's Wilson interval), effect, effectCi (what the rate's
+//             difference moves the hit by), verdict, more, structural (a model
+//             rate of 0 or 1), offAtWindow, level }, and `group` (the chance)
+//             where its rate is judged with the other lines at that chance;
+//             an exact or a rolled line's verdict includes its group's
+//   groups    each crit chance the model's fight booked lines at, one value -
+//             { chance, lines, hits, crits, live, ci, effect, effectCi,
+//             verdict, more, offAtWindow }: the rate judged once for them
+//   perHit    every priced hit together: the capture's own hits priced at the
+//             model's hit as the log would read it, against what they dealt -
+//             { delta, ci, hits, lines, verdict, more (the count that settles
+//             this figure alone), offAtWindow, leftOut, atRangeEnd }, null
+//             when nothing is priced. `leftOut` names each line priced but not
+//             in it, with its hits and why - [{ id, hits, why }]: a line in a
+//             mix of states (`states: 'model'`) whose one value a half lies
+//             inside the model's range, which no count settles and whose mean
+//             is never off, held open instead. `atRangeEnd` [{ id, hits }]
+//             names each such line whose value lies outside the range: in it,
+//             priced at the range's nearest end (the line's `pricedAt`).
+//             Where every line is left out it holds no hit: `lines` 0,
+//             `delta` and `ci` null, unsettled
+//   coverage  { value, missingShare, met }: MISSING damage against the band
+//   tests     how many statistical tests the window makes, and `offLevel` the
+//             level the strongest of them is held to before it makes the
+//             window OFF (Holm: 1 - (1 - confidence) / tests)
+//   open      each line left unsettled (or off at the bar's confidence but not
+//             at the window's), largest share first - { id, share (of the
+//             priced damage), delta, ci, more, states, by, offAt95 };
+//             `openTotal` their shares together, `openShare` the most a met
+//             window leaves to them
+//   more      { hits, scale }: the least scale-up of the window's own mix
+//             (`scale` times its hits, `hits` more) after which every test
+//             that keeps it from met settles - or, where a test's point is
+//             outside the band, the least after which one clears it at the
+//             strongest Holm level and the window reads OFF (`off` true,
+//             `offBy` naming the test); null where it is met or off, or where
+//             no count does (`moreWhy` then says what)
+//   verdict   'met', 'off' or 'unsettled' for the window, or 'unjudged' (with
+//             `unjudged` the reasons, `unjudgedBy` a code for each - 'era',
+//             'span', 'builds', 'rotation' - and `wouldBe` what it would
+//             otherwise read), with `why` the reasons it is not met; null when
+//             there is nothing to judge
+// A line held by its mean carries `liftDoubt` where its interval is wider for
+// the ceiling's unknown lift, and any line not held exactly `outside` (with
+// `outsideWhy`) where the window logged values outside the model's range:
+// [{ half, hits, values: [[value, hits], ...] }].
+export function judgeLines(cmp, { bar = ACCURACY_BAR.perHit, confidence = ACCURACY_BAR.confidence, rolls = () => false, rolling = null, rollRange = 0, window = null } = {}) {
+  const alpha = 1 - confidence;
+  const p = 1 - alpha / 2;
+  const z = normalQuantile(p);
+  const pct = (x) => `${x >= 0 ? '+' : ''}${(100 * x).toFixed(1)}%`;
+  const rate = (x) => `${(100 * x).toFixed(1)}%`;
+  const verdictOf = (lo, hi) => (lo >= -bar && hi <= bar ? 'met' : lo > bar || hi < -bar ? 'off' : 'unsettled');
+  const clears = (iv) => !!iv && (iv[0] > bar || iv[1] < -bar);
+  // WHAT SETTLES A MIX OF STATES, said wherever one is named. Where the model
+  // played a rotation of its own (or who played it is not said), --replay
+  // plays the window's presses. Where the window is played as it was - its
+  // presses replayed, or none pressed - --replay settles nothing: the model's
+  // fight opens cold, so what is left is a window that opens as that fight
+  // does (at its fight's start), or one that logs the line in the fight's
+  // several states and is held by its mean.
+  const asPlayed = window?.played === 'replayed' || window?.played === 'none';
+  const mixAsPlayed = window?.played === 'replayed' ? 'the window\'s presses are replayed already' : 'the window pressed nothing to replay';
+  const mixSettledBy = 'a window that opens as the model\'s fight does (cold, at its fight\'s start), or one that logs the line in the fight\'s several states';
+  const mixWhy = asPlayed
+    ? `no count of hits settles a mix of states, and ${mixAsPlayed}: ${mixSettledBy}, settles it`
+    : 'no count of hits settles a mix of states; --replay or a one-state window does';
+  // EVERY STATISTICAL TEST THE WINDOW MAKES - a line's mean or a half's, a
+  // line's crit rate, a crit group's, the per-hit figure - registered with
+  // its interval at any level (`at(a)`: two-sided, at 1 - a) and at the same
+  // point if the window held `k` times its hits in the same mix
+  // (`atScale(k, a)`): the window is OFF on one only at the level its rank in
+  // the family holds it to (Holm, below), and `more` is read off the second.
+  const tests = [];
+  const testOf = new Map();
+  const register = (obj, at, atScale) => { const t = { at, atScale }; tests.push(t); testOf.set(obj, t); return t; };
+  // A mean's interval: rel ± t(count less what it is over) x seRel, and ± w
+  // more where the model's hit as the log reads it is itself known only to
+  // within w (the lift's own doubt, below) - which no count of hits narrows.
+  const meanAt = (rel, seRel, n, over = 1, w = 0) => ({
+    at: (a) => { const q = tQuantile(1 - a / 2, n - over) * seRel + w; return [rel - q, rel + q]; },
+    atScale: (k, a) => { const q = tQuantile(1 - a / 2, Math.max(1, n * k - over)) * (seRel / Math.sqrt(k)) + w; return [rel - q, rel + q]; },
+  });
+  // The least scale of the window (the same mix, the same spread) at which a
+  // test's interval at 1 - a stops straddling the band's edge - inside it or,
+  // with `outside`, outside it. Infinity where none does.
+  const scaleToSettle = (t, a, outside = false) => {
+    const ok = (k) => { const iv = t.atScale(k, a); return clears(iv) || (!outside && iv[0] >= -bar && iv[1] <= bar); };
+    if (ok(1)) return 1;
+    let lo = 1;
+    let hi = 2;
+    while (hi < 1e7 && !ok(hi)) { lo = hi; hi *= 2; }
+    if (!ok(hi)) return Infinity;
+    for (let i = 0; i < 60 && hi / lo > 1.0005; i++) { const mid = Math.sqrt(lo * hi); if (ok(mid)) hi = mid; else lo = mid; }
+    return hi;
+  };
+  // How many MORE hits, in the same spread, bring the interval inside or
+  // outside the band: the smallest count whose t interval is narrower than
+  // the point's distance to the band's edge, less the lift's doubt `w`
+  // (`lines` estimated from it, for a figure over several). Null when the
+  // point sits on the edge, or within `w` of it, which no count settles.
+  const moreFor = (n, seRel, rel, lines = 1, w = 0) => {
+    const gap = Math.abs(Math.abs(rel) - bar) - w;
+    if (!(seRel > 0) || gap < 1e-9) return null;
+    const spread = seRel * Math.sqrt(n);
+    const settles = (m) => tQuantile(p, Math.max(1, m - lines)) * (spread / Math.sqrt(m)) < gap;
+    if (settles(n + 1)) return 1;
+    let lo = n + 1;
+    let hi = Math.max(n + 2, Math.ceil(((z * spread) / gap) ** 2));
+    for (let i = 0; i < 200 && !settles(hi); i++) { lo = hi; hi *= 2; }
+    while (hi - lo > 1) {
+      const mid = Math.floor((lo + hi) / 2);
+      if (settles(mid)) hi = mid; else lo = mid;
+    }
+    return hi - n;
+  };
+  // THE CRIT ROLL. A line's two halves can each be exact while its crit RATE
+  // is wrong - a patch that moves the rating-to-chance conversion leaves every
+  // deterministic half right - so each line's rate is held to the model's
+  // with its binomial interval (Wilson's, at the bar's confidence), by what
+  // the difference moves the line's hit: (model rate - rate) x (crit -
+  // ordinary) / the window's mean, at both ends of the interval, judged
+  // against the same band. Where the model's own fight booked the line at
+  // several crit chances (a crit buff up and down: sim.mjs splitTally's
+  // pLo/pHi), the interval runs from its lowest to its highest, so a window
+  // caught in one of them is never off for being in it - and no count of hits
+  // settles that mix. A model rate of exactly 0 or 1 is structural: one crit
+  // (or one ordinary hit) is off.
+  const wilsonAt = (k, n, zz) => {
+    const r = k / n;
+    const z2 = zz * zz;
+    const den = 1 + z2 / n;
+    const mid = (r + z2 / (2 * n)) / den;
+    const half = (zz * Math.sqrt((r * (1 - r)) / n + z2 / (4 * n * n))) / den;
+    return [Math.max(0, mid - half), Math.min(1, mid + half)];
+  };
+  const wilson = (k, n) => wilsonAt(k, n, z);
+  // A rate's effect on the hit at any level, and at `s` times the hits at
+  // the same rate.
+  const rateAt = (k, n, effectAt) => ({
+    at: (a) => effectAt(wilsonAt(k, n, normalQuantile(1 - a / 2))),
+    atScale: (s, a) => effectAt(wilsonAt(k * s, n * s, normalQuantile(1 - a / 2))),
+  });
+  // The least count of further hits at the same rate whose interval settles
+  // it; null where the point sits on the band's edge.
+  const critMore = (k, n, effectAt, effect) => {
+    if (!(Math.abs(Math.abs(effect) - bar) > 1e-9)) return null;
+    const live = k / n;
+    const settles = (m) => { const e = effectAt(wilson(live * (n + m), n + m)); return verdictOf(e[0], e[1]) !== 'unsettled'; };
+    let a = 0;
+    let b = 1;
+    while (b < 1e9 && !settles(b)) { a = b; b *= 2; }
+    if (!settles(b)) return null;
+    while (b - a > 1) { const mid = Math.floor((a + b) / 2); if (settles(mid)) b = mid; else a = mid; }
+    return b;
+  };
+  const critCheck = (r) => {
+    const model = r.modelCritRate;
+    const n = r.liveHits ?? 0;
+    const k = r.liveCritHits ?? 0;
+    if (typeof model !== 'number' || !Number.isFinite(model) || !(n > 0)) return null;
+    const live = k / n;
+    const ci = wilson(k, n);
+    if (model === 0 || model === 1) {
+      const broken = model === 0 ? k > 0 : k < n;
+      return { live, model, ci, effect: null, effectCi: null, structural: true, verdict: broken ? 'off' : 'met', more: null };
+    }
+    if (r.modelNonCrit == null || r.modelCrit == null || !(r.liveMean > 0)) return null;
+    const step = (r.modelCrit - r.modelNonCrit) / r.liveMean;
+    const lo = Math.min(r.modelCritChanceMin ?? model, model);
+    const hi = Math.max(r.modelCritChanceMax ?? model, model);
+    const mixed = hi - lo > 1e-9;
+    const effectAt = (w) => { const e = [(lo - w[1]) * step, (hi - w[0]) * step]; return [Math.min(...e), Math.max(...e)]; };
+    const effectCi = effectAt(ci);
+    const verdict = verdictOf(effectCi[0], effectCi[1]);
+    const out = {
+      live, model, ...(mixed ? { modelRange: [lo, hi] } : {}), ci, effect: (model - live) * step, effectCi, verdict,
+      more: verdict === 'unsettled' && !mixed ? critMore(k, n, effectAt, (model - live) * step) : null,
+      ...(mixed ? { states: 'model' } : {}),
+    };
+    const t = rateAt(k, n, effectAt);
+    register(out, t.at, t.atScale);
+    return out;
+  };
+  const lines = [];
+  const used = [];
+  // The lines priced but left out of every priced hit together (a mix of
+  // states, below), each with its hits, its damage and why.
+  const leftOut = [];
+  // Each line whose verdict waits on its crit group, with what it is made of.
+  const pending = [];
+  for (const r of cmp?.rows ?? []) {
+    if (r.status !== 'BOTH') continue;
+    const n = r.liveHits ?? 0;
+    if (r.globalPool) {
+      lines.push({ id: r.id, kind: 'pool', verdict: null, hits: n, why: 'a pool other hits pay into has no per-hit claim; it is held to SHARE' });
+      continue;
+    }
+    if (!(n > 0) || r.modelMean == null || !(r.liveMean > 0)) {
+      lines.push({ id: r.id, kind: 'none', verdict: null, hits: n, why: 'no hit, or no per-hit figure, to hold' });
+      continue;
+    }
+    // (Null where what rolls was not read: the line may roll.)
+    const rollsAs = rolls(r.skill ?? r.id);
+    const roll = rollsAs !== false;
+    const whole = r.liveIntegrality === 1;
+    const lift = r.logLift ?? 0;
+    // Each half the window holds, with its mean and spread (the line's own
+    // where the window holds no other half: an older ledger's row carries no
+    // half figure) and what the model's fight booked it at: its mean and its
+    // per-hit extremes (compare(), from sim.mjs splitTally).
+    const onlyHalf = (other) => (other ?? 0) === 0;
+    const halves = [
+      {
+        half: 'ordinary', hits: r.liveNonCritHits ?? 0, lo: r.liveNonCritMin, hi: r.liveNonCritMax,
+        live: r.liveNonCrit ?? (onlyHalf(r.liveCritHits) ? r.liveMean : null), liveSd: r.liveNonCritSd ?? (onlyHalf(r.liveCritHits) ? r.liveSd ?? null : null),
+        model: r.modelNonCrit, range: [r.modelNonCritMin ?? null, r.modelNonCritMax ?? null],
+      },
+      {
+        half: 'critical', hits: r.liveCritHits ?? 0, lo: r.liveCritMin, hi: r.liveCritMax,
+        live: r.liveCritMean ?? (onlyHalf(r.liveNonCritHits) ? r.liveMean : null), liveSd: r.liveCritSd ?? (onlyHalf(r.liveNonCritHits) ? r.liveSd ?? null : null),
+        model: r.modelCrit, range: [r.modelCritMin ?? null, r.modelCritMax ?? null],
+      },
+    ].filter((h) => h.hits > 0);
+    // A figure as the log writes it, in the log's own units: a whole-number
+    // stream the ceiling of the hit (INTEGER_STREAM), a fractional one the
+    // hit rounded half up to the hundredth (Fmt.f2: see ACCURACY_BAR).
+    const atLog = (v) => (whole ? Math.ceil(v - 1e-6) : Math.floor(v * 100 + 0.5));
+    const asLogged = (v) => (whole ? v : Math.round(v * 100));
+    const ranged = (h) => h.range[0] != null && h.range[1] != null;
+    const oneState = (h) => ranged(h) && atLog(h.range[0]) === atLog(h.range[1]);
+    const windowOne = halves.length > 0 && halves.every((h) => h.lo != null && h.lo === h.hi && h.model != null);
+    const heldWhole = !roll && !(r.parts?.length);
+    // THE MODEL'S HIT AS THE LOG WOULD READ IT. A half the model's fight
+    // booked at one value, on a whole-number line that rolls nothing, reads
+    // as that value's ceiling - exactly, where the half-point lift
+    // (INTEGER_STREAM) is only its mean: 20.1 logs 21, never 20.6. Any other
+    // half is its mean, lifted. The halves are weighed at the model's crit
+    // rate; a row with no split is its mean, lifted.
+    const pm = r.modelCritRate;
+    const asRead = (mean, lo, hi) => (mean == null ? null
+      : whole && !roll && lo != null && hi != null && atLog(lo) === atLog(hi) ? atLog(lo) : mean + lift);
+    const ncRead = asRead(r.modelNonCrit, r.modelNonCritMin, r.modelNonCritMax);
+    const cRead = asRead(r.modelCrit, r.modelCritMin, r.modelCritMax);
+    const split = typeof pm === 'number' && pm >= 0 && pm <= 1 && (pm === 1 || ncRead != null) && (pm === 0 || cRead != null);
+    const target = split ? (pm < 1 ? (1 - pm) * ncRead : 0) + (pm > 0 ? pm * cRead : 0) : r.modelMean + lift;
+    // THE LIFT'S OWN DOUBT. The half-point lift is the ceiling's MEAN, and
+    // that is near the truth only where the fraction under the ceiling is
+    // spread: a roll spreads it (the lift is then within about 0.2% of a
+    // swing). On a whole-number line that rolls nothing, a half the model
+    // booked at several values - a mix of states, riders folded in - or at
+    // none (no range kept) is a few fixed fractions, and its ceiling lifts it
+    // by anywhere in (0, 1]: half a point either side of the half point. So
+    // such a line is held by its mean with its interval ±`slack` wider, and
+    // the per-hit figure with the same; no count of hits narrows it.
+    const doubt = (lo, hi) => (lo != null && hi != null && atLog(lo) === atLog(hi) ? 0 : 0.5);
+    const slack = !whole || rollsAs === true ? 0
+      : split ? (pm < 1 ? (1 - pm) * doubt(r.modelNonCritMin, r.modelNonCritMax) : 0) + (pm > 0 ? pm * doubt(r.modelCritMin, r.modelCritMax) : 0)
+        : 0.5;
+    const crit = critCheck(r);
+    // LOGGED OUTSIDE THE MODEL'S RANGE: a value no hit the model's fight
+    // booked reads as - widened by the roll on a line that rolls. Not an OFF:
+    // the fight prices a chance state at its expectation (a crit's proc as the
+    // chance it stood, a rolled stack as its mean count: sim.mjs), so its hits
+    // can stand where the window's do not, and the window can hold a state
+    // the model does not play at all. Said, with the values and their hits.
+    const outside = [];
+    for (const h of halves) {
+      const vals = h.half === 'ordinary' ? r.liveNonCritValues : r.liveCritValues;
+      if (!Array.isArray(vals) || !ranged(h)) continue;
+      const lo = atLog(rollsAs === true ? h.range[0] * (1 - rollRange) : h.range[0]);
+      const hi = atLog(rollsAs === true ? h.range[1] * (1 + rollRange) : h.range[1]);
+      const out = vals.filter(([v]) => asLogged(v) < lo || asLogged(v) > hi);
+      if (out.length) outside.push({ half: h.half, hits: out.reduce((s, [, k]) => s + k, 0), values: out.slice(0, 8), ...(out.length > 8 ? { moreValues: out.length - 8 } : {}) });
+    }
+    const outsideSaid = outside.length ? { outside, outsideWhy: 'a state the model does not play, or plays at its expectation' } : {};
+    // The spread the line is held by: the window's own, never under the
+    // spread the model itself says the line has - the roll's (a rolled
+    // line), and the crit's: a hit that crits with chance p spreads its line
+    // by sqrt(p(1-p)) x (crit - ordinary), so five hits that happened to roll
+    // no crit do not make an interval of zero - and, where the window shows no
+    // spread at all, never under the spread of the model's own range,
+    // (hi - lo)/sqrt(12) of the widest half it holds: one value a window
+    // happened to log is not a line that cannot vary.
+    const rollSd = roll && rollRange > 0 ? (r.liveMean * rollRange) / Math.sqrt(3) : 0;
+    const mixSd = typeof pm === 'number' && pm > 0 && pm < 1 && r.modelNonCrit != null && r.modelCrit != null
+      ? Math.sqrt(rollSd ** 2 + pm * (1 - pm) * (r.modelCrit - r.modelNonCrit) ** 2) : rollSd;
+    const rangeSd = !(r.liveSd > 0) ? Math.max(0, ...halves.filter(ranged).map((h) => (h.range[1] - h.range[0]) / Math.sqrt(12))) : 0;
+    const sd = Math.max(r.liveSd ?? 0, mixSd, rangeSd);
+    const sdFrom = !(sd > (r.liveSd ?? 0)) ? null : rangeSd > mixSd ? 'range' : mixSd > rollSd ? 'crit' : 'roll';
+    // One value a half in the window against a model that booked the line in
+    // several states (below): its mean is never off, and no count of hits
+    // settles it. Priced at the fight's mean it would still move every priced
+    // hit together by its gap - with enough of its hits, past the band at the
+    // window's level, making the window OFF on a gap the line is never off
+    // for. So where each half's one value lies INSIDE the model's range, as
+    // the log reads it (the fight booked a hit that logs it), it is left out
+    // of that figure, named there (`perHit.leftOut`), and held open instead.
+    // Where a half's value lies OUTSIDE it, no state the fight played logs
+    // it, and leaving it out would hide a formula error at any count: it is
+    // priced, each half at the end of the model's range nearest its logged
+    // value - no gap inside the range, the distance outside it counted - over
+    // the window's own hits of that half (`perHit.atRangeEnd`, the line's
+    // `pricedAt`). That end is a value the log writes exactly, so it carries
+    // no lift's doubt; the crit rate is the line's own check, not this.
+    const mixOfStates = heldWhole && windowOne && halves.every(ranged) && !halves.every(oneState);
+    const inRange = (h) => atLog(h.range[0]) <= asLogged(h.lo) && asLogged(h.lo) <= atLog(h.range[1]);
+    const pricedAt = mixOfStates && !halves.every(inRange)
+      ? halves.map((h) => {
+        const end = Math.min(Math.max(asLogged(h.lo), atLog(h.range[0])), atLog(h.range[1]));
+        return { half: h.half, hits: h.hits, logged: h.lo, priced: whole ? end : end / 100, inside: inRange(h) };
+      }) : null;
+    if (mixOfStates && !pricedAt) {
+      leftOut.push({
+        id: r.id, hits: n, live: r.liveDamage,
+        why: 'one value a half in the window, each inside the model\'s range, against several in the model\'s fight: a mix of states - its mean never off, and no count of hits settles it (its crit rate is held all the same)',
+      });
+    } else if (pricedAt) {
+      used.push({ n, live: r.liveDamage, model: pricedAt.reduce((s, h) => s + h.hits * h.priced, 0), sd, slack: 0, atRangeEnd: { id: r.id, hits: n } });
+    } else used.push({ n, live: r.liveDamage, model: n * target, sd, slack: n * slack });
+    const rel = (target - r.liveMean) / r.liveMean;
+    // Rolls nothing, one stream, one value a half on BOTH sides: held
+    // exactly, each half against the one value the model's fight booked it
+    // at - not against the fight's mean - and its crit rate held with it (its
+    // group's, below): met only when every half is exact and the rate is met,
+    // off when a half is not or the rate is off, unsettled otherwise.
+    if (heldWhole && windowOne && halves.every(oneState)) {
+      const held = halves.map((h) => ({
+        half: h.half, hits: h.hits, model: h.model, range: h.range,
+        value: whole ? atLog(h.range[0]) : atLog(h.range[0]) / 100, logged: h.lo,
+        exact: atLog(h.range[0]) === asLogged(h.lo),
+      }));
+      const line = {
+        id: r.id, kind: 'exact', hits: n, delta: rel, ci: null, sd,
+        rule: whole ? 'the log is the ceiling of the hit' : 'the log is the hit rounded to the hundredth', halves: held,
+        ...(crit ? { crit } : {}), verdict: null, more: null,
+      };
+      lines.push(line);
+      pending.push({ line, r, crit, kind: 'exact' });
+      continue;
+    }
+    // A ROLLED line, held by each half's mean against the model's half: the
+    // crit roll moves how many hits are in each half, not what one of them
+    // deals, so its luck is judged once, in the line's crit group (below),
+    // and not again inside every line's mean. Each half's spread is never
+    // under the roll's own, range / sqrt(3) of its mean.
+    if (rollsAs === true && halves.length && halves.every((h) => h.live > 0 && h.model != null)) {
+      const parts = halves.map((h) => {
+        const hTarget = h.model + lift;
+        const floor = rollRange > 0 ? (h.live * rollRange) / Math.sqrt(3) : 0;
+        const hSd = Math.max(h.liveSd ?? 0, floor);
+        const hRel = (hTarget - h.live) / h.live;
+        const hSe = hSd > 0 ? (hTarget / (h.live * h.live)) * (hSd / Math.sqrt(h.hits)) : 0;
+        const m = meanAt(hRel, hSe, h.hits);
+        const ci = h.hits >= 2 ? m.at(alpha) : null;
+        const verdict = ci ? verdictOf(ci[0], ci[1]) : 'unsettled';
+        const part = {
+          half: h.half, hits: h.hits, model: h.model, live: h.live, delta: hRel, ci, sd: hSd,
+          ...(hSd > (h.liveSd ?? 0) ? { sdFrom: 'roll' } : {}),
+          verdict, more: verdict === 'unsettled' ? moreFor(h.hits, hSe, hRel) : null,
+        };
+        if (ci) register(part, m.at, m.atScale);
+        else testOf.set(part, { atScale: m.atScale, unregistered: true });
+        return part;
+      });
+      const line = {
+        id: r.id, kind: 'halves', hits: n, delta: rel, ci: null, sd, ...(sdFrom ? { sdFrom } : {}), halves: parts,
+        ...(crit ? { crit } : {}), ...outsideSaid, verdict: null, more: null,
+      };
+      lines.push(line);
+      pending.push({ line, r, crit, kind: 'halves', parts });
+      continue;
+    }
+    const seRel = sd > 0 ? (target / (r.liveMean * r.liveMean)) * (sd / Math.sqrt(n)) : 0;
+    // (The lift's doubt, as a fraction of the window's mean.)
+    const w = slack / r.liveMean;
+    const m = meanAt(rel, seRel, n, 1, w);
+    const ci = n >= 2 ? m.at(alpha) : null;
+    // One value a half in the window against a model that booked the line
+    // in several states: the window was caught in one state and the model's
+    // figure is its fight's mix of them. Neither met nor off - no count of
+    // hits settles a mix of states; what does is `mixWhy`'s (above): --replay,
+    // unless the window is played as it was already. (Logged outside the
+    // range, it is in every priced hit together at the range's nearest end:
+    // `pricedAt`, each half's logged value and the value it is priced at.)
+    if (mixOfStates) {
+      const line = {
+        id: r.id, kind: 'mean', hits: n, delta: rel, ci, sd, ...(sdFrom ? { sdFrom } : {}), ...(w ? { liftDoubt: w } : {}), states: 'model',
+        range: halves.map((h) => ({ half: h.half, hits: h.hits, logged: h.lo, model: h.model, range: h.range })),
+        ...(pricedAt ? { pricedAt } : {}),
+        ...(crit ? { crit } : {}), ...outsideSaid,
+        verdict: 'unsettled', more: null,
+        why: mixWhy,
+      };
+      lines.push(line);
+      pending.push({ line, r, crit, kind: 'states' });
+      continue;
+    }
+    const verdict = ci ? verdictOf(ci[0], ci[1]) : 'unsettled';
+    // A line that rolls nothing and shows several values is a mix of states:
+    // more hits of the same mix do not settle what mix the model should have
+    // played, so it names no count.
+    const states = !roll && halves.some((h) => h.lo !== h.hi);
+    const line = {
+      id: r.id, kind: 'mean', hits: n, delta: rel, ci, sd,
+      // The spread taken was not the window's but one the model says the
+      // line has at least ('roll': the roll's own, fewer values than a roll
+      // that wide leaves; 'crit': the crit's mix; 'range': the model's range).
+      ...(sdFrom ? { sdFrom } : {}),
+      ...(sdFrom === 'roll' ? { sdFromRoll: true } : {}),
+      // ...and how much wider its interval is for the lift's doubt.
+      ...(w ? { liftDoubt: w } : {}),
+      ...(states ? { states: true } : {}),
+      // The crit roll, held as above: here it is the trace of an off line's
+      // cause (the line's own verdict is its mean's, which the rate is in).
+      ...(crit ? { crit } : {}), ...outsideSaid,
+      verdict, more: verdict === 'unsettled' && !states ? moreFor(n, seRel, rel, 1, w) : null,
+    };
+    if (ci) register(line, m.at, m.atScale);
+    else testOf.set(line, { atScale: m.atScale, unregistered: true });
+    lines.push(line);
+    pending.push({ line, r, crit, kind: 'mean', states });
+  }
+  // CRIT, ONCE PER GROUP. The lines the model's fight booked at one and the
+  // same crit chance (pLo = pHi, the same value) crit at that chance
+  // together, so their rate is judged once, pooled: k crits of n hits,
+  // Wilson's interval, its effect on the hit weighed by each line's hits x
+  // (crit - ordinary) over the group's priced damage - a small line's three
+  // hits are not a test of their own beside a big one's three hundred. An
+  // exact or a rolled line is met only when its group's check is; each
+  // line's own rate check stays in the family (below), so a line with a
+  // chance of its own is still caught. A line the model booked in a mix of
+  // chances, or with no chance range, is held by its own check, as before.
+  const byChance = new Map();
+  for (const e of pending) {
+    const { r, crit } = e;
+    if (!crit || crit.structural || crit.modelRange || r.modelCritChanceMin == null || r.modelCritChanceMax == null) continue;
+    if (Math.abs(r.modelCritChanceMax - r.modelCritChanceMin) > 1e-9) continue;
+    const key = r.modelCritChanceMin.toFixed(9);
+    if (!byChance.has(key)) byChance.set(key, []);
+    byChance.get(key).push(e);
+  }
+  const groups = [];
+  for (const members of byChance.values()) {
+    const chance = members[0].r.modelCritChanceMin;
+    let n = 0;
+    let k = 0;
+    let D = 0;
+    let W = 0;
+    for (const { r } of members) {
+      n += r.liveHits;
+      k += r.liveCritHits ?? 0;
+      D += r.liveDamage;
+      W += r.liveHits * (r.modelCrit - r.modelNonCrit);
+    }
+    let check;
+    if (members.length === 1) {
+      // One line at its chance: its own check is the group's.
+      const c = members[0].crit;
+      check = { live: c.live, ci: c.ci, effect: c.effect, effectCi: c.effectCi, verdict: c.verdict, more: c.more };
+      testOf.set(check, testOf.get(c));
+    } else {
+      const step = D > 0 ? W / D : 0;
+      const effectAt = (w) => { const e = [(chance - w[1]) * step, (chance - w[0]) * step]; return [Math.min(...e), Math.max(...e)]; };
+      const ci = wilson(k, n);
+      const effectCi = effectAt(ci);
+      const verdict = verdictOf(effectCi[0], effectCi[1]);
+      check = { live: k / n, ci, effect: (chance - k / n) * step, effectCi, verdict, more: verdict === 'unsettled' ? critMore(k, n, effectAt, (chance - k / n) * step) : null };
+      const t = rateAt(k, n, effectAt);
+      register(check, t.at, t.atScale);
+    }
+    const g = { chance, lines: members.map((e) => e.line.id), hits: n, crits: k, ...check };
+    testOf.set(g, testOf.get(check));
+    groups.push(g);
+    for (const e of members) { e.group = g; e.line.group = chance; }
+  }
+  // Each line's own verdict, at the bar's confidence: the halves and the
+  // rate that answers for it (its group's, else its own).
+  for (const e of pending) {
+    const { line } = e;
+    const rateCheck = e.group ?? e.crit ?? null;
+    const shared = !!e.group && e.group.lines.length > 1;
+    const rateMet = !rateCheck || rateCheck.verdict === 'met';
+    if (e.kind === 'exact') {
+      line.verdict = line.halves.some((h) => !h.exact) || rateCheck?.verdict === 'off' ? 'off' : rateMet ? 'met' : 'unsettled';
+      line.more = line.verdict === 'unsettled' && !shared ? rateCheck?.more ?? null : null;
+      if (line.verdict === 'unsettled' && shared) line.by = 'crit group';
+    } else if (e.kind === 'halves') {
+      line.verdict = e.parts.some((x) => x.verdict === 'off') || rateCheck?.verdict === 'off' ? 'off'
+        : e.parts.every((x) => x.verdict === 'met') && rateMet ? 'met' : 'unsettled';
+      if (line.verdict === 'unsettled') {
+        // In hits of the line, the same mix: what settles each half not
+        // settled, and the rate where it is the line's own.
+        const need = e.parts.filter((x) => x.verdict !== 'met').map((x) => (x.more == null ? null : Math.ceil((x.more * line.hits) / x.hits)));
+        if (!shared && rateCheck && !rateMet) need.push(rateCheck.more ?? null);
+        line.more = need.length && !need.includes(null) ? Math.max(...need) : null;
+        if (shared && !rateMet && !need.length) line.by = 'crit group';
+      }
+    }
+  }
+  // Every priced hit together: the capture's own hits at the model's hit as
+  // the log would read it - but for the lines left out (above), named. Where
+  // every line priced is left out, it holds no hit: no figure, no interval,
+  // and not met.
+  let perHit = null;
+  if (used.length || leftOut.length) {
+    const hits = used.reduce((s, u) => s + u.n, 0);
+    const D = used.reduce((s, u) => s + u.live, 0);
+    const P = used.reduce((s, u) => s + u.model, 0);
+    const varD = used.reduce((s, u) => s + u.n * u.sd * u.sd, 0);
+    const rel = D > 0 ? P / D - 1 : null;
+    const seRel = D > 0 ? (P / (D * D)) * Math.sqrt(varD) : 0;
+    const df = hits - used.length;
+    // (The lift's doubt of every line held by its mean, together: each such
+    // hit's ceiling is fixed, so they can all lean one way.)
+    const w = D > 0 ? used.reduce((s, u) => s + u.slack, 0) / D : 0;
+    const m = rel != null ? meanAt(rel, seRel, hits, used.length, w) : null;
+    const ci = m && df >= 1 ? m.at(alpha) : null;
+    const verdict = ci ? verdictOf(ci[0], ci[1]) : 'unsettled';
+    perHit = {
+      delta: rel, ci, hits, lines: used.length, ...(w ? { liftDoubt: w } : {}), verdict,
+      more: verdict === 'unsettled' && rel != null ? moreFor(hits, seRel, rel, used.length, w) : null,
+      leftOut: leftOut.map(({ id, hits: k, why: because }) => ({ id, hits: k, why: because })),
+      atRangeEnd: used.filter((u) => u.atRangeEnd).map((u) => u.atRangeEnd),
+    };
+    if (ci) register(perHit, m.at, m.atScale);
+    else if (m) testOf.set(perHit, { atScale: m.atScale, unregistered: true });
+  }
+  // OFF AT THE BAR'S CONFIDENCE, FOR THE WINDOW. Every test above is its own
+  // interval at the bar's confidence, and a window makes some two a line:
+  // were each allowed to make the window OFF at 95%, a model exactly right
+  // would read OFF in one window of five on the 2026-10-13 Warrior's shape.
+  // So the family is held to the confidence together (Holm's step-down): the
+  // tests ordered by how far they clear the band (the least `a` at which
+  // their interval at 1 - a still clears it), the strongest of `family` is
+  // OFF only if it clears at 1 - (1 - confidence) / family, the next at
+  // 1 - (1 - confidence) / (family - 1), and so on, stopping at the first
+  // that does not. Each line keeps its own verdict at the bar's confidence,
+  // for information, and says whether it makes the window OFF.
+  const family = tests.length;
+  // (The least `a` at which a test's interval clears the band; 1 where it
+  // does not clear at the bar's own confidence, so no step can take it.)
+  const pOf = (tt) => {
+    if (!clears(tt.at(alpha))) return 1;
+    let lo = -35;
+    let hi = Math.log(alpha);
+    if (clears(tt.at(Math.exp(lo)))) return Math.exp(lo);
+    for (let i = 0; i < 50; i++) { const mid = (lo + hi) / 2; if (clears(tt.at(Math.exp(mid)))) hi = mid; else lo = mid; }
+    return Math.exp(hi);
+  };
+  for (const tt of tests) tt.p = pOf(tt);
+  let stepping = true;
+  [...tests].sort((x, y) => x.p - y.p).forEach((tt, i) => {
+    tt.level = 1 - alpha / (family - i);
+    tt.offAtWindow = stepping && tt.p <= alpha / (family - i);
+    if (!tt.offAtWindow) stepping = false;
+  });
+  for (const [obj, tt] of testOf) {
+    if (tt.unregistered) continue;
+    obj.offAtWindow = tt.offAtWindow;
+    obj.level = tt.level;
+  }
+  const t = cmp?.totals ?? {};
+  const coverage = t.coverage == null ? null : { value: t.coverage, missingShare: 1 - t.coverage, met: 1 - t.coverage <= bar + 1e-12 };
+  const counts = { met: 0, off: 0, unsettled: 0 };
+  for (const l of lines) if (l.verdict) counts[l.verdict]++;
+  // Off for its hit (an exact half that is not the logged value, a mean or a
+  // half's mean OFF at the window), and off for its rate (a rate the model
+  // holds at 0 or 1 broken, or its own check OFF at the window).
+  const hitOff = (l) => (l.kind === 'exact' ? l.halves.some((h) => !h.exact)
+    : l.kind === 'halves' ? l.halves.some((h) => h.offAtWindow === true)
+      : l.kind === 'mean' ? l.offAtWindow === true : false);
+  const rateOff = (l) => !!l.crit && (l.crit.structural ? l.crit.verdict === 'off' : l.crit.offAtWindow === true);
+  const offLines = lines.filter(hitOff);
+  const critOff = lines.filter(rateOff);
+  for (const l of lines) if (l.verdict != null) l.offAtWindow = hitOff(l) || rateOff(l);
+  // (A group of one is its line's own check, said with the line.)
+  const groupOff = groups.filter((g) => g.lines.length > 1 && g.offAtWindow === true);
+  const at = (lv) => `${(100 * lv).toFixed(lv >= 0.9995 ? 2 : 1)}%`;
+  const why = [];
+  // (A per-hit figure that holds no hit is said by its open lines, below.)
+  if (perHit && perHit.lines && perHit.verdict !== 'met') {
+    why.push(`per hit ${pct(perHit.delta)}${perHit.ci ? ` (${Math.round(confidence * 100)}% interval ${pct(perHit.ci[0])} .. ${pct(perHit.ci[1])})` : ''} `
+      + (perHit.offAtWindow ? `is outside ±${(100 * bar).toFixed(1)}%`
+        : perHit.verdict === 'off' ? `is outside ±${(100 * bar).toFixed(1)}% at ${Math.round(confidence * 100)}% but not at the window's ${at(perHit.level)}: not settled`
+          : `is not settled inside ±${(100 * bar).toFixed(1)}%`));
+  }
+  if (coverage && !coverage.met) why.push(`${pct(coverage.missingShare).slice(1)} of the damage recorded is MISSING`);
+  if ((t.phantom ?? 0) > 0) why.push(`${t.phantom} line${t.phantom === 1 ? ' is' : 's are'} PHANTOM`);
+  if (offLines.length) why.push(`${offLines.length} line${offLines.length === 1 ? ' is' : 's are'} off: ${offLines.map((l) => l.id).join(', ')}`);
+  // Each line whose crit roll is off, by name and with its numbers: the cause
+  // is the crit chance (the rating's conversion, or a crit buff's state mix),
+  // not the hit's formula.
+  for (const l of critOff) {
+    const c = l.crit;
+    why.push(`crit rate off: ${l.id} ${rate(c.live)} (${rate(c.ci[0])} .. ${rate(c.ci[1])}) of ${l.hits} hit${l.hits === 1 ? '' : 's'} vs model `
+      + (c.modelRange ? `${rate(c.modelRange[0])} .. ${rate(c.modelRange[1])} (its fight's mix)` : rate(c.model))
+      + (c.structural ? ` - ${c.model === 0 ? 'a line the model never crits, logged critting' : 'a line the model always crits, logged ordinary'}` : ''));
+  }
+  // ...each crit group off, or not settled.
+  const groupSaid = (g) => `${g.lines.length === 1 ? g.lines[0] : `the ${g.lines.length} lines at ${rate(g.chance)} together`} ${rate(g.live)} `
+    + `(${rate(g.ci[0])} .. ${rate(g.ci[1])}) of ${g.hits.toLocaleString()} hit${g.hits === 1 ? '' : 's'} vs model ${rate(g.chance)}`;
+  for (const g of groupOff) why.push(`crit rate off: ${groupSaid(g)}`);
+  for (const g of groups.filter((x) => x.verdict !== 'met' && !(x.offAtWindow === true))) {
+    why.push(`crit rate not settled: ${groupSaid(g)}, ${pct(g.effectCi[0])} .. ${pct(g.effectCi[1])} on the hit`
+      + (g.verdict === 'off' ? ` - outside ±${(100 * bar).toFixed(1)}% at ${Math.round(confidence * 100)}%, not at the window's ${at(g.level)}`
+        : g.more != null ? ` - about ${g.more.toLocaleString()} more hits settle it` : ''));
+  }
+  // THE LINES LEFT OPEN: a line not settled at the bar's confidence (or off
+  // there but not at the window's) beyond what its crit group answers for -
+  // a half's mean, a line's mean, a mix of states, its own crit rate where it
+  // has no group. A met window leaves them no more than `openOfBand` of the
+  // band's share of its priced damage TOGETHER (half: at that share even
+  // lines wholly wrong, 100% off, move the window by half the band) - a line
+  // left unsettled is a formula nobody has checked, and under that share it
+  // is named, not hidden. (Shares are of every line priced, the ones left
+  // out of the per-hit figure included.)
+  const priced = [...used, ...leftOut].reduce((s, u) => s + u.live, 0);
+  const liveOf = new Map((cmp?.rows ?? []).map((r) => [r.id, r.liveDamage ?? 0]));
+  const openShare = ACCURACY_BAR.openOfBand * bar;
+  const openOf = (e) => {
+    const l = e.line;
+    const own = !e.group && l.crit && !l.crit.structural && l.crit.verdict !== 'met' ? [l.crit] : [];
+    const parts = e.kind === 'halves' ? e.parts.filter((x) => x.verdict !== 'met')
+      : e.kind === 'mean' || e.kind === 'states' ? (l.verdict !== 'met' ? [l] : []) : [];
+    return [...parts, ...own];
+  };
+  const opened = pending.map((e) => ({ e, parts: openOf(e) })).filter((x) => x.parts.length && !x.e.line.offAtWindow);
+  const open = opened.map(({ e, parts }) => {
+    const l = e.line;
+    return {
+      id: l.id, kind: l.kind, share: priced > 0 ? (liveOf.get(l.id) ?? 0) / priced : 0, delta: l.delta ?? null, ci: l.ci ?? null, more: l.more ?? null,
+      ...(l.states ? { states: l.states } : {}), ...(parts.every((x) => x === l.crit) ? { by: 'crit rate' } : {}),
+      ...(parts.some((x) => x.verdict === 'off') ? { offAt95: true } : {}),
+    };
+  }).sort((a, b) => b.share - a.share);
+  const openTotal = open.reduce((s, o) => s + o.share, 0);
+  if (openTotal > openShare + 1e-12) {
+    why.push(`${open.length} unsettled line${open.length === 1 ? ' holds' : 's hold'} ${(100 * openTotal).toFixed(1)}% of the priced damage`
+      + `${open.length === 1 ? '' : ' together'}, more than the ${(100 * openShare).toFixed(1)}% a met window leaves to lines it has not settled: `
+      + open.map((o) => `${o.id} (${(100 * o.share).toFixed(1)}%`
+        + (o.by ? ', its crit rate' : o.delta != null ? `, ${pct(o.delta)}` : '')
+        + (o.offAt95 ? `, off at ${Math.round(confidence * 100)}% but not at the window's level` : o.more != null ? `, about ${o.more.toLocaleString()} more hits`
+          : o.states ? ', a mix of states' : '') + ')').join(', '));
+  }
+  const offNow = offLines.length || critOff.length || groupOff.length || perHit?.offAtWindow === true || (coverage && !coverage.met) || (t.phantom ?? 0) > 0;
+  const judged = !perHit ? null
+    : offNow ? 'off'
+      : perHit.verdict === 'met' && groups.every((g) => g.verdict === 'met') && openTotal <= openShare + 1e-12 ? 'met' : 'unsettled';
+  // HOW MANY MORE HITS SETTLE IT: the least scale-up of the window's own mix
+  // (its lines' hits in the same proportions, the same means and spreads)
+  // after which every test that keeps it from met settles - the per-hit
+  // figure, each crit group, and enough of the open lines that what stays
+  // open holds no more than the open share. A test whose point is inside the
+  // band settles when its interval at the bar's confidence is; one whose
+  // point is outside settles when it clears the band at the strongest Holm
+  // level, where it makes the window OFF - and with it the window (below).
+  // Null where no count does: a mix of states, or a point on the band's edge.
+  const scaleOf = (obj) => {
+    const tt = testOf.get(obj);
+    if (!tt) return Infinity;
+    if (tt.offAtWindow) return 1;
+    const point = obj.delta ?? obj.effect ?? null;
+    if (point == null || !(Math.abs(Math.abs(point) - bar) > 1e-12)) return Infinity;
+    return Math.abs(point) > bar ? scaleToSettle(tt, alpha / Math.max(1, family), true) : scaleToSettle(tt, alpha);
+  };
+  let more = null;
+  let moreWhy = null;
+  if (judged === 'unsettled') {
+    // [what, the scale that settles it]
+    const need = [];
+    if (perHit.lines && perHit.verdict !== 'met') need.push(['every priced hit together', scaleOf(perHit)]);
+    for (const g of groups) if (g.verdict !== 'met') need.push([`the crit rate at ${rate(g.chance)}`, scaleOf(g)]);
+    const byLine = opened.map(({ e, parts }) => ({
+      id: e.line.id, share: priced > 0 ? (liveOf.get(e.line.id) ?? 0) / priced : 0,
+      k: e.kind === 'states' || (e.kind === 'mean' && e.states) || parts.some((x) => x.states === 'model') ? Infinity : Math.max(...parts.map(scaleOf)),
+    })).sort((a, b) => b.k - a.k);
+    // The open lines the scale must settle, most stubborn first, until what
+    // stays open is under the open share.
+    let left = 0;
+    for (const x of byLine) {
+      if (left + x.share <= openShare + 1e-12) { left += x.share; continue; }
+      need.push([x.id, x.k]);
+    }
+    // A TEST WHOSE POINT IS OUTSIDE THE BAND settles the window by itself:
+    // at the scale where it clears the band at the strongest Holm level the
+    // window reads OFF, whatever stays open - a mix of states included. So
+    // where one does at a finite scale, the least such is the window's count
+    // (`off`, with `offBy` the test), not the most stubborn test's.
+    const tested = [];
+    if (perHit.lines) tested.push(['every priced hit together', perHit]);
+    for (const g of groups) tested.push([`the crit rate at ${rate(g.chance)}`, g]);
+    for (const e of pending) {
+      const id = e.line.id;
+      if (e.kind === 'halves') for (const x of e.parts) tested.push([`${id}'s ${x.half} hits`, x]);
+      else if (e.kind === 'mean' || e.kind === 'states') tested.push([id, e.line]);
+      if (e.crit && !e.crit.structural) tested.push([`${id}'s crit rate`, e.crit]);
+    }
+    const offBy = tested.map(([what, obj]) => {
+      const point = obj.delta ?? obj.effect ?? null;
+      return [what, point != null && Math.abs(point) > bar + 1e-12 ? scaleOf(obj) : Infinity];
+    }).filter(([, k]) => Number.isFinite(k)).sort((a, b) => a[1] - b[1])[0] ?? null;
+    const K = offBy ? Math.max(1, offBy[1]) : Math.max(1, ...need.map(([, k]) => k));
+    if (Number.isFinite(K)) {
+      // (The window's every priced hit, the lines left out included: it is
+      // its own mix that is scaled.)
+      const hits = [...used.map((u) => u.n), ...leftOut.map((u) => u.hits)].reduce((s, k) => s + k, 0);
+      more = { hits: Math.max(1, Math.ceil(hits * (K - 1))), scale: K, ...(offBy ? { off: true, offBy: offBy[0] } : {}) };
+    } else {
+      moreWhy = `no count of hits in the same mix settles ${need.filter(([, k]) => !Number.isFinite(k)).map(([what]) => what).join(', ')}: `
+        + 'a mix of states, the ceiling\'s unknown lift, or a figure on the band\'s edge - '
+        + (asPlayed ? `${mixAsPlayed}, so ${mixSettledBy}, settles a mix` : '--replay or a one-state window settles a mix');
+    }
+  }
+  // Whether the window can be judged at all (ACCURACY_BAR, "a window is
+  // JUDGED only where it can be"), each reason with a code a judge routes by:
+  // 'era' and 'span' and 'builds' to a fresh session, 'rotation' to the same
+  // window again with --replay.
+  const unjudged = [];
+  const unjudgedBy = [];
+  if (window) {
+    if (window.onThisBuild !== true) {
+      unjudged.push(window.onThisBuild === false ? 'it was recorded on another build, and a delta there can be the patch\'s'
+        : 'which build it was recorded on cannot be told, and a delta there can be a patch\'s');
+      unjudgedBy.push('era');
+    }
+    if (window.mixed) {
+      unjudged.push(`it is not one fight - ${window.stretches ?? 'several'} stretches of play, not played alike - and a delta there is the mix of states before it is a formula`);
+      unjudgedBy.push('span');
+    }
+    if (window.builds?.length) {
+      unjudged.push(`it mixes builds (${window.builds.map((b) => `#${b}`).join(', ')} stand inside it), and a row dealt under another is not evidence about this one`);
+      unjudgedBy.push('builds');
+    }
+    // WHO PLAYED THE FIGHT. Only a window the model played as it was played -
+    // its recorded presses replayed, or nothing pressed and the chain alone -
+    // holds each line's mean to the window's own mix of states. Otherwise the
+    // model played a rotation of its own and every mean is that rotation's mix.
+    if (window.played === 'model') {
+      unjudged.push(window.pressesLogged === false
+        ? 'the log records no press, so the model played its own rotation: each line\'s mean is that rotation\'s mix of states (buffs, stacks, armed presses, a ramp over --fight), not the window\'s, and only a window whose presses are recorded can be replayed'
+        : 'the model played its own rotation of what the window pressed, not the window\'s presses: each line\'s mean is that rotation\'s mix of states (buffs, stacks, armed presses, a ramp over --fight); --replay plays the window\'s own');
+      unjudgedBy.push('rotation');
+    }
+  }
+  const verdict = judged && unjudged.length ? 'unjudged' : judged;
+  // What rolls, as it was read (rollingTypes), and said where it was not.
+  const rollsRead = rolling ? (rolling.indices ? { read: true, indices: rolling.indices, from: rolling.from ?? null } : { read: false, why: rolling.why ?? null }) : null;
+  const notes = rollsRead && !rollsRead.read
+    ? [`what rolls could not be read - ${rollsRead.why}: no line is held exactly, and each is held by its mean at no less than the roll's spread`] : [];
+  return {
+    bar: { perHit: bar, confidence, provisional: bar === ACCURACY_BAR.perHit && confidence === ACCURACY_BAR.confidence ? ACCURACY_BAR.provisional : false },
+    lines, groups, perHit, coverage, phantom: t.phantom ?? 0, counts,
+    // The family OFF is held to: how many tests, and the level of its first step.
+    tests: family, offLevel: family ? 1 - alpha / family : null,
+    open, openShare, openTotal, more, ...(moreWhy ? { moreWhy } : {}), verdict,
+    ...(verdict === 'unjudged' ? { wouldBe: judged } : {}), unjudged, unjudgedBy,
+    why: [...unjudged.map((u) => `not judged: ${u}`), ...why],
+    rolls: rollsRead, notes,
+  };
+}
+
+// --- the size a window of this shape needs, on a model exactly right ---------------------
+// `more` is read off the window's own point estimates: a line whose point sits
+// near the band's edge needs a count no session reaches, so on a small window
+// it is a poor planning figure (Emsey's 2026-10-13 shape at 1,665 hits: a
+// median scale of about 600). ACCURACY_BAR.metAt is the figure a session wants
+// - the size at which a model exactly right reads met in `confidence` of
+// windows - but fitted by simulation to that one shape. This is the same
+// simulation on the window's OWN shape: each line the judge prices, with its
+// hits, its halves, its crit chance and whether it rolls, drawn as the game
+// would deal it were the model right, at a handful of sizes, each judged by
+// judgeLines as verify judges the window (one fight, on this build, played as
+// it was: what makes a window unjudged is the window's, not its shape's).
+//
+// A hit, drawn: it crits at the model's rate (`modelCritRate`); its half is
+// the model's mean for it, or - where the model's fight booked the half over
+// several values (its range) - its range's low or high end, weighted to the
+// half's mean (two states at the extremes: the widest spread that range and
+// mean allow, so the figure errs high); a line that rolls (`rolls` true) rolls
+// by ±`rollRange`, uniform; the log writes the ceiling, or the hundredth on a
+// fractional stream. Where what rolls was not read (`rolls` null) a line is
+// drawn unrolled and judged, as the window is, as one that may roll. Each
+// size is drawn from the same seed, so the figure is the same on every run.
+//
+//   cmp        what compare() returned (only each priced row's hits, its
+//              model fields and its stream are read - not what it logged)
+//   bar, confidence, rolls, rollRange   as judgeLines takes them
+//   trials     windows drawn at each size (200)
+//   maxScale   the largest size tried, in times this window's hits (4,096)
+//
+// Returns { hits, scale, met, trials, seed, sizes: [[scale, met share], ...],
+// assumed } - `scale` the least size tried (to within about a tenth) at which
+// at least `confidence` of the windows read met, `hits` that many of this
+// window's priced hits, `met` the share there - or { hits: null, scale: null,
+// why, ... } where no size up to `maxScale` does (a line in a mix of states
+// over the open share, or one whose lift's doubt is wider than the band), or
+// null where the window prices no line.
+export function metAtOf(cmp, { bar = ACCURACY_BAR.perHit, confidence = ACCURACY_BAR.confidence, rolls = () => false, rollRange = 0, trials = 200, maxScale = 4096 } = {}) {
+  const seed0 = 20261013;
+  let seed = seed0;
+  const rnd = () => { seed = (Math.imul(seed, 1664525) + 1013904223) >>> 0; return (seed + 0.5) / 4294967296; };
+  const gauss = () => Math.sqrt(-2 * Math.log(rnd())) * Math.cos(2 * Math.PI * rnd());
+  const binomial = (n, p) => {
+    if (!(p > 0)) return 0;
+    if (!(p < 1)) return n;
+    if (n * p * (1 - p) > 25) return Math.min(n, Math.max(0, Math.round(n * p + Math.sqrt(n * p * (1 - p)) * gauss())));
+    if (n <= 2000) { let k = 0; for (let i = 0; i < n; i++) if (rnd() < p) k++; return k; }
+    // (Few of many: the count by inverting its distribution.)
+    const q = p < 0.5 ? p : 1 - p;
+    const u = rnd();
+    let k = 0;
+    let pk = (1 - q) ** n;
+    let cum = pk;
+    while (cum < u && k < n) { pk *= ((n - k) / (k + 1)) * (q / (1 - q)); k++; cum += pk; }
+    return p < 0.5 ? k : n - k;
+  };
+  // Each priced row as judgeLines takes it (BOTH, no pool, a hit and a model
+  // figure), with each half's logged value as a distribution.
+  const priced = (cmp?.rows ?? []).filter((r) => r.status === 'BOTH' && !r.globalPool && r.liveHits > 0 && r.modelMean != null && r.liveMean > 0);
+  if (!priced.length) return null;
+  const shapes = priced.map((r) => {
+    const whole = r.liveIntegrality === 1;
+    const atLog = (v) => (whole ? Math.ceil(v - 1e-6) : Math.floor(v * 100 + 0.5));
+    const unit = whole ? 1 : 0.01;
+    const roll = rolls(r.skill ?? r.id) === true ? rollRange : 0;
+    const pm = typeof r.modelCritRate === 'number' && r.modelCritRate >= 0 && r.modelCritRate <= 1 && r.modelCrit != null ? r.modelCritRate : 0;
+    // [value in the log's units, probability] of one logged hit of a half.
+    const logged = (mean, lo, hi) => {
+      const states = lo != null && hi != null && atLog(lo) !== atLog(hi) && hi > lo
+        ? [[lo, 1 - Math.min(1, Math.max(0, (mean - lo) / (hi - lo)))], [hi, Math.min(1, Math.max(0, (mean - lo) / (hi - lo)))]] : [[mean, 1]];
+      const out = new Map();
+      for (const [v, w] of states) {
+        if (!(w > 0)) continue;
+        if (!(roll > 0) || !(v > 0)) { out.set(atLog(v), (out.get(atLog(v)) ?? 0) + w); continue; }
+        // The roll, u uniform on [1 - roll, 1 + roll]: the share of it each
+        // logged value takes (the ceiling's step, or the hundredth's).
+        const a = 1 - roll;
+        const b = 1 + roll;
+        for (let j = atLog(v * a); j <= atLog(v * b); j++) {
+          const [from, to] = whole ? [(j - 1) / v, j / v] : [(j - 0.5) / (100 * v), (j + 0.5) / (100 * v)];
+          const len = Math.min(b, to) - Math.max(a, from);
+          if (len > 0) out.set(j, (out.get(j) ?? 0) + (w * len) / (b - a));
+        }
+      }
+      const vals = [...out.keys()].sort((x, y) => x - y);
+      const total = vals.reduce((s, v) => s + out.get(v), 0);
+      let c = 0;
+      const cdf = vals.map((v) => { c += out.get(v) / total; return c; });
+      const mu = vals.reduce((s, v) => s + v * out.get(v), 0) / total;
+      const sd = Math.sqrt(Math.max(0, vals.reduce((s, v) => s + (v - mu) ** 2 * out.get(v), 0) / total));
+      return { vals: vals.map((v) => v * unit), cdf, mu: mu * unit, sd: sd * unit };
+    };
+    return {
+      r, pm,
+      nc: pm < 1 ? logged(r.modelNonCrit ?? r.modelMean, r.modelNonCritMin, r.modelNonCritMax) : null,
+      c: pm > 0 ? logged(r.modelCrit, r.modelCritMin, r.modelCritMax) : null,
+    };
+  });
+  // A half's `m` hits, drawn: one by one up to 256, past that by their mean's
+  // own distribution (its spread is the distribution's, its ends the ends).
+  const halfOf = (d, m) => {
+    if (!d || m <= 0) return null;
+    if (d.vals.length === 1) return { hits: m, mean: d.vals[0], sd: m > 1 ? 0 : null, min: d.vals[0], max: d.vals[0] };
+    if (m > 256) return { hits: m, mean: d.mu + (d.sd / Math.sqrt(m)) * gauss(), sd: d.sd, min: d.vals[0], max: d.vals[d.vals.length - 1] };
+    let s = 0;
+    let s2 = 0;
+    let lo = Infinity;
+    let hi = -Infinity;
+    for (let i = 0; i < m; i++) {
+      // (The first value whose cumulative share reaches the draw.)
+      const u = rnd();
+      let a = 0;
+      let b = d.cdf.length - 1;
+      while (a < b) { const mid = (a + b) >> 1; if (d.cdf[mid] < u) a = mid + 1; else b = mid; }
+      const x = d.vals[a];
+      s += x;
+      s2 += x * x;
+      if (x < lo) lo = x;
+      if (x > hi) hi = x;
+    }
+    const mean = s / m;
+    return { hits: m, mean, sd: m > 1 ? Math.sqrt(Math.max(0, (s2 - m * mean * mean) / (m - 1))) : null, min: lo, max: hi };
+  };
+  const windowAt = (scale) => ({
+    totals: { coverage: 1, phantom: 0 },
+    rows: shapes.map(({ r, pm, nc, c }) => {
+      const n = Math.max(1, Math.round(r.liveHits * scale));
+      const k = binomial(n, pm);
+      const o = halfOf(nc, n - k);
+      const x = halfOf(c, k);
+      const total = (o ? o.hits * o.mean : 0) + (x ? x.hits * x.mean : 0);
+      const mean = total / n;
+      const ss = [o, x].filter(Boolean).reduce((s, h) => s + (h.hits - 1) * (h.sd ?? 0) ** 2 + h.hits * (h.mean - mean) ** 2, 0);
+      return {
+        ...r, liveHits: n, liveDamage: total, liveMean: mean, liveSd: n > 1 ? Math.sqrt(ss / (n - 1)) : null,
+        liveNonCrit: o?.mean ?? null, liveNonCritSd: o?.sd ?? null, liveNonCritHits: o?.hits ?? 0, liveNonCritMin: o?.min ?? null, liveNonCritMax: o?.max ?? null,
+        liveCritMean: x?.mean ?? null, liveCritSd: x?.sd ?? null, liveCritHits: x?.hits ?? 0, liveCritMin: x?.min ?? null, liveCritMax: x?.max ?? null,
+      };
+    }),
+  });
+  // (What the first window drawn at the last size said, for a figure that is
+  // never reached.)
+  let lastWhy = [];
+  const shareAt = (scale) => {
+    seed = seed0;
+    let met = 0;
+    for (let i = 0; i < trials; i++) {
+      const j = judgeLines(windowAt(scale), { bar, confidence, rolls, rollRange });
+      if (j.verdict === 'met') met++;
+      if (i === 0) lastWhy = j.why;
+    }
+    return met / trials;
+  };
+  const sizes = [];
+  const at = (scale) => { const s = shareAt(scale); sizes.push([scale, s]); return s; };
+  const hitsOf = (scale) => Math.round(priced.reduce((s, r) => s + r.liveHits, 0) * scale);
+  const assumed = 'a model exactly right: each line drawn at its model halves, crit chance and roll, logged as the log writes it, '
+    + `${trials} windows at each size, from one seed`;
+  let lo = null;
+  let hi = null;
+  for (let s = 1; s <= maxScale; s *= 2) {
+    if (at(s) >= confidence) { hi = s; break; }
+    lo = s;
+  }
+  if (hi == null) {
+    return { hits: null, scale: null, met: null, trials, seed: seed0, sizes, assumed,
+      why: `no size up to ${maxScale.toLocaleString()} times this window's reads met in ${Math.round(100 * confidence)}% of windows of its shape on a model exactly right`
+        + (lastWhy.length ? ` - at ${maxScale.toLocaleString()} times, a window drawn reads: ${lastWhy.join('; ')}` : '') };
+  }
+  // (Between the last size short of it and the first that reads it: three
+  // halvings of the ratio, to within about a tenth.)
+  if (lo != null) {
+    for (let i = 0; i < 3; i++) {
+      const mid = Math.sqrt(lo * hi);
+      if (at(mid) >= confidence) hi = mid; else lo = mid;
+    }
+  }
+  const met = sizes.find(([s]) => s === hi)[1];
+  return { hits: hitsOf(hi), scale: hi, met, trials, seed: seed0, sizes, assumed };
+}
+
+// --- two gear sets, one target: the difference, held to the model's ----------------------
+// A session that tries gear on the dummy measures one set, then another, on the
+// same character and the same target - and what the bench is for is saying
+// which is better, and by how much. A model with one uniform bias still ranks
+// them right, so the comparison that matters is the DIFFERENCE: what the hits
+// moved by from window A to window B, measured, against what the model says
+// the change of build moves them by.
+//
+//   a, b        two ledgers `bench verify --json` wrote (rows with both sides,
+//               each with its spread and its `bar`)
+//   bar         the band the gap is held to, a fraction: the same per-hit band
+//               (provisional, ACCURACY_BAR), in points of the difference
+//
+// Per hit, so how often each line lands - the rotation, the clock - is not in
+// it: the lines both windows priced, each weighed by its hits in the two
+// together (a fixed basket, so a window that pressed one skill more does not
+// read as a bigger hit), the capture's means against the model's (lifted as
+// PER-HIT is), B over A. The measured ratio's interval is from both windows'
+// spreads (the log of the ratio, with t at the smaller window's count less
+// its lines). The gap is predicted minus measured, so positive is the model
+// claiming more of a change than happened; it is met when its interval is
+// inside the band. Each shared line is said the same way, for the one whose
+// response to the gear is off; a line in one window only is named and left
+// out. Damage a second is said beside it with no interval - each window's
+// clock is its own.
+//
+// And a difference is JUDGED only where both windows are: each ledger says
+// whether its own window could be judged (judgeLines `accuracy.unjudged` -
+// recorded on another build, not one fight, another build standing inside
+// it, and whatever reason the single judge gives), and the pair takes those
+// reasons as its own, each marked as A's or B's. Then its verdict is
+// 'unjudged', with what the difference would read (`wouldBe`) - never met,
+// never off: a gear swap inside window A is exactly another build standing
+// inside it. The reasons are read, not the window's verdict, which is null
+// where nothing was priced.
+//
+// Returns { refuse } when the two cannot be compared - another character,
+// another target, other game data, a ledger with no spread in it (written
+// before verify recorded one), or one with no judgement of its window
+// (written before verify judged one) - else { a, b, index, lines, onlyA,
+// onlyB, dps, bar, notes }, the index with `verdict`, `unjudged` (the two
+// windows' reasons) and, when unjudged, `wouldBe`.
+export function pairLedgers(a, b, { bar = ACCURACY_BAR.perHit, confidence = ACCURACY_BAR.confidence } = {}) {
+  const shape = (x) => x && typeof x === 'object' && Array.isArray(x.rows) && x.target && x.totals;
+  if (!shape(a) || !shape(b)) return { refuse: 'a ledger is what `bench verify --json` writes, with its rows, its target and its totals - one of these is not' };
+  if (a.character !== b.character) return { refuse: `the two windows are of two characters (${a.character}, ${b.character}): a paired difference is one character in two builds` };
+  if ((a.target.filter ?? null) !== (b.target.filter ?? null) || (a.target.pricedAs ?? null) !== (b.target.pricedAs ?? null)) {
+    return {
+      refuse: `the two windows are on two targets (${a.target.filter ?? 'every target'} priced as ${a.target.pricedAs ?? 'the default'}, `
+        + `${b.target.filter ?? 'every target'} priced as ${b.target.pricedAs ?? 'the default'}): a paired difference is two builds on one target`,
+    };
+  }
+  if (!a.game?.cdbSha || a.game.cdbSha !== b.game?.cdbSha) {
+    return { refuse: 'the two ledgers were not priced on the same game data (game.cdbSha): the model\'s difference has to come from one model - run verify on both windows again here' };
+  }
+  const priced = (x) => new Map(x.rows.filter((r) => r.status === 'BOTH' && !r.globalPool && r.liveHits > 0 && r.modelMean != null && r.liveMean > 0).map((r) => [r.id, r]));
+  const A = priced(a);
+  const B = priced(b);
+  // The spread a row was judged by (with a rolled line's floor), else the
+  // window's own; a ledger written before verify recorded one has neither.
+  if ([...A.values(), ...B.values()].some((r) => !('liveSd' in r))) {
+    return { refuse: 'a ledger carries no spread for its rows - it was written before verify recorded one: run verify --json on that window again' };
+  }
+  // Each window's own judgement of whether it can be judged (above).
+  if (!Array.isArray(a.accuracy?.unjudged) || !Array.isArray(b.accuracy?.unjudged)) {
+    return { refuse: 'a ledger carries no judgement of its window (accuracy.unjudged) - it was written before verify judged whether a window can be judged: run verify --json on that window again' };
+  }
+  const unjudged = [...a.accuracy.unjudged.map((u) => `A: ${u}`), ...b.accuracy.unjudged.map((u) => `B: ${u}`)];
+  // ...with their codes, by ledger: a ledger whose model played its own
+  // rotation ('rotation') is the window to run again with --replay.
+  const by = { A: a.accuracy.unjudgedBy ?? [], B: b.accuracy.unjudgedBy ?? [] };
+  const spreadOf = (r) => (Number.isFinite(r.bar?.sd) ? r.bar.sd : Number.isFinite(r.liveSd) ? r.liveSd : 0);
+  const shared = [...A.keys()].filter((id) => B.has(id));
+  const p = 1 - (1 - confidence) / 2;
+  const target = (r) => r.modelMean + (r.logLift ?? 0);
+  const lines = [];
+  let LA = 0, LB = 0, MA = 0, MB = 0, VA = 0, VB = 0;
+  for (const id of shared) {
+    const ra = A.get(id);
+    const rb = B.get(id);
+    const w = ra.liveHits + rb.liveHits;
+    const sa = spreadOf(ra);
+    const sb = spreadOf(rb);
+    LA += w * ra.liveMean; LB += w * rb.liveMean;
+    MA += w * target(ra); MB += w * target(rb);
+    VA += (w * w * sa * sa) / ra.liveHits; VB += (w * w * sb * sb) / rb.liveHits;
+    const measured = rb.liveMean / ra.liveMean - 1;
+    const se = Math.sqrt((sa * sa) / (ra.liveHits * ra.liveMean ** 2) + (sb * sb) / (rb.liveHits * rb.liveMean ** 2));
+    const df = Math.min(ra.liveHits, rb.liveHits) - 1;
+    const q = df >= 1 ? tQuantile(p, df) : null;
+    const ci = q != null ? [Math.exp(Math.log(1 + measured) - q * se) - 1, Math.exp(Math.log(1 + measured) + q * se) - 1] : null;
+    const predicted = target(rb) / target(ra) - 1;
+    lines.push({ id, hitsA: ra.liveHits, hitsB: rb.liveHits, measured, ci, predicted, gap: predicted - measured });
+  }
+  const hitsA = shared.reduce((n, id) => n + A.get(id).liveHits, 0);
+  const hitsB = shared.reduce((n, id) => n + B.get(id).liveHits, 0);
+  let index = null;
+  if (shared.length && LA > 0 && LB > 0) {
+    const measured = LB / LA - 1;
+    const predicted = MB / MA - 1;
+    const se = Math.sqrt(VA / (LA * LA) + VB / (LB * LB));
+    const df = Math.min(hitsA, hitsB) - shared.length;
+    const q = df >= 1 ? tQuantile(p, df) : null;
+    const ci = q != null ? [Math.exp(Math.log(1 + measured) - q * se) - 1, Math.exp(Math.log(1 + measured) + q * se) - 1] : null;
+    const gap = predicted - measured;
+    const gapCi = ci ? [predicted - ci[1], predicted - ci[0]] : null;
+    const judged = !gapCi ? 'unsettled' : gapCi[0] >= -bar && gapCi[1] <= bar ? 'met' : gapCi[0] > bar || gapCi[1] < -bar ? 'off' : 'unsettled';
+    // How many times the hits of each window settle it, by the same
+    // arithmetic (the half-width falls with the root of the count) - kept
+    // where the difference is not judged, as the single window keeps its own.
+    let more = null;
+    const edge = Math.abs(Math.abs(gap) - bar);
+    if (judged === 'unsettled' && se > 0 && edge > 1e-9) {
+      const halfAt = (k) => tQuantile(p, Math.max(1, Math.floor(Math.min(hitsA, hitsB) * k) - shared.length)) * (se / Math.sqrt(k)) * (1 + measured);
+      let k = 1;
+      while (k < 1e9 && !(halfAt(k) < edge)) k *= 1.05;
+      more = { a: Math.ceil(hitsA * (k - 1)), b: Math.ceil(hitsB * (k - 1)) };
+    }
+    // Not judged where either window is not (above).
+    const verdict = unjudged.length ? 'unjudged' : judged;
+    index = {
+      measured, ci, predicted, gap, gapCi, verdict, ...(verdict === 'unjudged' ? { wouldBe: judged } : {}), unjudged,
+      ...(by.A.length || by.B.length ? { unjudgedBy: by } : {}),
+      more, lines: shared.length, hitsA, hitsB,
+    };
+  }
+  const rateOf = (x) => x.totals?.rate ?? null;
+  const ra = rateOf(a);
+  const rb = rateOf(b);
+  // (A window recorded on another build says so in its own reasons, above.)
+  const notes = [];
+  if ((a.level ?? null) !== (b.level ?? null)) notes.push(`the two builds are of two levels (${a.level}, ${b.level}): the difference is the level's too`);
+  return {
+    a: { character: a.character, level: a.level, snapshot: a.snapshot?.index ?? null, windows: a.windows ?? null },
+    b: { character: b.character, level: b.level, snapshot: b.snapshot?.index ?? null, windows: b.windows ?? null },
+    target: { filter: a.target.filter ?? null, pricedAs: a.target.pricedAs ?? null },
+    bar: { perHit: bar, confidence, provisional: bar === ACCURACY_BAR.perHit && confidence === ACCURACY_BAR.confidence ? ACCURACY_BAR.provisional : false },
+    index, lines,
+    onlyA: [...A.keys()].filter((id) => !B.has(id)),
+    onlyB: [...B.keys()].filter((id) => !A.has(id)),
+    dps: ra && rb && ra.liveDps > 0 && a.modelDps > 0
+      ? { measured: rb.liveDps / ra.liveDps - 1, predicted: b.modelDps / a.modelDps - 1 } : null,
+    notes,
   };
 }

@@ -36,8 +36,8 @@ the reason the catalog gives:
 
 * **Rows nothing hands out.** The catalog reads what in your install hands
   each item out (loot tables, the level files, merchants, recipes, the
-  compiled code). A row with no open source — on the September 30 build, 26
-  Epic pieces that sit only in loot tables nothing points at — and a row whose
+  compiled code). A row with no open source — `bench audit` counts those on
+  your install, and names the loot tables they sit in — and a row whose
   every copy is made above your level (below the level cap, the Epic armour
   and trinkets of the Heroic bosses and the gear caches) are listed in the
   picker under **Not offered**, dimmed, each with the sentence that says why.
@@ -78,12 +78,21 @@ survive. Run it with `--setup` to pick a different install.
 
 ## Releasing
 
-`.github/workflows/release.yml` (manual dispatch, `bump: patch|minor|major`)
-runs `tools/release.mjs` to bump both package.json files in lockstep and
-prepend a CHANGELOG section from the commits since the last tag, builds the
-exe, then publishes a GitHub release with it attached. Building needs only
-Node and npm — never the game — which is also why CI runs no tests: the
-suite reads your own install.
+`.github/workflows/release.yml` is run by hand from the Actions tab with
+`bump: patch|minor|major|none` (`none` cuts the version the manifests already
+carry), optional `notes`, and `unverified`. It runs `tools/release.mjs`, which
+moves both package.json files in lockstep, writes the version's CHANGELOG
+entry (the hand-written `## [Unreleased]` section when it has text, else the
+commits since the last tag) and builds the zip that carries `bench ui` and the
+CLI; the workflow then builds the portable exe, tags the version and publishes
+the release with the exe and the zip, and a second job adds the Linux
+AppImage. Building needs only Node and npm — never the game — which is why no
+runner can run the suite: it reads your own install. So `tools/release.mjs`
+refuses a tree the suite never passed on (`model/suite-pass.json`, which a
+full green run writes and which is committed with the tree it passed on);
+`node tools/release.mjs --check` says whether this tree may be released, and
+why. `unverified` releases anyway, and says so in the release notes and, when
+the version moves, in the changelog entry it writes (`none` writes no entry).
 
 ## Layout
 
@@ -93,9 +102,9 @@ suite reads your own install.
 | `api.mjs` | every endpoint in `API.md`, engine LRU, optimize job registry (SSE) |
 | `view.mjs` | evaluation → JSON serializer shared with the worker; what the candidate lists withhold, and why |
 | `optimize-worker.mjs` | worker thread running `src/optimize.mjs` with live progress; reports what the search was offered |
-| `icons.mjs` | gfx-ref resolution, atlas TSV (loot locations), pak access |
-| `lib/` | vendored pak reader, DDS parser, BC7 decoder, PNG writer, check scripts |
-| `web/` | the front end: `app.js` core + `components/` (sheet, picker, talents, runes, optimize) |
+| `icons.mjs` | gfx-ref resolution, atlas TSV (loot locations), pak access (the engine's `src/lib/pak.mjs`) |
+| `lib/` | DDS parser, BC7 decoder, PNG writer (its CRC-32 is `src/lib/zip.mjs`'s), check scripts |
+| `web/` | the front end: `app.js` core + `components/` (sheet, picker, talents, runes, optimize, exchange: Import and Send a fight) |
 | `electron/` | the desktop shell |
 | `API.md` | the server↔web contract — change it before changing either side |
 

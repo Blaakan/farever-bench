@@ -21,13 +21,14 @@ import { illegalReason, infusionIllegalReason, infusionSets, classOf } from '../
 import { ratingGiven, affixSummary } from '../src/format.mjs';
 import { acceptedBuild } from '../src/drift.mjs';
 import { readSheet, reportItems, SheetError, benchVersion } from '../src/charsheet.mjs';
-import { skillNameOf } from '../src/skills.mjs';
 import {
   buildSubmission, reportItems as submitItems, problemsOf, uploadLink, receiptText, parseReceipt, pendingReceipt,
   sendRefusal, incompleteRefusal, SHEET_MAX_BYTES, LOG_MAX_BYTES, NOTE_MAX, SEND_TIMEOUT_MS,
   sendSubmission, deleteSubmission,
 } from '../src/submit.mjs';
 import { SubmissionError } from '../src/submission-public.mjs';
+import { skillName as ruleName, fillLinks } from '../src/cdb.mjs';
+import { MISS, affixLine, fillDesc, condsHold, groupText, numText } from '../src/text.mjs';
 import {
   buildView, sanitizeLoadout, clampStars, withheldItems, withheldReason, factionName, infusionRatings,
 } from './view.mjs';
@@ -70,8 +71,8 @@ export const routeMethod = (pathname) => ROUTES.get(pathname) ?? null;
 
 const toHex = (n) => '#' + (n ?? 0).toString(16).padStart(6, '0');
 
-// icons.mjs is built in parallel with this file and may not exist yet. The
-// server must still boot without it - every icon ref degrades to null and
+// icons.mjs ships beside this file. A copy without it (a partial checkout, a
+// download that lost a file) still boots - every icon ref degrades to null and
 // /asset//icon 404 - so the import is tolerant. Same surface either way.
 export async function loadIconService({ benchRoot, game }) {
   const path = join(benchRoot, 'ui', 'icons.mjs');
@@ -82,556 +83,12 @@ export async function loadIconService({ benchRoot, game }) {
   return { iconRef: () => null, atlasFor: () => null, handle: () => false, close() {} };
 }
 
-// --- description templates --------------------------------------------------
-// The game fills its own tooltips in `$HText.makeSkillText@21941`
-// (src/const/HText.hx:1058), and what follows is a PORT of that function
-// rather than a convention invented here. Every rule below was read out of the
-// shipped bytecode (`node bin/hl.mjs disasm <findex>`) and each function is
-// named by findex so the reading can be repeated. makeSkillText maps ONE regex
-// over the text through the closure fn@22058 (HText.hx:1069), and that
-// closure's own locals are the formatters and the resolver cited below -
-// formatTime fn@22060, formatRange fn@22061, formatNumber fn@22062, formatVal
-// fn@22063 and displayVar fn@22064. (Closures have no name the drift scanner
-// can re-anchor; the HText.hx line is how to find each one again.)
-//
-//   ::(-?)(ref([\d]*)_)?([a-zA-Z]+)([\d]*)(%?)(#?)::     the regex, verbatim
-//     -      print the value signed rather than absolute
-//     refN_  read the N-th status the row references, not the row itself
-//     name   the value's name; trailing DIGITS ARE AN INDEX, so `val1` is the
-//            name `val` at index 0 and `dmg2` the name `dmg` at index 1
-//     %      render as a percentage
-//     #      multiply by the status's LIVE stack count -
-//            `$HText.getStatusStackMult@21940` reads `Status.stacks` off a
-//            running instance, and a builder has none, so it is 1 here and
-//            the token prints one stack
-//
-// Resolution order, verbatim from displayVar (fn@22064, HText.hx:1145):
-//   1. the WHOLE name (ops 17-178): charges, cooldown, dmgs, dur, duration,
-//      name, sourceItemDesc, stacks;
-//   2. `inf.vars[name+digits]` (ops 179-262), which OVERRIDES step 1 when the
-//      row carries it - `Daggers_Start_Combo` authors `vars.duration` and
-//      means that one;
-//   3. the COMPUTED families (ops 263-472) - atbgain, dmg, heal, shield, val -
-//      which are not stored anywhere. `val` is an affix off the row and needs
-//      no character; the rest are damage/healing and have to be priced
-//      against one.
-//
-// `sourceItemDesc` is the one special this cannot fill: it is the description
-// of the item the LIVE skill instance came from (ops 144-159: a virtual call
-// on the st.skill.BaseSkill, its `.inf`, then `$HText.item@21748` kind Desc -
-// which is how a whetstone writes its own status's sentence), and a status
-// row alone does not say which item applied it.
-//
-// The game degrades an unresolved token to the EMPTY STRING (fn@22064 op 17,
-// a `res` that starts empty) and leaves the whole token in place when a
-// `refN_` names a status the row does not reference (fn@22058 ops 101-102).
-// Neither is useful in a builder, so a miss comes back as `MISS` and the
-// caller is told which token it was - and the fill NEVER throws, because a
-// template hole is not a server error.
-
-// The last resort. Every family that can degrade to a real authored number
-// does so instead of printing this - see `fillDesc`'s `price` contract.
-export const MISS = '?';
-
-const TOKEN_RE = /::(-?)(ref(\d*)_)?([a-zA-Z]+)(\d*)(%?)(#?)::/g;
-// `HText.parseIdx`: no digits is index 0, `ref2`/`val2` is index 1.
-const parseIdx = (d) => (d ? Math.max(0, (parseInt(d, 10) || 1) - 1) : 0);
-
-// `Std.string` on a float. The rounding is this file's own: a ratio that
-// arrives as 0.30000000000000004 is not a number the game would ever print.
-const numText = (v) => String(Math.round(v * 1e6) / 1e6);
-
-// `$HText.floatPrecision@21891` as every formatter here calls it: two decimals,
-// then trailing zeros and a bare point trimmed (its third argument is false -
-// ops 115-145 walk back over "0" and stop at the point).
-const prec2 = (v) => String(Math.round(v * 100) / 100);
-// `$HText.percentValue@21883`: x100 AT THAT PRECISION, then "%". A fraction is
-// not rounded to a whole percent - the Rogue's Venom Infusion authors 0.025 a
-// stack and the game prints "2.5%", where a `Math.round` printed "3%".
-const percentValue = (v) => `${prec2(v * 100)}%`;
-
-// formatTime (fn@22060) and formatRange (fn@22061) do not append a unit, they
-// FILL A TEXT ROW: `text.rich_duration_seconds` ("::duration::s") and
-// `text.rich_range_meters` ("::range::m") on this build. Null when the row is
-// gone, and the caller reports that rather than guess the unit.
-function richText(cdb, id, tag, value) {
-  const t = cdb.byId('text').get(id)?.value?.text;
-  return typeof t === 'string' ? t.replace(`::${tag}::`, value) : null;
-}
-// A `text` row can also be a GROUP of named strings - `Texts.infusion.item_effect`
-// in the game's code is row `infusion`, entry `item_effect`. Null when the row
-// or the entry is gone.
-function groupText(cdb, id, entry) {
-  const g = cdb.byId('text').get(id)?.value?.group;
-  const t = Array.isArray(g) ? g.find((x) => x?.id === entry)?.value?.text : null;
-  return typeof t === 'string' ? t : null;
-}
-
-/**
- * formatVal (fn@22063, HText.hx:1108).
- *
- * `isRatio` decides what a `%` means. A stored FRACTION scales by 100
- * (`vars.damage: 0.25` -> "25%", through percentValue); a value already in the
- * attribute's own units does not - a flat +5 CritChance affix reads "5%", not
- * "500%". The game makes that call by testing the affix's ref id for the
- * substring "Ratio" (fn@22064 ops 460-470), which is the same flat/ratio split
- * `upgradeRider` spells out further down this file.
- */
-function formatVal(v, { allowNeg = false, isPercent = false, isRatio = true, valMult = 1 } = {}) {
-  let x = v;
-  if (!allowNeg && x < 0) x = -x;
-  x *= valMult;
-  if (!isPercent) return numText(x);
-  return isRatio ? percentValue(x) : `${numText(x)}%`;
-}
-
-// `HSkill.matchesEffectConds` - the one gate the whole file uses for a rank
-// band, applied to affixes here and to scaling entries in the pricer.
-function condsHold(conds, rank, runes) {
-  if (!conds) return true;
-  if (conds.minRank != null && rank < conds.minRank) return false;
-  if (conds.maxRank != null && rank > conds.maxRank) return false;
-  if (conds.equalRank != null && rank !== conds.equalRank) return false;
-  if (conds.mastery && !(runes?.has?.(conds.mastery))) return false;
-  return true;
-}
-
-/**
- * `::valN::` - the N-th AFFIX the row declares that survives the rank filter
- * (fn@22064 ops 368-472). Pure data: it needs no character and so it resolves
- * in `/api/bootstrap` exactly as well as it does under a loadout.
- *
- * A MULTIPLIER IS PRINTED AS WHAT IT TAKES OFF. Ops 427-456 read the affix
- * row's `stack` and, for `Multiplicative` or `Min(base: 1)`, replace the value
- * with `1 - val` before formatting - a `TAttribute_MRatio` of 0.6 on
- * DamageTakenModifier is "you take 60% of what you would", and Ignore Pain's
- * sentence is "Reduces all damage taken by 40%". Printed raw it read 60%, and
- * every slow read as its remaining speed (a 0.7 `TAttribute_MRatioMin` is a
- * 30% slow, not a 70% one); a 1.3 multiplier is -0.3, which formatVal prints
- * unsigned like any other token - "Movement speed increased by 30%", not by
- * 130%. model.mjs's `buildAffixRules` already composes the two kinds this
- * way; the sentence now agrees with it.
- */
-function affixText(cdb, row, idx, rank, runes, opts) {
-  const rows = (row?.affixes ?? []).filter((a) => condsHold(a.conds, rank, runes));
-  const a = rows[idx];
-  if (!a || typeof a.val !== 'number') return null;
-  const stack = cdb.byId('affix').get(a.ref)?.stack;
-  const style = stack ? cdb.custom('AffixStacking', stack) : null;
-  const takesOff = style?.case === 'Multiplicative'
-    || (style?.case === 'Min' && style.args?.base === 1);
-  return formatVal(takesOff ? 1 - a.val : a.val,
-    { ...opts, isRatio: /Ratio/.test(String(a.ref ?? '')) });
-}
-
-function refRowsOf(cdb, skillRow) {
-  const rows = [];
-  const refs = skillRow?.texts?.refs;
-  if (refs && typeof refs === 'object') {
-    // `ref`, `ref2`, `ref3` are three COLUMNS, and a token's digits pick the
-    // column (fn@22058 ops 80-91: index 0 reads `ref`, 1 `ref2`, 2 `ref3`) -
-    // so the rows sit at their own number, not packed. Fists_WaterUppercut_P
-    // authors only `ref2`, and packed densely its `::ref2_dur::` looked for a
-    // second entry in a list of one and printed "Slows enemies by ? for ?".
-    for (const [k, id] of Object.entries(refs)) {
-      rows[(parseInt(k.replace(/\D/g, ''), 10) || 1) - 1] = cdb.byId('skill').get(id) ?? null;
-    }
-  }
-  if (!rows.length) {
-    for (const st of skillRow?.steps ?? []) {
-      const ref = st.props?.status?.ref;
-      if (ref) rows.push(cdb.byId('skill').get(ref) ?? null);
-    }
-  }
-  return rows;
-}
-
-// --- [Term] links -------------------------------------------------------------
-// Every text the game shows goes through `ui.$BaseUI.formatTextToFmt@16101`,
-// which maps LINK_RE below (verbatim, its ops 34-42) through the closure
-// fn@25953 (src/ui/BaseUI.hx:935). That closure tries one sheet after another
-// with `cdb.IndexId.resolve@16854` and the FIRST HIT WINS, in this order (the
-// op of each `r16 = r17.<sheet>` read):
-//
-//   39 gameTerm · 70 attribute · 134 affinity · 175 unit · 200 faction ·
-//   212 icon · 265 item · 330 rarity · 359 itemType · 413 skill ·
-//   486 statusType · 523 input · 568 gameBeat · 619 aptitude · 668 zone ·
-//   682 job · 694 ach · 708 activityById
-//
-// and a term no sheet knows is printed as its raw id (ops 711-719). This
-// walks the same order over thirteen of them, and the NAME each prints is its
-// helper's `Name` case, read on this build:
-//
-//   gameTerm, statusType   `texts.name` through the declension picker
-//                          ($HText.gameTerm@21927 / $HText.statusType@21934,
-//                          ops 13-17 of each)
-//   itemType               the same, off the first type up the `inherit` chain
-//                          that names itself ($HText.itemType@21760 ops 4-55)
-//   attribute, affinity,   `name` ($HText.attribute@21948 ops 13-15; ops 143,
-//   rarity, aptitude, icon 339 and 628 of the closure; $HText.icon@21511)
-//   unit, item, gameBeat   `texts.name ?? id` ($HText.unit@21919 ops 13-19,
-//                          $HText.item@21748 ops 18-26, ops 576-583 here)
-//   faction                `texts.name` ($HText.faction@21938 ops 13-17; the
-//                          closure's ops 199-210 return it as it is)
-//   skill                  `texts.name` filled as the game fills it - on
-//                          build 26790459, the first build read that writes
-//                          them, 151 names are a link to another row,
-//                          `::ref_name::` - else the name of the row its
-//                          `texts.refs.ref` points at: src/skills.mjs
-//                          skillNameOf, the CLI's reader of $HText.skill@23247
-//                          (ops 19-72, read on build 26790459); the automatic
-//                          reference it tries after that is not ported
-//
-// The order is not cosmetic. With statusType tried before skill - which is
-// what this did - `[Bleed]` read "Bleed" where the game prints the skill row's
-// "Bleeding"; and with no unit, item or gameBeat step at all, an infusion's
-// `[Nightling_Infusion_Tank]` ("Obedient Servant"), `[Staff_SummonDemon_Imp]`
-// ("Vile Imp"), `[RefillableFlask]` ("Hess'tuss Flask") and `[AttackBlock]`
-// ("Block") printed as raw ids.
-//
-// `faction` is walked for one text, and it is not a skill's: the item
-// tooltip titles an infused piece's bonus block with
-// `Texts.infusion.infusion_bonus({faction})` - "Infusion bonus ([Bee])" - and
-// the link is what turns the row id into "Apix" (see `tooltipItem`). No skill
-// description, rank line or rune text links a faction id on this build, so
-// no sentence that was already served moves. Three faction rows author no
-// name (Starter, World, Craft); the game's helper returns that nothing, this
-// prints the id, and nothing links one.
-//
-// NOT walked: input, zone, job, ach, activity. Their helpers were not read
-// and each would be a sheet nothing else here reads. No SKILL description,
-// rank line or rune text on this build links an id that only one of them
-// owns: the two input ids a skill text does link (`Attack`, `SignatureSkill`)
-// are gameTerms first, and no input id is in a sheet walked after it - which
-// matters because `input` sits in the MIDDLE of the order. (Six ITEM
-// descriptions do link `job` - the craft tools, "[Blacksmith]s" on Hammer -
-// and the game's job branch declines the name where this would print the
-// bare id; no endpoint fills those six.) What each helper adds AROUND the
-// name - a colour, the inline image an attribute, an affinity or an icon is
-// drawn with - is not ported; the name is.
-//
-// Each sheet is read by LITERAL name, so the suite's sheet lint sees every one
-// of them: a sheet this resolves names from is a sheet whose drift shows here.
-
-// The letters after a bracket pick a grammatical form, and the table is the
-// game's own - the static map `postfixToDeclension` that fn@48706
-// (shiro/loc/Declensions.hx:20) fills. English rows author `v` and at most
-// `plural`, so "s" is the only one that does anything today.
-const DECLENSION = {
-  s: 'plural', p: 'plural',
-  lc: 'nominativeLc', l: 'nominativeLc',
-  lcs: 'nominativeLcPlural', lcp: 'nominativeLcPlural', ls: 'nominativeLcPlural', lp: 'nominativeLcPlural',
-  g: 'genitive', gp: 'genitivePlural', gs: 'genitivePlural',
-  d: 'dative', dp: 'dativePlural', ds: 'dativePlural',
-  a: 'accusative', ap: 'accusativePlural', as: 'accusativePlural',
-  i: 'instrumental', ip: 'instrumentalPlural', is: 'instrumentalPlural',
-  pr: 'prepositional', prp: 'prepositionalPlural', prs: 'prepositionalPlural',
-};
-// `shiro.loc.$Declensions.getDeclension@21860`: no postfix is `v`; a postfix
-// the table knows is that field WHEN THE NAME AUTHORS IT and `v` otherwise;
-// one it does not know throws, and the wrapper `$HText.getDeclension@21859`
-// catches that and answers `v` too (its ops 4-42).
-function declined(name, postfix) {
-  if (!name || typeof name !== 'object') return typeof name === 'string' ? name : null;
-  const form = postfix ? DECLENSION[postfix] : null;
-  return (form && typeof name[form] === 'string' ? name[form] : name.v) ?? null;
-}
-
-const LINK_SHEETS = [
-  [(cdb, id) => cdb.byId('gameTerm').get(id), (r, postfix) => declined(r.texts?.name, postfix)],
-  [(cdb, id) => cdb.byId('attribute').get(id), (r) => r.name],
-  [(cdb, id) => cdb.byId('affinity').get(id), (r) => r.name],
-  [(cdb, id) => cdb.byId('unit').get(id), (r) => r.texts?.name],
-  [(cdb, id) => cdb.byId('faction').get(id), (r) => r.texts?.name],
-  [(cdb, id) => cdb.byId('icon').get(id), (r) => r.name],
-  [(cdb, id) => cdb.byId('item').get(id), (r) => r.texts?.name],
-  [(cdb, id) => cdb.byId('rarity').get(id), (r) => r.name],
-  [(cdb, id) => cdb.byId('itemType').get(id), (r, postfix, cdb) => {
-    let t = r;
-    for (let hops = 0; t && t.texts?.name == null && hops < 16; hops++) {
-      t = t.inherit ? cdb.byId('itemType').get(t.inherit) : null;
-    }
-    return declined(t?.texts?.name, postfix);
-  }],
-  [(cdb, id) => cdb.byId('skill').get(id), (r, postfix, cdb) => skillNameOf(cdb.byId('skill'), r.id)],
-  [(cdb, id) => cdb.byId('statusType').get(id), (r, postfix) => declined(r.texts?.name, postfix)],
-  [(cdb, id) => cdb.byId('gameBeat').get(id), (r) => r.texts?.name],
-  [(cdb, id) => cdb.byId('aptitude').get(id), (r) => r.name],
-];
-
-/**
- * The name a `[term]` link prints, or null when no walked sheet has the id.
- * `postfix` is the letters that followed the bracket.
- */
-export function resolveTerm(cdb, term, postfix = '') {
-  for (const [rowOf, nameOf] of LINK_SHEETS) {
-    const row = rowOf(cdb, term);
-    if (!row) continue;
-    const name = nameOf(row, postfix, cdb);
-    // First hit wins even when the row names nothing: twenty-five attributes
-    // ship an empty display name, and those read as their id rather than as a
-    // hole in the sentence or as whatever a LATER sheet calls the same id.
-    return typeof name === 'string' && name ? name : term;
-  }
-  return null;
-}
-
-// The game's link pattern, verbatim: an id of at least two characters from
-// [A-Za-z0-9_] that may carry `!` (print unformatted) or `;` (no reference) -
-// both are stripped before the lookup (fn@25953 ops 10-37) - an optional
-// `-option`, and then ANY LETTERS THAT FOLLOW THE BRACKET. Those letters are
-// part of the match, so they are consumed: a sheet that declines reads them as
-// the form to print ("[Attack]s" is the gameTerm's `plural`, "Attacks"), and
-// every other branch simply returns its name, which drops them - "[Shield]s"
-// (an attribute) prints "Shield" and "[AttackBlock]s" (a gameBeat) "Block",
-// as does a term nothing resolves ("[Summon]s" is "Summon": ops 711-719 return
-// `id + (matched(2) ?? "")`, the option, and nothing else). A bracket that is
-// not a link - `[1.5]`, `[.55FP]` - keeps its brackets, as it does in game.
-const LINK_RE = /\[([!;A-Za-z0-9][A-Za-z0-9_]+)(-([A-Za-z0-9_]+))?\]([A-Za-z]*)/g;
-export function fillLinks(cdb, text) {
-  return String(text).replace(LINK_RE, (_, rawId, option, _optionName, postfix) => {
-    const id = rawId.replace(/[!;]/g, '');
-    return resolveTerm(cdb, id, postfix) ?? (id + (option ?? ''));
-  });
-}
-
-// --- an affix as the game prints one -------------------------------------------
-// `$HText.affix@21956` (reached through `$HText.affixByDesc@21954`) does not
-// compose a line, it FILLS ONE: the template is the entry's own `desc` when it
-// authors one and the `affix` row's `desc` otherwise (ops 4-7), and on this
-// build
-//
-//   affix.TAttribute_Flat.desc    "::s_atb_value:: [::target::]"
-//   affix.TAttribute_ARatio.desc  "::s_percent_value:: [::target::]"
-//   affix.TAttribute_MRatio.desc  "::percent:: [::target::]"
-//
-// The value tags are `$HText.formatValue@21888`'s keys, each a number at
-// floatPrecision's two decimals (`prec2` above):
-//
-//   value            the number                 s_value          signed
-//   percent_value    x100, then "%"             s_percent_value  signed
-//   percent          (v - 1) x100, then "%"     s_percent        signed, by v >= 1
-//
-// (`$HText.percentValue@21883`, `$HText.signedPercentValue@21885`,
-// `$HText.signedValue@21887`, `$HText.percent@21881`,
-// `$HText.signedPercent@21882`; the last two print a whole number once the
-// change reaches 1%.) `atb_value` / `s_atb_value` choose between the first two
-// families by the TARGET attribute: one flagged Percent prints as
-// `percent_value` of val x0.01, any other as `value` (the closure fn@22070,
-// HText.hx:1693, ops 30-63 and 64-93). So a flat +2.5 on Critical Chance reads
-// "+2.5% Critical Chance" and a -0.04 ratio on Vitality "-4% Vitality" - not
-// the "+2.5 CritChance" a hand-rolled line gives.
-//
-// `::target::` is the target's id - the first parameter of its ETargetKind
-// (the closure fn@22071, HText.hx:1709, ops 83-89) - which the template's own
-// brackets then make a link. The stack multiplier the function applies (ops
-// 28-32) is the live stack count and is 1 here, as everywhere in this file.
-// An affix row not flagged `implemented` gets the game's own suffix (ops
-// 70-77; no row a skill carries on this build is one). A tag outside the six
-// above is refused, not guessed: the line comes back null and the caller
-// reports it.
-const sign = (v, zero = 0) => (v >= zero ? '+' : '');
-const pctOff = (v) => {
-  const x = (v - 1) * 100;
-  return `${x > -1 && x < 1 ? prec2(x) : Math.round(x)}%`;
-};
-const AFFIX_FORMATS = {
-  value: (v) => prec2(v),
-  s_value: (v) => sign(v) + prec2(v),
-  percent_value: (v) => percentValue(v),
-  s_percent_value: (v) => sign(v) + percentValue(v),
-  percent: (v) => pctOff(v),
-  s_percent: (v) => sign(v, 1) + pctOff(v),
-};
-
-export function affixLine(cdb, a) {
-  const affixRow = cdb.byId('affix').get(a?.ref);
-  const template = a?.desc || affixRow?.desc;
-  if (!template || typeof a.val !== 'number') return null;
-  const percentAttr = (id) => cdb.flagNames('attribute', 'flags',
-    cdb.byId('attribute').get(id)?.flags).includes('Percent');
-  let refused = false;
-  const text = String(template).replace(/::([A-Za-z0-9_]+)::/g, (whole, tag) => {
-    if (tag === 'target' || tag === 'target2') {
-      const id = Object.values(a[tag] ?? {}).find((x) => typeof x === 'string');
-      if (id) return id;
-    } else if (tag === 'atb_value' || tag === 's_atb_value') {
-      const pct = !!a.target?.attribute && percentAttr(a.target.attribute);
-      const key = (tag === 's_atb_value' ? 's_' : '') + (pct ? 'percent_value' : 'value');
-      return AFFIX_FORMATS[key](pct ? a.val * 0.01 : a.val);
-    } else if (AFFIX_FORMATS[tag]) {
-      return AFFIX_FORMATS[tag](a.val);
-    }
-    refused = true;
-    return whole;
-  });
-  if (refused) return null;
-  return fillLinks(cdb, affixRow && affixRow.implemented !== true ? `${text}(Not Implemented)` : text);
-}
-
-// CastleDB marks a float column `display: 1` (DisplayMode.Percent) when the
-// stored 0..1 value is READ as a percentage. All 33 such columns in this cdb
-// are ratios - drop rates, armorReduction, affixFactor - and exactly two of
-// them are `skill.vars`: `chance` and `threshold`. So a bare `::chance::` is
-// "6%" and not "0.06", which is what the game prints ("Your Base Attacks have
-// a 4% chance to attack twice" off a vars.chance of 0.04); the `%` suffix on a
-// token is an explicit spelling of the same rule, not the only way to ask for
-// it. Sixty-nine descriptions in this build write the token bare.
-const percentVarCache = new WeakMap();
-function percentVars(cdb) {
-  let set = percentVarCache.get(cdb);
-  if (set) return set;
-  set = new Set();
-  try {
-    for (const sh of cdb.raw?.sheets ?? []) {
-      if (sh.name !== 'skill@vars') continue;
-      for (const c of sh.columns ?? []) if (c.display === 1 && c.name) set.add(c.name);
-    }
-  } catch { /* a cdb shaped differently just loses the nicety */ }
-  percentVarCache.set(cdb, set);
-  return set;
-}
-
-/**
- * Fill one description template.
- *
- * @param own      the row's vars at the rank being described - the caller
- *                 resolves `props.rankOverride`, because a rank is exactly
- *                 what selects between them.
- * @param rank     the rank the sentence describes; gates affix conditions.
- * @param runes    slotted mastery ids, for a rune-gated affix condition.
- * @param varsFor  vars of a REFERENCED row, resolved at `rank` the same way.
- * @param infFor   `(row) => {cooldown, charges, duration}` at that rank, which
- *                 are COLUMNS and not vars - the game keeps both, and three
- *                 rows in this build author a `vars.cooldown` that wins over
- *                 the column exactly as it does in game.
- * @param price    `(row, spec) => string|null` for the computed families -
- *                 dmg/dmgs/heal/shield/atbgain. Null when there is no
- *                 character to price against, which is the honest answer in
- *                 `/api/bootstrap`; the caller then falls back to the authored
- *                 coefficient rather than to `MISS`.
- * @param notes    optional array; every unresolved token is pushed onto it as
- *                 `{ token, why }` so the endpoint can report what it refused.
- */
-export function fillDesc(cdb, desc, {
-  own = {}, skillRow = null, skillName = null,
-  rank = 1, runes = null, varsFor = null, infFor = null, price = null, notes = null,
-} = {}) {
-  if (!desc) return '';
-  const refs = refRowsOf(cdb, skillRow);
-  const pcts = percentVars(cdb);
-  // The row's own name, as the game fills it (skillNameOf: a name written as
-  // `::ref_name::` is the name of the row it links to).
-  const name = skillName ?? (skillRow ? skillNameOf(cdb.byId('skill'), skillRow.id) : null) ?? skillRow?.id ?? '';
-  const miss = (token, why) => { notes?.push({ token, why }); return MISS; };
-  // Seconds and metres, in the game's own words for them (see `richText`).
-  const unit = (id, tag, v) => richText(cdb, id, tag, numText(v))
-    ?? miss(`text.${id}`, 'the game data has no such text row');
-  const seconds = (v) => unit('rich_duration_seconds', 'duration', v);
-  const metres = (v) => unit('rich_range_meters', 'range', v);
-
-  const filled = String(desc).replace(TOKEN_RE,
-    (whole, neg, refPrefix, refDigits, key, idxDigits, pctSign, hashSign) => {
-      try {
-        const ref = refPrefix ? (refs[parseIdx(refDigits)] ?? null) : null;
-        if (refPrefix && !ref) {
-          return miss(whole, 'the row references no status at that index');
-        }
-        const row = ref ?? skillRow;
-        const full = key + idxDigits;
-        const vars = ref
-          ? (varsFor ? (varsFor(ref) ?? ref.vars ?? {}) : (ref.vars ?? {}))
-          : own;
-        const opts = {
-          allowNeg: neg === '-',
-          // A bare `::chance::` is a percentage: CastleDB marks the column
-          // `display: 1` and the game hardcodes the same name (fn@22064 ops
-          // 185-194). All 33 such columns are ratios and exactly two of them are
-          // `skill.vars` - `chance` and `threshold` - so "6%" and not "0.06",
-          // which is what the game prints off a `vars.chance` of 0.06.
-          isPercent: pctSign === '%' || pcts.has(full),
-          // `#` is the live stack count, and there is no live status here.
-          valMult: 1,
-        };
-        void hashSign;
-
-        // (1) the whole-name specials. `name` returns the display name rather
-        // than the game's `[id]` link because this file resolves links to
-        // plain terms and a skill id is not a gameTerm.
-        let special = null;
-        const inf = (infFor ? infFor(row) : null) ?? row ?? {};
-        if (full === 'name') return (ref ? skillNameOf(cdb.byId('skill'), ref.id) : null) ?? name;
-        // A resolved 0 means "this row has no such column" far more often
-        // than it means zero seconds, so it degrades to a miss rather than to
-        // a confident "0s".
-        else if (full === 'cooldown') {
-          const v = inf.cooldown || row?.cooldown;
-          if (v > 0) special = seconds(v);
-        } else if (full === 'charges') {
-          const v = inf.charges ?? row?.props?.charges;
-          if (typeof v === 'number') special = numText(v);
-        } else if (full === 'dur' || full === 'duration') {
-          const v = inf.duration || row?.duration;
-          if (v > 0) special = seconds(v);
-        } else if (full === 'stacks') {
-          // `props.status.maxStacks ?? 1`. A -1 means "no cap", which is not a
-          // count a sentence can carry, so it falls through to a miss.
-          const v = row?.props?.status?.maxStacks;
-          if (typeof v === 'number' && v > 0) special = String(v);
-          else if (v == null) special = '1';
-        } else if (full === 'dmgs' && price) {
-          special = price(row, { kind: 'damage-all', index: 0, ...opts });
-        }
-
-        // (2) an authored var WINS over the special above - that is the order
-        // the game runs, and `Daggers_Start_Combo`'s `vars.duration` is why.
-        const v = vars?.[full];
-        if (v != null && typeof v !== 'object') {
-          // The four named formats displayVar dispatches on the NAME rather
-          // than the whole token (fn@22064 ops 185-261), so `dur1` and
-          // `time2` are seconds too: `chance` is percentValue, `dur` and
-          // `time` go through formatTime, `range` through formatRange - "to
-          // allies within ::range::" is "within 100m", not a bare 100. One row
-          // in the build - DS_Bladeleaf_Skill1 - writes "::time:: seconds" and
-          // so reads "4s seconds", which is what the game shows.
-          if (key === 'chance') return percentValue(v);
-          if ((key === 'dur' || key === 'time') && !opts.isPercent) {
-            return seconds(v * opts.valMult);
-          }
-          if (key === 'range' && !opts.isPercent) return metres(v);
-          return formatVal(v, opts);
-        }
-        if (special != null) return special;
-        // The one special with nothing to read here (see the header): the
-        // game fills it from the LIVE skill instance's source item, and says
-        // nothing when there is none. Refused under its own reason - falling
-        // through to the last miss below called it a value the row does not
-        // name, which reads as a typo in the data and is not one.
-        if (full === 'sourceItemDesc') {
-          return miss(whole, 'the description of the item the live status came from'
-            + ` - ${row?.id ?? 'the row'} alone does not name it`);
-        }
-
-        // (3) the computed families.
-        const idx = parseIdx(idxDigits);
-        if (key === 'val') {
-          const t = affixText(cdb, row, idx, rank, runes, opts);
-          if (t != null) return t;
-          return miss(whole, `the row has no affix ${idx + 1} at rank ${rank}`);
-        }
-        if (key === 'dmg' || key === 'dmgs' || key === 'heal'
-          || key === 'shield' || key === 'atbgain') {
-          const t = price ? price(row, { kind: key === 'dmgs' ? 'damage-all' : key, index: idx, ...opts }) : null;
-          if (t != null) return t;
-          return miss(whole, price
-            ? `${row?.id ?? 'the row'} declares no ${key} this reader can price`
-            : 'no character to price it against');
-        }
-        return miss(whole, `no value named "${full}" on ${row?.id ?? 'the row'}`);
-      } catch { return MISS; }
-    });
-  return fillLinks(cdb, filled);
-}
+// --- the game's own text ---------------------------------------------------------
+// Descriptions, affix lines, names and [links] are filled by src/text.mjs and
+// src/cdb.mjs - the same port the command line prints with - and served from
+// here under the names this file always exported.
+export { MISS, affixLine, fillDesc } from '../src/text.mjs';
+export { termName as resolveTerm, fillLinks } from '../src/cdb.mjs';
 
 // --- pricing a magnitude ----------------------------------------------------
 // A skill's damage is not a stored var: it is computed from the skill's steps
@@ -956,9 +413,7 @@ export async function createApi({ benchRoot, game = null, submitOff = null }) {
   const icons = await loadIconService({ benchRoot, game: game ?? eng.meta.game });
 
   const skillRow = (id) => eng.cdb.byId('skill').get(id);
-  // The name the game shows (skillNameOf: filled where the data writes it as
-  // a template), the id where it leaves none.
-  const skillName = (id) => skillNameOf(eng.cdb.byId('skill'), id) ?? id;
+  const skillName = (id) => ruleName(eng.cdb, id);
   const skillIcon = (id) => {
     const g = skillRow(id)?.gfx;
     return g?.file ? icons.iconRef(g) : null;
@@ -1154,7 +609,7 @@ export async function createApi({ benchRoot, game = null, submitOff = null }) {
       const masteries = (s.mastery ?? []).filter((m) => m.id);
       if (masteries.length < 2) continue;
       runes[s.id] = {
-        skillName: skillName(s.id),
+        skillName: ruleName(cdb, s.id),
         skillIcon: skillIcon(s.id),
         options: talents.runesFor(s.id).map((o) => {
           const m = masteries.find((x) => x.id === o.id);
@@ -1728,9 +1183,8 @@ export async function createApi({ benchRoot, game = null, submitOff = null }) {
         return v == null ? whole : (pct ? `${v}%` : String(v));
       }), { own: vars, skillRow: up });
 
-    const nm = up.texts?.name;
     return {
-      name: (nm && typeof nm === 'object' ? nm.v : null) ?? skillName(upgradeId),
+      name: ruleName(cdb, upgradeId),
       desc,
       affixes,
       unlockedAt: skillUnlockLevel,
@@ -2393,7 +1847,7 @@ export async function createApi({ benchRoot, game = null, submitOff = null }) {
     const unresolved = notes.filter((n) => !seen.has(n.token) && seen.add(n.token));
 
     return {
-      name: skillName(row.id),
+      name: ruleName(engine.cdb, row.id),
       icon: skillIcon(row.id),
       desc,
       cooldown: prof?.cooldown ?? row.cooldown ?? 0,

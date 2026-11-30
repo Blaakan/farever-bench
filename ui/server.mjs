@@ -74,7 +74,7 @@ const FILE_BODY_CAP = 40 * MB;
 const FILE_ROUTES = new Set(['/api/import', '/api/submit/preview']);
 
 /** The body cap of a route: 40 MB for one that takes a file, else 1 MB. */
-export function bodyCapFor(pathname) {
+function bodyCapFor(pathname) {
   return FILE_ROUTES.has(pathname) ? FILE_BODY_CAP : BODY_CAP;
 }
 
@@ -84,7 +84,7 @@ const mbText = (bytes) => `${Math.round((bytes / MB) * 10) / 10} MB`;
 // bytes over the cap would read "40 MB, and ... takes at most 40 MB" - a
 // refusal that contradicts itself. Where the two round alike it says "more
 // than" instead.
-export const overCapSentence = (size, cap, pathname) => {
+const overCapSentence = (size, cap, pathname) => {
   const said = mbText(size) === mbText(cap) ? `more than ${mbText(cap)}` : mbText(size);
   return `the request body is ${said}, and ${pathname} takes at most ${mbText(cap)} - none of it was read`;
 };
@@ -337,7 +337,7 @@ const isMain = process.argv[1]
 // download, needs no code signature to get past SmartScreen, and runs wherever
 // Node does - which is the only way a Linux or macOS player gets the UI at all,
 // since the packaged build is a Windows binary.
-export function openBrowser(url) {
+function openBrowser(url) {
   // Per-platform because there is no portable "open this URL". Failure is not
   // fatal: the URL is already on stdout, and a headless or locked-down box
   // simply has nobody to hand it to.

@@ -27,7 +27,7 @@
 
 // questlog's equipment key -> the bench's combat slot. Everything not named
 // here is cosmetic or a gathering tool and has no combat slot at all.
-export const SLOT_MAP = new Map([
+const SLOT_MAP = new Map([
   ['mainHand', 'Slot_Weapon1'],
   ['secondaryWeapon', 'Slot_Weapon2'],
   ['offHand', 'Slot_OffhandWeapon'],
@@ -46,9 +46,9 @@ export const SLOT_MAP = new Map([
 ]);
 
 // Recorded so an occupied one is reported instead of silently vanishing.
-export const COSMETIC_KEYS = new Set(['mount', 'glider', 'sickle', 'jobTool', 'pickaxe']);
+const COSMETIC_KEYS = new Set(['mount', 'glider', 'sickle', 'jobTool', 'pickaxe']);
 
-export const API = 'https://questlog.gg/farever/api/trpc';
+const API = 'https://questlog.gg/farever/api/trpc';
 
 export function endpoints(slug, authorSlug = null) {
   const q = (proc, input) => `${API}/${proc}?input=${encodeURIComponent(JSON.stringify(input))}`;

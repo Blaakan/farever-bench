@@ -9,7 +9,8 @@
 
 import { fileURLToPath } from 'node:url';
 import { acceptedBuild } from './drift.mjs';
-import { skillNameOf } from './skills.mjs';
+import { skillName } from './cdb.mjs';
+import { auditStanding } from './claims.mjs';
 
 const REPO_ROOT = fileURLToPath(new URL('..', import.meta.url));
 const useColour = process.stdout.isTTY && !process.env.NO_COLOR;
@@ -399,8 +400,7 @@ export function affixSummary(affixes) {
 export function skillsBlock(engine, loadout, ev, { pinnedSkills = new Set(), verbose = true } = {}) {
   const pools = engine.plan.pools(loadout);
   if (!pools.length) return dim('(nothing equipped that offers a skill choice)');
-  const skills = engine.cdb.byId('skill');
-  const name = (id) => skillNameOf(skills, id) ?? id;
+  const name = (id) => skillName(engine.cdb, id);
   const rows = [];
   for (const p of pools) {
     const chosen = loadout.skills?.[p.key] ?? p.options.slice(0, p.slots);
@@ -639,10 +639,13 @@ export function damageBlock(ev, { verbose = false } = {}) {
   const total = rows.reduce((s, x) => s + x.dmg, 0);
   // A skill and the dot it leaves behind share a name - Bonethrow's cast and
   // Bonethrow's bleed are two rows - so the kind is appended where the name
-  // alone would print twice.
-  const seen = new Map();
-  for (const x of rows) seen.set(x.l.name, (seen.get(x.l.name) ?? 0) + 1);
-  const label = (l) => (seen.get(l.name) > 1 ? `${l.name} (${l.kind})` : l.name);
+  // alone would print twice, and the row's id where the name and the kind
+  // together still would (two "Zealous Spins (active)" lines, a status named
+  // by the skill that puts it up).
+  const count = (key) => rows.reduce((n, x) => n + (key(x.l) ? 1 : 0), 0);
+  const label = (l) => (count((o) => o.name === l.name) < 2 ? l.name
+    : count((o) => o.name === l.name && o.kind === l.kind) < 2 ? `${l.name} (${l.kind})`
+      : `${l.name} (${l.kind}, ${l.id})`);
   return [
     bold('DAMAGE'),
     table(
@@ -677,7 +680,7 @@ export function throughputBlock(engine, ev, { goal, authored = null }) {
   // holds a status applied at a chance (sim.mjs, "THE APPLICATIONS LANDED ON
   // A ROLL"), each status named the same way, and one that holds a pool a
   // crit feeds (sim.mjs, "THE POOLS A CRIT FEEDS"), each pool so.
-  const nameOf = (id) => engine?.cdb?.byId('skill')?.get(id)?.texts?.name ?? id;
+  const nameOf = (id) => (engine?.cdb ? skillName(engine.cdb, id) : id);
   const andList = (xs) => (xs.length > 1 ? `${xs.slice(0, -1).join(', ')} and ${xs[xs.length - 1]}` : xs[0]);
   const givers = [...new Set((t.giveBack?.rolled ?? []).map(nameOf))];
   const applied = [...new Set((t.giveBack?.applied ?? []).map(nameOf))];
@@ -767,10 +770,40 @@ export function throughputBlock(engine, ev, { goal, authored = null }) {
   return lines.join('\n');
 }
 
-export function auditBlock(engine) {
-  const rows = engine.audit.map((a) => ['  ' + a.severity, a.what, dim(a.why)]);
+// A row's KIND is what it was written as; whether a "verified" row still
+// stands on THIS install is worked out as it prints (claims.mjs): a
+// measurement holds on the build it was taken on, a read while the code it
+// cites is the body the fingerprint recorded - and a read nothing could
+// compare (no body on record, or no fingerprint in this copy) is not one that
+// holds. A row that no longer stands keeps its KIND, marked, and says why
+// first; one that stands on a measurement taken again on this build (a
+// settlement in `settled`, see claims.mjs) says which, unmarked.
+export function auditBlock(engine, { settled = null } = {}) {
+  const st = auditStanding(engine, { repoRoot: REPO_ROOT, settled });
+  const rows = engine.audit.map((a, i) => {
+    const s = st.rows[i];
+    // A verified row says where it stands; so does any row that carries a
+    // measured record, whatever its KIND - the RATE entry is an assumption
+    // measured in a capture of one build, and owed on every other.
+    const said = (a.severity === 'verified' || s.measured.length > 0) && !!s.says;
+    const owed = said && !s.holds;
+    return ['  ' + a.severity + (owed ? ' *' : ''), a.what, dim((said ? `[${s.says}] ` : '') + a.why)];
+  });
+  const sum = st.summary;
   return [
     warn(`ASSUMPTIONS AND GAPS (${engine.audit.length}) - read these before trusting a number`),
+    sum.verified > sum.standing
+      ? warn(`  * ${sum.verified - sum.standing} of the ${sum.verified} verified rows do not stand on this install as they stand on the build they were checked on`
+        // Where the install's build cannot be told, a measurement is not "of
+        // another build": it is one this install cannot be matched to.
+        + ` - ${sum.measuredElsewhere} rest on ${st.build ? 'a measurement of another build'
+          : `a measurement this install cannot be matched to (its build cannot be told: ${st.buildWhy ?? 'nothing names it'})`}, `
+        + (sum.settledOnOtherFiles ? `${sum.settledOnOtherFiles} on a session settled on this build's number with other files than this install's, ` : '')
+        + (sum.noCurrentMeasurement ? `${sum.noCurrentMeasurement} on no measurement now (every record it carries is history), ` : '')
+        + `${sum.readChanged} on a read of code that differs here from the body the accepted build carries, `
+        + `${sum.readUnchecked} on a read nothing could re-check on this build${st.noRecord ? ` (${st.noRecord})` : ''}`
+        + `${st.readError ? `; the citations could not be checked (${st.readError})` : ''}. Each says which first.`)
+      : dim(`  every verified row stands on this install: measured on it, or read on code it still carries${st.onAccepted ? ' (the accepted build)' : ''}`),
     table(['  KIND', 'WHAT', 'WHY'], rows),
   ].join('\n');
 }

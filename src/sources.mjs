@@ -66,7 +66,7 @@ import { readHlb } from './lib/hl.mjs';
 //     of build 25782799 (res.light.pak holds the cdb and turns out to hold no
 //     prefab), and whatever a later patch adds;
 //   * the names the GAME'S OWN LOADER opens are taken from the bytecode
-//     (readCodeLiterals().paks - fn@22704, Main.hx:208-217, hands res.pak,
+//     (readCodeLiterals().paks - fn@22704 on build 25959898, Main.hx:208-217, hands res.pak,
 //     res.light.pak, res.map.pak and res.levels.pak to
 //     hxd.fmt.pak.FileSystem.loadPak, after res<N>.pak for as long as one
 //     exists). One of those missing from the directory is a partial install -
@@ -307,6 +307,13 @@ export function readCodeLiterals(game, groups) {
         break;
       }
     }
+    // ...and, where it is unread, why - from what the client still holds: no
+    // function of that name; one whose body is a server-only stub (a throw
+    // and no return - from build 26790459 the client keeps no body to read
+    // the cap from); or one that holds a body without that shape.
+    const worldLootCapWhy = worldLootCap ? null
+      : !wl ? 'gone'
+        : wl.ops.at(-1)?.op === 'Throw' && !wl.ops.some((o) => o.op === 'Ret') ? 'stub' : 'shape';
     // WHAT A SHOP IS PAID IN, as the code names it - two reads, each the item
     // ids a function loads by literal, found by the function's NAME (a build
     // that renames it yields nothing, and the reader of it says so):
@@ -317,7 +324,10 @@ export function readCodeLiterals(game, groups) {
     //     the microtransaction offers (st.$ShopBundle.createFromOffer@10681
     //     ops 1-13 price an offer quoted "cur_premium" in item ShopCurrency,
     //     st.Shop.getCurrencyName@10604 names its currency after it, and the
-    //     window buys more of it with money, ui.win.ShopUI.buyHardCurrency@30119)
+    //     window buys more of it with money, ui.win.ShopUI.buyHardCurrency@30119,
+    //     through st.Shop.buyHardCurrency@46040 - which hands the offer to the
+    //     server's askBuyHardCurrency with the client's language, the same
+    //     five ops on the live build that has no getCurrencyName)
     //     - names the PREMIUM currency: one bought with money, which nothing
     //     here may ever count as a budget.
     // What the cash shop SELLS has no data row at all: the server sends its
@@ -348,6 +358,7 @@ export function readCodeLiterals(game, groups) {
     }
     out = {
       read: true, why: null, by, paks: paks.size ? [...paks].sort() : null, worldLootCap,
+      worldLootCapWhy: worldLootCapWhy ? { why: worldLootCapWhy, at: wl ? `ent.Hero.generateWorldLootItem@${wl.findex}` : null } : null,
       serverBranch: readServerBranch(code), shopCurrency, premium,
     };
   } catch (e) {
@@ -687,7 +698,7 @@ export function buildSources(cdb, { server = 'live', levelFiles = null, code: co
 
   // A loot line's `conditions.difficulty` is {min, max}, each a case of the
   // custom type its column names (`9:ActivityDifficulty`), stored as
-  // [caseIndex]. The line filter fn@21756 (HItem.hx:665-669) passes it when
+  // [caseIndex]. The line filter fn@21756 (build 25959898, HItem.hx:665-669) passes it when
   // the run's difficulty d satisfies index(min) <= d <= index(max), with the
   // index taken by lib._Network.$InstanceDifficulty_Impl_.
   // fromActivityDifficulty@21757 and d = 0 when there is no instance config to
@@ -886,14 +897,16 @@ export function buildSources(cdb, { server = 'live', levelFiles = null, code: co
   // (Element.hx:1403-1442) builds a merchant's list from its element row - the
   // list the merchant window shows (ui.win.MerchantUI.init@27001 and
   // ui.win.ShopComp.init@33232 call it), and the one a purchase is looked up in:
-  //   * every `props.shop` line, through the closure fn@35690 (Element.hx:1411):
-  //     the line's amount (1 when it states none), a copy of its `cost`, its
-  //     `conds` - and the level of the ITEM ROW (ops 14-15; the build of
-  //     2026-09-30 copied the line's own `level` there, and this one reads no
-  //     line level at all). A line that names a loot table (ops 35-90) sells
-  //     EVERY item that table names, its nested tables' included, with no
-  //     chance, condition or difficulty filter (the closure fn@35691); one
-  //     that names none sells its `item` (ops 91-95);
+  //   * every `props.shop` line, through the closure fn@19731 (build 26954612;
+  //     Element.hx:1411 - build 26297974 writes the same inline in
+  //     getShopItems, ops 33-45): the line's amount (1 when it states none),
+  //     a copy of its `cost`, its `conds` - and the LINE's own `level` (ops
+  //     13-16; on build 26297974 ops 44-45), as the build of 2026-09-30 did;
+  //     the build of 2026-10-17 read the item row's level there instead. A
+  //     line that names a loot table sells EVERY item that table names, its
+  //     nested tables' included, with no chance, condition or difficulty
+  //     filter (the closure fn@19732 on build 26954612; inline on 26297974);
+  //     one that names none sells its `item`;
   //   * every `props.shopList` entry (ops 97-158): the direct item lines of
   //     its table only, at amount 1, with no price, condition or level;
   //   * then lines that resolve to no item are dropped (ops 159-179), and each
@@ -917,7 +930,8 @@ export function buildSources(cdb, { server = 'live', levelFiles = null, code: co
   const shopCurrency = code.shopCurrency?.items?.length === 1 ? code.shopCurrency.items[0] : null;
   const baseMultiplier = cdb.has('constant', 'BaseMerchantSellPriceMultiplier') ? cdb.constant('BaseMerchantSellPriceMultiplier') : null;
   const uniqueBit = itemFlags.indexOf('Unique');
-  // fn@35691 recurses with no guard: a table nested twice is sold twice. Only
+  // The walk of a nested table (fn@19732 on build 26954612) recurses with no
+  // guard: a table nested twice is sold twice. Only
   // a table nesting itself - which would never return in the client - is cut.
   const expand = (tableId, path = new Set()) => {
     const out = [];
@@ -945,6 +959,9 @@ export function buildSources(cdb, { server = 'live', levelFiles = null, code: co
           item: e.item, amount: line.amount ?? 1, authored: Array.isArray(line.cost) ? line.cost : null,
           conds: line.conds ?? null, via: table, from: e.table,
           line: table ? 'table' : 'item', rowLevel: true,
+          // (The level the line states, which the offer carries - above
+          // 0, the bought piece is made at it; see `arrives`.)
+          lineLevel: Number.isFinite(line.level) ? line.level : null,
         });
       }
     }
@@ -972,7 +989,9 @@ export function buildSources(cdb, { server = 'live', levelFiles = null, code: co
       const price = stated ? stated.map((c) => ({ kind: c?.kind ?? null, amount: c?.amount ?? 0 }))
         : shopCurrency != null && mult != null ? [{ kind: shopCurrency, amount: Math.round((it?.sellPrice ?? 0) * l.amount * mult) }]
           : null;
-      const level = l.rowLevel ? (it?.level ?? null) : null;
+      // A line's own level above 0 is the level the piece is made at
+      // (getBuyTransaction ops 88-126); else it is imported at its row's.
+      const level = l.lineLevel > 0 ? l.lineLevel : l.rowLevel ? (it?.level ?? null) : null;
       return {
         ...l, price, defaultPrice: !stated,
         priceWhy: price ? null : `priced by the game's default rule, and ${shopCurrency == null
@@ -1434,7 +1453,11 @@ export function buildSources(cdb, { server = 'live', levelFiles = null, code: co
     minInstanceLevel: (itemId) => release(itemId).floor,
     maxInstanceLevel: (itemId) => release(itemId).ceiling,
     // The world-loot rule as this install states it, for whoever prints it.
-    worldLoot: { band: wlBand, cap: wlCap, capAt: code.worldLootCap?.at ?? null },
+    // (`capUnread`: why the cap is not read, where it is not - the bytecode
+    // unread, or what the client holds of the function: gone, a server-only
+    // stub, a body without the shape.)
+    worldLoot: { band: wlBand, cap: wlCap, capAt: code.worldLootCap?.at ?? null,
+      capUnread: wlCap != null ? null : !code.read ? { why: 'bytecode', at: null } : code.worldLootCapWhy ?? null },
     heroicOf,
     // The units whose drops this reader gates by a Heroic: a heroicLootTable
     // (judgeTable), or a Heroic-only line in a table a unit names through
@@ -1551,7 +1574,12 @@ export function judgeReleaseStatus(cdb, sheetName, colName, v) {
 //   2  a template that holds a row is recorded in every level it reaches
 //      through any chain of templates; 1 recorded the one hop up, and a hop
 //      through a template holding no row in the templates' bucket
-export const PREFAB_RECIPE = 2;
+//   3  a level file in JSON text is read into the same tree as HBSON, and an
+//      item a custom-type or a dynamic column names is walked: recipe 2's
+//      code wrote another record of the same build - its levels on builds
+//      25632706 and 26297974, and on 26954612, which ships its level files
+//      as text, a record of none of them that called itself read
+export const PREFAB_RECIPE = 3;
 const STATUS_COLS = ['releaseStatus', 'heroicReleaseStatus'];
 const short = (s) => createHash('sha256').update(s).digest('hex').slice(0, 12);
 

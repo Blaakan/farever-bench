@@ -144,6 +144,11 @@ export const SHEETS = [
   // nothing is withheld and the output says why. The fingerprint records
   // that enum with the level files' gates it decodes (`prefabs`, below).
   'lootTable',
+  // The projectile bases a Projectile step names (damage.mjs prices a step
+  // whose homing projectiles each land on the target - `props.followTime`
+  // and the IgnoreNonTarget flag of its base): a base that changes them
+  // changes a price.
+  'projectile',
 ];
 
 const h = (s) => createHash('sha256').update(s).digest('hex').slice(0, 12);
@@ -807,7 +812,17 @@ export function scriptReaders(srcDir) {
 // A number followed by a dash is an op range inside a function (an `@` in
 // front of "117-150"), not a findex, and a bare number needs four digits: an
 // op position is at most three.
+//
+// Each site also carries what its LINE says beside it: the builds it names
+// (`builds`: "build" and an eight-digit Steam build, as a sentence names the
+// build its read dates from) and, for an anonymous one, the named citations
+// written on the same line (`beside`: the function a closure is written as
+// belonging to, "X@N's closure fn@M"). resolveCitations reads both.
 const NAME_RE = '[A-Za-z_$][A-Za-z0-9_$.]*[A-Za-z0-9_$]';
+const BUILD_NAMED = /\bbuilds?\s+(\d{8})\b/gi;
+// (A sentence says a body is not the client's when it calls it server-only, a
+// stub, not on this client, or says it throws - the stub's whole body.)
+const STUB_SAID = /\bserver[- ]only\b|\bstubs?\b|\bnot on this client\b|\bonly throws?\b|\bthrows?\)/i;
 export function scanCitationSites(roots) {
   const sites = [];
   const CITE = new RegExp(`(${NAME_RE})@(\\d{3,6})\\b(?!-\\d)`, 'g');
@@ -822,8 +837,35 @@ export function scanCitationSites(roots) {
   // prints - an audit `why:` - and a stale one there is a false statement to
   // the user, not a stale note to a maintainer.
   const inComment = (line, col) => /(^|[^:'"`])\/\//.test(line.slice(0, col)) || /^\s*(\*|\/\*)/.test(line);
+  // The sentence a line belongs to, where the line itself names no build: a
+  // comment's paragraph (its run of comment lines, up to a blank one), or a
+  // string's statement (the run of lines one '...' + '...' concatenation
+  // spans, from the line that opens it - an audit row's `why:`), or in a
+  // Markdown file its paragraph. "READ on build 26954612:" at the head of a
+  // row is the build of every citation the row goes on to make.
+  const COMMENT = /^\s*(\/\/|\*|\/\*)/;
+  const CONT = /^\s*(\+\s*)?['"`]/;
+  const sentenceOf = (lines, i, md) => {
+    const text = (l) => l.replace(/^\s*(\/\/+|\/?\*+\/?)\s*/, '').trim();
+    let a = i, b = i;
+    if (md) {
+      while (a > 0 && lines[a - 1].trim()) a--;
+      while (b + 1 < lines.length && lines[b + 1].trim()) b++;
+    } else if (COMMENT.test(lines[i])) {
+      while (a > 0 && COMMENT.test(lines[a - 1]) && text(lines[a - 1])) a--;
+      while (b + 1 < lines.length && COMMENT.test(lines[b + 1]) && text(lines[b + 1])) b++;
+    } else {
+      while (a > 0 && CONT.test(lines[a]) && !COMMENT.test(lines[a - 1])) a--;
+      while (b + 1 < lines.length && CONT.test(lines[b + 1])) b++;
+      return lines.slice(a, b + 1).join(' ');
+    }
+    // (A comment's lines joined as the words they hold: "build" at the end of
+    // one and its number at the head of the next are one mention.)
+    return lines.slice(a, b + 1).map(text).join(' ');
+  };
   for (const file of citationFiles(roots)) {
     const lines = readFileSync(file.path, 'utf8').split('\n');
+    const md = /\.md$/i.test(file.path);
     for (let i = 0; i < lines.length; i++) {
       const line = lines[i];
       if (file.commentsOnly && !line.trimStart().startsWith('//')) continue;
@@ -865,6 +907,31 @@ export function scanCitationSites(roots) {
           add({ form: 'anon', bare: true, name: 'fn', cached: Number(m[1]), start: m.index, end, numStart: end - m[1].length, numEnd: end });
         }
       }
+      if (!taken.length) continue;
+      const mine = sites.slice(sites.length - taken.length).sort((a, b) => a.start - b.start);
+      // The builds a citation's own stretch of the line names - from its end
+      // to the start of the next citation: the FIRST build named there (and,
+      // for the first citation of the line, else the last one named before
+      // it) - so one line can cite a function on each of two builds, "X@N
+      // (build A) and Y@M (build B)"; where its stretch names none, every
+      // build the line names, else every build its sentence names.
+      const named = (text) => [...new Set([...text.matchAll(BUILD_NAMED)].map((b) => b[1]))];
+      const sentence = sentenceOf(lines, i, md);
+      let all = named(line);
+      if (!all.length) all = named(sentence);
+      const besides = mine.filter((s) => s.form !== 'anon').map((s) => s.name);
+      mine.forEach((s, k) => {
+        const after = line.slice(s.end, k + 1 < mine.length ? mine[k + 1].start : line.length);
+        const before = k ? '' : line.slice(0, s.start);
+        const stretch = `${before} ${after}`;
+        const own = named(after).slice(0, 1);
+        if (!own.length) own.push(...named(before).slice(-1));
+        s.builds = own.length ? own : all;
+        // ...and whether its sentence says the body is not the client's: one
+        // that calls a function server-only, or a stub, reads no body of it.
+        s.saysStub = STUB_SAID.test(stretch) || STUB_SAID.test(sentence);
+        if (s.form === 'anon') s.beside = besides;
+      });
     }
   }
   return sites;
@@ -1836,28 +1903,44 @@ export function describeCallees(callees) {
   return (callees ?? []).map((c) => `callee ${c.callee} ${Math.max(0, ...c.now) > Math.max(0, ...c.was) ? 'gained' : 'lost'} an optional parameter (called with ${n(c.now)} now, ${n(c.was)} on the accepted build)`).join('; ');
 }
 
+// A CITATION IS ITS NAME AND ITS BODY; THE NUMBER IS A HINT. One set of
+// citations stands on every build the bench prices - the live one and a
+// preview beside it - and a patch renumbers every function, so the findex
+// written is where the function sat on the build the sentence was read on,
+// never a fact the gate holds this build to. A citation is found by its name,
+// and the body under the name is held to what the fingerprint recorded (or a
+// re-read recorded for the body it has now, in the ledger): the guard that
+// matters - a sentence over a body nobody re-read - stands, and the number
+// can be anything. A citation whose number is not where its function sits
+// here is MOVED, and MOVED is no fault.
+//
 // Resolution is by suffix - `getStackFactor` matches `$HSkill.getStackFactor`,
 // a dollar in either being namespace punctuation, not identity - and a bare
-// method name routinely matches several classes (`reset` matches forty). What
-// disambiguates is the SHIFT. A patch moves every function of a class block by
-// the same amount, and the amount differs between blocks by hundreds: on the
-// September 2026 build ent.GameObject moved +55, st.skill.BaseSkill +74, the
-// script.skills block +1192. Plain nearest-to-the-cache therefore lands on a
-// base-class stub that happens to sit between the old and the new findex - it
-// did, five times in 28. So every citation with one live candidate, or whose
-// cache is still true, is an ANCHOR measuring the shift near its findex; an
-// ambiguous citation is re-anchored to the candidate nearest cached + the
-// shift of the nearest anchor; and a pick that still sits more than a few
-// slots off that prediction is SUSPECT. A qualified citation (the class
-// written in front of the method) is never ambiguous, and a name the
-// fingerprint recorded with its qualified spelling resolves by that spelling
-// first - so the honest fix for a suspect pick is to qualify it in src/.
+// method name routinely matches several classes (`reset` matches forty). A
+// qualified citation (the class written in front of the method) is never
+// ambiguous, and a name the fingerprint recorded with its qualified spelling
+// resolves by that spelling first. A bare name several functions answer to
+// resolves only where its number lands on one of them: anywhere else the
+// number is another build's, and the SHIFT its neighbours measured (a patch
+// moves a class block as one; on the September 2026 build ent.GameObject
+// moved +55, st.skill.BaseSkill +74, the script.skills block +1192) is a guess
+// about a build the hint was not written on - on build 26297974 it placed
+// `onSkillProc` four slots from a Warrior talent written on 26954612, on a
+// bow's status. So such a pick is SUSPECT, the anchors' guess beside it, and
+// the fix is to qualify the name in the source.
 //
-// The stored citation table is a second set of anchors, and after a partial
-// re-anchor the better one: it measures accepted-build -> this build, while a
-// citation the source already re-stamped measures nothing (its shift is zero
-// by construction). A stale citation is therefore placed by the anchors that
-// actually moved, and by the unmoved ones only when nothing else exists.
+// The anchors are still measured - every citation with one live candidate, or
+// whose cache is still true, and the stored table's records - for what they
+// say where a citation cannot be placed: the findex a MISSING name or a
+// closure's number is likely near, as a hint for a person.
+//
+// A citation whose name nothing here answers to, or whose body here is a
+// server-only stub, is a fault only where its sentence does not say which
+// build its read dates from: a LINE that names a build (`build` and its Steam
+// number) other than this install's (`build`, installIdentity's) is a read of
+// that build - ELSEWHERE, said and not judged here; on the build it names, it
+// is judged like any other. A sentence about a function a preview added, or
+// one the client has stopped carrying, is written so once and stands on both.
 //
 // Then each resolved function is OPENED. Where it sits says nothing about
 // whether it is still the function the citing sentence read: the body may be a
@@ -1870,8 +1953,13 @@ export function describeCallees(callees) {
 // `oldCode` (and `oldLabel`) is an older install's bytecode, `bench update
 // --against`: a record made by another listing version's rules is
 // re-derived from it where it holds the accepted body (bodyVerdict).
-export function resolveCitations(code, roots, { known = null, deferred = null, oldCode = null, oldLabel = null } = {}) {
+export function resolveCitations(code, roots, { known = null, deferred = null, oldCode = null, oldLabel = null, build = null } = {}) {
   const sites = scanCitationSites(roots);
+  // The builds the lines of a citation name, where every one of them names
+  // a build and none of them this install's (`build`): a read of another
+  // build - null otherwise, and where this install's build is not known.
+  const elsewhereOf = (list) => (build != null && list.length && list.every((x) => x.builds?.length && !x.builds.includes(String(build)))
+    ? [...new Set(list.flatMap((x) => x.builds))].sort() : null);
   const all = [];
   for (const [findex, name] of code.fnNames?.entries?.() ?? []) {
     all.push({ findex, name, norm: String(name).replace(/\$/g, '') });
@@ -1980,7 +2068,7 @@ export function resolveCitations(code, roots, { known = null, deferred = null, o
   // against (`unrecorded`) - which on another build than the table's is a
   // formula owed a re-read, never one that is the same (unreadCitations).
   const tableHasShapes = Object.values(known ?? {}).some((r) => r && typeof r === 'object' && r.shape);
-  const classify = (entry, findex, rec) => {
+  const classify = (entry, findex, rec, list = []) => {
     rec ??= storedByQualified.get(entry.qualified) ?? null;
     entry.rec = rec;
     if (!hasBodies) return null;
@@ -2025,19 +2113,29 @@ export function resolveCitations(code, roots, { known = null, deferred = null, o
       // The annotation is a fact about the FUNCTION: the client has not
       // carried this body since such a build. Whether the SENTENCE was dealt
       // with is another fact, and it is about the citation as written: an
-      // --accept recorded it while its number was true. A gated accept only
-      // ever writes such records; one whose key and findex differ was let
-      // through by --with-stale-citations - nobody reworded that sentence -
-      // and a stale citation with no record of its own was never accepted at
-      // all. Neither is "recorded", or the deferral would turn into a licence
-      // to stamp a fresh number on a sentence nobody re-read.
+      // --accept recorded it, under its own key, as a stub at the number it
+      // is written with (`recorded`) - or every line it is written on says
+      // which build its read dates from, another one (`dated`), or calls it
+      // server-only (`said`). A citation of a known stub written since, and
+      // saying none of it, was dealt with by nobody - and neither was one an
+      // acceptance took in under a number that was not its function's then
+      // (`acceptedStale`, the deferral --with-stale-citations made): that
+      // dated the stub, nobody reworded the sentence, and no re-anchor gives
+      // it a fresh number.
       const own = known?.[`${entry.name}@${entry.cached}`];
       const ownStub = own && typeof own === 'object' && own.stub ? own : null;
       const acceptedStale = !!ownStub && ownStub.findex !== entry.cached;
+      const dated = elsewhereOf(list);
+      // (Or every line it is written on either calls it server-only, or a
+      // stub - the sentence reads no body - or dates its read to another
+      // build.)
+      const said = list.length > 0 && list.every((x) => x.saysStub || (build != null && x.builds?.length && !x.builds.includes(String(build))));
       entry.stub = {
         thrown: thrown.thrown, since: rec?.stub?.since ?? null,
-        recorded: !!rec?.stub && (!entry.stale || (!!ownStub && !acceptedStale)),
+        recorded: !!ownStub && !acceptedStale,
         ...(acceptedStale ? { acceptedStale: true } : {}),
+        ...(dated ? { dated } : {}),
+        ...(said ? { said: true } : {}),
       };
       entry.state = 'STUB';
     } else {
@@ -2081,6 +2179,13 @@ export function resolveCitations(code, roots, { known = null, deferred = null, o
     const printed = at.some((s) => s.printed);
     if (!live.length) {
       const entry = { name, cached, in: files, at: where, printed, state: 'MISSING', recordedGone: recordedGone ?? undefined };
+      // Nothing here answers to the name, and every line it is written on
+      // says which build its read dates from - another one: ELSEWHERE.
+      const readOn = elsewhereOf(at);
+      if (readOn) {
+        report.push({ name, cached, in: files, at: where, printed, state: 'ELSEWHERE', readOn });
+        continue;
+      }
       // "No longer exists" is a claim about the game; most of the time the
       // truth is about the spelling. Say which.
       const segs = name.split('.');
@@ -2120,7 +2225,7 @@ export function resolveCitations(code, roots, { known = null, deferred = null, o
     const still = live.find((x) => x.findex === cached);
     if (still) {
       const entry = { name, cached, in: files, at: where, printed, state: 'OK', qualified: still.name };
-      const b = classify(entry, cached, rec);
+      const b = classify(entry, cached, rec, at);
       report.push(entry);
       resolved[key] = record(entry, still, b);
       continue;
@@ -2138,6 +2243,13 @@ export function resolveCitations(code, roots, { known = null, deferred = null, o
       entry.via = anchor ? viaOf(anchor) : 'no anchor - nearest to the cache';
       entry.predicted = predicted;
       entry.off = off;
+      // Placed by the neighbours' shift, a pick that sits more than a few
+      // slots off it is SUSPECT (a person qualifies it); one near it is a
+      // placement, and still no fault the number alone settles: a bare name
+      // several functions answer to is AMBIGUOUS until it is qualified
+      // (staleCitations) - which --reanchor writes for it - or the table
+      // recorded the spelling, or on another build the shift would place it
+      // otherwise.
       entry.suspect = !anchor || off > SUSPECT_SLOTS;
       // Deferred as SUSPECT, and still written the same way: it stays one.
       // Its number is older than the table, so the shift above was measured
@@ -2155,7 +2267,7 @@ export function resolveCitations(code, roots, { known = null, deferred = null, o
       entry.suspect = true;
       entry.via = `the recorded ${recordedGone} no longer exists - re-anchored by bare name only`;
     }
-    const b = classify(entry, pick.findex, rec);
+    const b = classify(entry, pick.findex, rec, at);
     report.push(entry);
     // A SUSPECT pick is not recorded. The table is what the next run trusts
     // over every heuristic ("the qualified name the fingerprint recorded"),
@@ -2170,7 +2282,20 @@ export function resolveCitations(code, roots, { known = null, deferred = null, o
   // the same shape is looked for where the neighbours went. Before that there
   // is nothing to check a number against - but there is something to check it
   // AGAINST: a number that now lands on a named function, or on nothing, was
-  // written on another build.
+  // written on another build. And the line it is written on may name the
+  // function it belongs to ("X@N's closure fn@M"): a closure is made under one
+  // named function (closureOwner), so where the line names a function that
+  // makes exactly one closure, that closure is the one meant, at whatever
+  // number this build gives it - and a number that lands on a closure of a
+  // function the line does not name, where it names one that makes some, is
+  // another build's. With neither, a line that says which build its read
+  // dates from - another one - is ELSEWHERE, as a name is.
+  const ownerFn = (name) => {
+    const q = byQualified.get(name);
+    if (q) return q.name;
+    const c = candidatesOf(name);
+    return c.length === 1 ? c[0].name : null;
+  };
   const anon = new Map();
   for (const s of sites) if (s.form === 'anon') (anon.get(s.cached) ?? anon.set(s.cached, []).get(s.cached)).push(s);
   for (const [n, list] of anon) {
@@ -2215,12 +2340,32 @@ export function resolveCitations(code, roots, { known = null, deferred = null, o
         entry.twinsWhy = found.why;
         if (predicted != null && predicted !== n) entry.predicted = predicted;
       } else {
+        // Its body is gone from where the record left it. The record alone
+        // picks nothing (below). But where a line it is written on names the
+        // function that made it ("X@N's closure fn@M" - the owner the record
+        // holds) and that function makes exactly one closure now, the line's
+        // own words name it: that closure, REWRITTEN - its body CHANGED, a
+        // formula owed a re-read like any named one (`qualified` names it by
+        // its owner, one closure to one owner, for --reread).
+        const now = rec.owner ? ownerClosures(code, rec.owner, rec) : [];
+        const byLine = rec.owner && now.length === 1 && list.some((s) => (s.beside ?? []).some((b) => ownerFn(b) === rec.owner));
+        if (byLine) {
+          const successor = now[0];
+          const there = bodyShape(code, successor.findex);
+          Object.assign(entry, {
+            state: successor.findex === n ? 'OK' : 'MOVED', ...(successor.findex === n ? {} : { now: successor.findex }), ambiguous: false,
+            body: 'CHANGED', ops: there?.ops ?? successor.ops, opsWas: rec.ops ?? null, qualified: `${rec.owner} closure`, owner: rec.owner,
+            via: `the one closure ${rec.owner}, the function its line names, makes - rewritten since the fingerprint recorded it`,
+          });
+          if (there) resolved[key] = { findex: successor.findex, anon: true, ops: there.ops, shape: there.shape, listing: LISTING_VERSION, ...closureIdentity(code, successor.findex) };
+          report.push(entry);
+          continue;
+        }
         entry.state = 'MISSING';
         // Where to look: the closures the recorded owner creates now, with
         // their length and their place in the source. One alone is very
         // likely the one rewritten; several are listed, the one nearest the
         // recorded place first, and none is picked - a person reads them.
-        const now = rec.owner ? ownerClosures(code, rec.owner, rec) : [];
         const one = now.length === 1 ? now[0] : null;
         entry.hint = {
           kind: 'anon', predicted,
@@ -2231,13 +2376,38 @@ export function resolveCitations(code, roots, { known = null, deferred = null, o
         };
       }
     } else {
-      // Never recorded: the number is all there is. `fn@` says closure, so
+      // Never recorded. The function the line names, where one is named and
+      // makes closures here: the one it makes, or the one the number lands on.
+      const owners = hasBodies ? [...new Set(list.flatMap((s) => s.beside ?? []).map(ownerFn).filter(Boolean))]
+        .map((o) => ({ owner: o, closures: ownerClosures(code, o) })).filter((o) => o.closures.length) : [];
+      const landsOwner = hasBodies && f && !named ? closureOwner(code, n) : null;
+      const byOwner = owners.find((o) => o.owner === landsOwner);
+      const only = owners.length === 1 && owners[0].closures.length === 1 ? owners[0] : null;
+      if (byOwner || only) {
+        const at = byOwner ? n : only.closures[0].findex;
+        const there = bodyShape(code, at);
+        const o = byOwner ?? only;
+        Object.assign(entry, at === n ? { state: 'OK' } : { state: 'MOVED', now: at, ambiguous: false },
+          { ops: there?.ops ?? null, owner: o.owner, via: byOwner ? `a closure ${o.owner} makes, the function its line names` : `the one closure ${o.owner}, the function its line names, makes` });
+        if (there) resolved[key] = { findex: at, anon: true, ops: there.ops, shape: there.shape, listing: LISTING_VERSION, ...closureIdentity(code, at) };
+        report.push(entry);
+        continue;
+      }
+      const readOn = elsewhereOf(list);
+      if (readOn) {
+        report.push({ ...entry, state: 'ELSEWHERE', readOn, closure: list.some((s) => !s.bare) });
+        continue;
+      }
+      // Otherwise the number is all there is. `fn@` says closure, so
       // landing on a named function proves the number is from another build;
       // a bare number landing on one may even be current - but then the name
       // is the identity and has to be written, or the next patch loses it
-      // again. Either way a person has to look.
+      // again. Either way a person has to look. So does a number that lands
+      // on a closure of a function the line does not name, where it names
+      // functions that make closures.
       entry.closure = list.some((s) => !s.bare);
-      entry.stale = hasBodies ? (!f || !!named) : null;
+      entry.stale = hasBodies ? (!f || !!named || (owners.length > 0 && !byOwner)) : null;
+      if (owners.length && !byOwner && f && !named) entry.notOwner = { lands: landsOwner, named: owners.map((o) => `${o.owner} (${o.closures.length} closure${o.closures.length === 1 ? '' : 's'})`) };
       if (named) entry.named = named;
       const was = storedAt.get(n);
       const def = deferredBy.get(key);
@@ -2260,7 +2430,10 @@ export function resolveCitations(code, roots, { known = null, deferred = null, o
       }
       if (here && entry.stale === false) resolved[key] = { findex: n, anon: true, ops: here.ops, shape: here.shape, listing: LISTING_VERSION, ...closureIdentity(code, n) };
     }
-    report.push(entry);
+    // A recorded closure not found here, on lines that say which build their
+    // read dates from - another one: ELSEWHERE, as a name is.
+    const readOnEnd = rec?.shape && (entry.state === 'MISSING' || entry.stale) ? elsewhereOf(list) : null;
+    report.push(readOnEnd ? { name: 'fn', cached: n, in: entry.in, at: entry.at, printed: entry.printed, state: 'ELSEWHERE', readOn: readOnEnd, closure: list.some((s) => !s.bare) } : entry);
   }
   return { resolved, report, sites, candidatesOf };
 }
@@ -2429,11 +2602,15 @@ function closureNow(code, rec, { at, near }) {
   };
 }
 
-// The citations whose written number is not where the function lives, or
-// that could not be placed at all. These are what --accept refuses on: the
-// table would otherwise record a findex the source contradicts. A STUB at its
-// current findex is not one of them (it is recorded with its annotation); a
-// STUB whose number is stale is.
+// The citations that could not be placed: a name nothing here answers to
+// (MISSING), a bare name several functions answer to placed far off its
+// neighbours' shift (SUSPECT) or near it (AMBIGUOUS: placed, but by a guess
+// another build would make otherwise - --reanchor qualifies it), and a
+// number with no name nothing ties to a closure (ANON). These are what
+// --accept refuses on: the table would otherwise record a function the
+// source does not name. A number that is not where its function sits here
+// (MOVED) is not one of them - the number is a hint - and neither is a STUB,
+// nor a read of another build (ELSEWHERE).
 //
 // Each entry also carries what the report could say about where an unplaced
 // citation went - the predicted findex and what it rests on, the name the
@@ -2450,11 +2627,37 @@ export function staleCitations(report) {
     if (c.state === 'ANON' && c.was?.name) where.was = { name: c.was.name, qualified: c.was.qualified ?? null };
     if (c.state === 'MISSING') out.push({ key, state: 'MISSING', in: c.in, ...where });
     else if (c.suspect) out.push({ key, state: 'SUSPECT', now: c.now, in: c.in });
-    else if (c.state === 'MOVED') out.push({ key, state: 'MOVED', now: c.now, in: c.in });
-    else if (c.state === 'STUB' && c.stale) out.push({ key, state: 'STUB', now: c.now, in: c.in });
+    else if (c.ambiguous && c.state === 'MOVED') out.push({ key, state: 'AMBIGUOUS', now: c.now, qualified: c.qualified ?? null, in: c.in });
     else if (c.state === 'ANON' && c.stale) out.push({ key, state: 'ANON', in: c.in, ...where });
   }
   return out;
+}
+
+// THE GATE, citation by citation: what is wrong with one entry of
+// resolveCitations' report on this build, or null - the suite's check and
+// bench update say it alike. A citation that could not be placed
+// (staleCitations); a stub no acceptance annotated under this citation and
+// whose lines do not say which build their read dates from; a body CHANGED
+// from the one the fingerprint recorded, or one never recorded (`unread`:
+// the keys unreadCitations gives) - unless a re-read is on the record for the
+// body it has now (`rereads`, the ledger's, given with the bytecode). A
+// number that only moved, and a read of another build (ELSEWHERE), are no
+// fault: the guard is on the name and on the body under it.
+export function citationFault(c, { code = null, rereads = [], unread = null } = {}) {
+  if (c.state === 'MISSING') return 'MISSING';
+  if (c.suspect) return 'SUSPECT';
+  if (c.ambiguous && c.state === 'MOVED') return 'AMBIGUOUS';
+  if (c.state === 'ANON') return c.stale ? 'ANON' : null;
+  if (c.state === 'ELSEWHERE') return null;
+  if (c.state === 'STUB') return c.stub?.recorded || c.stub?.dated || c.stub?.said ? null : 'STUB, not dated or annotated';
+  const reread = () => {
+    if (!code || !c.qualified) return false;
+    const b = bodyShape(code, c.now ?? c.cached);
+    return !!b && (rereads ?? []).some((r) => r?.qualified === c.qualified && r.shapeNow === b.shape);
+  };
+  if (c.body === 'CHANGED') return reread() ? null : 'BODY CHANGED';
+  if (unread?.has(`${c.name}@${c.cached}`)) return reread() ? null : 'BODY NEVER RECORDED';
+  return null;
 }
 
 // May this build be accepted? The answer and the reason, with nothing
@@ -2537,8 +2740,8 @@ export function acceptGate({ report = [], codeError = null, against = false, wit
   const stale = staleCitations(report);
   if (stale.length && !withStale) {
     const by = (st) => stale.filter((x) => x.state === st).length;
-    const parts = ['MOVED', 'MISSING', 'SUSPECT', 'STUB', 'ANON'].filter((st) => by(st))
-      .map((st) => `${by(st)} ${st === 'STUB' ? 'STUB with a stale number' : st === 'ANON' ? 'anonymous and stale' : st}`);
+    const parts = ['MISSING', 'SUSPECT', 'AMBIGUOUS', 'ANON'].filter((st) => by(st))
+      .map((st) => `${by(st)} ${st === 'ANON' ? 'anonymous and stale' : st === 'AMBIGUOUS' ? 'AMBIGUOUS (a bare name several functions answer to, placed by the shift its neighbours measured)' : st}`);
     reasons.push(`${stale.length} citation${stale.length > 1 ? 's are' : ' is'} stale (${parts.join(', ')}): ${stale.slice(0, 8).map((x) => x.key).join(', ')}${stale.length > 8 ? ', ...' : ''}. `
       + 'Run `bench update --reanchor` to see what can be rewritten mechanically and what needs a person, '
       + 'or pass --with-stale-citations to accept anyway and have the list recorded in the fingerprint');
@@ -2815,8 +3018,8 @@ export function fingerprintGaps(stored, current, { report = null, code = null, r
 //
 // Spellings that share one cached findex must land on one new findex; when
 // they do not, none of them is rewritten.
-export function planReanchor(code, roots, { known = null, only = null, deferred = null, unread = null, taken = null } = {}) {
-  const res = resolveCitations(code, roots, { known, deferred });
+export function planReanchor(code, roots, { known = null, only = null, deferred = null, unread = null, taken = null, build = null } = {}) {
+  const res = resolveCitations(code, roots, { known, deferred, build });
   const edits = [], manual = [];
   // The citations of a function taken in unread that no citation resolves to
   // now, by key - and where each function is, if its name is still there.
@@ -2846,7 +3049,7 @@ export function planReanchor(code, roots, { known = null, only = null, deferred 
   // findex of one function is routinely the old findex of another.
   const landings = new Map();
   for (const c of res.report) {
-    if (c.name === 'fn' || c.state === 'MISSING' || c.state === 'OK' || (c.state === 'STUB' && !c.stale)) continue;
+    if (c.name === 'fn' || c.state === 'MISSING' || c.state === 'ELSEWHERE' || c.state === 'OK' || (c.state === 'STUB' && !c.stale)) continue;
     const now = c.now ?? c.cached;
     (landings.get(c.cached) ?? landings.set(c.cached, new Map()).get(c.cached)).set(c.name, now);
   }
@@ -2861,13 +3064,15 @@ export function planReanchor(code, roots, { known = null, only = null, deferred 
       key, label: c.state === 'ANON' && c.closure === false ? at[0].text : key, state: c.suspect ? 'SUSPECT' : c.state, why,
       at: at.map((s) => `${s.file}:${s.line}`), printed: at.some((s) => s.printed), ...extra,
     });
-    if (c.state === 'OK') continue;
+    // (A read of another build, every line of it saying so, is judged on
+    // that build: nothing to rewrite here.)
+    if (c.state === 'OK' || c.state === 'ELSEWHERE') continue;
     if (c.state === 'MISSING') { say(c.hint?.text ?? 'no function of that name on this build - the formula it anchored is unverified until the new code is read'); continue; }
     if (c.state === 'ANON') {
       say(anonWhy(c), { predicted: c.predicted ?? undefined });
       continue;
     }
-    if (c.state === 'STUB' && !c.stub?.recorded) {
+    if (c.state === 'STUB' && !c.stub?.recorded && !c.stub?.dated && !c.stub?.said) {
       say(`${c.qualified}@${c.now ?? c.cached} is a server-only stub on this build (${c.ops} ops, throws "${c.stub.thrown}") - the body this sentence read is not in the client any more; reword it to say which build the read dates from`
         + (c.stale ? `. The number is stale too (now @${c.now})` : '')
         + (c.stub.acceptedStale ? `. It was accepted stale${c.stub.since ? ` on ${String(c.stub.since).slice(0, 10)}` : ''} (--with-stale-citations): that dated the stub, it did not deal with this sentence`
@@ -2875,7 +3080,7 @@ export function planReanchor(code, roots, { known = null, only = null, deferred 
       { now: c.now ?? c.cached });
       continue;
     }
-    if (c.state === 'STUB' && !c.stale) continue;
+    if (c.state === 'STUB' && (!c.stale || c.stub?.dated || c.stub?.said)) continue;
     if (c.suspect) {
       say(`could not be placed: ${c.off ?? '?'} slots off ${c.via}; candidates ${(c.candidates ?? []).join(', ')} - qualify it as Class.method@findex`, { now: c.now });
       continue;

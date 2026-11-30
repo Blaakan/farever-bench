@@ -27,7 +27,7 @@ import { join } from 'node:path';
 import { basename } from 'node:path';
 import {
   readSheet, recordedSheet, reportItems as sheetReportItems, SheetError, detectSheetDialect, logClass, benchVersion,
-  dumpClassFromLog, classVouch,
+  dumpClassFromLog, classVouch, heldRankable,
 } from '../src/charsheet.mjs';
 import { logReportItems, detectLogDialect, CombatLogError, DIFFICULTIES, MAX_LOG_BYTES } from '../src/combatlog.mjs';
 import { combatLogOf, readCombatLogAt, winkCompanion } from '../src/capture.mjs';
@@ -55,20 +55,21 @@ import {
   aggregate, sessions, snapshots, streamCapture, resolveCapture, captureEra, bootFacts,
   describeMissingCapture, describeOtherCaptures, buildDiff, snapshotAt, mechanicEvidence, poolAt, openingState, stretches, parseExtra,
   freeFrame,
-  statusHits, swingStates, AWAY_STRUCK_MS,
+  statusHits, swingStates, AWAY_STRUCK_MS, unreadFields,
 } from '../src/capture.mjs';
 import {
   compare, eraWarning, modelTarget, parseWindows, chooseSnapshot, INTEGER_STREAM, fillFromEvidence, fillFromPresses, replaySchedule,
   sideShare, swingFactors, sayMissing, pointsSpent, instanceSpan, INSTANCE_SPAN, heldPolicy, nearestHold, instanceFights, addTallies, BOSS_FIGHT,
   swingGate, linkSwings, linkGate, healthBands, bandShares, scaleLine, windowFight, readReach,
+  sheetCheck, inferTarget, judgeLines, metAtOf, ACCURACY_BAR, pairLedgers, pieceCheck, rollsByType, rollingTypes, authoredNoTarget,
 } from '../src/verify.mjs';
-import { readDump, toLoadout, listCharacters, fromSnapshot, classFromSnapshot } from '../src/inventory.mjs';
-import { skillNameOf } from '../src/skills.mjs';
+import { readDump, toLoadout, listCharacters, fromSnapshot, classFromSnapshot, rankGap, unreadNamed } from '../src/inventory.mjs';
 import { requireGame, requireBoot } from '../src/lib/game.mjs';
 import { readHlb } from '../src/lib/hl.mjs';
 import { steamState } from '../src/lib/steam.mjs';
 import { acquisitionRecord, acquisitionPrint, acquisitionPrintOf, referenceSheets, ACQUISITION_VERSION } from '../src/sources.mjs';
-import { loadCdb, Cdb } from '../src/cdb.mjs';
+import { loadCdb, Cdb, skillName as ruleName, skillNameOrNull, skillNameGaps, NAME_GAP_NOTES } from '../src/cdb.mjs';
+import { owedMeasurements, owedWhy } from '../src/claims.mjs';
 import { unreadCitations, neverRecordedBodies, unreadRecord, acceptedUnread, acceptedDiffers } from '../src/drift.mjs';
 import {
   buildFingerprint, diffFingerprints, resolveCitations, workList, loadFingerprint, fingerprintPath,
@@ -77,7 +78,7 @@ import {
   acceptedBuild, acceptedStampPath, loadAcceptedStamp, syncAcceptedStamp,
   acceptedRowsPath, saveAcceptedRows, loadAcceptedRows,
   deferredCitations, rowLines, fingerprintAgainst,
-  levelsOfRecord,
+  levelsOfRecord, treeHash,
   installLevelsSha, alignHashes, rowListing, talentTreesAdded,
   explainChanged, describeBodyDiff, saveAcceptedBodies, loadAcceptedBodies, bodyListing, listingDiff,
   LISTING_VERSION, acceptedBodyOf, recordedBody, describeCallees, fnTarget, uncomparedSchema,
@@ -91,6 +92,12 @@ import {
   recordAcceptance, owedItems, owedCounts, settleItem, voidItem, requiredStd, captureBlocked, acceptedRowsArchive, premiseUnknownLine, premiseUncheckedLine, writeAcceptance,
   rereadListing, reviewRereads, incompleteAcceptance,
 } from '../src/drift.mjs';
+// What a `bench layouts` pair file was computed under, and whether it may
+// stand in for computing the pair again.
+import { runRecord, staleReasons, digest, runKey, flagsBeyond, LAYOUTS_FLAGS } from '../src/checkpoint.mjs';
+// The model's code - src/ and bin/ - as one hash: the code a pair file is
+// judged by (the whole tree is only recorded).
+import { modelTreeHash } from '../src/rate-record.mjs';
 import { fileURLToPath } from 'node:url';
 import * as f from '../src/format.mjs';
 import { FLAGS, REPEATABLE, nearestFlags } from '../src/flags.mjs';
@@ -102,7 +109,7 @@ import { FLAGS, REPEATABLE, nearestFlags } from '../src/flags.mjs';
 // resources/bench (ui/package.json extraResources). Read by charsheet.mjs
 // benchVersion, the one reader a sheet's exporterVersion and a submission's
 // manifest are written from too, so the version a bundle names is this one.
-export const VERSION = benchVersion();
+const VERSION = benchVersion();
 
 // --- argument parsing ------------------------------------------------------
 
@@ -791,8 +798,8 @@ const ROW_STEP_MS = 100;
 // its own output.
 //
 // Everything the envelope recorded becomes a DEFAULT, so re-reading a file
-// reproduces the run it came from, and any flag you pass still wins.
-export const ENVELOPE_KEYS = ['goal', 'weights', 'target', 'fervorScope', 'tickSource', 'stars', 'rank', 'level', 'mix', 'fps'];
+// reproduces the run it came from, and any flag you pass still wins: each
+// setting is read back where commonSetup reads its flag.
 
 function readBuildFile(args) {
   if (args.flags.import != null) return readImport(args);
@@ -808,7 +815,8 @@ function readBuildFile(args) {
   if (!loadout?.class) {
     die(`${args.flags.build}: no "class" in the build file` +
       (isEnvelope ? ' (its "build" object has no class either)' : '') +
-      '\nA build file is either the object --json writes, or a bare loadout {class, level, gear, augments}.');
+      '\nA build file is either the envelope --json writes on sheet, rank, optimize, rotation or layouts, or a bare loadout '
+      + '{class, level, gear, augments} - what audit, talents, verify, import and update write is a report, not a build.');
   }
   return { envelope: isEnvelope ? raw : null, loadout, path: args.flags.build };
 }
@@ -977,6 +985,14 @@ function readImport(args) {
       throw again;
     }
   }
+  // A typed --rank is the rank priced (commonSetup: a flag always wins), so
+  // the sheet's own gap for a rank it did not record - "the bench's default
+  // rank applies" - says the one that does (inventory.mjs rankGap), here and
+  // in verify's gaps, which are these.
+  const typedRank = args.flags.rank != null && args.flags.rank !== true ? Number(args.flags.rank) : null;
+  if (Number.isFinite(typedRank)) {
+    r.gaps = r.gaps.map((g) => (/^weapon-skill ranks are not recorded - /.test(g) ? rankGap({ value: typedRank, from: 'flag' }) : g));
+  }
   const envelope = Object.fromEntries(Object.entries(r.envelope ?? {}).filter(([k]) => !NOT_IMPORTED.has(k)));
   envelope.pinned = {
     gear: r.pins.gear, augments: r.pins.augments, skills: r.pins.skills,
@@ -987,15 +1003,14 @@ function readImport(args) {
 
   // What was read, kept, dropped and left open - before the command's own
   // output, like a questlog link's warnings. On stderr when stdout is the
-  // command's JSON: a bare --json, and verify's --json with or without a
-  // value (verify prints its ledger to stdout either way, so the report on
-  // stdout made the ledger unparseable).
+  // command's JSON: a bare --json (with a file, every command prints its
+  // text and writes the JSON there - verify too).
   // `bench verify` prints it once it has read its window (`printReport`, with
   // a rewrite of the lines it has changed the truth of): where the file does
   // not say what the class bar holds, the window's class presses are slotted
   // (verify.mjs fillFromPresses) or --skills names it, and a line saying the
   // bench's default picks stand would be false above the ledger that says so.
-  const jsonOnStdout = args.flags.json === true || (args._[0] === 'verify' && !!args.flags.json);
+  const jsonOnStdout = args.flags.json === true;
   const say = jsonOnStdout ? (s) => console.error(s) : (s) => console.log(s);
   const printReport = (rewrite = (text) => text) => {
     say(f.bold(`--import ${path}`));
@@ -1269,6 +1284,84 @@ function logOpeningWatch(character, chainIds) {
 }
 // --- end of bench verify's import and combat-log helpers -------------------------
 
+// --- bench verify --pair: two windows, two gear sets, one difference --------------
+// Two ledgers `bench verify --json <file>` wrote - window A in one build,
+// window B in another, same character, same target - held as a paired
+// difference (verify.mjs pairLedgers): what the hits moved by, measured, with
+// its interval, against what the model says the change of build moves them
+// by, and the gap held to the bar. No capture is read and nothing is priced
+// again; every other flag is refused beside it.
+function verifyPair(args) {
+  const files = args.repeated.pair ?? [];
+  if (files.length !== 2 || files.some((x) => typeof x !== 'string')) {
+    die(`--pair takes two ledgers, each written by bench verify --json <file>: --pair <A.json> --pair <B.json> (${files.length} given)`);
+  }
+  const beside = [
+    ...Object.keys(args.flags).filter((flag) => args.flags[flag] != null && flag !== 'json' && flag !== 'bar'),
+    ...Object.keys(args.repeated).filter((flag) => flag !== 'pair' && (args.repeated[flag] ?? []).length),
+  ];
+  if (beside.length) {
+    die(`--pair compares two ledgers already written and prices nothing, so --${beside[0]} has nothing to do beside it: `
+      + 'give it to the bench verify --json run of each window instead');
+  }
+  const barFlag = args.flags.bar;
+  if (barFlag === true || (barFlag != null && !(Number(barFlag) > 0 && Number(barFlag) < 100))) {
+    die('--bar needs the per-hit band as a percent above 0 and under 100, e.g. --bar 1 for ±1%');
+  }
+  const read = (path) => {
+    try { return JSON.parse(readFileSync(path, 'utf8')); } catch (e) { return die(`--pair ${path}: ${e.message}`); }
+  };
+  const [a, b] = files.map(read);
+  const out = pairLedgers(a, b, { bar: barFlag != null ? Number(barFlag) / 100 : ACCURACY_BAR.perHit, confidence: ACCURACY_BAR.confidence });
+  if (out.refuse) die(`--pair: ${out.refuse}.`);
+  const result = { files: { a: files[0], b: files[1] }, ...out };
+  if (args.flags.json === true) { console.log(JSON.stringify(result, null, 2)); return; }
+  if (typeof args.flags.json === 'string') writeFileSync(args.flags.json, JSON.stringify(result, null, 2));
+  const pc = (x) => (x == null ? '-' : `${x >= 0 ? '+' : ''}${(100 * x).toFixed(1)}%`);
+  const span = (ci) => (ci ? ` (${pc(ci[0])} .. ${pc(ci[1])})` : '');
+  console.log(f.bold(`PAIR  ${files[0]} (A) and ${files[1]} (B)`)
+    + f.dim(`  ${out.a.character} on ${out.target.filter ?? 'every target'}, priced as ${out.target.pricedAs ?? 'the default'}, one game data`));
+  for (const n of out.notes) console.log(f.warn(`  ${n}`));
+  const ix = out.index;
+  if (!ix) {
+    console.log(f.warn('  the two windows price no line in common: there is no difference to hold'));
+  } else {
+    console.log(`  per hit, B against A, over the ${ix.lines} line${ix.lines === 1 ? '' : 's'} both price (${ix.hitsA.toLocaleString()} and ${ix.hitsB.toLocaleString()} hits):`);
+    console.log(`    measured ${pc(ix.measured)}${span(ix.ci)}   the model ${pc(ix.predicted)}   model minus measured ${pc(ix.gap)}${span(ix.gapCi)}`);
+    const band = `±${+(100 * out.bar.perHit).toFixed(2)}% on the difference, ${Math.round(100 * out.bar.confidence)}% intervals`;
+    // Not judged where either window is not, as a single window's BAR says
+    // it - with what it would read, and each window's own reasons.
+    const said = (v) => (v === 'off' ? 'OFF' : v);
+    console.log(f.bold(`  BAR  ${band}: ${ix.verdict === 'unjudged' ? `not judged (its difference would read ${said(ix.wouldBe)})` : said(ix.verdict)}`)
+      + (ix.more && ix.verdict === 'unsettled' ? f.dim(` - about ${ix.more.a.toLocaleString()} more hits in A and ${ix.more.b.toLocaleString()} in B would settle it`) : '')
+      + f.dim(`  (${out.bar.provisional ? 'the provisional default' : 'given with --bar'})`));
+    if (ix.unjudged?.length) console.log(f.warn(`  why: not judged: ${ix.unjudged.join('; ')}`));
+    // A ledger whose model played its own rotation is the one to run again.
+    const replay = ['A', 'B'].filter((k) => ix.unjudgedBy?.[k]?.includes('rotation'));
+    if (replay.length) {
+      console.log(f.dim(`  ${replay.join(' and ')} ${replay.length === 1 ? 'was' : 'were'} priced on the model's own rotation: run verify --replay --window <from>..<to> --json on `
+        + `${replay.length === 1 ? 'that window' : 'those windows'} again, then --pair them`));
+    }
+    console.log(f.dim('  LINE'.padEnd(36) + 'A HITS'.padStart(8) + 'B HITS'.padStart(8) + '  MEASURED'.padEnd(30) + 'MODEL'.padStart(8) + 'GAP'.padStart(8)));
+    // (A row that is one affinity of a skill keeps its affinity in the cut.)
+    const shown = (id) => {
+      const m = /^(.*)( \([A-Za-z]+\))$/.exec(id);
+      return id.length <= 33 || !m ? id.slice(0, 33) : `${m[1].slice(0, Math.max(1, 32 - m[2].length))}~${m[2]}`;
+    };
+    for (const l of [...out.lines].sort((x, y) => Math.abs(y.gap) - Math.abs(x.gap))) {
+      console.log(`  ${shown(l.id).padEnd(34)}${String(l.hitsA).padStart(8)}${String(l.hitsB).padStart(8)}  ${(pc(l.measured) + span(l.ci)).padEnd(28)}`
+        + `${pc(l.predicted).padStart(8)}${pc(l.gap).padStart(8)}`);
+    }
+  }
+  if (out.onlyA.length || out.onlyB.length) {
+    console.log(f.dim(`  in one window only, and in no figure above: ${[...out.onlyA.map((id) => `${id} (A)`), ...out.onlyB.map((id) => `${id} (B)`)].join(', ')}`));
+  }
+  if (out.dps) {
+    console.log(f.dim(`  damage a second, with no interval (each window's clock is its own): measured ${pc(out.dps.measured)}, the model ${pc(out.dps.predicted)}`));
+  }
+  if (typeof args.flags.json === 'string') console.log(f.dim(`\nwrote ${args.flags.json}`));
+}
+
 function commonSetup(args) {
   const saved = readBuildFile(args);
   const env = saved?.envelope ?? {};
@@ -1456,9 +1549,10 @@ function commonSetup(args) {
   // divisor at the striker's - two dials, and "authored 0.40" is only 40%
   // when they agree. Left unset, a shortcut stands at your level, a unit id
   // at its row's, and `@veteran` / `@heroic` / `@scaled` where those put it
-  // (combat.foe has the reads).
+  // (combat.foe has the reads). An envelope that recorded one (`sheet --json`)
+  // stands it there again, as a default like the target's name.
   const targetLevel = args.flags['target-level'] != null && args.flags['target-level'] !== true
-    ? Number(args.flags['target-level']) : null;
+    ? Number(args.flags['target-level']) : (Number.isFinite(env.targetLevel) && env.targetLevel > 0 ? env.targetLevel : null);
   if (targetLevel !== null && !(Number.isFinite(targetLevel) && targetLevel > 0)) {
     die('--target-level needs a positive number');
   }
@@ -1553,7 +1647,7 @@ function commonSetup(args) {
   };
   const said = (apl) => `${apl.entries.length} line${apl.entries.length === 1 ? '' : 's'}, walked top to bottom and the first that is ready pressed; `
     + 'a skill with no line is never pressed';
-  let policy = null, policyNote = null;
+  let policy = null, policyNote = null, policyApl = null;
   if (typeof args.flags['rotation-file'] === 'string') {
     let raw;
     try { raw = JSON.parse(readFileSync(args.flags['rotation-file'], 'utf8')); } catch (e) {
@@ -1563,7 +1657,9 @@ function commonSetup(args) {
     if (!apl) {
       die(`${args.flags['rotation-file']}: not a rotation - expected the file bench rotation --json writes, {entries:[{skill,...}]} or ["Skill_A", ...]`);
     }
+    policyApl = apl;
     policy = makePolicy(apl);
+    policyApl = apl;
     policyNote = `authored: the rotation in ${args.flags['rotation-file']} - ${said(apl)}`;
   }
   // THE ROTATION SAVED WITH A BUILD. The envelope `bench rotation --json`
@@ -1576,6 +1672,9 @@ function commonSetup(args) {
   const savedApl = !policy && saved?.envelope ? asApl(saved.envelope.rotation ?? null) : null;
   return {
     engine, stars, rarities, goal, targetName, targetLevel, rank, mix, exclude, rarityCap, talentPoints, policy, policyNote,
+    // The authored rotation itself, for a record of what the run played
+    // (bench layouts writes it into every pair file).
+    policyApl,
     savedRotation: savedApl?.entries.length ? { apl: savedApl, path: saved.path, said: said(savedApl) } : null,
     saved, fight, numFlag, profile, profileValues,
     // A bare loadout carries its own level, and the foe, the rating->percent
@@ -1869,7 +1968,7 @@ function sweepWeaponPairs(s, args, top) {
   const ranked = [...grid.entries()]
     .map(([k, v]) => ({ main: k.split('|')[0], ars: k.split('|')[1] || null, ...v }))
     .sort((a, b) => b.dps - a.dps);
-  const skillName = (x) => skillNameOf(s.engine.cdb.byId('skill'), x) ?? x;
+  const skillName = (x) => ruleName(s.engine.cdb, x);
   console.log('\n' + f.bold('BEST PAIRINGS'));
   console.log(f.table([s.goal.toUpperCase(), 'MAIN HAND', 'MAIN SKILLS', 'ARSENAL', 'ARSENAL SKILLS', 'CLASS SKILLS'],
     ranked.slice(0, 12).map((r) => [
@@ -2150,6 +2249,45 @@ function submitUnread(args) {
       + `and --${stated[0]} would send another - give the file alone (with --class and --level for a file that does not carry them)`;
   }
   return null;
+}
+
+// `bench talents --json`: the trees and the rules the table prints, as data -
+// each node with what the model reads it as, what it waits on and what waits
+// on it (the same reading as the table's), the points at the level asked, the
+// tier thresholds and the rune coverage, with the game data they were read on.
+function talentsJson(engine, classes, level) {
+  const T = engine.talents;
+  return {
+    version: VERSION, cdbSha: engine.meta.cdbSha, bootSha: engine.meta.bootSha, level,
+    classes: classes.map((c) => {
+      const tree = T.treeFor(c.unit);
+      const waitsOn = new Map();
+      const neededBy = new Map();
+      for (const n of tree.nodes) {
+        for (const d of T.readableValue(n.skill, 1, { have: new Set([n.skill]) }).needs ?? []) {
+          const owner = tree.nodes.find((x) => T.readableValue(x.skill, 1).granted?.includes(d.needs))
+            ?? tree.nodes.find((x) => d.needs.startsWith(x.skill));
+          if (!owner) continue;
+          neededBy.set(owner.skill, [...(neededBy.get(owner.skill) ?? []), n.skill]);
+          waitsOn.set(n.skill, owner.skill);
+        }
+      }
+      return {
+        unit: c.unit, points: T.pointsAt(level),
+        nodes: tree.nodes.map((n) => {
+          const v = T.readableValue(n.skill);
+          return {
+            skill: n.skill, name: n.name, tier: n.tier, branch: n.branch,
+            readable: !!v.readable, kind: v.readable ? v.kind ?? null : null, hasScript: !!v.hasScript,
+            waitsOn: waitsOn.get(n.skill) ?? null, neededBy: neededBy.get(n.skill) ?? [],
+            affixes: v.affixes ?? [], buffs: v.buffs ?? [], effects: v.effects ?? [],
+          };
+        }),
+      };
+    }),
+    rules: { thresholds: T.thresholds, unlockLevel: T.unlockLevel, pointsAtCap: T.defaultPointsAtCap },
+    runes: T.runeCoverage(),
+  };
 }
 
 const commands = {
@@ -2463,7 +2601,7 @@ const commands = {
       const held = new Set(ev.rotation.active.map((a) => a.prof.id));
       const gone = [...new Set(s.savedRotation.apl.entries.map((e) => e.skill))].filter((id) => !held.has(id));
       if (gone.length) {
-        const nameOf = (id) => skillNameOf(s.engine.cdb.byId('skill'), id) ?? id;
+        const nameOf = (id) => ruleName(s.engine.cdb, id);
         rotationGone = `the rotation saved in ${s.savedRotation.path} is NOT played: it presses ${gone.map(nameOf).join(', ')}, `
           + `which this build does not hold (a --pin or a --skills changed the kit it was written for). The derived order is played instead; `
           + `--rotation-file ${s.savedRotation.path} plays the saved list as it is, skipping those lines.`;
@@ -2472,6 +2610,35 @@ const commands = {
         authored = `saved: the rotation ${s.savedRotation.path} was written with - ${s.savedRotation.said} (--rotation-file <json> plays another)`;
       }
     }
+    // --json: the build as priced, in the envelope optimize writes, with the
+    // rotation it was priced under when that was an authored one - so `sheet
+    // --build <file>` prices the same build the same way. A bare --json
+    // prints it instead of the sheet.
+    const playedApl = s.policyApl ?? (s.savedRotation && !rotationGone ? s.savedRotation.apl : null);
+    const asJson = args.flags.json == null ? null : {
+      version: VERSION, cdbSha: s.engine.meta.cdbSha, bootSha: s.engine.meta.bootSha,
+      goal: s.goal, weights: s.weights, target: s.targetName, targetLevel: s.targetLevel, targetLabel: target.name,
+      fervorScope: s.engine.opts.assume.fervorScope,
+      tickSource: s.engine.opts.assume.tickSource,
+      fps: s.engine.opts.assume.fps,
+      stars: s.stars, rank: s.rank, level: s.level, mix: s.mix, rarityRoll: s.rarityRoll,
+      fight: s.fight.seconds, fights: s.fight.count, targets: s.fight.targets, targetHealth: s.fight.targetHealth, lookahead: s.fight.lookahead,
+      ...(s.profile ? { profile: s.profile, profileValues: s.profileValues } : {}),
+      pinned: {
+        gear: [...pins.pinnedGear], augments: [...pins.pinnedAug], skills: [...pins.pinnedSkills],
+        infusions: [...pins.pinnedInfusion], runes: [...pins.pinnedRunes], talents: pins.pinnedTalents,
+      },
+      infusionSearch: { offered: s.engine.opts.infusions ?? null, stat: s.engine.opts.infusionStat ?? null },
+      build: loadout,
+      ...(playedApl ? { rotation: playedApl } : {}),
+      infusions: ev.infusions,
+      metrics: { dps: ev.throughput.dps, hps: ev.throughput.hps, sps: ev.throughput.sps, ehp: ev.survivability.ehp },
+      sheet: Object.fromEntries(ev.sheet),
+      unmodelled: ev.throughput.unmodelled,
+      assumptions: s.engine.audit,
+    };
+    if (args.flags.json === true) { console.log(JSON.stringify(asJson, null, 2)); return; }
+    if (asJson) writeFileSync(args.flags.json, JSON.stringify(asJson, null, 2));
     console.log(f.header(s.engine, VERSION) + '\n');
     if (ev.profile) console.log(f.profileBlock(ev.profile) + '\n');
     console.log(f.gearBlock(s.engine, loadout) + '\n');
@@ -2493,6 +2660,7 @@ const commands = {
     if (rotationGone) console.log(f.warn(rotationGone) + '\n');
     console.log(f.throughputBlock(s.engine, ev, { goal: s.goal, authored }) + '\n');
     console.log(f.auditBlock(s.engine));
+    if (asJson) console.log(f.dim(`\nwrote ${args.flags.json}`));
   },
 
   rank(args) {
@@ -2504,6 +2672,28 @@ const commands = {
     const slot = resolve(args.flags.slot, slotIds, 'slot');
     const target = s.engine.combat.foe(s.targetName, s.level, s.targetLevel);
     const { rows, baseScore } = rankSlot(s.engine, loadout, slot, { ...s, target });
+    // --json: every row, not the fifteen printed, and the build they were
+    // ranked against with the settings - an envelope, so --build reads that
+    // build back. A bare --json prints it instead of the table.
+    const apt0 = classOf(s.engine.cat, loadout).aptitude;
+    const asJson = args.flags.json == null ? null : {
+      version: VERSION, cdbSha: s.engine.meta.cdbSha, bootSha: s.engine.meta.bootSha,
+      slot, goal: s.goal, weights: s.weights, target: s.targetName, targetLevel: s.targetLevel, targetLabel: target.name,
+      fervorScope: s.engine.opts.assume.fervorScope,
+      tickSource: s.engine.opts.assume.tickSource,
+      fps: s.engine.opts.assume.fps,
+      stars: s.stars, rank: s.rank, level: s.level, mix: s.mix, rarityRoll: s.rarityRoll,
+      fight: s.fight.seconds, fights: s.fight.count, targets: s.fight.targets, targetHealth: s.fight.targetHealth, lookahead: s.fight.lookahead,
+      baseScore,
+      rows: rows.map(({ item, evaluation, ...rest }) => ({
+        item: item.id, name: item.name ?? null, authoredRarity: item.rarity ?? null, faction: item.faction ?? null,
+        gives: f.ratingGiven(s.engine.cat, item, apt0, rest.rarity, rest.generic), ...rest,
+        metrics: { dps: evaluation.throughput.dps, hps: evaluation.throughput.hps, sps: evaluation.throughput.sps, ehp: evaluation.survivability.ehp },
+      })),
+      build: loadout,
+    };
+    if (args.flags.json === true) { console.log(JSON.stringify(asJson, null, 2)); return; }
+    if (asJson) writeFileSync(args.flags.json, JSON.stringify(asJson, null, 2));
     console.log(f.header(s.engine, VERSION) + '\n');
     console.log(`${loadout.class} ${s.level} - ranking ${f.short(slot)} by ${f.bold(s.goal)} vs ${target.name}`);
     if (baseScore <= 1e-9) {
@@ -2533,6 +2723,7 @@ const commands = {
         + held.map((r) => `${r.item.id} (${s.engine.cat.withheld(r.item).why})`).join('; ')));
     }
     console.log('\n' + f.auditBlock(s.engine));
+    if (asJson) console.log(f.dim(`\nwrote ${args.flags.json}`));
   },
 
   optimize(args) {
@@ -3017,11 +3208,15 @@ const commands = {
     const want = typeof args.flags.class === "string"
       ? resolve(args.flags.class, s.engine.cat.classes.flatMap((c) => [c.unit, c.aptitude]), "class")
       : null;
-    console.log(f.header(s.engine, VERSION, { priced: false }) + "\n");
-
     const classes = want
       ? s.engine.cat.classes.filter((c) => c.unit === want || c.aptitude === want)
       : s.engine.cat.classes;
+    // --json: the same as data (talentsJson); a bare --json prints it instead.
+    const asJson = args.flags.json != null ? talentsJson(s.engine, classes, s.level) : null;
+    if (args.flags.json === true) { console.log(JSON.stringify(asJson, null, 2)); return; }
+    if (asJson) writeFileSync(args.flags.json, JSON.stringify(asJson, null, 2));
+    console.log(f.header(s.engine, VERSION, { priced: false }) + "\n");
+
     for (const c of classes) {
       const tree = T.treeFor(c.unit);
       const readable = tree.nodes.filter((n) => T.readableValue(n.skill).readable);
@@ -3180,6 +3375,7 @@ const commands = {
       `  that applies it, so the count is taken over the whole sheet. The other ${rc.total - rc.readable}`,
       "  promise things in their own description that live in code.",
     ].join("\n"));
+    if (asJson) console.log(f.dim(`\nwrote ${args.flags.json}`));
   },
 
   /**
@@ -3257,11 +3453,65 @@ const commands = {
     // sweep is exactly the run long enough to want reading before it ends.
     // Each file is an `optimize --json`-shaped envelope, so `--build` reads
     // any one of them back directly; `index.json` is rewritten per pair with
-    // the ranking so far. A pair whose file already exists is SKIPPED, which
-    // is what turns a crash, a Ctrl+C or a bigger --restarts into a resume
+    // the ranking so far. A pair whose file already holds THIS RUN's answer
+    // is SKIPPED, which is what turns a crash or a Ctrl+C into a resume
     // instead of a restart - `--fresh` recomputes everything.
+    //
+    // THIS RUN: every pair file records what it was computed under (`run`,
+    // checkpoint.mjs) - the game's data, bytecode and level files, the
+    // model's code (src/ and bin/: a commit to the suite, the tools or the UI
+    // cannot move a pair's number, and does not stop a resume), every setting
+    // its number depends on, and the restarts it searched with - and is
+    // resumed only when all of that is this run's and it searched at least as
+    // hard. A file of another build, another level, other flags or other
+    // model code is computed again and written over, and the run says so
+    // before it starts; a bigger --restarts computes again the pairs searched
+    // with fewer. A pair this run cannot compute (its search throws) writes
+    // nothing, so its file is left as it was - and is listed after the sweep
+    // as left, not counted as written over. A pair computed whose file cannot
+    // be written (a read-only file, a full disk, a scanner holding it) stays
+    // ranked, marked `saved: false` in index.json, and is said, and the run
+    // exits 1; a folder whose index.json cannot be written stops the sweep
+    // before any pair is computed.
+    //
+    // The default folder is named by the run less its code and
+    // its restarts (checkpoint.mjs runKey): another build - data.cdb,
+    // hlboot.dat, or the level files alone, which is how some patches ship -
+    // or other settings start a sweep of their own beside it instead of
+    // writing over it, while a deeper --restarts or newer code land in the
+    // same folder and are judged there file by file.
+    //
+    // What every pair of this run is computed under. The pair itself - its
+    // two weapons - is the file's name; the rest of what its number depends
+    // on is here: each setting as it resolved, at the path LAYOUTS_FLAGS
+    // (checkpoint.mjs) places its flag at, and under `flags`, as typed, any
+    // flag given that the table does not place - a flag added later is in
+    // the record before anyone remembers to place it.
+    const o = s.engine.opts;
+    const repoRoot = fileURLToPath(new URL('..', import.meta.url));
+    const run = runRecord({
+      cdbSha: s.engine.meta.cdbSha, bootSha: s.engine.meta.bootSha,
+      levelsSha: installLevelsSha(s.engine.cdb),
+      // Compared: the model's code. Recorded only: the whole tree.
+      code: modelTreeHash(repoRoot), tree: treeHash(repoRoot),
+      settings: {
+        // The build the sweep starts from, less what each pair searches.
+        base: { ...base, gear: undefined, augments: undefined, skills: undefined, runes: undefined, talents: undefined },
+        level: s.level, goal: s.goal, weights: s.weights, target: s.targetName, targetLevel: s.targetLevel,
+        rank: s.rank, mix: s.mix, stars: s.stars, rarities: s.rarities, rarityRoll: s.rarityRoll, rarityCap: s.rarityCap,
+        talentPoints: s.talentPoints, exclude: s.exclude, includeAll: !!args.flags['include-all'],
+        rotation: s.policyApl ? { lines: s.policyApl.entries.length, sha: digest(s.policyApl) } : null,
+        assume: o.assume,
+        fight: { seconds: o.fight, count: o.fights, targets: o.targets, targetHealth: o.targetHealth, lookahead: o.lookahead, seed: o.seed, giveBackFights: o.giveBackFights },
+        infusions: o.infusions ?? null, infusionStat: o.infusionStat ?? null,
+        classSkills: args.flags['class-skills'] != null && args.flags['class-skills'] !== true ? Number(args.flags['class-skills']) : null,
+        profile: s.profile ?? null, profileValues: s.profileValues ?? {},
+        flags: flagsBeyond(args, LAYOUTS_FLAGS),
+      },
+      depth: { restarts },
+    });
     const outDir = typeof args.flags.out === 'string' ? args.flags.out
-      : `bench-layouts-${base.class}-${s.goal}`;
+      : `bench-layouts-${base.class}-${s.goal}-${runKey(run)}`;
     mkdirSync(outDir, { recursive: true });
 
     console.log(f.header(s.engine, VERSION) + '\n');
@@ -3270,8 +3520,10 @@ const commands = {
     console.log(f.dim(`  ${mains.length} mainhands x ${arsenals.length} arsenals = ${pairs.length} pairs, ` +
       `each a full optimize (${restarts} restart${restarts === 1 ? '' : 's'}) over armour, offhand, ` +
       'augments, arsenal skills, talents and runes'));
-    console.log(f.dim(`  reports land in ${outDir}/ as they finish - index.json is the ranking so far, ` +
-      'each pair file reloads with --build, and an existing file resumes instead of recomputing'));
+    console.log(f.dim(`  reports land in ${outDir}/`
+      + (typeof args.flags.out === 'string' ? '' : ' (named by this run\'s game files and settings, so another build or other settings sweep beside it)')
+      + ' as they finish - index.json is the ranking so far, '
+      + 'each pair file reloads with --build, and a file computed under this same run resumes instead of recomputing'));
 
     const envelopeOf = (m, a, res) => ({
       version: VERSION, cdbSha: s.engine.meta.cdbSha, bootSha: s.engine.meta.bootSha,
@@ -3299,25 +3551,125 @@ const commands = {
         ehp: res.evaluation.survivability.ehp,
       },
       unmodelled: res.evaluation.throughput.unmodelled,
+      // What the pair was computed under: a later run resumes it only when
+      // that is the later run's too (checkpoint.mjs).
+      run,
     });
     // What survives in memory per pair: one summary row. The full evaluation
     // is kept only for the --show best, in a list that never exceeds --show.
     const rows = [];
     const keep = [];
     const fileFor = (m, a) => join(outDir, `${m.id}__${a.id}.json`);
+    // A pair's summary row, from its file's envelope - read back, or just
+    // written - with the restarts its search ran (a resumed file may have
+    // searched harder than this run asks).
+    const rowOf = (m, a, env, file) => ({
+      main: m.item.id, mainName: m.item.name ?? m.item.id,
+      arsenal: a.item.id, arsenalName: a.item.name ?? a.item.id,
+      score: env.score, metrics: env.metrics,
+      offhand: env.build?.gear?.Slot_OffhandWeapon?.item ?? null,
+      arsSkills: env.build?.skills?.Slot_Weapon2 ?? [],
+      talentCount: Object.keys(env.build?.talents ?? {}).length,
+      restarts: env.run?.depth?.restarts ?? null,
+      file,
+    });
+    // Written after every pair; null when it was, else what stopped it. A
+    // write that fails is never let pass in silence (the callers say it).
     const writeIndex = () => {
       rows.sort((x, y) => y.score - x.score);
-      writeFileSync(join(outDir, 'index.json'), JSON.stringify({
-        version: VERSION, cdbSha: s.engine.meta.cdbSha, bootSha: s.engine.meta.bootSha,
-        goal: s.goal, target: s.targetName, targetLabel: target.name,
-        level: s.level, rank: s.rank, restarts,
-        done: rows.length, of: pairs.length,
-        pairs: rows,
-      }, null, 2));
+      try {
+        writeFileSync(join(outDir, 'index.json'), JSON.stringify({
+          version: VERSION, cdbSha: s.engine.meta.cdbSha, bootSha: s.engine.meta.bootSha,
+          goal: s.goal, target: s.targetName, targetLabel: target.name,
+          level: s.level, rank: s.rank, restarts,
+          done: rows.length, of: pairs.length,
+          // What every pair below was computed under; each file carries it too.
+          run,
+          pairs: rows,
+        }, null, 2));
+        return null;
+      } catch (e) {
+        return e?.code ?? String(e?.message ?? e).split('\n')[0];
+      }
     };
+
+    // WHAT IS ON DISK ALREADY, judged before the sweep starts: a file resumes
+    // only when it holds this run's answer for its own pair, and the run says
+    // up front how many resume and why the others are computed again. Only
+    // what a file's own record says (checkpoint.mjs) makes it ANOTHER RUN's;
+    // one that cannot be read, or holds another pair or no score, holds no
+    // answer for its pair whoever wrote it - a run cut short while writing
+    // leaves one - and is said to be that, not another run's.
+    const resumable = new Map();   // file -> its summary row
+    const stale = [];              // [{ file, other, reasons: [{ key, said }] }]
+    if (!args.flags.fresh) {
+      for (const [m, a] of pairs) {
+        const file = fileFor(m.item, a.item);
+        if (!existsSync(file)) continue;
+        let text;
+        try { text = readFileSync(file, 'utf8'); } catch (e) {
+          stale.push({ file, other: false, reasons: [{ key: 'unreadable', said: `it cannot be read (${e?.code ?? String(e?.message ?? e).split('\n')[0]})` }] });
+          continue;
+        }
+        let env;
+        try { env = JSON.parse(text); } catch {
+          stale.push({ file, other: false, reasons: [{ key: 'unreadable', said: 'it does not read as JSON' }] });
+          continue;
+        }
+        const ran = staleReasons(env, run).map((r) => ({ ...r, said: `computed under another run: ${r.said}` }));
+        const reasons = [...ran];
+        if (env?.main !== m.item.id || env?.arsenal !== a.item.id) {
+          reasons.push({ key: 'pair', said: `it holds another pair (${env?.main ?? 'none'} / ${env?.arsenal ?? 'none'})` });
+        }
+        if (typeof env?.score !== 'number' || !env.build) reasons.push({ key: 'score', said: 'it holds no score or no build' });
+        if (reasons.length) stale.push({ file, other: ran.length > 0, reasons });
+        else resumable.set(file, rowOf(m, a, env, file));
+      }
+    }
+    if (resumable.size) {
+      console.log(f.dim(`  ${resumable.size} of ${pairs.length} pairs resume from ${outDir}/, computed under this same run`));
+    }
+    if (stale.length) {
+      const said = new Map();
+      for (const st of stale) for (const r of st.reasons) said.set(r.said, (said.get(r.said) ?? 0) + 1);
+      const lines = [...said.entries()].sort((x, y) => y[1] - x[1]);
+      // "Will be", not "is written over": a pair this run cannot compute
+      // writes nothing, and its file is listed as left after the sweep. And
+      // what the run knows of them all is that none holds its answer: each
+      // line says why, "computed under another run" where the record says so.
+      console.log(f.warn(`  ${stale.length} pair file${stale.length === 1 ? '' : 's'} in ${outDir}/ cannot stand for this run's answer, `
+        + 'and will be computed again:'));
+      for (const [text, n] of lines.slice(0, 8)) console.log(f.warn(`    ${String(n).padStart(4)}  ${text}`));
+      if (lines.length > 8) console.log(f.warn(`          and ${lines.length - 8} other difference${lines.length === 9 ? '' : 's'}`));
+    }
+
+    // The resumed pairs rank from the start, and index.json is written
+    // before any pair is computed: a folder the sweep cannot write in stops
+    // it here, with a sentence, and not after hours of answers it could not
+    // keep.
+    for (const row of resumable.values()) rows.push(row);
+    const cannot = writeIndex();
+    if (cannot) {
+      die(`${join(outDir, 'index.json')} cannot be written (${cannot}) - a sweep writes its ranking there as it goes, and every pair's file `
+        + 'beside it; give --out a folder this run can write in');
+    }
 
     const t0 = Date.now();
     let resumed = 0;
+    // Pairs computed again over a file that was there: another run's, or one
+    // that held no answer for its pair. Counted once the new file is written.
+    let redoneOther = 0, redoneNone = 0;
+    const staleOther = new Set(stale.filter((st) => st.other).map((st) => st.file));
+    const staleFiles = new Set(stale.map((st) => st.file));
+    // The files of pairs this run could not compute: nothing was written over
+    // them, and the run says so at the end rather than counting them redone.
+    const untouched = [];          // [{ file, why }]
+    // The pairs computed whose file could not be written: ranked all the
+    // same, marked `saved: false` in index.json, said as it happens and
+    // after the sweep. Their envelope stays in memory for --json.
+    const notSaved = [];           // [{ file, why }]
+    const unsavedEnv = new Map();  // row -> envelope
+    let indexSaid = false;
     for (let i = 0; i < pairs.length; i++) {
       const [m, a] = pairs[i];
       if (process.stderr.isTTY) {
@@ -3328,27 +3680,16 @@ const commands = {
           `${eta != null ? `  ~${eta}s left` : ''}  ${mb}MB        `);
       }
       const file = fileFor(m.item, a.item);
-      if (!args.flags.fresh && existsSync(file)) {
-        try {
-          const env = JSON.parse(readFileSync(file, 'utf8'));
-          rows.push({
-            main: m.item.id, mainName: m.item.name ?? m.item.id,
-            arsenal: a.item.id, arsenalName: a.item.name ?? a.item.id,
-            score: env.score, metrics: env.metrics,
-            offhand: env.build?.gear?.Slot_OffhandWeapon?.item ?? null,
-            arsSkills: env.build?.skills?.Slot_Weapon2 ?? [],
-            talentCount: Object.keys(env.build?.talents ?? {}).length,
-            file,
-          });
-          resumed++;
-          continue;
-        } catch { /* unreadable checkpoint: recompute it */ }
+      if (resumable.has(file)) {
+        resumed++;
+        continue;
       }
       const loadout = { ...base, gear: {}, augments: {}, skills: {}, runes: {}, talents: {} };
       loadout.gear.Slot_Weapon1 = gearFor(m);
       loadout.gear.Slot_Weapon2 = gearFor(a);
+      let res;
       try {
-        const res = optimize(s.engine, {
+        res = optimize(s.engine, {
       policy: s.policy ?? null,
           loadout, pinnedGear: new Set(['Slot_Weapon1', 'Slot_Weapon2']), pinnedAug: new Set(),
           goal: s.goal, weights: s.weights, target,
@@ -3356,33 +3697,54 @@ const commands = {
           exclude: s.exclude, rarityRoll: s.rarityRoll, rarityCap: s.rarityCap,
           talentPoints: s.talentPoints, allowEmpty: true, restarts,
         });
-        writeFileSync(file, JSON.stringify(envelopeOf(m.item, a.item, res), null, 2));
-        rows.push({
-          main: m.item.id, mainName: m.item.name ?? m.item.id,
-          arsenal: a.item.id, arsenalName: a.item.name ?? a.item.id,
-          score: res.score,
-          metrics: envelopeOf(m.item, a.item, res).metrics,
-          offhand: res.loadout.gear?.Slot_OffhandWeapon?.item ?? null,
-          arsSkills: res.loadout.skills?.Slot_Weapon2 ?? [],
-          talentCount: Object.keys(res.loadout.talents ?? {}).length,
-          file,
-        });
-        // Only the --show best keep their full evaluation in memory.
-        keep.push({ score: res.score, main: m.item, ars: a.item, res });
-        keep.sort((x, y) => y.score - x.score);
-        if (keep.length > Math.max(1, show)) keep.pop();
-        writeIndex();
-      } catch { /* a pair this class cannot legally hold */ }
+      } catch (e) {
+        // A pair this class cannot legally hold. Its search threw, so no file
+        // was written, and one already there stays as it was.
+        if (existsSync(file)) untouched.push({ file, why: String(e?.message ?? e).split('\n')[0] });
+        continue;
+      }
+      // The answer is this run's whether or not its file can be written: a
+      // write that fails - a read-only file, a full disk, a scanner holding
+      // the file - is said, and the pair stays ranked, never dropped as if it
+      // could not be held.
+      const env = envelopeOf(m.item, a.item, res);
+      try {
+        writeFileSync(file, JSON.stringify(env, null, 2));
+        rows.push(rowOf(m, a, env, file));
+        if (staleOther.has(file)) redoneOther++;
+        else if (staleFiles.has(file)) redoneNone++;
+      } catch (e) {
+        const why = e?.code ?? String(e?.message ?? e).split('\n')[0];
+        const row = { ...rowOf(m, a, env, null), saved: false };
+        unsavedEnv.set(row, env);
+        rows.push(row);
+        notSaved.push({ file, why });
+        if (process.stderr.isTTY) process.stderr.write('\r' + ' '.repeat(70) + '\r');
+        console.log(f.warn(`  ${file} could not be written (${why}) - the pair is ranked all the same, marked not saved in index.json`));
+      }
+      // Only the --show best keep their full evaluation in memory.
+      keep.push({ score: res.score, main: m.item, ars: a.item, res });
+      keep.sort((x, y) => y.score - x.score);
+      if (keep.length > Math.max(1, show)) keep.pop();
+      const problem = writeIndex();
+      if (problem && !indexSaid) {
+        indexSaid = true;
+        if (process.stderr.isTTY) process.stderr.write('\r' + ' '.repeat(70) + '\r');
+        console.log(f.warn(`  ${join(outDir, 'index.json')} could not be written (${problem}) - the ranking is kept, and written again after each pair`));
+      }
     }
     if (process.stderr.isTTY) process.stderr.write('\r' + ' '.repeat(70) + '\r');
     rows.sort((x, y) => y.score - x.score);
-    writeIndex();
+    const indexLeft = writeIndex();
     if (typeof args.flags.json === 'string') {
       // The single-file container, assembled from the per-pair files so it
-      // costs no memory during the sweep.
+      // costs no memory during the sweep - and from memory for a pair whose
+      // file could not be written (what is on disk there is not its answer).
       writeFileSync(args.flags.json, JSON.stringify({
         version: VERSION, goal: s.goal, target: s.targetName, level: s.level,
+        run,
         pairs: rows.map((r) => {
+          if (unsavedEnv.has(r)) return unsavedEnv.get(r);
           try { return JSON.parse(readFileSync(r.file, 'utf8')); } catch { return r; }
         }),
       }, null, 2));
@@ -3405,7 +3767,33 @@ const commands = {
     ));
     console.log(f.dim(`  ${rows.length} of ${pairs.length} pairs legal`
       + (resumed ? `, ${resumed} resumed from ${outDir}` : '')
+      + (redoneOther ? `, ${redoneOther} computed again over another run's file${redoneOther === 1 ? '' : 's'}` : '')
+      + (redoneNone ? `, ${redoneNone} computed again over ${redoneNone === 1 ? 'a file that held no answer for its pair' : 'files that held no answer for their pairs'}` : '')
       + `, ${((Date.now() - t0) / 1000).toFixed(1)}s`));
+    // The files nothing was written over: their pair could not be computed on
+    // this run. They stay in the folder, outside index.json, and the next run
+    // finds them again.
+    if (untouched.length) {
+      const n = untouched.length;
+      console.log(f.warn(`  ${n} pair file${n === 1 ? '' : 's'} in ${outDir}/ ${n === 1 ? 'is' : 'are'} left as ${n === 1 ? 'it was' : 'they were'}: `
+        + `${n === 1 ? 'its pair' : 'their pairs'} could not be computed on this run`));
+      for (const u of untouched.slice(0, 8)) console.log(f.warn(`      ${basename(u.file)} - ${u.why}`));
+      if (n > 8) console.log(f.warn(`      and ${n - 8} more`));
+    }
+    // The pairs computed whose file could not be written: in the table above
+    // and in index.json (`saved: false`), and not on disk - so the run exits
+    // 1, after saying which and why.
+    if (notSaved.length) {
+      const n = notSaved.length;
+      console.log(f.warn(`  ${n} pair file${n === 1 ? '' : 's'} in ${outDir}/ could not be written: ${n === 1 ? 'its pair is' : 'their pairs are'} ranked above, `
+        + 'and marked not saved in index.json'));
+      for (const u of notSaved.slice(0, 8)) console.log(f.warn(`      ${basename(u.file)} - ${u.why}`));
+      if (n > 8) console.log(f.warn(`      and ${n - 8} more`));
+    }
+    if (indexLeft) {
+      console.log(f.warn(`  ${join(outDir, 'index.json')} could not be written (${indexLeft}): the table above is this run's ranking, and it is not on disk`));
+    }
+    if (notSaved.length || indexLeft) process.exitCode = 1;
 
     // The full blocks for the best pairs COMPUTED THIS RUN. A resumed pair's
     // report lives in its file; reprinting it exactly means re-running its
@@ -3432,8 +3820,8 @@ const commands = {
       console.log(f.runeBlock(s.engine, k.res.loadout, k.res.evaluation) + '\n');
       console.log(f.throughputBlock(s.engine, k.res.evaluation, { goal: s.goal, authored: s.policyNote ?? null }));
     }
-    console.log('\n' + f.dim(`every layout is in ${outDir}/ - index.json ranks them, and any pair file `
-      + 'loads back with --build'));
+    console.log('\n' + f.dim(`every layout${notSaved.length ? ` but the ${notSaved.length} not saved` : ''} is in ${outDir}/ - `
+      + (indexLeft ? '' : 'index.json ranks them, and ') + 'any pair file loads back with --build'));
     console.log('\n' + f.auditBlock(s.engine));
   },
 
@@ -3460,7 +3848,7 @@ const commands = {
       goal: s.goal, weights: s.weights, target, rank: s.rank, mix: s.mix,
       ref: s.engine.evaluate(loadout, { target, rank: s.rank, mix: s.mix, goal: simGoalOf(s) }),
     });
-    const skillName = (x) => skillNameOf(s.engine.cdb.byId('skill'), x) ?? x;
+    const skillName = (x) => ruleName(s.engine.cdb, x);
 
     const kitSearch = (policy) => optimize(s.engine, {
       loadout, ...pins, goal: s.goal, weights: s.weights, target,
@@ -3562,7 +3950,7 @@ const commands = {
     console.log(f.table(['  #', 'SKILL', 'WHEN', 'PER CAST', 'EVERY'],
       best.apl.entries.map((e, i) => {
         const line = finalEv.throughput.lines.find((l) => l.id === e.skill);
-        return [`  ${i + 1}`, skillName(e.skill),
+        return [`  ${i + 1}`, ruleName(e.skill),
           condLabel(e.cond, skillName) || f.dim('always'),
           line ? (line.perCast.damage + line.perCast.heal + line.perCast.shield).toFixed(1) : f.dim('-'),
           line ? line.interval.toFixed(2) + 's' : f.dim('never')];
@@ -3698,7 +4086,7 @@ const commands = {
         + f.dim(`  - a fresh search at each corner, kit held fixed, ${fights} fights in `
           + `${((Date.now() - t1) / 1000).toFixed(1)}s`));
       const sig = (apl) => apl.entries
-        .map((e) => skillName(e.skill) + (e.cond.kind === 'always' ? '' : `[${condLabel(e.cond, skillName)}]`))
+        .map((e) => ruleName(e.skill) + (e.cond.kind === 'always' ? '' : `[${condLabel(e.cond, skillName)}]`))
         .join(' > ');
       console.log(f.table(['  CORNER', 'DERIVED', 'SEARCHED', 'GAIN', 'THE ROTATION IT WANTS'],
         corners.map((p) => {
@@ -3969,7 +4357,7 @@ const commands = {
         ? [f.warn('-'), '', r.name, '', '', '', f.warn(r.error), '', r.source]
         : [r.score.toFixed(1), best > 0 ? ((r.score / best - 1) * 100).toFixed(1) + '%' : '',
           r.name, r.type, String(r.chain), r.slots,
-          r.skills.map((x) => skillNameOf(s.engine.cdb.byId('skill'), x) ?? x).join(', '),
+          r.skills.map((x) => ruleName(s.engine.cdb, x)).join(', '),
           r.gaps.length ? f.warn(String(r.gaps.length)) : '', r.source])),
       { align: ['r', 'r'] }));
 
@@ -3981,13 +4369,13 @@ const commands = {
       console.log('\n' + f.bold(`NOT SCORED (${gaps.size})`) + f.dim(' - what these weapons declare that the model cannot price'));
       const named = new Map();
       for (const id of gaps.keys()) {
-        const nm = skillNameOf(s.engine.cdb.byId('skill'), id) ?? id;
+        const nm = ruleName(s.engine.cdb, id);
         named.set(nm, (named.get(nm) ?? 0) + 1);
       }
       for (const [id, why] of gaps) {
         // Five weapon types share the name "Weapon Upgraded" and they are five
         // different rows, so the id goes in wherever the name does not identify.
-        const nm = skillNameOf(s.engine.cdb.byId('skill'), id) ?? id;
+        const nm = ruleName(s.engine.cdb, id);
         const label = named.get(nm) > 1 || nm === id ? `${nm} (${id})` : nm;
         console.log(`  ${label}  ${f.dim(why)}`);
       }
@@ -4041,6 +4429,13 @@ const commands = {
       console.log(f.warn(`Not accepted: ${acceptGate({ against: true }).reason}.`));
       process.exitCode = 1;
       return;
+    }
+    // --row prints one row's changes and writes nothing, so a --json beside
+    // it is refused rather than taken and left unwritten (`--row rarity:Epic
+    // --json row.json` exited 0 with no file).
+    if (args.flags.row && !args.flags.reanchor && args.flags.json != null) {
+      die('bench update --row prints one row\'s changes and writes no JSON - run it without --json '
+        + '(bench update --json writes the whole report, bench-drift.json by default).');
     }
 
     let code = null, codeError = null;
@@ -4157,7 +4552,9 @@ const commands = {
     // The --against install's bytecode too: a record made by another listing
     // version's rules is re-derived from it where it holds the accepted body.
     const oldLabel = args.flags.against ? `${basename(String(args.flags.against))} (--against)` : null;
-    const cites = code ? resolveCitations(code, roots, { known, deferred: deferredList, oldCode, oldLabel }) : { resolved: {}, report: [], sites: [] };
+    // (This install's build: a line that names another one is a read of that
+    // build, said and judged there - ELSEWHERE.)
+    const cites = code ? resolveCitations(code, roots, { known, deferred: deferredList, oldCode, oldLabel, build: identity.build ?? null }) : { resolved: {}, report: [], sites: [] };
     // The ledger (model/worklog.json): the re-reads of changed formulas, and
     // what the last acceptance left owed. A changed body blocks --accept
     // until a re-read of the body it has now is on the record.
@@ -4383,7 +4780,7 @@ const commands = {
         return;
       }
       const only = typeof args.flags.only === 'string' ? args.flags.only : null;
-      const plan = planReanchor(code, roots, { known, only, deferred: deferredList, unread: new Map([...takenOpen].map(([q, d]) => [q, d.since])), taken: [...takenOpen.values()] });
+      const plan = planReanchor(code, roots, { known, only, deferred: deferredList, unread: new Map([...takenOpen].map(([q, d]) => [q, d.since])), taken: [...takenOpen.values()], build: identity.build ?? null });
       console.log(f.bold(`RE-ANCHOR  ${plan.edits.length} citation${plan.edits.length === 1 ? '' : 's'} can be rewritten mechanically, ${plan.manual.length} need a person`)
         + f.dim(only ? `  (only files matching ${only})` : ''));
       for (const e of plan.edits) {
@@ -4457,6 +4854,12 @@ const commands = {
     }
 
     if (!stored) {
+      // No fingerprint to diff against: no report is written, so a --json
+      // beside it is refused rather than taken and left unwritten.
+      if (args.flags.json != null) {
+        die('bench update has no fingerprint to diff against here (model/fingerprint.json), so it writes no report as JSON - '
+          + 'run it without --json, or with --against <an older data.cdb or install folder>.');
+      }
       opening();
       // A packaged copy carries the accepted build's two hashes and not the
       // fingerprint: it can say whether the game moved, and nothing more.
@@ -4534,7 +4937,7 @@ const commands = {
     if (code) {
       const rep = cites.report;
       const of = (st) => rep.filter((c) => c.state === st);
-      const moved = of('MOVED'), missing = of('MISSING'), stubs = of('STUB'), anon = of('ANON');
+      const moved = of('MOVED'), missing = of('MISSING'), stubs = of('STUB'), anon = of('ANON'), elsewhere = of('ELSEWHERE');
       const ambiguous = moved.filter((c) => c.ambiguous);
       const suspect = rep.filter((c) => c.suspect);
       const changed = rep.filter((c) => c.body === 'CHANGED' && c.state !== 'STUB');
@@ -4553,7 +4956,10 @@ const commands = {
       const cap = captureLine(chain);
       console.log((cap.level === 'warn' ? f.warn : f.dim)(`CAPTURE    ${cap.text}`));
       const staleAnon = anon.filter((c) => c.stale);
-      console.log(f.bold(`CITATIONS  ${of('OK').length} ok, ${moved.length} moved, ${stubs.length} on a server-only stub, ${missing.length} missing`
+      // (MOVED is no fault: the number is a hint, and the name and the body
+      // under it are what a citation is held to.)
+      console.log(f.bold(`CITATIONS  ${of('OK').length + moved.length} found by name (${moved.length} away from the number written, which is a hint), ${stubs.length} on a server-only stub, ${missing.length} missing`
+        + (elsewhere.length ? `, ${elsewhere.length} read on another build that ${elsewhere.length === 1 ? 'its line names' : 'their lines name'}` : '')
         + (anon.length ? `, ${anon.length} anonymous${staleAnon.length ? ` (${staleAnon.length} stale)` : ''}` : ''))
         + (ambiguous.length ? f.dim(`  (${ambiguous.length} of the moved names match several functions - each placed by the shift its nearest unambiguous neighbour measured`) + (suspect.length ? f.warn(`, ${suspect.length} SUSPECT`) : '') + f.dim(')') : ''));
       // What a findex cannot say: whether the function under the name is still
@@ -4592,14 +4998,23 @@ const commands = {
       if (oldCodeError) console.log(f.warn(`  the bytecode beside --against could not be read (${oldCodeError}): no CHANGED body is diffed against it`));
       const noBody = changed.filter((c) => c.bodyDiff?.none);
       if (noBody.length) console.log(f.dim(`  ${noBody.length} CHANGED, and nothing says what moved in them: ${noBody[0].bodyDiff.none}`));
-      for (const c of moved.filter((x) => !x.suspect).slice(0, 20)) {
+      // A number that only moved is no fault, and is listed in --json; one
+      // whose body is owed a re-read is listed here, with that.
+      const movedOwed = moved.filter((x) => !x.suspect && (x.body === 'CHANGED' || unreadCites.includes(x) || x.acceptedUnread));
+      for (const c of movedOwed.slice(0, 20)) {
         console.log(`  MOVED    ${c.name}  @${c.cached} -> @${c.now}  ${f.dim(c.qualified ?? '')}`
           + (c.ambiguous || c.via ? f.dim(`  via ${c.via}`) : '')
           + (c.body === 'CHANGED' ? f.warn(`  BODY CHANGED (${c.opsWas ?? '?'} -> ${c.ops} ops)`) : '')
           + (unreadCites.includes(c) ? f.warn('  BODY NEVER RECORDED') : '')
           + (c.acceptedUnread ? f.warn('  BODY TAKEN IN UNREAD') : ''));
       }
-      if (moved.length > 20) console.log(f.dim(`  ...and ${moved.length - 20} more moved (all in --json)`));
+      if (movedOwed.length > 20) console.log(f.dim(`  ...and ${movedOwed.length - 20} more moved with a body owed a re-read (all in --json)`));
+      // A read of another build: every line it is written on names that
+      // build. Judged there; here only said.
+      if (elsewhere.length) {
+        console.log(f.dim(`  ELSEWHERE ${elsewhere.length} citation${elsewhere.length === 1 ? '' : 's'} of a function this build does not have under that name, each on lines that name the build its read dates from: `
+          + `${elsewhere.slice(0, 6).map((c) => `${c.closure === false ? '' : c.name}@${c.cached} (build ${c.readOn.join(', ')})`).join(', ')}${elsewhere.length > 6 ? ', ...' : ''} - judged on that build, not on this one`));
+      }
       for (const c of changed) {
         // With the accepted body on hand, what moved in it - and the same
         // program compiled otherwise is said as that, not as a re-read.
@@ -4678,7 +5093,9 @@ const commands = {
       for (const c of stubs) {
         const at = (c.at ?? c.in ?? []).slice(0, 4).join(', ');
         const head = `  STUB     ${c.name}@${c.cached}${c.stale ? ` -> @${c.now}` : ''} ${c.qualified}: ${c.ops} ops, throws "${c.stub.thrown}"`;
-        if (c.stub.recorded) console.log(f.dim(`${head} - annotated since ${String(c.stub.since).slice(0, 10)}; the formula it anchored cannot be re-read on this client`) + (c.stale ? f.warn('  (the number is stale)') : ''));
+        if (c.stub.recorded) console.log(f.dim(`${head} - annotated since ${String(c.stub.since).slice(0, 10)}; the formula it anchored cannot be re-read on this client`));
+        else if (c.stub.dated) console.log(f.dim(`${head} - its lines say its read dates from build ${c.stub.dated.join(', ')}; the formula it anchored cannot be re-read on this client`));
+        else if (c.stub.said) console.log(f.dim(`${head} - each line it is cited on says it is server-only, or dates its read to another build; the formula it anchored cannot be re-read on this client`));
         else console.log(f.warn(`${head} - the client no longer carries this body, so the formula it anchored cannot be re-read on this build${c.body === 'STRIPPED' ? ` (the accepted build recorded ${c.opsWas ?? 'a body of unknown'} ops there)` : ''}. Say so where it is cited: ${at}${c.printed ? ' [printed to the user]' : ''}`
           // Accepted stale: the stub got its date, the sentence stayed as it was.
           + (c.stub.acceptedStale ? `. Accepted STALE${c.stub.since ? ` on ${String(c.stub.since).slice(0, 10)}` : ''} (--with-stale-citations): the sentence was not reworded then and still states @${c.cached}` : '')));
@@ -4689,6 +5106,11 @@ const commands = {
       }
       for (const c of suspect) {
         console.log(f.warn(`  SUSPECT  ${c.name}@${c.cached} -> @${c.now} ${c.qualified}: ${c.off ?? '?'} slots off ${c.via}; the alternatives: ${(c.candidates ?? []).filter((x) => !x.endsWith('@' + c.now)).join(', ')} - qualify the citation in ${(c.in ?? []).join(', ')} as Class.method@findex`));
+      }
+      // Placed near its neighbours' shift, and still a guess another build
+      // would make otherwise: written qualified, it names one function.
+      for (const c of ambiguous.filter((x) => !x.suspect)) {
+        console.log(f.warn(`  AMBIGUOUS ${c.name}@${c.cached} -> @${c.now} ${c.qualified}: placed by ${c.via}; ${(c.candidates ?? []).length} functions answer to the name - \`bench update --reanchor\` writes it qualified in ${(c.in ?? []).join(', ')}`));
       }
       for (const c of missing) {
         // "No longer exists" is a claim about the game; say it only when no
@@ -4706,7 +5128,7 @@ const commands = {
       for (const c of rep.filter((x) => x.name === 'fn' && x.state === 'OK' && x.twins?.length)) {
         console.log(f.dim(`  ANON     fn@${c.cached} lands on the body the fingerprint recorded - and so ${c.twins.length === 1 ? 'does' : 'do'} ${c.twins.map((x) => `fn@${x}`).join(', ')}, with no owner recorded to tell them apart; the written number is taken at its word (${(c.at ?? []).slice(0, 3).join(', ')})`));
       }
-      const printed = rep.filter((c) => c.printed && (c.state !== 'OK' || c.body === 'CHANGED' || unreadCites.includes(c) || c.acceptedUnread));
+      const printed = rep.filter((c) => c.printed && (!['OK', 'MOVED', 'ELSEWHERE'].includes(c.state) || c.suspect || c.body === 'CHANGED' || unreadCites.includes(c) || c.acceptedUnread) && !(c.state === 'STUB' && (c.stub?.recorded || c.stub?.dated)) && !(c.state === 'ANON' && !c.stale));
       if (printed.length) console.log(f.warn(`  ${printed.length} of these sit in strings the bench PRINTS (an audit's why:), so a user is being told it: ${printed.map((c) => `${c.name}@${c.cached}`).join(', ')}`));
       // A deferral is put on the record so that it stays in view: what the
       // last --accept --with-stale-citations let through, and which of those
@@ -5215,6 +5637,46 @@ const commands = {
     // The bytecode holds a priced target's known-inert attributes to the
     // functions that resolve a hit on it (null: it could not be read).
     const work = workList(diff, cdb, { srcDir, roots, oldCdb, bytecode: code });
+    // A skill name the game's text rule leaves at the row's id (cdb.mjs
+    // `skillNameGaps`): a template the row hash calls cosmetic, and that every
+    // name the bench prints for the row stands on. The ones the accepted rows
+    // already left there are not new work. A build whose sheets the names
+    // cannot be read off says so, and the report goes on. A name that leads
+    // round in a circle, or waits on a live item, is no model work
+    // (NAME_GAP_NOTES): it is a note, and the bench already prints the id.
+    try {
+      const had = new Set(oldCdb ? skillNameGaps(oldCdb).map((g) => g.id) : []);
+      for (const g of skillNameGaps(cdb).filter((x) => !had.has(x.id))) {
+        work.push(NAME_GAP_NOTES.has(g.cause)
+          ? { needs: 'none', kind: 'skill-name-unfilled', id: g.id,
+            why: `its name ${JSON.stringify(g.raw)} prints as its id: ${g.why} - ${g.cause === 'cycle'
+              ? 'the rows name each other round in a circle, which the client\'s own rule leaves unfilled too; nothing to model unless a row changes'
+              : 'only a live item fills it, and where none is known the bench prints the id'}` }
+          : { needs: 'model', kind: 'skill-name-unfilled', id: g.id,
+            why: `its name ${JSON.stringify(g.raw)} prints as its id: ${g.why} - read the row (--row skill:${g.id}) and the client's $HText.skill before a name is trusted` });
+      }
+    } catch (e) {
+      console.log(f.warn(`  the skill names cannot be read on this install (${e.message.split('\n')[0]}), so which of them print as their id is not listed`));
+    }
+    // The audit's verified rows, and the RATE entry, that rest on a
+    // measurement of another build (claims.mjs): each is owed a session on
+    // this one, with the row's own sentence for how it is settled, worded by
+    // its KIND (owedWhy). The id is the entry's own key, the same on every
+    // build - its WHAT counts things off the install, so it moves with the
+    // data - and the WHAT is said in the item. The audit is the engine's; a
+    // build the engine cannot be built on says so instead. A measurement is
+    // of one build, so each item's premise is the build's identity - the
+    // data.cdb and hlboot.dat hashes the fingerprint records - and a ledger
+    // that keeps it raises it again on every build.
+    try {
+      const engineHere = createEngine({ quiet: true, game });
+      for (const o of owedMeasurements(engineHere, { repoRoot })) {
+        work.push({ needs: 'in-game', kind: 'measurement-owed', id: o.key ?? o.what, what: o.what, why: owedWhy(o),
+          premise: [['build', 'cdbSha'], ['build', 'bootSha']] });
+      }
+    } catch (e) {
+      console.log(f.warn(`  the audit cannot be built on this install (${e.message.split('\n')[0]}), so which of its measured rows are owed is not listed - every one of them is`));
+    }
     const needsGame = work.filter((w) => w.needs === 'in-game');
     const needsSheet = work.filter((w) => w.needs === 'sheet');
     const needsModel = work.filter((w) => w.needs === 'model');
@@ -5260,10 +5722,21 @@ const commands = {
     // line above names every gate, merchant's list and level that moved.)
     const lead = (w) => (w.kind === 'schema-uncompared' || w.kind === 'target-reader-failed' ? -1 : w.kind.startsWith('schema-') ? 0 : /^(prefabs?|acquisition)-/.test(w.kind) ? 1 : 2);
     const modelOrdered = [...needsModel].sort((a, b) => lead(a) - lead(b));
-    // The in-game bucket: the targets every session is measured on first,
-    // then what a player summons, then the rest.
+    // The measurements the audit owes this build are in-game work, not rows
+    // that moved: a block of their own, first, with their count. Added after
+    // the drift's in-game items, they fell past the cap and printed nowhere
+    // but in --json. The count is of rows, each with its own way to settle
+    // it; how many sessions play them is not this report's to say (many rest
+    // on one capture, and one session can settle several).
+    const measurementsOwed = needsGame.filter((w) => w.kind === 'measurement-owed');
+    if (measurementsOwed.length) {
+      console.log(f.bold(`  MEASUREMENTS OWED  ${measurementsOwed.length} audit rows are owed a measurement on this build - each says how to settle it (bench audit says why, row by row)`));
+      show(measurementsOwed);
+    }
+    // The rest of the in-game bucket: the targets every session is measured
+    // on first, then what a player summons, then the rest.
     const gameLead = (w) => (w.role === 'target' ? 0 : w.role === 'summon' ? 1 : 2);
-    const gameOrdered = [...needsGame].sort((a, b) => gameLead(a) - gameLead(b));
+    const gameOrdered = needsGame.filter((w) => w.kind !== 'measurement-owed').sort((a, b) => gameLead(a) - gameLead(b));
     show(gameOrdered); show(sheetOrdered, 10); show(modelOrdered, 20);
     const dev = work.filter((w) => / dev\/test row/.test(w.why));
     if (dev.length) console.log(f.warn(`  ${dev.length} rows read like dev/test rows: ${dev.map((w) => w.id).join(', ')}`));
@@ -5283,9 +5756,38 @@ const commands = {
 
   audit(args) {
     const { engine } = commonSetup(args);
+    // --json: every entry as the engine holds it, in the order printed, with
+    // the game data it was read on and a KEY that pairs it with the same
+    // entry in another build's audit - so two builds' audits can be held side
+    // by side. An entry's `what` carries counts and measured values that move
+    // with the data (rows of a kind, a level, a percentage), so the key is
+    // that sentence with every number masked, as a slug; two entries that
+    // read the same once masked are told apart by their order (`~2`). It
+    // holds while only the data moves: a reworded claim is a new key, as it
+    // is a new claim. An entry its source gives a key of its own - a measured
+    // row a build can owe, keyed by a literal no data moves - keeps it. A
+    // bare --json prints it instead of the table.
+    const auditKeys = (entries) => {
+      const seen = new Map();
+      return entries.map((a) => {
+        const base = String(a.what ?? '').toLowerCase().replace(/\d+(?:[.,]\d+)*/g, '#').replace(/[^a-z#]+/g, '-').replace(/^-+|-+$/g, '') || 'entry';
+        const n = (seen.get(base) ?? 0) + 1;
+        seen.set(base, n);
+        return { key: n > 1 ? `${base}~${n}` : base, ...a };
+      });
+    };
+    const asJson = args.flags.json != null ? {
+      version: VERSION, cdbSha: engine.meta.cdbSha, bootSha: engine.meta.bootSha,
+      count: engine.audit.length, assumptions: auditKeys(engine.audit),
+    } : null;
+    if (args.flags.json === true) { console.log(JSON.stringify(asJson, null, 2)); return; }
     console.log(f.header(engine, VERSION, { priced: false }) + '\n');
     console.log(f.auditBlock(engine));
     console.log('\n' + f.dim('See docs/MODEL.md for where each formula came from.'));
+    if (asJson) {
+      writeFileSync(args.flags.json, JSON.stringify(asJson, null, 2));
+      console.log(f.dim(`wrote ${args.flags.json}`));
+    }
   },
 
   /**
@@ -5909,6 +6411,8 @@ const commands = {
   // bench BELIEVES; this one reports where that belief disagrees with what the
   // game actually did, per skill, signed.
   async verify(args) {
+    // --pair: two ledgers already written, held as one difference (verifyPair).
+    if (args.repeated?.pair?.length) return verifyPair(args);
     // `rank` is weapon mastery, and it is not decoration: a script that opens
     // `if (rank >= 3)` is invisible below it. On the accepted build
     // Daggers_DuplicatePoison_Skill1's whole bonus-damage hook sat behind that
@@ -5920,15 +6424,37 @@ const commands = {
     const game = requireGame(args._);
     // An imported sheet as the build, a combat log as the capture (verifySources).
     const { imported, combatLog } = verifySources(args, game, engine);
+    // ...and WHERE THAT RANK CAME FROM: a typed --rank, the imported sheet's
+    // weapon-skill ranks, a --build file's, or the bench's default (fully
+    // mastered). A snapshot, a modkit dump and a combat log record none, and
+    // a weapon skill the character holds no rank for - rank 1, unless a
+    // reputation grants more; ranks are kept per skill, so a bought copy of
+    // a weapon keeps the ranks its skills already hold - is priced high by
+    // whatever its rank gates (6 to 39% of the model's dps on the 2026-10-13
+    // characters at --rank 1). Said on the ledger, and named in its gaps.
+    const rankFrom = args.flags.rank != null && args.flags.rank !== true ? 'flag'
+      : imported && imported.envelope?.rank != null ? 'sheet'
+        : !imported && saved?.envelope?.rank != null ? 'build' : 'default';
+    const rankFacts = { value: rank, max: engine.ctx.consts.weaponSkillMaxRank, from: rankFrom };
+    // THE BAR the ledger is held to (verify.mjs ACCURACY_BAR, provisional):
+    // --bar <percent> sets the per-hit band for this run.
+    const barFlag = args.flags.bar;
+    if (barFlag === true || (barFlag != null && !(Number(barFlag) > 0 && Number(barFlag) < 100))) {
+      die('--bar needs the per-hit band as a percent above 0 and under 100, e.g. --bar 1 for ±1%');
+    }
+    const barBand = barFlag != null ? Number(barFlag) / 100 : ACCURACY_BAR.perHit;
     const character = args.flags.character ?? args.flags.char ?? combatLog?.handle;
     if (typeof character !== 'string') {
       die('verify needs --character <Name> - the character the capture recorded.\n'
         + `Known in this install: ${listCharacters(game).join(', ') || '(none)'}`);
     }
 
-    // Which log. The probe's file is rotated when the game is patched - the
-    // old one renamed beside it, a new one started at the next boot - so the
-    // default path may not exist yet, and an older log beside it is another
+    // Which log. The probe APPENDS to one file across builds, and opens every
+    // boot with a session row naming the hlboot.dat it ran on; the readers
+    // split a log by those rows (captureEra), so a window is judged by the
+    // build it was recorded on whatever file it sits in. A person may move an
+    // old log aside before a new build's first boot (nothing has to) - then
+    // the default path may not exist yet, and the log beside it is another
     // build's. Reading that one is a decision (--capture <file>), never a
     // fallback: the ledger below would wear the patch as a model error.
     const captureFile = resolveCapture(game, typeof args.flags.capture === 'string' ? args.flags.capture : null);
@@ -6003,7 +6529,9 @@ const commands = {
     // the capture is read, below).
     const rawTarget = typeof args.flags.target === 'string' ? args.flags.target : null;
     const instanceOf = rawTarget ? /^([^#@]+)#(-?\d+)(@[a-z]+)?$/.exec(rawTarget) : null;
-    const wantTarget = instanceOf ? instanceOf[1] + (instanceOf[3] ?? '') : rawTarget;
+    // (Left unnamed, the window's own rows name it once the window is fixed:
+    // inferTarget, below.)
+    let wantTarget = instanceOf ? instanceOf[1] + (instanceOf[3] ?? '') : rawTarget;
     const wantPriceAs = typeof args.flags['price-as'] === 'string' ? args.flags['price-as'] : null;
     let wantArchetype = null;
     if (wantTarget) {
@@ -6066,16 +6594,29 @@ const commands = {
       // (An imported build plays no part in the list; what was read of it is
       // said first all the same, as on every command.)
       imported?.printReport();
-      if (args.flags.json) {
-        console.log(JSON.stringify(all.map((x, i) => ({
-          index: x.index, ts: x.ts, until: x.until, events: x.events, onTarget: evidence(x),
-          usable: describes(x) >= 5, talents: x.talents, changed: i ? differ(all[i - 1], x) : null,
-          // (Only where the probe wrote them: v15's sets, v16's bag.)
-          ...(x.infusions ? { infusions: x.infusions } : {}),
-          ...(x.bag ? { bag: { ts: x.bag.ts, count: x.bag.count, gear: x.bag.gear } } : {}),
-        })), null, 2));
-        return;
-      }
+      // As data with --json: printed instead of the list when bare, written
+      // to the file named (and the list printed) otherwise.
+      // A snapshot that carries rows this bench does not read, or a key or
+      // column of a row it does (capture.mjs snapshots), says so - `unread`,
+      // set only then: each named as its kind and field ('snap_gear source',
+      // 'snap_wskill rank').
+      const unreadOf = (x) => [...Object.entries(x.unread ?? {}),
+        ...Object.entries(unreadFields(x)).flatMap(([kind, fields]) => Object.entries(fields).map(([k, n]) => [`${kind} ${k}`, n]))];
+      const listJson = args.flags.json == null ? null : all.map((x, i) => ({
+        index: x.index, ts: x.ts, until: x.until, events: x.events, onTarget: evidence(x),
+        usable: describes(x) >= 5, talents: x.talents, changed: i ? differ(all[i - 1], x) : null,
+        // (Only where the probe wrote them: v15's sets, v16's bag.)
+        ...(x.infusions ? { infusions: x.infusions } : {}),
+        ...(x.bag ? { bag: { ts: x.bag.ts, count: x.bag.count, gear: x.bag.gear } } : {}),
+        ...(unreadOf(x).length ? {
+          unread: {
+            kinds: { ...(x.unread ?? {}) }, gearKeys: { ...(x.unreadGearKeys ?? {}) },
+            ...(Object.keys(unreadFields(x)).length ? { fields: unreadFields(x) } : {}),
+          },
+        } : {}),
+      }));
+      if (args.flags.json === true) { console.log(JSON.stringify(listJson, null, 2)); return; }
+      if (listJson) writeFileSync(args.flags.json, JSON.stringify(listJson, null, 2));
       console.log(f.bold(`${character} - ${all.length} snapshot(s) in ${capturePath}`));
       if (!all.length) console.log(f.dim('  none: the probe wrote no build for this character in this log.'));
       for (const [i, x] of all.entries()) {
@@ -6096,6 +6637,9 @@ const commands = {
           : null;
         const bag = x.bag ? `${x.bag.count} gear piece${x.bag.count === 1 ? '' : 's'} in the bag, priced nowhere` : null;
         if (sets || bag) console.log(f.dim(`       ${[sets, bag].filter(Boolean).join('; ')}`));
+        if (unreadOf(x).length) {
+          console.log(f.warn(`       carries what this bench does not read: ${unreadOf(x).map(([k, n]) => `${k} (${n})`).join(', ')}`));
+        }
         if (changed) {
           console.log(f.dim(changed.length
             ? `       against #${all[i - 1].index}: ${changed.join('; ')}`
@@ -6104,6 +6648,7 @@ const commands = {
       }
       console.log(f.dim('\nPrice a window with one of them: --snapshot <n>, with --since / --until or --window <from>..<to> '
         + 'for the rows.\nLeft out, a given window is priced with the snapshot standing when it opens.'));
+      if (listJson) console.log(f.dim(`wrote ${args.flags.json}`));
       return;
     }
     const usableSet = new Set(usable.map((c) => c.s));
@@ -6193,7 +6738,7 @@ const commands = {
           ? `${character}'s capture snapshot holds talents or runes of more than one class (${snapClass.named.join(', ')}) - pass --class.`
           : `${character} has a capture snapshot whose talents and runes name no class, and no rune list to name it - pass --class.`);
       }
-      built = fromSnapshot(engine.cat, snap, { level: wantLevel, unit });
+      built = fromSnapshot(engine.cat, snap, { level: wantLevel, unit, rank: rankFacts });
       // Runes: a v5 snapshot carries the SLOTTED set (per-skill masteries,
       // what hasMastery answers) and stands alone. Only when the capture
       // predates v5 do runes ride in from the modkit's jobs dump - which
@@ -6261,7 +6806,7 @@ const commands = {
         die(`${e.message}\nA combat log carries no build: give the one it was fought in with --import <character sheet> `
           + '(bench import <file> says what a sheet holds).');
       }
-      built = toLoadout(engine.cat, dump, { level: wantLevel, unit: wantClass });
+      built = toLoadout(engine.cat, dump, { level: wantLevel, unit: wantClass, rank: rankFacts });
     }
     // The character a combat log names, against the build (logCharacterNote), and what its reader said of it.
     const logLevelNote = logCharacterNote(engine, combatLog, built, {
@@ -6282,7 +6827,7 @@ const commands = {
     {
       let pools = [];
       try { pools = engine.plan.pools(built.loadout); } catch { pools = []; }
-      const nameOf = (id) => skillNameOf(engine.cdb.byId('skill'), id) ?? id;
+      const nameOf = (id) => ruleName(engine.cdb, id);
       const count = (ids) => [...new Set(ids)].map((id) => {
         const n = ids.filter((x) => x === id).length;
         return `${nameOf(id)}${n > 1 ? ` x${n}` : ''}`;
@@ -6468,6 +7013,35 @@ const commands = {
     // said. `--all-instances` reads the unit's every instance, as this
     // command always used to - and so does a model asked to fight several
     // targets (--targets), which has lines for them.
+    //
+    // THE TARGET, WHEN NONE WAS NAMED (verify.mjs inferTarget): the window's
+    // own rows name it - one unit, or a combat log's encounter boss among
+    // several - and the run goes on from here exactly as if --target had
+    // named it, the instance rule included; rows on several units otherwise
+    // are refused, with the list. A --price-as without a --target still reads
+    // every row, priced on what it names.
+    let targetInferred = null;
+    // The rows that name no unit are counted only here, where the window's
+    // rows are read for a unit: null where --target or --price-as named it,
+    // which reads no row off the filter and so counts none of them.
+    let noUnitRows = null;
+    if (!wantTarget && !wantPriceAs) {
+      const byUnit = await aggregate(capturePath, { source: character, groupBy: 'target', windows });
+      // (A unit that is no unit - `?` from the log's reader, `???` from the
+      // probe - is passed on: inferTarget counts its rows and says them.)
+      const got = inferTarget({
+        units: byUnit.groups.filter((g) => g.key).map((g) => ({ unit: g.key, rows: g.hits })),
+        bossKind: combatLog?.stats?.encounter?.bossKind ?? null,
+        accepts: (u) => { try { return !!engine.combat.foe(u, engine.ctx.consts.maxLevel)?.unit; } catch { return false; } },
+      });
+      noUnitRows = got.noUnit ?? 0;
+      if (got.refuse) die(`${character}: ${got.refuse}.`);
+      if (got.unit) {
+        wantTarget = got.unit;
+        wantArchetype = got.unit;
+        targetInferred = { why: got.why, leftOut: got.leftOut, noUnit: got.noUnit ?? 0 };
+      }
+    }
     const followInstance = wantArchetype != null && !wantInstance && !args.flags['all-instances'] && fightSetup.targets === 1;
     const cap = await aggregate(capturePath, {
       source: character,
@@ -6675,7 +7249,7 @@ const commands = {
       }) : null;
       if (got) {
         built.loadout.skills = { ...(built.loadout.skills ?? {}), [pool.key]: got.fill };
-        const nameOf = (id) => skillNameOf(engine.cdb.byId('skill'), id) ?? id;
+        const nameOf = (id) => ruleName(engine.cdb, id);
         const from = imported ? imported.path : buildSnap ? 'the snapshot' : 'the modkit dump';
         const rest = got.fill.slice(got.kept.length + got.slotted.length);
         poolFacts.push({
@@ -6704,7 +7278,7 @@ const commands = {
       if (pool && !named && !imported && !buildSnap) {
         built.gaps.push(`the ${pool.label} slotted are not in the dump - `
           + (got ? pressedSaid(lineOf('above the table'))
-            : `the model's default stands (${(built.loadout.skills?.[pool.key]?.length ? built.loadout.skills[pool.key] : engine.plan.defaultSelection(built.loadout)[pool.key] ?? []).map((id) => skillNameOf(engine.cdb.byId('skill'), id) ?? id).join(', ')}); `
+            : `the model's default stands (${(built.loadout.skills?.[pool.key]?.length ? built.loadout.skills[pool.key] : engine.plan.defaultSelection(built.loadout)[pool.key] ?? []).map((id) => ruleName(engine.cdb, id)).join(', ')}); `
               + `--skills ${pool.label.replace(/\s+/g, '')}=<a,b,...> names it`));
       }
       // WHAT AN IMPORTED SHEET SAID OF THE BAR, said again by what verify did
@@ -7344,7 +7918,7 @@ const commands = {
       }
       const rowsIn = cmp.rows.filter((r) => r.status === 'CARRIED-IN');
       if (rowsIn.length && windows[0].from != null) {
-        const nameOf = (id) => skillNameOf(engine.cdb.byId('skill'), id) ?? id;
+        const nameOf = (id) => ruleName(engine.cdb, id);
         const state = await openingState(capturePath, { source: character, at: windows[0].from, wearers: cap.instances });
         const ago = (ts) => `${((windows[0].from - ts) / 1000).toFixed(1)}s`;
         opening = {
@@ -7456,13 +8030,13 @@ const commands = {
     // silent one: the ledger says the reason beside its share.
     sayMissing(cmp.rows, ev.throughput.unmodelled, new Set((ev.rotation?.dots ?? []).map((d) => d.status)));
 
-    // What the model stood on, in words. With no --target the capture is
-    // every hit the character landed and the model keeps the engine's own
-    // default target, exactly as before.
+    // What the model stood on, in words. With no --target the window's rows
+    // named one (inferTarget, above), or --price-as did; only a window that
+    // holds no row leaves the model on the engine's own default target.
     const pricedLabel = ev.target?.name ?? verifyTarget?.name ?? null;
     // What the held chain priced as down (engine.mjs marks each row).
     const heldDown = (ev.buffs ?? []).filter((b) => b.heldDown)
-      .map((b) => ({ status: b.status, name: b.name ?? skillNameOf(engine.cdb.byId('skill'), b.status) ?? b.status, from: b.from }));
+      .map((b) => ({ status: b.status, name: b.name ?? ruleName(engine.cdb, b.status), from: b.from }));
     // WHAT THIS BUILD HOLDS THAT A HIT CAN FIND IN TWO STATES, as far as the
     // model itself knows - for the closing paragraph, which used to call a
     // per-hit disagreement "a formula error and nothing else" over a Mage
@@ -7485,7 +8059,7 @@ const commands = {
     // Only what the ledger has a row for is named.
     const stateMixes = [];
     {
-      const nameOf = (id) => skillNameOf(engine.cdb.byId('skill'), id) ?? id;
+      const nameOf = (id) => ruleName(engine.cdb, id);
       const inLedger = new Set(cmp.rows.filter((r) => (r.liveHits ?? 0) > 0).map((r) => r.id));
       const linesOf = (id) => (ev.throughput?.lines ?? []).filter((l) => l.id === id || String(l.id).startsWith(`${id}#`));
       for (const u of ev.throughput?.useRiders ?? []) {
@@ -7652,7 +8226,7 @@ const commands = {
       try { parts = (await stretches(capturePath, { source: character, target: wantArchetype, windows, gapMs: GAP_MS })).stretches; } catch { parts = []; }
       const pressing = parts.filter((x) => Object.keys(x.pressed).length);
       if (parts.length > 1 && pressing.length) {
-        const nameOf = (id) => skillNameOf(engine.cdb.byId('skill'), id) ?? id;
+        const nameOf = (id) => ruleName(engine.cdb, id);
         const buffCasts = new Set((ev.buffs ?? []).filter((b) => b.duration > 0 && b.trigger?.on === 'cast').map((b) => b.from));
         const partial = [...pressed].filter((id) => buffCasts.has(id))
           .map((id) => ({ skill: id, name: nameOf(id), stretches: pressing.filter((x) => x.pressed[id]).length }))
@@ -7694,7 +8268,7 @@ const commands = {
           got = await statusHits(capturePath, { source: character, target: wantArchetype, windows,
             groups: Object.fromEntries(held.map((b) => [b.status, [b.status, ...(b.twins ?? [])]])) });
         } catch { got = null; }
-        const nameOf = (id) => skillNameOf(engine.cdb.byId('skill'), id) ?? id;
+        const nameOf = (id) => ruleName(engine.cdb, id);
         if (got?.hits > 0) {
           selfBuffFacts = held.map((b) => ({
             status: b.status, name: nameOf(b.status) === b.status ? (b.name ?? b.status) : nameOf(b.status),
@@ -7722,7 +8296,7 @@ const commands = {
     // gives the share of the window's hits it stood at, and its lives).
     const winFacts = ev.throughput?.selfWindow ?? null;
     const winNote = winFacts ? (() => {
-      const nm = (id) => skillNameOf(engine.cdb.byId('skill'), id) ?? id;
+      const nm = (id) => ruleName(engine.cdb, id);
       const n1 = (x) => String(+x.toFixed(1));
       // The capture's own count of its applications (status_on and
       // status_refresh rows, `statusHits`), from the line above.
@@ -7766,10 +8340,158 @@ const commands = {
         + foreign.slice(0, 4).map((x) => `${x.source} ${x.hits}`).join(', ') + (foreign.length > 4 ? ', ...' : '')
         + '). Their rows are not in the ledger; whatever they put on the target was there for these hits.'
       : null;
-    if (args.flags.json) {
-      console.log(JSON.stringify({
+    // THE BAR (verify.mjs judgeLines): each line with both sides held to the
+    // per-hit band with its confidence interval - exactly, to the log's
+    // rounding, where the model says the line rolls nothing and the window
+    // shows it one value a half - and the window as a whole. A base attack
+    // rolls, by the constant the fight rolls it by - which rows roll is read
+    // by skill.type INDEX, as the bytecode reads it, off the INSTALLED
+    // bytecode's getEffectRange at run time (verify.mjs rollingTypes; unread,
+    // no line is held exactly, and the BAR says why).
+    // And only a window this ledger can judge is judged: one recorded on this
+    // build (era), played as one fight (spanFacts) and under one build (the
+    // snapshots standing inside it) - otherwise its verdict is 'unjudged',
+    // with what it would read.
+    // And THE SIZE A WINDOW OF ITS SHAPE NEEDS (verify.mjs metAtOf): its own
+    // lines drawn as a model exactly right would have the game deal them, at
+    // a handful of sizes, judged alike - the count a session of this shape
+    // plans for, beside `more` (which reads the window's own points).
+    const accuracy = (() => {
+      const range = engine.cdb.byId('constant').get('WeaponAttack_RandomRange')?.v?.float;
+      let rolling;
+      try { rolling = rollingTypes(readHlb(requireBoot(args._))); } catch (e) { rolling = { indices: null, why: `the installed bytecode could not be read (${e.message})` }; }
+      const rolls = rollsByType(engine.cdb, rolling.indices);
+      const rollRange = Number.isFinite(range) ? range : 0;
+      const judged = judgeLines(cmp, {
+        bar: barBand, confidence: ACCURACY_BAR.confidence,
+        rolls, rolling,
+        rollRange,
+        window: {
+          onThisBuild: era.onThisBuild, mixed: !!spanFacts?.mixed, stretches: spanFacts?.stretches ?? 1, builds: mixed.map((m) => m.index),
+          // Who played the model's fight: the window's own presses replayed,
+          // nothing pressed (the chain alone - and the gear-swap protocol's
+          // windows), or a rotation of the model's own (the default with
+          // presses, an authored rotation, a log that writes no press row).
+          played: authoredPolicy ? 'model' : divergence ? 'replayed' : nothingPressed ? 'none' : 'model',
+          pressesLogged: pressed.size > 0 || nothingPressed,
+        },
+      });
+      judged.metAt = judged.perHit ? metAtOf(cmp, { bar: barBand, confidence: ACCURACY_BAR.confidence, rolls, rollRange }) : null;
+      return judged;
+    })();
+    const lineBar = new Map(accuracy.lines.map((l) => [l.id, l]));
+    for (const r of cmp.rows) if (lineBar.has(r.id)) r.bar = lineBar.get(r.id);
+    // THE SHEET, checked against the game's own arithmetic (verify.mjs
+    // sheetCheck) - computed here, once, for the JSON and for the text. A
+    // status skill's affix row is combat state and stays out of both sides;
+    // a row the game's data authors with no target (a bag's
+    // InventorySize_Flat: authoredNoTarget) is named apart from the rows on a
+    // target the data does not explain; a row of a kind the bake does not
+    // take as flat is in no sum, and its attribute is not compared (notFlat).
+    const sheet = built.affixes?.length ? (() => {
+      const skillRows = engine.cat.cdb.byId('skill');
+      const natures = engine.cat.cdb.enumValues('skill', 'nature');
+      return sheetCheck({
+        affixes: built.affixes, base: engine.baseStatsFor(built.unit, built.level), model: ev.sheet,
+        attrs: engine.ctx.attrTable?.attrs ?? [],
+        isStatus: (a) => {
+          const s = /^ESkill:(.+)$/.exec(String(a.source ?? ''));
+          const row = s ? skillRows.get(s[1]) : null;
+          return row != null && natures[row.nature] === 'Status';
+        },
+        authored: authoredNoTarget(engine.cat.cdb),
+        kindOf: (id) => engine.ctx.affix.kindOf(id),
+      });
+    })() : null;
+    // The weapon skills the build holds that a rank decides, and the line
+    // that says which rank they were priced at (rankFacts, at the top).
+    let rankHeld = [];
+    try { rankHeld = heldRankable(engine, built.loadout).map((h) => h.skill); } catch { rankHeld = []; }
+    const rankSource = imported ? `${imported.path}` : buildSnap ? 'the snapshot' : combatLog ? 'the combat log' : 'the modkit dump';
+    // What the snapshot carries that this bench does not read (capture.mjs
+    // snapshots: a row kind, or a key or column of a known kind's row, a
+    // newer probe adds is counted, never dropped) - a rank among them would
+    // be one nothing read, so the rank line never says "records no rank"
+    // beside one. `fields`: kind -> key or column -> rows, set only when a
+    // row carries one.
+    const snapFields = buildSnap ? unreadFields(snap) : {};
+    const snapshotUnread = buildSnap && (Object.keys(snap.unread ?? {}).length || Object.keys(snap.unreadGearKeys ?? {}).length || Object.keys(snapFields).length)
+      ? { kinds: { ...(snap.unread ?? {}) }, gearKeys: { ...(snap.unreadGearKeys ?? {}) }, ...(Object.keys(snapFields).length ? { fields: snapFields } : {}) } : null;
+    // (The kinds, then each field of a row it reads - 'snap_wskill rank' -
+    // as the rank gap names them: inventory.mjs unreadNamed.)
+    const unreadKinds = buildSnap ? Object.entries(unreadNamed(snap)) : [];
+    const rankNote = !rankHeld.length ? null
+      : `rank: the ${rankHeld.length} weapon skill${rankHeld.length === 1 ? '' : 's'} this build holds ${rankHeld.length === 1 ? 'is' : 'are'} priced at rank ${rankFacts.value} of ${rankFacts.max}`
+        + (rankFacts.from === 'flag' ? ' (--rank)'
+          : rankFacts.from === 'sheet' ? `, as ${imported.path} records it`
+            : rankFacts.from === 'build' ? ', the --build file\'s'
+              : `, the bench's default - ${rankSource} holds no rank in a field this bench reads`
+                + (unreadKinds.length ? `; it carries what this bench does not read (${unreadKinds.map(([k, n]) => `${k} ${n}`).join(', ')}), and none of it was read as evidence` : '')
+                + ', and a weapon skill this character holds no rank for is rank 1 (Progress.getWeaponSkillRank answers 1 for a skill with no entry, and Progress.getSkillRank raises it to a reputation\'s rank)'
+                + ' and reads high by whatever its rank gates - ranks are kept per skill, so a bought copy of a weapon keeps the ranks its skills already hold; --rank <n> prices another');
+    // EACH WORN PIECE against the snapshot's own rows (verify.mjs pieceCheck):
+    // its level, its item level and its bake - only a capture snapshot logs
+    // them. And WHETHER THERE WAS A FIGHT: a snapshot whose span holds no
+    // damage row (an equip change, a login) is judged on its sheet and its
+    // pieces alone, and the empty damage table is not printed.
+    let pieces = null;
+    if (buildSnap) {
+      try {
+        pieces = pieceCheck({
+          cat: engine.cat, loadout: built.loadout, placed: built.placed, gear: snap.gear ?? [], affixes: snap.affixes ?? [],
+          aptitude: classOf(engine.cat, built.loadout).aptitude, charLevel: built.level,
+        });
+      } catch (e) {
+        // Said, not dropped: the piece check is a judgement too.
+        pieces = { pieces: null, error: e.message };
+      }
+    }
+    // WHAT NEITHER CHECK READS, named in the gaps as unread fields are: affix
+    // rows on a target that is not an attribute which the game's data does
+    // not explain (sheetCheck `otherTargets[].open` - a target kind a patch
+    // adds; a row the data authors with no target, a bag's, is no gap), and a
+    // piece's rows on an attribute of a kind that is not flat (pieceCheck
+    // `notFlat`, in no bake - and in no SHEET sum: sheetCheck leaves out the
+    // attribute each stands on). Each is in the JSON and printed beside its
+    // check as well; `affixGaps` holds these two, printed under their own
+    // consequence (printGaps).
+    const affixIds = (ids) => Object.entries(ids).map(([id, n]) => `${id} ${n}`).join(', ');
+    const affixOpen = Object.entries(sheet?.otherTargets ?? {}).filter(([, x]) => x.open?.rows > 0);
+    const affixGaps = new Set();
+    if (affixOpen.length) {
+      affixGaps.add(`the snapshot carries affix rows on targets that are not attributes, which no check here reads and the game's data does not explain: ${affixOpen.map(([k, x]) => `${k} (${x.open.rows}: ${affixIds(x.open.ids)})`).join(', ')}`
+        + ' - nothing in them reached the sheet or the pieces');
+    }
+    if (pieces?.notFlat?.rows) {
+      affixGaps.add(`${pieces.notFlat.rows} affix row${pieces.notFlat.rows === 1 ? '' : 's'} a piece applied ${pieces.notFlat.rows === 1 ? 'is' : 'are'} of a kind the affix sheet does not call flat, `
+        + `in no piece's bake and in no SHEET sum (the attribute it stands on is not compared): ${affixIds(pieces.notFlat.ids)}`);
+    }
+    built.gaps.push(...affixGaps);
+    const noFight = cap.matched === 0;
+    // Why there is none: only a capture snapshot (probe v3 on) logs the
+    // game's affix rows.
+    const sheetReason = sheet ? null
+      : imported ? `${imported.path} is a character sheet, which carries no affix rows - only a capture snapshot logs the game's own arithmetic`
+        : buildSnap ? 'the snapshot carries no affix rows - a probe older than v3'
+          : 'the modkit dump carries no affix rows - only a capture snapshot logs the game\'s own arithmetic';
+    // THE LEDGER AS DATA. A bare --json prints it instead of the text; --json
+    // <file> writes it there and the text is printed as well (it used to be
+    // printed to stdout whatever the value, and no file was ever written).
+    if (args.flags.json != null) {
+      const ledger = {
+        // The bench and the game data the model was priced on: two ledgers
+        // are compared (--pair) only on the same.
+        game: { version: VERSION, cdbSha: engine.meta.cdbSha, bootSha: engine.meta.bootSha },
         character, unit: built.unit, level: built.level,
         capture: capturePath, since, until, windows, window, gaps: built.gaps,
+        // ...of which `gapsInHits` are the affix rows no check reads (the
+        // sheet's open otherTargets; the pieces' notFlat, in no bake and in
+        // no SHEET sum): the game applied them all the same, so one that
+        // bears on damage is in the window's hits and moves PER-HIT, not
+        // MISSING - the text's own sentence. A window with no fight
+        // (`noFight`) has no hit for them to move: they are what a fight
+        // under this snapshot would carry.
+        gapsInHits: [...affixGaps],
         // Where the build came from: 'import' (--import, with its file and
         // the shape it was read as), the capture's 'snapshot' or the modkit
         // 'dump'.
@@ -7894,6 +8616,15 @@ const commands = {
         // level - with the levels the capture itself logged for those rows.
         target: {
           filter: wantArchetype, pricedAs: priced.name, pricedLabel, note: priced.difficulty ? undecidedNote : priced.note,
+          // No --target was given and the window's rows named the filter
+          // (verify.mjs inferTarget): `inferredFrom` says how, `otherUnits`
+          // the rows on other units that were left out (a combat log's boss
+          // among several), `noUnit` the rows that name no unit (left out
+          // too). False when --target named it, or nothing did. `noUnit` is
+          // null where --target or --price-as named the unit: not counted,
+          // since no row off it was read (a combat log's own count of such
+          // rows is in combatLog.problems).
+          inferred: !!targetInferred, inferredFrom: targetInferred?.why ?? null, otherUnits: targetInferred?.leftOut ?? [], noUnit: noUnitRows,
           // Which INSTANCES of the unit the rows are on: the one named
           // (`--target <unit>#<n>`: 'named'), the one being fought at each
           // moment ('followed'), or every one ('all': --all-instances, a
@@ -7910,6 +8641,57 @@ const commands = {
           levelNote: targetLevel == null ? priced.levelNote : null,
           loggedLevels: cap.targetLevels,
         },
+        // THE SHEET against the game's own affix arithmetic (verify.mjs
+        // sheetCheck): every attribute compared - the text prints ten that
+        // are off at most - and what was left out and why (`otherTargets`:
+        // the rows on a target that is not an attribute, by its kind, split
+        // into `open` - the data does not explain them, a gap - and
+        // `authored` - the game's data gives them no target, a bag's); null,
+        // with `sheetReason`, when the build carries no affix row to check.
+        sheet, sheetReason,
+        // EACH WORN PIECE (verify.mjs pieceCheck), for a build read off a
+        // snapshot: what it logged (level, item level, rarity, Flawless,
+        // stars), the level the bench gives it unpinned, the item level the
+        // game records on it (`model.iLevel`) beside the one its bake is made
+        // at (`model.bakeILevel`: stars, Flawless, sockets), and its bake
+        // against its own affix rows - each with whether they agree (null:
+        // the snapshot does not say).
+        // Null for an import, a dump or a combat log, which log none.
+        // `piecesNotFlat`: the pieces' rows of a kind that is not flat, in
+        // no bake - { rows, ids: { <affix id>: rows } } (null: no pieces
+        // checked). The rows on a target that is not an attribute are the
+        // sheet's `otherTargets`.
+        pieces: pieces?.pieces ?? null, piecesNotFlat: pieces?.notFlat ?? null, ...(pieces?.error ? { piecesError: pieces.error } : {}),
+        // No damage row in the window: the judgement is the sheet's and the
+        // pieces' alone (the text prints no damage table).
+        noFight,
+        // THE BAR (verify.mjs judgeLines): the band and confidence it was
+        // held to (provisional while ACCURACY_BAR is), every priced hit
+        // together with its interval and how many more hits would settle
+        // it, MISSING against the band, PHANTOM, how many lines are met /
+        // off / unsettled, the window's verdict and why - and `metAt`, the
+        // size a window of its shape needs to read met on a model exactly
+        // right (verify.mjs metAtOf; null where nothing is priced). Each row
+        // carries its own as `bar`.
+        accuracy: { ...accuracy, lines: undefined },
+        // What the build's source could not give, said as the text says it:
+        // snapshots of the character that carry no gear (the dump stood in),
+        // and runes read off the jobs dump, which lists what is known.
+        snapshotNote: snapNote, runeNote,
+        // The weapon-skill rank priced, of the most there is, and where it
+        // came from: 'flag' (--rank), 'sheet' (the imported sheet records
+        // it), 'build' (a --build file) or 'default' (no field this bench
+        // reads holds one); the weapon skills of the build it decides (none:
+        // it decides nothing here); and, on the default, what the snapshot
+        // carries that nothing read (`unread`: its row kinds, then each field
+        // of a row it reads, as 'snap_wskill rank'), which may hold one.
+        rank: { ...rankFacts, held: rankHeld, ...(rankFacts.from === 'default' ? { unread: unreadKinds.map(([k]) => k) } : {}) },
+        // What the snapshot carries that this bench does not read: its row
+        // kinds, its gear rows' keys, and (`fields`, only when there is one)
+        // every key or column of a row of a known kind, each with how many
+        // rows (null: it carries none, or the build is not a snapshot's) - a
+        // newer probe's rows and fields, for the model work to read.
+        snapshotUnread,
         // The fight the model played, in seconds, and what it dealt a second.
         // The capture's side of that - its damage per second over its time
         // in play, and the model's over the capture's - is `totals.rate`.
@@ -7917,8 +8699,9 @@ const commands = {
         // (...and the model's own fight, which a window's rate may not be read on.)
         fightSeconds: ownSeconds,
         modelDps: ev.throughput.dps, ...cmp,
-      }, null, 2));
-      return;
+      };
+      if (args.flags.json === true) { console.log(JSON.stringify(ledger, null, 2)); return; }
+      writeFileSync(args.flags.json, JSON.stringify(ledger, null, 2));
     }
 
     console.log(f.header(engine, VERSION) + '\n');
@@ -7942,7 +8725,7 @@ const commands = {
         + ` (otherwise ${Math.round(sideRead.was * 100)}%, ${sideRead.wasFrom === 'dummy' ? 'your share on a training dummy' : sideRead.wasFrom === 'other' ? 'your share off the dummy' : 'as given'}; --behind-fraction says another)`));
     }
     if (pointsRead) {
-      const p = pointsRead, nameOf = (id) => skillNameOf(engine.cdb.byId('skill'), id) ?? id;
+      const p = pointsRead, nameOf = (id) => ruleName(engine.cdb, id);
       console.log(f.dim(`${p.name}s: the probe writes none on a press. ${nameOf(p.by)} came up on ${p.plays.toLocaleString()} of the window's `
         + `${p.presses.toLocaleString()} ${nameOf(p.spender)} presses (${Math.round(p.chance * 100)}% a point), so they spent at least `
         + `${p.atLeast.toFixed(1)} a press on average${p.rate >= 0.999 ? ' - the most its roll can tell' : ''}; `
@@ -7961,7 +8744,7 @@ const commands = {
         + (perInstance.awayPresses || perInstance.awaySwings ? `; ${perInstance.awayPresses.toLocaleString()} presses and ${perInstance.awaySwings.toLocaleString()} link hits she made at its other units are played for her side alone, their damage and their statuses kept off the target` : '')
         + (perInstance.hookSteps ? `; ${perInstance.hookSteps.toLocaleString()} plays of a step from a hook the fight never raises (a kill) lay their statuses on the target where its rows say they struck it` : '')
         + (perInstance.health ? `, and ${(perInstance.health.below * 100).toFixed(0)}% of the time the target stood under `
-          + `${[...new Set(perInstance.health.cuts.map((c) => `${+(c.threshold * 100).toFixed(2)}%`))].join(', ')} health (${[...new Set(perInstance.health.cuts.map((c) => skillNameOf(engine.cdb.byId('skill'), c.row) ?? c.row))].join(', ')}), `
+          + `${[...new Set(perInstance.health.cuts.map((c) => `${+(c.threshold * 100).toFixed(2)}%`))].join(', ')} health (${[...new Set(perInstance.health.cuts.map((c) => ruleName(engine.cdb, c.row)))].join(', ')}), `
           + 'read off the damage every source dealt it, the instance taken to die at its last row' : '')
         + (perInstance.asked ? ' (--boss-fight)' : ` - ${BOSS_FIGHT.why}`)
         + '; --boss-fight free prices one fight of the median time in play on one instead'));
@@ -7972,13 +8755,22 @@ const commands = {
         + ' (--fight <s> says otherwise)'));
     }
     if (searchedOrder) {
-      const nameOf = (id) => skillNameOf(engine.cdb.byId('skill'), id) ?? id;
+      const nameOf = (id) => ruleName(engine.cdb, id);
       const order = searchedOrder.apl.entries.map((e) => nameOf(e.skill) + (condLabel(e.cond) ? ` if ${condLabel(e.cond)}` : '')).join(' > ');
       const scored = `${searchedOrder.score.toFixed(1)} a second against ${searchedOrder.free.toFixed(1)} pressing each whenever it is ready, `
         + `over ${SEARCH_TIMELINES} timelines (${searchedOrder.fights} fights, ${searchedOrder.seconds.toFixed(0)}s, ${searchedOrder.restarts} restart${searchedOrder.restarts === 1 ? '' : 's'})`;
       console.log(f.dim(searchedOrder.kept
         ? `rotation: searched over the window's presses (--search-rotation), the fight plays ${order} - ${scored}`
         : `rotation: the search over the window's presses (--search-rotation) found no order better than pressing each whenever it is ready - ${scored}`));
+    }
+    if (targetInferred) {
+      const lo = targetInferred.leftOut;
+      const nu = targetInferred.noUnit;
+      // (The rows that name no unit: said in `why` where every other row is
+      // on one unit, and here beside a boss's other units.)
+      const nuSaid = nu && lo.length ? `, nor the ${nu.toLocaleString()} row${nu === 1 ? '' : 's'} that name${nu === 1 ? 's' : ''} no unit` : '';
+      console.log(f.dim(`  no --target was given: ${targetInferred.why}, so the window is read as --target ${wantArchetype}`
+        + (lo.length ? `; the rows on ${lo.map((u) => `${u.unit} (${u.rows.toLocaleString()})`).join(', ')} are in no figure below${nuSaid}` : '')));
     }
     if (cap.leftOut.hits > 0) {
       const lo = cap.leftOut;
@@ -7994,6 +8786,7 @@ const commands = {
         + '; a model of one target has a line for one of them.'));
     }
     if (priced.levelNote && targetLevel == null) console.log(f.dim(`  ${priced.levelNote}`));
+    if (rankNote) console.log(rankFacts.from === 'default' ? f.warn(rankNote) : f.dim(rankNote));
     if (snapNote) console.log(f.warn(snapNote));
     if (runeNote) console.log(f.warn(runeNote));
     for (const pf of poolFacts) console.log(pf.how === 'default' ? f.warn(pf.note) : f.dim(pf.note));
@@ -8012,7 +8805,7 @@ const commands = {
         + (divergence.pressedLate ? `, ${divergence.pressedLate} landed >1s late` : '')));
       // Which skills they were, so each refusal can be traced to its row.
       const bySkill = (by) => Object.entries(by ?? {}).sort((a, b) => b[1] - a[1])
-        .map(([id, n]) => `${engine.cdb.byId('skill').get(id)?.texts?.name ?? id} (${id}) x${n}`).join(', ');
+        .map(([id, n]) => `${ruleName(engine.cdb, id)} (${id}) x${n}`).join(', ');
       if (divergence.notReady) console.log(f.dim(`  refused as not ready: ${bySkill(divergence.notReadyBy)}`));
       if (divergence.unknown) console.log(f.dim(`  outside the model's rotation: ${bySkill(divergence.unknownBy)}`));
     }
@@ -8085,6 +8878,138 @@ const commands = {
     } else if (window && !window.given) {
       console.log(f.dim(`window: last ${window.count} of ${window.of} sessions, `
         + `${Math.round(window.seconds)}s of recorded combat`));
+    }
+    // The sheet, checked against the game's own arithmetic (verify.mjs
+    // sheetCheck, computed above for the JSON too): the off rows, ten at most.
+    const printSheet = () => {
+      if (!sheet) return;
+      const off = sheet.rows.filter((r) => !r.within);
+      console.log('');
+      console.log(f.bold(`SHEET  ${sheet.within}/${sheet.of} within 1% of the game's own affix arithmetic`));
+      for (const r of off.slice(0, 10)) {
+        console.log(`  ${r.attr.padEnd(24)}${r.live.toFixed(1).padStart(9)}${r.model.toFixed(1).padStart(9)}`
+          + `${((r.rel > 0 ? '+' : '') + (100 * r.rel).toFixed(1) + '%').padStart(9)}`);
+      }
+      if (off.length > 10) console.log(f.dim(`  ... and ${off.length - 10} more off by over 1% (--json lists every row)`));
+      // (The rows on a target that is not an attribute: in no sum, said - the
+      // ones the data does not explain as a warning, the ones it authors with
+      // no target, a bag's, named as such.)
+      const other = Object.entries(sheet.otherTargets ?? {});
+      const open = other.filter(([, x]) => x.open?.rows > 0);
+      if (open.length) {
+        const n = open.reduce((s, [, x]) => s + x.open.rows, 0);
+        console.log(f.warn(`  ${n} affix row${n === 1 ? '' : 's'} on a target that is not an attribute, in no sum here: `
+          + open.map(([k, x]) => `${k} ${x.open.rows} (${Object.keys(x.open.ids).join(', ')})`).join('; ')));
+      }
+      const authored = other.filter(([, x]) => x.authored?.rows > 0);
+      if (authored.length) {
+        const n = authored.reduce((s, [, x]) => s + x.authored.rows, 0);
+        console.log(f.dim(`  ${n} affix row${n === 1 ? '' : 's'} the game's data authors with no target, in no sum: `
+          + authored.map(([, x]) => Object.entries(x.authored.ids).map(([id, k]) => `${id} ${k}`).join(', ')).join(', ')
+          + ' - neither the affix nor the item or skill that applied it names one'));
+      }
+      // (The rows of a kind the bake does not take as flat: in no sum, and
+      // the attribute each stands on is not base plus a sum, so not compared.)
+      const nf = sheet.notFlat;
+      if (nf?.rows) {
+        console.log(f.dim(`  ${nf.rows} affix row${nf.rows === 1 ? '' : 's'} of a kind that is not flat, in no sum (${Object.entries(nf.ids).map(([id, k]) => `${id} ${k}`).join(', ')}): `
+          + `${Object.keys(nf.attrs).join(', ')} ${Object.keys(nf.attrs).length === 1 ? 'is' : 'are'} not base plus a sum, so not compared`));
+      }
+      if (off.length) {
+        // The affix rows are the RECORDING build's arithmetic. On a window
+        // from another build a difference here is the patch before it is the
+        // model: the 2026-10 build moved the Epic and Legendary item-level
+        // bonus, and a pre-patch snapshot of such a weapon reads several
+        // percent off (Emsey's August window: Dexterity 169 against 175).
+        console.log(f.dim(era.onThisBuild === true
+          ? '  game (base + its own affixes) vs model. A damage delta on a wrong sheet\n'
+            + '  is not a damage error - fix the sheet first.'
+          : '  game (base + its own affixes, as the RECORDING build baked them) vs the\n'
+            + '  model on today\'s data. On a window from another build a row here is the\n'
+            + '  patch before it is the model, and a damage delta on a moved sheet is not\n'
+            + '  a damage error.'));
+      }
+    };
+    // Each worn piece (verify.mjs pieceCheck): the ones that disagree with
+    // the snapshot, each said; the rest counted.
+    const printPieces = () => {
+      if (pieces?.error) console.log('\n' + f.warn(`PIECES  not checked: ${pieces.error}`));
+      const ps = pieces?.pieces ?? [];
+      if (!ps.length) return;
+      const off = ps.filter((p) => p.levelAgrees === false || p.iLevelAgrees === false || p.bakeAgrees === false);
+      const unsaid = ps.filter((p) => p.levelAgrees == null && p.iLevelAgrees == null && p.bakeAgrees == null).length;
+      console.log('');
+      console.log(f.bold(`PIECES  ${ps.length - off.length - unsaid}/${ps.length - unsaid} worn pieces agree with the snapshot`)
+        + f.dim(' - the level the bench gives one unpinned, the item level the game records on the piece (level x 10 + its rarity\'s bonus;'
+          + ' stars, Flawless and sockets reach the bake, not this row), the bake against its own affix rows'));
+      for (const p of off) {
+        const bits = [];
+        if (p.levelAgrees === false) bits.push(`logged at level ${p.logged.level}, the bench gives ${p.model.level}`);
+        if (p.iLevelAgrees === false) bits.push(`item level ${p.logged.ilevel}, the bench ${p.model.iLevel}`);
+        if (p.bakeAgrees === false) {
+          const wrong = p.bake.filter((b) => Math.abs(b.live - b.model) >= 0.5);
+          bits.push(`bake${p.copies > 1 ? ` (its ${p.copies} copies, one sum)` : ''}: ${wrong.slice(0, 3).map((b) => `${b.attr} ${b.live} against ${b.model}`).join(', ')}`
+            + (wrong.length > 3 ? `, and ${wrong.length - 3} more` : ''));
+        }
+        console.log(f.warn(`  ${f.short(p.slot).padEnd(14)}${p.item.padEnd(28)} ${bits.join('; ')}`));
+      }
+      if (unsaid) console.log(f.dim(`  ${unsaid} more the snapshot logs nothing of to check (no level, item level or affix row)`));
+      // (A piece's rows of a kind that is not flat: in no bake, said - nor in
+      // a SHEET sum, which leaves out the attribute each stands on.)
+      const nf = pieces?.notFlat;
+      if (nf?.rows) {
+        console.log(f.warn(`  ${nf.rows} affix row${nf.rows === 1 ? '' : 's'} a piece applied ${nf.rows === 1 ? 'is' : 'are'} of a kind the affix sheet does not call flat, in no bake here nor in a SHEET sum: `
+          + Object.entries(nf.ids).map(([id, k]) => `${id} ${k}`).join(', ')));
+      }
+      if (off.length) {
+        console.log(f.dim(era.onThisBuild === true ? '  game (its own rows) against the model.'
+          : '  game (as the RECORDING build made them) against the model on today\'s data: a row here can be the patch.'));
+      }
+    };
+    // (The affix rows no check reads are not damage the bench cannot see:
+    // the game applied them, so one that bears on damage is in the window's
+    // hits and moves PER-HIT - their own sentence, after the others'. A
+    // window with no fight has no hit for them to be in.)
+    const printGaps = () => {
+      if (!built.gaps.length) return;
+      const unseen = built.gaps.filter((g) => !affixGaps.has(g));
+      const unread = built.gaps.filter((g) => affixGaps.has(g));
+      console.log('\n' + f.warn(imported ? `${imported.path} does not record:` : 'the dump cannot see:'));
+      for (const g of unseen) console.log(f.warn(`  - ${g}`));
+      // What a gap does to the table is what stands in for it, and that is
+      // not only damage the model has no line for: a stat, a level or a skill
+      // on the bar moves the lines it feeds (a Rogue's log read its Finisher
+      // -40.5% per hit on the default class bar and -19.1% on the one the
+      // window pressed).
+      if (unseen.length) {
+        console.log(f.dim('  Where what stands in for one of these is not what the character had, it shows as\n'
+          + '  MISSING (damage from something this build lacks), as PHANTOM (from something it holds\n'
+          + '  that the character did not) or in the PER-HIT and RATE of the lines it feeds (a stat,\n'
+          + '  a level, a skill on the bar) - and is not evidence that a formula is wrong.'));
+      }
+      for (const g of unread) console.log(f.warn(`  - ${g}`));
+      if (unread.length) {
+        console.log(f.dim(noFight
+          ? '  An affix row no check here reads was applied by the game all the same. This\n'
+            + '  window holds no hit, so nothing here moved with it; under a fight, one that\n'
+            + '  bears on damage is in the hits and moves PER-HIT, not MISSING.'
+          : '  An affix row no check here reads was applied by the game all the same: one\n'
+            + '  that bears on damage is in the window\'s hits and moves PER-HIT, not MISSING,\n'
+            + '  so a window OFF while one stands may be that affix rather than the formula.'));
+      }
+    };
+    // NO FIGHT: a window with no damage row of the character's in it (a
+    // snapshot written at an equip change or a login, with nothing after it)
+    // has no damage table to print - only lines the model claims beside
+    // nothing. Its build is judged on its sheet and its pieces.
+    if (noFight) {
+      console.log(f.warn(`no damage row of ${character}'s${wantArchetype ? ` on ${wantInstance ?? wantArchetype}` : ''} in this window: `
+        + 'there is no fight to hold the model to - the build is judged on its sheet and its pieces alone.'));
+      printSheet();
+      printPieces();
+      printGaps();
+      if (typeof args.flags.json === 'string') console.log(f.dim(`\nwrote ${args.flags.json}`));
+      return;
     }
     // THE RATE, beside the model's. A ledger that printed `model: 613.3 dps`
     // and nothing for the capture left the one number a reader came for to
@@ -8201,89 +9126,130 @@ f.dim('SKILL'.padEnd(38) + 'STATUS'.padEnd(9) + 'MODEL'.padStart(8) + 'LIVE'.pad
         + 'counter priced after the fight). A half with no live figure did not occur in the window.'));
     }
 
-    // The sheet, checked against the game's own arithmetic.
-    //
-    // A capture's affix rows ARE the game's derivation: one row per applied
-    // affix, carrying the value the sheet was built from and the item or skill
-    // that applied it. Base stats plus that sum reproduces the in-game sheet to
-    // within rounding on every attribute of every class tested - so where the
-    // model disagrees, the model is wrong, and by exactly this much.
-    //
-    // It belongs in this report because a damage delta means nothing until the
-    // sheet behind it is known. A skill reading 20% low on a sheet that is
-    // itself 12% low is not a 20% damage error.
-    if (built.affixes?.length) {
-      const base = engine.baseStatsFor(built.unit, built.level);
-      // A snap_affix row sourced from a STATUS skill is combat state the probe
-      // caught live - Emsey logged one Devote stack mid-fight (+6 FervorRating)
-      // and Emsai was mid-dash (+0.3 MoveSpeedFactor) - and the model predicts
-      // the STANDING sheet. Both sides therefore exclude statuses: the model
-      // stopped folding them in, and the live sum drops the ones the snapshot
-      // happened to catch.
-      const skillRows = engine.cat.cdb.byId('skill');
-      const natures = engine.cat.cdb.enumValues('skill', 'nature');
-      const isStatusRow = (a) => {
-        const s = /^ESkill:(.+)$/.exec(String(a.source ?? ''));
-        if (!s) return false;
-        const row = skillRows.get(s[1]);
-        return row != null && natures[row.nature] === 'Status';
-      };
-      const sums = new Map();
-      for (const a of built.affixes) {
-        const m = /^ETAttribute:(.+)$/.exec(String(a.target ?? ''));
-        if (!m || a.value == null) continue;
-        if (isStatusRow(a)) continue;
-        sums.set(m[1], (sums.get(m[1]) ?? 0) + a.value);
-      }
-      // Only attributes affixes fully determine. A derived one - CritChance is
-      // computed from CritChanceRating, ArmorPenetration from its rating - is
-      // not base-plus-affixes, and comparing it that way invents a discrepancy
-      // out of the conversion the model is supposed to be doing.
-      const derived = new Set(
-        (engine.ctx.attrTable?.attrs ?? [])
-          .filter((a) => (a.scaling ?? []).length)
-          .map((a) => a.id)
-      );
-      // The same floor the sheet applies. An attribute whose row says it cannot
-      // go negative does not, in the game either: Emsey's Corrupted Gifts sum
-      // SpellPenetrationRating to -83 and the character screen shows Magic
-      // Penetration 0%. Comparing an unclamped sum against a clamped sheet
-      // reported a -100% error against a model that was right.
-      const attrById = new Map((engine.ctx.attrTable?.attrs ?? []).map((a) => [a.id, a]));
-      const rows = [];
-      for (const [attr, sum] of sums) {
-        if (derived.has(attr)) continue;
-        let live = (base.get(attr) ?? 0) + sum;
-        const row = attrById.get(attr);
-        if (row && !row.negativeAllowed && live < 0) live = 0;
-        if (row?.roundUp) live = Math.round(live);
-        const model = ev.sheet.get(attr);
-        if (model == null || Math.abs(live) < 1e-9) continue;
-        rows.push({ attr, live, model, rel: (model - live) / live });
-      }
-      rows.sort((a, b) => a.rel - b.rel);
-      const off = rows.filter((r) => Math.abs(r.rel) > 0.01);
+    // THE BAR (judgeLines, above): the window against the band, every priced
+    // hit together, and each line's own - worst first.
+    {
+      const pc = (x) => `${x >= 0 ? '+' : ''}${(100 * x).toFixed(1)}%`;
+      const rate = (x) => `${(100 * x).toFixed(1)}%`;
+      // (A point on the band's edge needs a count no session reaches.)
+      const howMany = (m) => (m >= 1e6 ? 'over a million' : `about ${m.toLocaleString()}`);
+      const a = accuracy;
+      const band = `±${+(100 * a.bar.perHit).toFixed(2)}% per hit, ${Math.round(100 * a.bar.confidence)}% intervals`;
       console.log('');
-      console.log(f.bold(`SHEET  ${rows.length - off.length}/${rows.length} within 1% of the game's own affix arithmetic`));
-      for (const r of off.slice(0, 10)) {
-        console.log(`  ${r.attr.padEnd(24)}${r.live.toFixed(1).padStart(9)}${r.model.toFixed(1).padStart(9)}`
-          + `${((r.rel > 0 ? '+' : '') + (100 * r.rel).toFixed(1) + '%').padStart(9)}`);
-      }
-      if (off.length) {
-        // The affix rows are the RECORDING build's arithmetic. On a window
-        // from another build a difference here is the patch before it is the
-        // model: the 2026-10 build moved the Epic and Legendary item-level
-        // bonus, and a pre-patch snapshot of such a weapon reads several
-        // percent off (Emsey's August window: Dexterity 169 against 175).
-        console.log(f.dim(era.onThisBuild === true
-          ? '  game (base + its own affixes) vs model. A damage delta on a wrong sheet\n'
-            + '  is not a damage error - fix the sheet first.'
-          : '  game (base + its own affixes, as the RECORDING build baked them) vs the\n'
-            + '  model on today\'s data. On a window from another build a row here is the\n'
-            + '  patch before it is the model, and a damage delta on a moved sheet is not\n'
-            + '  a damage error.'));
+      if (!a.perHit) {
+        console.log(f.bold(`BAR  ${band}`) + f.dim(' - no line has both sides, so nothing is held to it'));
+      } else {
+        const said = (v) => (v === 'off' ? 'OFF' : v);
+        // (The family OFF is held to: its first step's level, over how many tests.)
+        const lv = (x) => `${(100 * x).toFixed(x >= 0.9995 ? 2 : 1)}%`;
+        const family = a.tests ? `; OFF at ${lv(a.offLevel)} over its ${a.tests} test${a.tests === 1 ? '' : 's'} (Holm)` : '';
+        console.log(f.bold(`BAR  ${band}${family}: ${a.verdict === 'unjudged' ? `not judged (its lines would read ${said(a.wouldBe)})` : said(a.verdict)}`)
+          + f.dim(`  (${a.bar.provisional ? 'the provisional default' : 'given with --bar'} - --bar <percent> sets the band)`));
+        const ph = a.perHit;
+        // (The lines it leaves out, named with their hits: a mix of states,
+        // each value inside the model's range - and the ones it prices at
+        // the range's nearest end, their value outside it.)
+        const phLeft = ph.leftOut ?? [];
+        const phLeftSaid = phLeft.map((x) => `${x.id} x${x.hits.toLocaleString()}`).join(', ');
+        const phEnd = ph.atRangeEnd ?? [];
+        console.log(!ph.lines
+          ? `  every priced hit together: no line is in it - ${phLeftSaid} ${phLeft.length === 1 ? 'is' : 'are'} one value a half inside the model's range against several in its fight, a mix of states no count of hits settles`
+          : `  every priced hit together: ${pc(ph.delta)}${ph.ci ? ` (${pc(ph.ci[0])} .. ${pc(ph.ci[1])})` : ''}`
+            + ` over ${ph.hits.toLocaleString()} hit${ph.hits === 1 ? '' : 's'} on ${ph.lines} line${ph.lines === 1 ? '' : 's'}`
+            + (ph.more != null ? ` - ${howMany(ph.more)} more in the same mix would settle this figure alone` : '')
+            + (phEnd.length ? `; at the model's range's nearest end: ${phEnd.map((x) => `${x.id} x${x.hits.toLocaleString()}`).join(', ')}, logged outside its range (a mix of states)` : '')
+            + (phLeft.length ? `; left out: ${phLeftSaid}, one value a half inside the model's range against several in its fight (a mix of states: its mean never off, its crit rate held all the same)` : ''));
+        // The window's own count: what settles every test that keeps it from
+        // met - or the least that makes it OFF, where a test points outside.
+        if (a.more) {
+          const times = `${a.more.scale < 10 ? a.more.scale.toFixed(1) : Math.round(a.more.scale).toLocaleString()} times this window's`;
+          console.log(a.more.off
+            ? `  ${howMany(a.more.hits)} more hits in the same mix (${times}) would make it OFF: ${a.more.offBy} points outside the band`
+            : `  ${howMany(a.more.hits)} more hits in the same mix (${times}) would settle every test that keeps it from met`);
+        } else if (a.moreWhy) console.log(f.dim(`  ${a.moreWhy}`));
+        // The size a window of this shape needs on a model exactly right
+        // (metAtOf): what a session of it plans for.
+        if (a.metAt) {
+          const m = a.metAt;
+          console.log(f.dim(m.hits != null
+            ? `  a model exactly right reads met in ${Math.round(100 * a.bar.confidence)}% of windows of this shape at about ${m.hits.toLocaleString()} priced hits `
+              + `(${m.scale < 10 ? m.scale.toFixed(1) : Math.round(m.scale).toLocaleString()} times this window's; simulated, ${m.trials} windows at each size) - the size a session of it plans for`
+            : `  ${m.why} (simulated, ${m.trials} windows at each size)`));
+        }
+        // Each crit chance the fight booked lines at, judged once for them.
+        for (const g of a.groups ?? []) {
+          if (g.lines.length < 2) continue;
+          console.log((g.verdict === 'met' ? (x) => x : f.dim)(`  crit, the ${g.lines.length} lines at ${rate(g.chance)} together: ${rate(g.live)} (${rate(g.ci[0])}..${rate(g.ci[1])}) of ${g.hits.toLocaleString()} hits, `
+            + `${pc(g.effectCi[0])} .. ${pc(g.effectCi[1])} on the hit: ${g.offAtWindow ? 'OFF' : g.verdict === 'off' ? 'off at 95%' : g.verdict}`
+            + (g.more != null ? ` (${howMany(g.more)} more hits settle it)` : '')));
+        }
+        if (a.why.length) console.log(f.warn(`  ${a.verdict === 'unjudged' ? 'why' : 'not met'}: ${a.why.join('; ')}`));
+        // (What rolls, when it could not be read off the bytecode.)
+        for (const note of a.notes ?? []) console.log(f.warn(`  ${note}`));
+        // A line's own verdict at the bar's confidence, and OFF where it makes
+        // the window OFF.
+        const shownVerdict = (b) => (b.offAtWindow ? 'OFF' : b.verdict === 'off' ? 'off at 95%' : b.verdict);
+        const order = { OFF: 0, 'off at 95%': 1, unsettled: 2, met: 3 };
+        const judged = cmp.rows.filter((r) => r.bar?.verdict)
+          .sort((x, y) => order[shownVerdict(x.bar)] - order[shownVerdict(y.bar)] || (y.liveDamage - x.liveDamage));
+        // A model figure's range over its fight: one number where it is one.
+        const spanOf = (rg) => (Math.abs(rg[1] - rg[0]) < 0.005 ? `${+rg[0].toFixed(2)}` : `${+rg[0].toFixed(2)}..${+rg[1].toFixed(2)}`);
+        // The crit roll of a line (judgeLines `crit`): the window's rate with
+        // its interval against the model's, and what it says - and the group
+        // its rate is judged with, where it has one.
+        const critSaid = (c, b) => (!c ? '' : `; crit ${rate(c.live)} (${rate(c.ci[0])}..${rate(c.ci[1])}) against the model's `
+          + (c.modelRange ? `${rate(c.modelRange[0])}..${rate(c.modelRange[1])}` : rate(c.model))
+          + (c.structural ? (c.verdict === 'off' ? ' - OFF, the model\'s is no chance but a rule' : '')
+            : c.effectCi ? `, ${pc(c.effectCi[0])} .. ${pc(c.effectCi[1])} on the hit: ${c.offAtWindow ? 'OFF' : c.verdict === 'off' ? 'off at 95%' : c.verdict}`
+              + (c.more != null ? ` (${howMany(c.more)} more hits settle it)` : '') : '')
+          + (b.group != null && (a.groups ?? []).some((g) => g.chance === b.group && g.lines.length > 1) ? `, judged with the lines at ${rate(b.group)}` : ''));
+        for (const r of judged) {
+          const b = r.bar;
+          const detail = b.kind === 'exact'
+            ? b.halves.map((h) => `${h.half} ${h.logged} x${h.hits}, the model ${h.value} (its hit ${spanOf(h.range)})${h.exact ? '' : ' - not it'}`).join('; ') + ` (exact: ${b.rule})`
+            : b.kind === 'halves'
+              ? b.halves.map((h) => `${h.half} ${pc(h.delta)}${h.ci ? ` (${pc(h.ci[0])} .. ${pc(h.ci[1])})` : ''} x${h.hits.toLocaleString()}`
+                + (h.offAtWindow ? ' OFF' : h.verdict === 'met' ? '' : ` ${h.verdict === 'off' ? 'off at 95%' : h.verdict}`)).join('; ')
+                + (b.more != null ? `, ${howMany(b.more)} more hits to settle it` : '')
+                + (b.halves.some((h) => h.sdFrom === 'roll') ? '; spread taken as the roll\'s own' : '')
+              : b.states === 'model'
+                ? b.range.map((h) => `${h.half} ${h.logged} x${h.hits} against the model's ${spanOf(h.range)} (mean ${+h.model.toFixed(2)})`).join('; ')
+                  + ` - one state in the window, a mix in the model's fight: ${b.why}`
+                  + (b.pricedAt ? `; priced in every priced hit together at the range's nearest end: ${b.pricedAt.map((h) => `${h.half} ${h.priced}`).join(', ')}` : '')
+                : `${pc(b.delta)}${b.ci ? ` (${pc(b.ci[0])} .. ${pc(b.ci[1])})` : ''} over ${b.hits.toLocaleString()} hit${b.hits === 1 ? '' : 's'}`
+                  + (b.more != null ? `, ${howMany(b.more)} more to settle it` : b.ci || b.states ? '' : ', too few for a spread')
+                  + (b.states ? '; it rolls nothing and shows several values: a mix of states, which more hits of the same mix do not settle' : '')
+                  + (b.sdFrom === 'roll' ? '; spread taken as the roll\'s own' : b.sdFrom === 'crit' ? '; spread taken as its crit mix\'s'
+                    : b.sdFrom === 'range' ? '; spread taken as the model\'s range\'s' : '');
+          // (The ceiling's unknown lift in its interval, and what the window
+          // logged outside the model's range.)
+          const doubt = b.liftDoubt ? `; ±${(100 * b.liftDoubt).toFixed(1)}% of it the ceiling's lift, which no count of hits narrows` : '';
+          const beyond = b.outside?.length
+            ? `; logged outside the model's range: ${b.outside.map((o) => `${o.half} ${o.values.map(([val, k]) => `${val} x${k}`).join(', ')}`
+              + (o.moreValues ? ` and ${o.moreValues} more values` : '')).join('; ')} - ${b.outsideWhy}` : '';
+          const v = shownVerdict(b);
+          const line = `  ${shown(r, 33).padEnd(34)}${v.padEnd(11)}${detail}${doubt}${critSaid(b.crit, b)}${beyond}`;
+          console.log(v === 'OFF' ? f.warn(line) : v === 'met' ? line : f.dim(line));
+        }
+        console.log(f.dim('  Each line is held to the band by the interval of its mean over the hits the window holds, the model\'s hit\n'
+          + '  as the log would read it; a line that rolls by each half\'s mean, its crit luck judged once with the lines\n'
+          + '  the model booked at the same crit chance. One the model says rolls nothing is held exactly to the log\'s\n'
+          + '  rounding only where both sides hold it at one value a half - the window logged one, and the model\'s fight\n'
+          + '  booked it at one; one value against several in the model\'s fight is a mix of states no count of hits\n'
+          + '  settles and whose mean is never off - left out of every priced hit together where the value lies\n'
+          + '  inside the model\'s range, priced there at the range\'s nearest end where it lies outside. A crit rate\n'
+          + '  is held with its binomial interval, by what it moves the hit. Every interval is at the bar\'s confidence,\n'
+          + '  and a line says its verdict there; the WINDOW is OFF on a figure only where it clears the band at its\n'
+          + '  level in the window\'s family of tests (Holm) - and OFF where MISSING is over the band, a line is PHANTOM,\n'
+          + '  an exact half is not the logged value or a crit rate the model holds at 0 or 1 is broken - and is met\n'
+          + '  only where every crit group, the per-hit figure and all but a half-band share of its lines are met.\n'
+          + '  "More" is how many more hits in the same spread would settle it either way, at the window\'s own points;\n'
+          + '  "a model exactly right" is the size its shape needs drawn as the game would deal it were the model right.'));
       }
     }
+
+    printSheet();
+    printPieces();
 
     console.log('');
     console.log(f.dim(
@@ -8386,19 +9352,8 @@ f.dim('SKILL'.padEnd(38) + 'STATUS'.padEnd(9) + 'MODEL'.padStart(8) + 'LIVE'.pad
         }
       }
     }
-    if (built.gaps.length) {
-      console.log('\n' + f.warn(imported ? `${imported.path} does not record:` : 'the dump cannot see:'));
-      for (const g of built.gaps) console.log(f.warn(`  - ${g}`));
-      // What a gap does to the table is what stands in for it, and that is
-      // not only damage the model has no line for: a stat, a level or a skill
-      // on the bar moves the lines it feeds (a Rogue's log read its Finisher
-      // -40.5% per hit on the default class bar and -19.1% on the one the
-      // window pressed).
-      console.log(f.dim('  Where what stands in for one of these is not what the character had, it shows as\n'
-        + '  MISSING (damage from something this build lacks), as PHANTOM (from something it holds\n'
-        + '  that the character did not) or in the PER-HIT and RATE of the lines it feeds (a stat,\n'
-        + '  a level, a skill on the bar) - and is not evidence that a formula is wrong.'));
-    }
+    printGaps();
+    if (typeof args.flags.json === 'string') console.log(f.dim(`\nwrote ${args.flags.json}`));
   },
 };
 
@@ -8427,14 +9382,30 @@ const USAGE = `farever-bench ${VERSION} - a gear bench for Farever
   bench layouts    the best FULL build for every ordered (mainhand, arsenal)
                    pair - armour, offhand, augments, arsenal skills, talents
                    and runes searched per pair. Every report is written to
-                   disk AS IT FINISHES (default bench-layouts-<class>-<goal>/,
-                   --out <dir> moves it): index.json is the live ranking,
-                   each pair file reloads with --build, and re-running skips
-                   pairs already on disk - a crash or Ctrl+C resumes instead
-                   of restarting (--fresh recomputes). --main/--arsenal
+                   disk AS IT FINISHES - by default into
+                   bench-layouts-<class>-<goal>-<run>/, <run> naming what
+                   the run is computed under less its code and restarts:
+                   the game's data, bytecode and level files, and every
+                   setting - so another build, even one that ships only
+                   level files, or other settings sweep beside it and not
+                   over it - and --out <dir> moves it: index.json
+                   is the live ranking, each pair file reloads with --build,
+                   and re-running skips the pairs on disk that were
+                   computed under the same run - the same game data and
+                   level files, model code (src/ and bin/) and settings,
+                   and at least as many restarts - so a crash or Ctrl+C
+                   resumes instead of restarting (--fresh recomputes every
+                   pair). Any other pair file - another run's, or one that
+                   holds no answer for its pair (cut short, another
+                   pair's) - is computed again and written over, and the
+                   run says why before it starts; one whose pair cannot be
+                   computed on this run is left as it was and listed after
+                   the sweep. A pair file that cannot be written is listed
+                   with why, its pair still ranked and marked not saved in
+                   index.json, and the run exits 1. --main/--arsenal
                    narrow the sweep, --restarts <n> trades depth for time
                    (default 3), --show <n> prints the top layouts in full,
-                   --json <file> additionally collates everything into one
+                   --json <file> also collates every pair into one file
   bench rotation   search for the rotation a weapon wants, and the kit with it
   bench update     the patch-day pipeline: diff the install against the
                    committed fingerprint - every sheet row, every script,
@@ -8513,7 +9484,12 @@ const USAGE = `farever-bench ${VERSION} - a gear bench for Farever
                    folder, read by this reader) or a record
                    \`bench shops --json\` saved on it (with no --branch); the
                    rest of the report stays the stored side's
-  bench audit      every assumption and gap in the model
+  bench audit      every assumption and gap in the model; a verified row, or
+                   any row that carries a measurement, that does not stand on
+                   this install - measured on another build, read on code that
+                   differs here from the accepted build's, or read on code
+                   nothing could re-check here - is marked * and says which
+                   first
   bench import     what a character sheet or a combat log says, as the bench
                    reads it: kept, dropped and why (--check for an
                    exporter's tests). Every command that builds takes a
@@ -8530,9 +9506,11 @@ const USAGE = `farever-bench ${VERSION} - a gear bench for Farever
                    which names its own character. Defaults to
                    the span of the capture's richest snapshot of that
                    character (else its last 3 play sessions, --sessions n),
-                   optionally one target archetype (--target). --json emits
-                   the whole ledger. This is the only command that can report
-                   the model wrong without a person deciding that it is.
+                   optionally one target archetype (--target). --json <file>
+                   writes the whole ledger as JSON beside the printed one (a
+                   bare --json prints it instead). This is the only command
+                   that can report the model wrong without a person deciding
+                   that it is.
                    ONE PIECE OF A CAPTURE: --since <ms> and --until <ms> give
                    a window by its two ends (epoch milliseconds, the log's
                    own ts_ms; either alone leaves the other open), and
@@ -8623,13 +9601,20 @@ const USAGE = `farever-bench ${VERSION} - a gear bench for Farever
                    conduit fires until Spark comes back.
                    --capture <file> reads another log than the live
                    hlx/logs/bench-probe.csv (a bare name is looked up in that
-                   folder): the probe starts a new log with each build, and
-                   the ledger says which build its window was recorded on.
+                   folder): the probe appends every boot to one log, each
+                   opened by a session row naming its build's hlboot.dat,
+                   and the ledger says which build its window was recorded
+                   on.
                    --dump builds the character from the modkit's inventory
                    dump even when the capture holds a snapshot of it.
                    --target <unit> picks the capture rows (hits on that
                    unit) and prices the model on it, at the level the
-                   capture logged; --price-as <target> prices the model on
+                   capture logged. Left out, the window's own rows name it:
+                   rows all on one unit are read as --target <that unit>
+                   (a combat log's encounter boss, among several), and rows
+                   on several units are refused with the list (--price-as
+                   reference reads every row, the open-world read).
+                   --price-as <target> prices the model on
                    something else (a mode: Ratsar@heroic, a rift:
                    ImpDemon_Rift@scaled, or none). A dummy window recorded
                    before the 2026-10 build is priced on \`none\` by itself:
@@ -8653,6 +9638,47 @@ const USAGE = `farever-bench ${VERSION} - a gear bench for Farever
                    sheet instead of a snapshot or the dump (bench import
                    says what the file holds); no snapshot is chosen then,
                    unless --snapshot names one to take the window from.
+                   THE BAR: every line is held to a per-hit band with the
+                   confidence interval of its mean (95%) - a line that
+                   rolls by each half's mean - and one that rolls nothing,
+                   at one value a half both in the log and in the model's
+                   own fight, exactly to the log's rounding (one value
+                   against the fight's several is a mix of states: it
+                   stays unsettled, and out of the priced hits together
+                   where the value lies inside the fight's range - outside
+                   it, priced there at the range's nearest end);
+                   crit rates are held with their binomial interval, once
+                   for the lines at one chance. The window is OFF where a
+                   test clears the band at its Holm level among the
+                   window's tests, or where MISSING is over the band, a
+                   line is PHANTOM, an exact half is not the logged value
+                   or a 0/1 crit rate is broken; it is met only where its
+                   priced hits together, every crit group and
+                   all but half a band's share of its lines are met, with
+                   MISSING within the band and nothing PHANTOM; the ledger
+                   says how many more hits would settle it, and at how many
+                   a window of its shape reads met on a model exactly right
+                   (simulated: what a session plans for). Only a window
+                   the model played as it was played is judged: judge one
+                   with --replay --window <from>..<to> (a window with no
+                   press is judged as it is). The band is a provisional
+                   ±1% (verify.mjs ACCURACY_BAR); --bar <percent> sets it.
+                   A build read off a snapshot is checked piece by piece as
+                   well (PIECES): each worn piece's level against the one
+                   the bench gives it unpinned, the item level the game
+                   records on the piece (level x 10 + its rarity's bonus;
+                   stars, Flawless and sockets reach the bake, not this
+                   row), and its bake against its own affix rows. A
+                   snapshot with no damage row under it (--snapshot <n>) is
+                   judged on its SHEET and its PIECES alone.
+                   --pair <A.json> --pair <B.json> holds two ledgers that
+                   verify --json wrote - one character on one target, in
+                   two builds (a gear swap on the dummy) - as one paired
+                   difference: what its hits moved by from A to B, measured
+                   with its interval, against what the model says the
+                   change moves them by, the gap held to the bar - and not
+                   judged when either window is not - line by line too.
+                   It reads no capture and prices nothing again.
 
 The UI in your browser
   The same sheet the packaged desktop app shows, out of this process. It costs
@@ -8830,7 +9856,7 @@ Common flags
                           combination a character could not have is refused
   --talent-points <n>     talent points to spend  (default: the full allowance)
   --rarity-cap <r>        highest rarity a roll may reach (default: derived
-                          per slot - see )
+                          per slot - see bench rarity)
   --no-rarity-roll        pin every weapon to the rarity the CDB authors it at
                           (by default a weapon's rarity is treated as rolled at
                           drop, so Epic and Legendary versions are on the
@@ -8862,9 +9888,9 @@ Common flags
   --no-mastery            drop the unverified mastery multipliers
   --tick-source <s>       instigator | carrier   (default instigator)
                           whose Fervor, mastery and crit a status tick takes:
-                          the unit that applied it (read on this build, not
-                          yet measured) or the unit wearing it (the rule the
-                          previous build measured)
+                          the unit that applied it (read on build 25782799,
+                          measured on one foe-worn poison on 2026-10-13) or
+                          the unit wearing it (the 2026-08-11 build's rule)
   --chain-persists        let the base-attack chain hold its place through a
                           skill cast (reported from play: it does not)
   --behind-fraction <f>   0..1   (default ${BEHIND_SHARE.dummy.share} on a dummy, ${BEHIND_SHARE.other.share} elsewhere)
@@ -8953,9 +9979,21 @@ Common flags
                           with --build or a questlog link, nor on a command
                           that builds nothing (classes, slots, targets,
                           talents, profiles, rarity, audit, ui, update)
-  --json <file.json>      write the result as JSON, and read it back with
-                          --build to reproduce the run exactly
-  --game <path>           the Farever install, if it cannot be found
+  --json <file.json>      write the result as JSON. A bare --json prints it
+                          instead (update writes bench-drift.json; optimize,
+                          rotation and layouts need the file named); a
+                          command that writes no JSON refuses the flag. What
+                          sheet, rank, optimize, rotation and layouts write
+                          is a build --build reads back to reproduce the
+                          run; audit, talents, verify, import and update
+                          write a report, not a build
+  --game <path>           the Farever install, if it cannot be found. Without
+                          it the bench reads FAREVER_DIR, then the install it
+                          found last (remembered in .cache/game-path.txt),
+                          then Steam's own library list and the usual paths
+                          - so --game or FAREVER_DIR is how a kept copy of
+                          another build is read instead of the one Steam has
+                          installed
 
 Pinning
   --pin chest=Chest_RManfish_Cle       fix an item
@@ -9196,6 +10234,16 @@ async function applyQuestlog(args) {
 // to build from a dump or a snapshot adds itself here.
 const READS_CHARACTER = new Set(['verify']);
 
+// The flags `bench verify` reads and no other command does: the capture and
+// its window, the build it is priced with, the target it is priced on, the
+// bar and the paired ledgers. FLAGS is one table for every command, so each
+// of these was taken anywhere else and never looked at - `bench audit --bar 1`,
+// `bench classes --pair x.json --pair y.json` and `bench audit --price-as
+// Dummy` all exited 0 with nothing said - and they are refused there, as
+// --character is. A command that learns to read one leaves this list for it.
+const VERIFY_ONLY = ['capture', 'sessions', 'dump', 'since', 'until', 'window', 'snapshot', 'snapshots',
+  'split', 'replay', 'all-instances', 'price-as', 'bar', 'pair'];
+
 // The commands that build nothing from a build source, and so refuse
 // --import: they list the data (classes, slots, targets, talents, profiles,
 // rarity, audit), serve the UI, or read the game for a patch. A command that
@@ -9209,6 +10257,21 @@ const NO_BUILD = new Set(['classes', 'slots', 'targets', 'talents', 'profiles', 
 // recorded with, which update refuses without one of those.)
 const SUBMIT_ONLY = ['log', 'summary', 'note', 'keep-name', 'zip', 'send', 'incomplete', 'receipt', 'delete'];
 const ALSO_READ = { note: ['update'] };
+
+// The commands that read --json, and what a bare --json (no file) does there:
+// 'stdout' prints the JSON instead of the text, 'default' writes the command's
+// own file in the current folder (update), 'file' needs the file named. `bench
+// audit --json <file>`, `rank`, `talents` and `sheet` used to take the flag and
+// write nothing, with exit 0 - the next `sheet --build` of that file died on
+// ENOENT - and `verify --json <file>` printed to stdout and never wrote the
+// file. A command that writes no JSON refuses the flag, as --character is
+// refused. A command that learns to write one adds itself here.
+const READS_JSON = {
+  sheet: 'stdout', rank: 'stdout', audit: 'stdout', talents: 'stdout', verify: 'stdout', import: 'stdout',
+  // (`bench shops --json <file>` is the record --acquisition-from diffs.)
+  shops: 'stdout',
+  update: 'default', optimize: 'file', rotation: 'file', layouts: 'file',
+};
 
 async function main(argv) {
   const args = parseArgs(argv);
@@ -9230,6 +10293,12 @@ async function main(argv) {
   // command models the live server, and would take it without a word.
   if (args.flags.branch != null && cmd !== 'shops') {
     die(`--branch is read by \`bench shops\` only. \`bench ${cmd}\` would ignore it: every other command judges what is obtainable on the live server.`);
+  }
+  // ...and the rest of verify's own (VERIFY_ONLY).
+  const verifyFlags = cmd === 'verify' ? [] : VERIFY_ONLY.filter((flag) => args.flags[flag] != null || (args.repeated[flag] ?? []).length);
+  if (verifyFlags.length) {
+    die(`--${verifyFlags[0]} is read by \`bench verify\` only, and \`bench ${cmd}\` would ignore it`
+      + (cmd === 'import' && verifyFlags[0] === 'capture' ? ' - bench import reads a combat log as its own argument: bench import <file>.' : '.'));
   }
   // --import is a build to start from, and these commands start from none.
   // Read anyway, the file was validated and its whole report printed above a
@@ -9253,6 +10322,16 @@ async function main(argv) {
   if (cmd === 'submit') {
     const unread = submitUnread(args);
     if (unread) die(unread);
+  }
+  // --json, where the command writes none, or needs the file named (READS_JSON).
+  if (args.flags.json != null && cmd !== 'submit') {
+    if (!Object.hasOwn(READS_JSON, cmd)) {
+      die(`--json is not read by \`bench ${cmd}\`, which writes nothing as JSON and would ignore it.\n`
+        + `  The commands that write JSON: ${Object.keys(READS_JSON).map((c) => `bench ${c}`).join(', ')}.`);
+    }
+    if (READS_JSON[cmd] === 'file' && typeof args.flags.json !== 'string') {
+      die(`bench ${cmd} --json needs the file to write: --json <file.json>`);
+    }
   }
   try {
     await applyQuestlog(args);

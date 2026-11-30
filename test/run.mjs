@@ -1470,9 +1470,12 @@ if (on) await (async () => { try {
   ok('the jewellery half is its own entry, and not verified while a half of it is inferred', !!jewel && jewel.severity === 'assumption'
     && /INFERRED, not read/.test(jewel.why) && !audit.some((a) => /jewellery is priced at the level its row authors/.test(a.what)));
   const necklace = eng.cat.itemById.get('Necklace_Z2_Mp');
+  // (170, the band's top, where the client holds the cap's body; its row's
+  // 150 where generateWorldLootItem is a server-only stub and the top unread.)
+  const capRead = eng.cat.sources().worldLoot?.cap != null;
   ok('...carrying what the capture logged and what the model prices, the second being the model\'s own figure',
     /level=17;ilevel=170/.test(jewel?.why ?? '') && jewel.why.includes(`Necklace of Clarity at iLevel ${Math.round(eng.cat.effectiveLevel(necklace, { charLevel: L }) * 10)}`)
-      && Math.round(eng.cat.effectiveLevel(necklace, { charLevel: L }) * 10) === 170,
+      && Math.round(eng.cat.effectiveLevel(necklace, { charLevel: L }) * 10) === (capRead ? 170 : necklace.level * 10),
     String(Math.round(eng.cat.effectiveLevel(necklace, { charLevel: L }) * 10)));
   ok('...the rows counted off the sheet, and what would settle it', (jewel?.why ?? '').includes(`${levelled.length} author a level`)
     && /WHAT SETTLES IT/.test(jewel.why) && /logged level=0/.test(jewel.why));
@@ -1503,7 +1506,8 @@ if (on) await (async () => { try {
 } catch (e) { crashed(e); } })();
 
 // --- world loot makes a row only within a band of its level -------------------
-// ent.Hero.generateWorldLootItem@7947 keeps a WorldLoot row (Recipes aside)
+// ent.Hero.generateWorldLootItem@7947 (build 25959898's; a server-only stub on
+// build 26954612) keeps a WorldLoot row (Recipes aside)
 // only when its level R lies in [L + WorldLootLevel[0], L + WorldLootLevel[1]]
 // (ops 78-136), L being the roll's level capped at 20 (ops 46-50: after
 // `r9 = round(r22)`, `r14 = 20; if r14 >= r9 skip; r13 = 20; r9 = r13` - the 20
@@ -1524,31 +1528,62 @@ if (on) await (async () => { try {
   const band = eng.cdb.constantFloats('WorldLootLevel');
   ok('the band is the sheet\'s Const.Items.WorldLootLevel, and on this build it is [-2, +1]', JSON.stringify(wl.band) === JSON.stringify(band)
     && band[0] === -2 && band[1] === 1, JSON.stringify(wl.band));
-  ok('the cap is read off generateWorldLootItem by name: 20 (ops 46-50)', wl.cap === 20 && /^ent\.Hero\.generateWorldLootItem@\d+$/.test(wl.capAt ?? ''), JSON.stringify(wl));
+  // THE CAP IS READ WHERE THE CLIENT HOLDS THE BODY. From build 26790459 on
+  // the client keeps generateWorldLootItem only as a server-only stub (a
+  // throw, no return), and nothing else of it to read the cap from. Which of
+  // the two this install is, the test reads off the bytecode itself; where
+  // it is a stub the bench is held to what it prices instead, and to saying
+  // why.
+  const code = readHlb(requireBoot([]));
+  const gen = code.functions.find((f) => code.nameOf(f.findex) === 'ent.Hero.generateWorldLootItem');
+  const stub = !!gen && gen.ops.at(-1)?.op === 'Throw' && !gen.ops.some((o) => o.op === 'Ret');
+  ok('premise: this client holds generateWorldLootItem, as its body or as a server-only stub', !!gen);
   const at = (id, C, e = eng) => e.cat.instanceLevel(e.cat.itemById.get(id), { charLevel: C });
-  // The capture's two necklaces, and the rows beside them.
-  ok('a level-15 world-loot necklace is priced at 17 on a level-25 character - what the capture logged worn',
-    at('Necklace_Z2_Mp', 25) === 17 && at('Necklace_Z2_Ap', 25) === 17, `${at('Necklace_Z2_Mp', 25)} ${at('Necklace_Z2_Ap', 25)}`);
-  ok('...at your level while you are inside its band (16 at 16, 15 at 15)', at('Necklace_Z2_Mp', 16) === 16 && at('Necklace_Z2_Mp', 15) === 15);
-  ok('...and at its row under --drops authored', at('Necklace_Z2_Mp', 25, flat) === 15);
-  ok('the level-6 necklace stops at 8, the old 260 nowhere', at('Necklace_Z1_Cri', 25) === 8);
-  // A row whose band reaches the cap is rolled at every level above it: the
-  // inferred half (the server hands the item the loot level it rolled at).
   const ringlet = cat.itemById.get('Finger_Z2_Cri');
-  ok('a ring authored 20, whose band reaches the cap, is priced at your level (the inferred half)', ringlet?.level === 20 && at('Finger_Z2_Cri', 25) === 25
-    && cat.maxInstanceLevel(ringlet) === Infinity);
-  // Crafted keeps its recipe's level, scaled or not.
-  ok('a crafted necklace keeps its row', at('Necklace_Z2RCraft', 25) === cat.itemById.get('Necklace_Z2RCraft').level);
-  // The band is not a jewellery rule: a world-loot armour row is held to it too,
-  // and a faction or table drop is not.
   const looted = eng.cdb.lines('item').filter((i) => i.level != null && !cat.isCrafted(i.id)
     && (cat.isArmorType(i.type) || cat.isJewelleryType(i.type))
     && (cat.release(i).sources ?? []).length && cat.release(i).sources.every((x) => x.kind === 'world-loot'));
-  const expect = (i, C) => Math.max(i.level, Math.min(C, i.level - band[0] >= wl.cap ? Infinity : i.level - band[0]));
-  ok('premise: world-loot armour and jewellery rows exist on both sides of the cap', looted.some((i) => cat.isArmorType(i.type) && i.level - band[0] < wl.cap)
-    && looted.some((i) => i.level - band[0] >= wl.cap), String(looted.length));
-  ok('every world-loot row is priced at your level up to its band\'s top', looted.every((i) => at(i.id, 25) === expect(i, 25) && at(i.id, 10) === expect(i, 10)),
-    looted.filter((i) => at(i.id, 25) !== expect(i, 25) || at(i.id, 10) !== expect(i, 10)).map((i) => `${i.id}:${at(i.id, 25)}/${expect(i, 25)}`).slice(0, 6).join(' '));
+  if (!stub) {
+    ok('the cap is read off generateWorldLootItem by name: 20 (ops 46-50)', wl.cap === 20 && /^ent\.Hero\.generateWorldLootItem@\d+$/.test(wl.capAt ?? ''), JSON.stringify(wl));
+    // The capture's two necklaces, and the rows beside them.
+    ok('a level-15 world-loot necklace is priced at 17 on a level-25 character - what the capture logged worn',
+      at('Necklace_Z2_Mp', 25) === 17 && at('Necklace_Z2_Ap', 25) === 17, `${at('Necklace_Z2_Mp', 25)} ${at('Necklace_Z2_Ap', 25)}`);
+    ok('...at your level while you are inside its band (16 at 16, 15 at 15)', at('Necklace_Z2_Mp', 16) === 16 && at('Necklace_Z2_Mp', 15) === 15);
+    ok('...and at its row under --drops authored', at('Necklace_Z2_Mp', 25, flat) === 15);
+    ok('the level-6 necklace stops at 8, the old 260 nowhere', at('Necklace_Z1_Cri', 25) === 8);
+    // A row whose band reaches the cap is rolled at every level above it: the
+    // inferred half (the server hands the item the loot level it rolled at).
+    ok('a ring authored 20, whose band reaches the cap, is priced at your level (the inferred half)', ringlet?.level === 20 && at('Finger_Z2_Cri', 25) === 25
+      && cat.maxInstanceLevel(ringlet) === Infinity);
+    // Crafted keeps its recipe's level, scaled or not.
+    ok('a crafted necklace keeps its row', at('Necklace_Z2RCraft', 25) === cat.itemById.get('Necklace_Z2RCraft').level);
+    // The band is not a jewellery rule: a world-loot armour row is held to it too,
+    // and a faction or table drop is not.
+    const expect = (i, C) => Math.max(i.level, Math.min(C, i.level - band[0] >= wl.cap ? Infinity : i.level - band[0]));
+    ok('premise: world-loot armour and jewellery rows exist on both sides of the cap', looted.some((i) => cat.isArmorType(i.type) && i.level - band[0] < wl.cap)
+      && looted.some((i) => i.level - band[0] >= wl.cap), String(looted.length));
+    ok('every world-loot row is priced at your level up to its band\'s top', looted.every((i) => at(i.id, 25) === expect(i, 25) && at(i.id, 10) === expect(i, 10)),
+      looted.filter((i) => at(i.id, 25) !== expect(i, 25) || at(i.id, 10) !== expect(i, 10)).map((i) => `${i.id}:${at(i.id, 25)}/${expect(i, 25)}`).slice(0, 6).join(' '));
+  } else {
+    ok('where generateWorldLootItem is a server-only stub the cap is unread, and the reader says that is why',
+      wl.cap === null && wl.capUnread?.why === 'stub' && wl.capUnread.at === `ent.Hero.generateWorldLootItem@${gen.findex}`, JSON.stringify(wl));
+    // What the bench prices instead: a world-loot jewel at its row, at any
+    // level of yours (the capture of 2026-10-13 logged 17 for the level-15
+    // necklaces, on a build whose client held the body), and the same
+    // under --drops authored.
+    ok('...so a level-15 world-loot necklace is priced at its row, 15, on a level-25 character, and on a level-16 one',
+      at('Necklace_Z2_Mp', 25) === 15 && at('Necklace_Z2_Ap', 25) === 15 && at('Necklace_Z2_Mp', 16) === 15 && at('Necklace_Z2_Mp', 25, flat) === 15,
+      `${at('Necklace_Z2_Mp', 25)} ${at('Necklace_Z2_Ap', 25)} ${at('Necklace_Z2_Mp', 16)}`);
+    ok('...the level-6 necklace at 6, the old 260 nowhere', at('Necklace_Z1_Cri', 25) === 6);
+    ok('...and a ring authored 20 at 20, its top unjudged - never Infinity', ringlet?.level === 20 && at('Finger_Z2_Cri', 25) === 20
+      && cat.maxInstanceLevel(ringlet) === null);
+    ok('a crafted necklace keeps its row', at('Necklace_Z2RCraft', 25) === cat.itemById.get('Necklace_Z2RCraft').level);
+    ok('premise: world-loot armour and jewellery rows exist', looted.some((i) => cat.isArmorType(i.type)) && looted.some((i) => cat.isJewelleryType(i.type)), String(looted.length));
+    const expect = (i, C) => (cat.isJewelleryType(i.type) ? i.level : Math.max(C, i.level));
+    ok('every world-loot jewel is priced at its row and world-loot armour at your level, and no top is priced',
+      looted.every((i) => cat.maxInstanceLevel(i) === null && at(i.id, 25) === expect(i, 25) && at(i.id, 10) === expect(i, 10)),
+      looted.filter((i) => cat.maxInstanceLevel(i) !== null || at(i.id, 25) !== expect(i, 25) || at(i.id, 10) !== expect(i, 10)).map((i) => `${i.id}:${at(i.id, 25)}/${expect(i, 25)}`).slice(0, 6).join(' '));
+  }
   const demon = cat.itemById.get('Waist_RDemon_FigCle');
   ok('...while a faction drop authored level 1 still stands at yours', demon && at('Waist_RDemon_FigCle', 25) === 25 && cat.maxInstanceLevel(demon) === Infinity);
 
@@ -1586,9 +1621,16 @@ if (on) await (async () => { try {
   // The entry prints the band and the cap it priced with, not literals.
   const entry = eng.audit.find((a) => /stands where world loot can make it/.test(a.what));
   const off = (n) => (n === 0 ? 'R' : n > 0 ? `R+${n}` : `R-${-n}`);
-  ok('the audit entry\'s band and cap are the reads', !!entry && entry.what.includes(`at most ${off(-band[0])} below level ${wl.cap}`)
-    && entry.what.includes(`where its band reaches ${wl.cap}`) && entry.why.includes(`made at ${off(-band[1])} to ${off(-band[0])}`)
-    && entry.why.includes(`authored ${wl.cap + band[0]} to ${wl.cap + band[1]}`), entry?.what ?? '');
+  if (!stub) {
+    ok('the audit entry\'s band and cap are the reads', !!entry && entry.what.includes(`at most ${off(-band[0])} below level ${wl.cap}`)
+      && entry.what.includes(`where its band reaches ${wl.cap}`) && entry.why.includes(`made at ${off(-band[1])} to ${off(-band[0])}`)
+      && entry.why.includes(`authored ${wl.cap + band[0]} to ${wl.cap + band[1]}`), entry?.what ?? '');
+  } else {
+    ok('the audit entry says the cap is unread, why - the stub, by name - and what the bench prices instead',
+      !!entry && entry.what.includes(`unread on this build (ent.Hero.generateWorldLootItem@${gen.findex} is a server-only stub on this build - the client keeps no body to read the cap from)`)
+        && entry.what.includes('so the bench prices a world-loot jewel at its row and world-loot armour at your level')
+        && entry.why.includes(`Unread here - ent.Hero.generateWorldLootItem@${gen.findex} is a server-only stub`), entry?.what ?? '');
+  }
   // Nothing calls generateWorldLootItem in the client; the caller is an
   // inference from signatures, and the entry says so.
   ok('...and the caller is said to be inferred from the signatures, not read', /taken for its caller from the signatures alone/.test(entry?.why ?? '')
@@ -3811,7 +3853,10 @@ if (on) await (async () => { try {
     const text = fn ? disasm(code, fn.findex) : '';
     ok('GainItem.onStartStep reads the container\'s rarity and writes minRarity and maxRarity',
       /\.rarity\b/.test(text) && /\.minRarity = /.test(text) && /\.maxRarity = /.test(text), fn ? `fn@${fn.findex}` : 'not found');
-    ok('...and the sentence cites that function at its findex on this build', !!fn && said.includes(`st.skill.GainItem.onStartStep@${fn.findex}`));
+    // (By its full name, which names it alone here - the number is a hint:
+    // one set of citations stands on the live build and a preview alike.)
+    ok('...and the sentence cites that function by its full name, which names it alone on this build',
+      !!fn && /\bst\.skill\.GainItem\.onStartStep@\d+/.test(said) && code.functions.filter((f) => code.nameOf(f.findex) === 'st.skill.GainItem.onStartStep').length === 1);
   }
 } catch (e) { crashed(e); } })();
 
@@ -3898,6 +3943,460 @@ if (on) await (async () => { try {
   }
   ok('no node is readable through a status its text only mentions', through.length === 0, through.slice(0, 4).join('; '));
   ok('...and some nodes still read as nothing', readable > 0 && readable < total, `${readable} of ${total}`);
+} catch (e) { crashed(e); } })();
+
+// --- names, as the game fills them ---------------------------------------------
+// A skill's name is the client's $HText.skill (Name): its texts.name filled by
+// makeSkillText against its OWN refs, a name token being a [link] to the row
+// it names; else the raw name of texts.refs.ref, else of the automatic
+// reference DataCache.initSkills builds; else a placeholder. Build 26790459
+// authors 151 names as "::ref_name::"-style templates, and every reader that
+// printed `texts.name ?? id` printed the template. These hold cdb.mjs's port
+// to that rule on rows built for it, to the client's own bytecode on this
+// install, and the printed text to never carrying a template.
+group('names: a skill is named by the client\'s own text rule - a template filled through the rows it names, never printed raw');
+if (on) await (async () => { try {
+  const { skillName, skillNameOf, skillNameGaps, termName, fillLinks } = await import('../src/cdb.mjs');
+  const sheet = (name, lines) => ({ name, columns: [], lines });
+  const empty = ['affinity', 'unit', 'faction', 'icon', 'rarity', 'itemType', 'statusType', 'gameBeat', 'aptitude'];
+  const skills = [
+    { id: 'Fire', texts: { name: 'Fire Bolt' } },
+    { id: 'Fire_Burn', texts: { name: '::ref_name::', refs: { ref: 'Fire' } } },
+    { id: 'Fire_Burn2', texts: { name: '::ref2_name:: Cooldown', refs: { ref: 'Nope_Missing_Row', ref2: 'Fire' } } },
+    { id: 'Chain_A', texts: { name: '::ref_name::', refs: { ref: 'Chain_B' } } },
+    { id: 'Chain_B', texts: { name: '::ref_name::', refs: { ref: 'Fire' } } },
+    { id: 'Loop_Status', texts: { name: '::ref_name::', refs: { ref: 'Loop_Skill' } } },
+    { id: 'Loop_Skill', steps: [{ props: { status: { ref: 'Loop_Status' } } }] },
+    { id: 'Nameless_WithRef', texts: { refs: { ref: 'Fire' } } },
+    { id: 'Nameless_Step', steps: [{ props: { status: { ref: 'Fire' } } }] },
+    { id: 'Nameless_Target' },
+    { id: 'Names_Target', texts: { name: 'Pointer' }, steps: [{ props: { status: { ref: 'Nameless_Target' } } }] },
+    { id: 'Whetstone_Status', texts: { name: '::sourceItemName::' } },
+    { id: 'Valued', texts: { name: '::dmg:: Strike' } },
+    { id: 'Trinket_X', texts: { name: 'the skill row' } },
+    { id: 'Linked', texts: { name: '::ref_name::', refs: { ref: 'Trinket_X' } } },
+    { id: 'Dangling', texts: { name: '::ref3_name::', refs: { ref: 'Fire' } } },
+    // A name is shown through the link pass, so a link it authors is named,
+    // and the letters after a name token are the link's that token becomes.
+    { id: 'Gift_Crit', texts: { name: 'Gift of [CritChance]' } },
+    { id: 'Nameless_LinkRef', texts: { refs: { ref: 'Gift_Crit' } } },
+    { id: 'Linked_Unknown', texts: { name: 'Use [Nowhere_Term]s' } },
+    { id: 'Self_Linked', texts: { name: '[Self_Linked] again' } },
+    { id: 'Fire_Many', texts: { name: '::ref_name::s', refs: { ref: 'Fire' } } },
+    { id: 'Strike', texts: { name: 'Strike' } },
+    { id: 'Strikes_Of', texts: { name: '::ref_name::s of fury', refs: { ref: 'Strike' } } },
+    // A name authored as a declension - the shape gameTerm, statusType and
+    // itemType names have - is read by its `v`; any other shape is no name.
+    { id: 'Declined', texts: { name: { v: 'Ember Bolt', plural: 'Ember Bolts' } } },
+    { id: 'Declined_Ref', texts: { name: '::ref_name::', refs: { ref: 'Declined' } } },
+    { id: 'Nameless_DeclinedRef', texts: { refs: { ref: 'Declined' } } },
+    { id: 'Odd_Shape', texts: { name: { plural: 'Things' } } },
+    { id: 'Numbered', texts: { name: 42 } },
+  ];
+  const raw = { sheets: [sheet('skill', skills), sheet('item', [{ id: 'Trinket_X', texts: { name: 'the item row' } }, { id: 'Hone', texts: { name: 'Honing Stone' } }]),
+    sheet('gameTerm', [{ id: 'Strike', texts: { name: { v: 'Strike', plural: 'Strikes' } } }]), sheet('attribute', [{ id: 'CritChance', name: 'Critical Chance' }]),
+    ...empty.map((n) => sheet(n, []))], customTypes: [] };
+  const c = new Cdb(raw, { game: null, cdbSha: 'x', bootSha: null });
+  ok('a name that is "::ref_name::" is the name of the row texts.refs.ref names', skillName(c, 'Fire_Burn') === 'Fire Bolt', skillName(c, 'Fire_Burn'));
+  ok('..."::ref2_name::" reads the ref2 column, and a name may hold the token among words', skillName(c, 'Fire_Burn2') === 'Fire Bolt Cooldown', skillName(c, 'Fire_Burn2'));
+  ok('...and a name token is a link to that row, so a template two rows deep fills through both', skillName(c, 'Chain_A') === 'Fire Bolt', skillName(c, 'Chain_A'));
+  ok('a row that names nothing takes the raw name of the row texts.refs.ref names (ops 37-53)', skillName(c, 'Nameless_WithRef') === 'Fire Bolt', skillName(c, 'Nameless_WithRef'));
+  ok('...else its automatic reference: the first status a step of its own applies', skillName(c, 'Nameless_Step') === 'Fire Bolt', skillName(c, 'Nameless_Step'));
+  ok('...or, naming none, the first row that names IT', skillName(c, 'Nameless_Target') === 'Pointer', skillName(c, 'Nameless_Target'));
+  const loop = skillNameOf(c, 'Loop_Status');
+  ok('names that lead round in a circle print the row\'s own id, and say so', loop.name === 'Loop_Status' && !loop.resolved && /circle \(Loop_Status -> Loop_Skill -> Loop_Status\)/.test(loop.why), JSON.stringify(loop));
+  const whet = skillNameOf(c, 'Whetstone_Status');
+  ok('"::sourceItemName::" is the live status\'s item: the id without one, and why', whet.name === 'Whetstone_Status' && /item a live status came from/.test(whet.why), JSON.stringify(whet));
+  ok('...and the item\'s name when the caller knows the item', skillName(c, 'Whetstone_Status', { item: 'Hone' }) === 'Honing Stone');
+  ok('a value token in a name is not priced: the id, and why', skillName(c, 'Valued') === 'Valued' && /a value/.test(skillNameOf(c, 'Valued').why));
+  ok('the link walks the sheets in the client\'s order: an id an item holds too is named by the item', skillName(c, 'Linked') === 'the item row', skillName(c, 'Linked'));
+  ok('termName and fillLinks name a skill by the same rule', termName(c, 'Chain_A') === 'Fire Bolt' && fillLinks(c, 'a [Fire_Burn] stack') === 'a Fire Bolt stack');
+  ok('a link a name authors is named, as the shown text\'s link pass names it', skillName(c, 'Gift_Crit') === 'Gift of Critical Chance', skillName(c, 'Gift_Crit'));
+  ok('...in a referenced row\'s raw name too', skillName(c, 'Nameless_LinkRef') === 'Gift of Critical Chance', skillName(c, 'Nameless_LinkRef'));
+  ok('...a link no walked sheet holds is its id, the letters after it dropped, as the link pass prints it', skillName(c, 'Linked_Unknown') === 'Use Nowhere_Term', skillName(c, 'Linked_Unknown'));
+  const selfLinked = skillNameOf(c, 'Self_Linked');
+  ok('...and a name that links back to its own row stops at the circle, as a name token does',
+    !selfLinked.resolved && selfLinked.cause === 'cycle' && selfLinked.name === 'Self_Linked', JSON.stringify(selfLinked));
+  ok('the letters after a name token are the link\'s it becomes: a skill\'s name drops them, a declining term takes its form',
+    skillName(c, 'Fire_Many') === 'Fire Bolt' && skillName(c, 'Strikes_Of') === 'Strikes of fury', `${skillName(c, 'Fire_Many')} | ${skillName(c, 'Strikes_Of')}`);
+  ok('a name authored as a declension is its `v` form - as a row\'s own name, through a name token, a link and a nameless row\'s ref',
+    skillName(c, 'Declined') === 'Ember Bolt' && skillName(c, 'Declined_Ref') === 'Ember Bolt' && fillLinks(c, 'an [Declined] hit') === 'an Ember Bolt hit'
+      && skillName(c, 'Nameless_DeclinedRef') === 'Ember Bolt',
+    `${skillName(c, 'Declined')} | ${skillName(c, 'Declined_Ref')} | ${fillLinks(c, 'an [Declined] hit')} | ${skillName(c, 'Nameless_DeclinedRef')}`);
+  const odd = skillNameOf(c, 'Odd_Shape');
+  ok('...and a name of any other shape is no name: the id, with what the shape is, never "[object Object]"',
+    !odd.resolved && odd.cause === 'shape' && odd.name === 'Odd_Shape' && /an object with no text `v` form \(plural\)/.test(odd.why)
+      && skillNameOf(c, 'Numbered').cause === 'shape' && /a number/.test(skillNameOf(c, 'Numbered').why)
+      && skills.every((s) => !/\[object Object\]/.test(skillName(c, s.id))), `${JSON.stringify(odd)} ${JSON.stringify(skillNameOf(c, 'Numbered'))}`);
+  ok('skillNameGaps lists the templated, linking or misshapen names the rule leaves at the id, and nothing else',
+    JSON.stringify(skillNameGaps(c).map((g) => g.id).sort()) === JSON.stringify(['Dangling', 'Loop_Status', 'Numbered', 'Odd_Shape', 'Self_Linked', 'Valued', 'Whetstone_Status']), JSON.stringify(skillNameGaps(c).map((g) => g.id)));
+  // What stopped each, as a word bench update routes by: a circle and a live
+  // item's name are the data's and the game's, a missing ref and a value
+  // token a reader's or a row's to answer.
+  const { NAME_GAP_NOTES } = await import('../src/cdb.mjs');
+  const causes = Object.fromEntries(skillNameGaps(c).map((g) => [g.id, g.cause]));
+  ok('...each with its cause: a circle, a live item, a missing ref, a value',
+    JSON.stringify(causes) === JSON.stringify({ Loop_Status: 'cycle', Whetstone_Status: 'source-item', Valued: 'value', Dangling: 'missing-ref', Self_Linked: 'cycle', Odd_Shape: 'shape', Numbered: 'shape' }), JSON.stringify(causes));
+  ok('...and a circle and a live item are notes, a missing ref, a value and a shape no reader takes are not',
+    NAME_GAP_NOTES.has('cycle') && NAME_GAP_NOTES.has('source-item') && !NAME_GAP_NOTES.has('missing-ref') && !NAME_GAP_NOTES.has('value') && !NAME_GAP_NOTES.has('no-row')
+      && !NAME_GAP_NOTES.has('shape'));
+  ok('a nameless row that takes its name through the circle carries the circle\'s cause, and a filled name none',
+    !skillNameOf(c, 'Loop_Skill').resolved && skillNameOf(c, 'Loop_Skill').cause === 'cycle' && skillNameOf(c, 'Chain_A').cause === null,
+    JSON.stringify([skillNameOf(c, 'Loop_Skill'), skillNameOf(c, 'Chain_A').cause]));
+
+  // The port against the client on this install: the Name case reads texts.name
+  // through makeSkillText, then texts.refs.ref's name, then getSkillRef; and the
+  // token regex makeSkillText is built with is the one the port uses.
+  const code = readHlb(requireBoot([]));
+  const { disasm } = await import('../src/lib/hl.mjs');
+  const named = (n) => code.functions.find((f) => code.nameOf(f.findex) === n);
+  const sk = named('$HText.skill');
+  const text = sk ? disasm(code, sk.findex) : '';
+  ok('$HText.skill fills texts.name through makeSkillText, then takes texts.refs.ref\'s name, then getSkillRef\'s',
+    /\$HText\.makeSkillText@\d+/.test(text) && /\$Skill_texts_refs_Impl_\.get_ref@\d+/.test(text) && /\$HSkill\.getSkillRef@\d+/.test(text)
+      && text.indexOf('makeSkillText') < text.indexOf('get_ref') && text.indexOf('get_ref') < text.indexOf('getSkillRef'), sk ? `fn@${sk.findex}` : 'not found');
+  const mst = named('$HText.makeSkillText');
+  const regexGlobal = mst ? /r\d+ = global@(\d+) :String ; L\d+\n[^\n]*\n[^\n]*\$EReg\.__constructor__/.exec(disasm(code, mst.findex))?.[1] : null;
+  const regexText = regexGlobal != null ? code.strings[code.constants.find((k) => k.global === Number(regexGlobal))?.fields?.[0]] : null;
+  ok('makeSkillText maps the token regex the port fills', regexText === '::(-?)(ref([\\d]*)_)?([a-zA-Z]+)([\\d]*)(%?)(#?)::', JSON.stringify(regexText));
+  // The link pass the shown text goes through is one pass - the second of the
+  // port's deliberate differences rests on it: formatTextToFmt maps the link
+  // regex once, and the closure's skill branch hands $HText.skill's string
+  // back with no link pass of its own (only the achievement branch formats
+  // its text again).
+  const ftf = named('ui.$BaseUI.formatTextToFmt');
+  const ftfText = ftf ? disasm(code, ftf.findex) : '';
+  const strOf = (g) => code.strings[code.constants.find((k) => k.global === Number(g))?.fields?.[0]];
+  const maps = [...ftfText.matchAll(/r\d+ = global@(\d+) :String ; L\d+\n[^\n]*\n[^\n]*\$EReg\.__constructor__[^\n]*\n(?:[^\n]*\n)*?[^\n]*&fn@(\d+)[^\n]*\n[^\n]*EReg\.map@/g)]
+    .map((m) => ({ re: strOf(m[1]), fn: Number(m[2]) }));
+  const linkMaps = maps.filter((m) => m.re === '\\[([!;A-Za-z0-9][A-Za-z0-9_]+)(-([A-Za-z0-9_]+))?\\]([A-Za-z]*)');
+  const linkText = linkMaps.length === 1 ? disasm(code, linkMaps[0].fn) : '';
+  const skillAt = linkText.search(/\$HText\.skill@\d+\(/);
+  const skillBranch = skillAt < 0 ? '' : linkText.slice(skillAt, skillAt + Math.max(0, linkText.slice(skillAt).search(/cdb\.IndexId\.resolve@/)));
+  ok('the game links a shown text once: formatTextToFmt maps the link regex one time, and the closure\'s skill branch links nothing again',
+    linkMaps.length === 1 && skillBranch.length > 0 && /\bret r\d+/.test(skillBranch) && !/formatTextToFmt|EReg\.map@/.test(skillBranch),
+    `${maps.length} maps, ${linkMaps.map((m) => `fn@${m.fn}`).join(', ')}; skill branch ${skillBranch.length} chars`);
+
+  // The installed data: no name the rule fills is a template, and every
+  // "::ref_name::" whose ref names itself plainly reads that name.
+  const templated = cdb.lines('skill').filter((s) => typeof s.texts?.name === 'string' && /::/.test(s.texts.name));
+  ok('on this install no skill name the bench prints holds a template', templated.every((s) => !/::/.test(skillName(cdb, s.id))),
+    templated.filter((s) => /::/.test(skillName(cdb, s.id))).map((s) => s.id).join(', ') || `${templated.length} templated`);
+  // ...and a name that authors a link prints what the link pass makes of it.
+  const linking = cdb.lines('skill').filter((s) => typeof s.texts?.name === 'string' && !/::/.test(s.texts.name)
+    && /\[[!;A-Za-z0-9][A-Za-z0-9_]+(?:-[A-Za-z0-9_]+)?\]/.test(s.texts.name));
+  ok('...and each name that authors a link prints as the link pass names it, never as a raw [id]',
+    linking.every((s) => skillName(cdb, s.id) === fillLinks(cdb, s.texts.name) && !/\[[!;A-Za-z0-9][A-Za-z0-9_]+\]/.test(skillName(cdb, s.id))),
+    linking.filter((s) => skillName(cdb, s.id) !== fillLinks(cdb, s.texts.name)).map((s) => `${s.id}: ${skillName(cdb, s.id)}`).join(', ') || `${linking.length} linking names`);
+  const plain = templated.filter((s) => s.texts.name === '::ref_name::' && typeof cdb.byId('skill').get(s.texts?.refs?.ref)?.texts?.name === 'string'
+    && !/::/.test(cdb.byId('skill').get(s.texts.refs.ref).texts.name) && !['gameTerm', 'attribute', 'affinity', 'unit', 'faction', 'icon', 'item', 'rarity', 'itemType'].some((n) => cdb.byId(n).has(s.texts.refs.ref)));
+  ok('...and each "::ref_name::" whose ref has a plain name reads that name', plain.every((s) => skillName(cdb, s.id) === cdb.byId('skill').get(s.texts.refs.ref).texts.name),
+    `${plain.length} rows`);
+} catch (e) { crashed(e); } })();
+
+// --- a sheet a build drops ----------------------------------------------------
+// Every templated name walks the link sheets in the client's order, and
+// gameTerm .. itemType come before skill. Cdb.sheet throws on a sheet that is
+// not there, so a build that dropped `icon` or `faction` stopped bench update
+// before its WORK LIST over a name. A sheet that is not shipped holds no row:
+// the walk goes past it as past an empty one, and the schema diff says it went.
+// Whether the installed data authors templated names at all is the build's
+// (none did before build 26790459), so the names that walk those sheets are
+// rows built for it; what the installed sheets hold is compared as it is.
+group('names: a sheet the build does not ship is walked past as an empty one, and no name read stops over it');
+if (on) await (async () => { try {
+  const { Cdb, skillName, skillNameGaps, termName } = await import('../src/cdb.mjs');
+  const shaped = (base, drop, how) => new Cdb({
+    ...base.raw,
+    sheets: how === 'gone'
+      ? base.raw.sheets.filter((s) => s.name !== drop && !s.name.startsWith(`${drop}@`))
+      : base.raw.sheets.map((s) => (s.name === drop ? { ...s, lines: [] } : s)),
+  }, { ...base.meta });
+  const gapIds = (c) => skillNameGaps(c).map((g) => `${g.id}: ${g.why}`).sort().join('\n');
+  // Templated names whose links walk faction and icon - each holds an id a
+  // name links, which it names first - and names the rule leaves at the id
+  // (a circle, a ref the row does not have), so there are gaps to keep.
+  const sheet = (name, lines) => ({ name, columns: [], lines });
+  const fixture = new Cdb({ sheets: [
+    sheet('skill', [
+      { id: 'Bee', texts: { name: 'Bee Sting' } },
+      { id: 'Sword_Mark', texts: { name: 'Sword Skill' } },
+      { id: 'Sting_Status', texts: { name: '::ref_name::', refs: { ref: 'Bee' } } },
+      { id: 'Mark_Cooldown', texts: { name: '::ref_name:: Cooldown', refs: { ref: 'Sword_Mark' } } },
+      { id: 'Loop_A', texts: { name: '::ref_name::', refs: { ref: 'Loop_B' } } },
+      { id: 'Loop_B', texts: { name: '::ref_name::', refs: { ref: 'Loop_A' } } },
+      { id: 'Dangling', texts: { name: '::ref2_name::', refs: { ref: 'Bee' } } },
+    ]),
+    sheet('faction', [{ id: 'Bee', texts: { name: 'Apix' } }, { id: 'World' }]),
+    sheet('icon', [{ id: 'Sword_Mark', name: 'Sword' }, { id: 'Shield', name: 'Shield' }]),
+    ...['gameTerm', 'attribute', 'affinity', 'unit', 'item', 'rarity', 'itemType', 'statusType', 'gameBeat', 'aptitude'].map((n) => sheet(n, [])),
+  ], customTypes: [] }, { game: null, cdbSha: 'x', bootSha: null });
+  const fixtureGaps = gapIds(fixture);
+  ok('premise: the rows built for it have names the rule leaves at the id, and names that link a faction and an icon row first',
+    fixtureGaps.split('\n').length === 3 && skillName(fixture, 'Sting_Status') === 'Apix' && skillName(fixture, 'Mark_Cooldown') === 'Sword Cooldown',
+    `${fixtureGaps} | ${skillName(fixture, 'Sting_Status')} | ${skillName(fixture, 'Mark_Cooldown')}`);
+  for (const [drop, id, past] of [['faction', 'Sting_Status', 'Bee Sting'], ['icon', 'Mark_Cooldown', 'Sword Skill Cooldown']]) {
+    const gone = shaped(fixture, drop, 'gone');
+    const emptied = shaped(fixture, drop, 'empty');
+    let gaps = null;
+    try { gaps = gapIds(gone); } catch (e) { gaps = `THROWS ${e.message}`; }
+    ok(`without ${drop}, the rows' name gaps are read, and they are the full rows'`, gaps === fixtureGaps, String(gaps).slice(0, 200));
+    ok(`...and a name that linked a ${drop} row is named as past an empty ${drop}: by the next sheet that holds the id`,
+      skillName(gone, id) === past && skillName(emptied, id) === past, `${skillName(gone, id)} / ${skillName(emptied, id)}`);
+  }
+  // The installed sheets, as they are.
+  const full = gapIds(cdb);
+  for (const drop of ['icon', 'faction']) {
+    const gone = shaped(cdb, drop, 'gone');
+    const emptied = shaped(cdb, drop, 'empty');
+    ok(`premise: without ${drop}, the sheet read throws as it always has`, (() => { try { gone.sheet(drop); return false; } catch { return true; } })());
+    let gaps = null;
+    try { gaps = gapIds(gone); } catch (e) { gaps = `THROWS ${e.message}`; }
+    ok(`without ${drop}, the name gaps are read, and they are the full data's`, gaps === full, String(gaps).slice(0, 200));
+    // An id the dropped sheet holds: printed as the walk prints it past an
+    // EMPTY sheet - the next sheet's name, or nothing when no sheet has it.
+    const ids = cdb.lines(drop).map((r) => r.id);
+    const differ = ids.filter((id) => termName(gone, id) !== termName(emptied, id));
+    ok(`without ${drop}, each of its ${ids.length} ids prints as it does past an empty ${drop} sheet`, ids.length > 0 && differ.length === 0, differ.slice(0, 5).join(', '));
+    const onlyThere = ids.filter((id) => termName(emptied, id) == null);
+    ok(`...an id only ${drop} held is no link at all, and one a later sheet holds prints that sheet's name`,
+      onlyThere.every((id) => termName(gone, id) === null) && ids.filter((id) => termName(emptied, id) != null).every((id) => termName(gone, id) != null),
+      `${onlyThere.length} only in ${drop}`);
+  }
+} catch (e) { crashed(e); } })();
+
+// The text the UI serves and the text the command line prints are one port
+// (src/text.mjs): a rune's sentence, a description, an affix line.
+group('names: the UI and the command line fill text with one port, and a rune\'s sentence prints filled');
+if (on) await (async () => { try {
+  const api = await import('../ui/api.mjs');
+  const text = await import('../src/text.mjs');
+  const names = await import('../src/cdb.mjs');
+  ok('ui/api.mjs serves src/text.mjs\'s filler and cdb.mjs\'s links, not copies', api.fillDesc === text.fillDesc && api.affixLine === text.affixLine
+    && api.MISS === text.MISS && api.fillLinks === names.fillLinks && api.resolveTerm === names.termName);
+  const sk = cdb.byId('skill');
+  // A description whose ref names a templated row prints that row's filled
+  // name - the UI read "::ref_name::" there.
+  const host = cdb.lines('skill').find((s) => /::ref1?_name::/.test(s.texts?.desc ?? '') && /::/.test(sk.get(s.texts?.refs?.ref)?.texts?.name ?? '')
+    && names.skillNameOf(cdb, s.texts.refs.ref).resolved);
+  if (host) {
+    const filled = text.fillDesc(cdb, host.texts.desc, { skillRow: host, own: host.vars ?? {} });
+    ok('a description naming a row whose own name is a template prints the name it fills to', filled.includes(names.skillName(cdb, host.texts.refs.ref)) && !/::ref\d*_name::/.test(filled), `${host.id}: ${filled}`);
+  }
+  const runeTexts = cdb.lines('skill').flatMap((s) => (s.mastery ?? []).filter((m) => /::/.test(m.text?.desc ?? ''))
+    .map((m) => ({ s, m, out: text.fillDesc(cdb, m.text.desc, { own: { ...(m.props ?? {}), ...(s.vars ?? {}), ...(m.vars ?? {}) }, skillRow: s, rank: 1, runes: new Set([m.id]) }) })));
+  ok('no rune sentence filled for the command line keeps a name or a ref token', runeTexts.length > 0 && runeTexts.every((r) => !/::(ref\d*_)?name::|::ref\d*_[a-zA-Z]+::/.test(r.out)),
+    runeTexts.filter((r) => /::(ref\d*_)?name::|::ref\d*_[a-zA-Z]+::/.test(r.out)).slice(0, 3).map((r) => `${r.m.id}: ${r.out}`).join(' | ') || `${runeTexts.length} rune texts`);
+} catch (e) { crashed(e); } })();
+
+// A rune's sentence is printed filled, and filling turns its `[Rage]` into
+// "Rage". The skill plan files a skill whose unread rune promises a pool the
+// build does not track as "resource" - and it read the pool off the FILLED
+// sentence, so once runes were filled no rune named a pool and none was filed
+// as one. The rule is held on the installed rows: a build that files a skill
+// as "rune", and a pool some rune of the data names by link that this build
+// does not track, written into that skill's unread rune.
+group('a rune promising a pool the build does not track files its skill as "resource" - the pool read off the rune\'s authored [link], not its filled sentence');
+if (on) await (async () => { try {
+  const probe = createEngine({ quiet: true });
+  const main = probe.cat.combatSlots().find((s) => /Weapon1/.test(s.id));
+  const POOL = /\[(Rage|Spark|ComboPoint)\]/g;
+  const linked = [...new Set(cdb.lines('skill').flatMap((s) => (s.mastery ?? []).flatMap((m) => [...String(m.text?.desc ?? '').matchAll(POOL)].map((x) => x[1]))))];
+  let found = null;
+  for (const cls of probe.cat.classes) {
+    for (const c of probe.cat.candidates(main.id, { aptitude: cls.aptitude, charLevel: 25 }).slice(0, 8)) {
+      const l = emptyLoadout(probe.cat, cls.unit, 25);
+      l.gear[main.id] = { item: c.item.id, rarity: c.rarity, stars: probe.cat.maxStars(c.item, c.rarity) };
+      pruneIllegal(probe.cat, l);
+      const ev = probe.evaluate(l);
+      const u = ev.throughput.unmodelled.find((x) => x.kind === 'rune' && x.runePromises?.length);
+      const pool = linked.find((p) => !(ev.rotation.resources?.tracked ?? []).includes(p));
+      if (u && pool) { found = { l, u, pool, where: `${cls.unit} ${c.item.id}` }; break; }
+    }
+    if (found) break;
+  }
+  ok('premise: a build files a skill as "rune", and a pool a rune of the data names by link is one that build does not track',
+    !!found, `pools named by link: ${linked.join(', ') || 'none'}`);
+  if (found) {
+    const { l, u, pool, where } = found;
+    const runeId = u.runePromises[0].id;
+    // A fresh engine, its rune rewritten before anything reads it: the rune
+    // now promises the pool, in the data's own link form.
+    const eng = createEngine({ quiet: true });
+    const rune = (eng.cdb.byId('skill').get(u.id)?.mastery ?? []).find((m) => m.id === runeId);
+    rune.text = { ...(rune.text ?? {}), desc: `${rune.text?.desc ?? ''} Generates 5 [${pool}].` };
+    const after = eng.evaluate(l).throughput.unmodelled.find((x) => x.id === u.id);
+    const said = after?.runePromises?.find((r) => r.id === runeId)?.desc ?? '';
+    ok(`premise: filled, the rune's sentence on ${u.id} (${where}) says the pool without its link`, !!said && !said.includes(`[${pool}]`) && said.includes('Generates 5'), said);
+    ok(`...and the skill is filed "resource": the rune promises ${pool}, which this build does not track`, after?.kind === 'resource', `${after?.kind}: ${after?.why?.slice(0, 160)}`);
+  }
+} catch (e) { crashed(e); } })();
+
+// --- what sheet prints of a build, filled --------------------------------------------
+// A name the rule fills is only filled where a reader asks the rule: the
+// Rogue's combo bank read its status's raw texts.name, and sheet printed
+// "1.6 stacks of ::ref_name:: spent per finisher" while skillName said
+// "Improved Mixture". So what the printers print is held, not what the rule
+// returns: every class, each talent tree root with one of its branches at
+// full points (pruned to what the client allows), on one main hand of each
+// weapon type, evaluated and rendered as sheet renders it (the DAMAGE and
+// ROTATION blocks) - no template token outside the "double-quoted" text the
+// smoke gate also lets through, where the bench quotes a row's own words.
+group('names: what sheet prints of a build holds no raw template - every class, each talent tree branch, one main hand of each weapon type');
+if (on) await (async () => { try {
+  const { skillName } = await import('../src/cdb.mjs');
+  const fmt = await import('../src/format.mjs');
+  const engine = createEngine({ quiet: true });
+  const { cat } = engine;
+  const TOKEN = /::[A-Za-z0-9_%#-]+::/g;
+  const unquote = (text) => text.replace(/"(?:[^"\\]|\\.)*"/g, '""');
+  const main = cat.combatSlots().find((s) => /Weapon1/.test(s.id));
+  let runs = 0;
+  const fails = [];
+  const hits = [];
+  const banks = [];
+  for (const cls of cat.classes) {
+    const tree = engine.talents.treeFor(cls.unit);
+    const roots = tree.nodes.filter((n) => n.branch === 'Root');
+    const allocs = roots.flatMap((root) => {
+      const i0 = tree.nodes.indexOf(root);
+      const next = tree.nodes.findIndex((n, i) => i > i0 && n.branch === 'Root');
+      const own = tree.nodes.slice(i0, next < 0 ? undefined : next);
+      return [...new Set(own.map((n) => n.branch).filter((b) => b !== 'Root'))].map((branch) => ({
+        label: `${root.skill}/${branch}`,
+        talents: Object.fromEntries([[root.skill, 1], ...own.filter((n) => n.branch === branch)
+          .map((n) => [n.skill, cdb.byId('skill').get(n.skill)?.props?.talent?.maxPoints ?? 1])]),
+      }));
+    });
+    const byType = new Map();
+    for (const c of cat.candidates(main.id, { aptitude: cls.aptitude, charLevel: 25 })) if (!byType.has(c.item.type)) byType.set(c.item.type, c);
+    for (const c of byType.values()) {
+      for (const a of allocs) {
+        const l = emptyLoadout(cat, cls.unit, 25);
+        l.gear[main.id] = { item: c.item.id, rarity: c.rarity, stars: cat.maxStars(c.item, c.rarity) };
+        l.talents = { ...a.talents };
+        pruneIllegal(cat, l);
+        const where = `${cls.unit} ${c.item.id} ${a.label}`;
+        let ev;
+        try { ev = engine.evaluate(l); } catch (e) { fails.push(`${where}: ${e.message}`); continue; }
+        runs++;
+        const printed = `${fmt.damageBlock(ev)}\n${fmt.throughputBlock(engine, ev, { goal: 'dps' })}`;
+        for (const line of printed.split('\n')) for (const m of unquote(line).match(TOKEN) ?? []) hits.push(`${where}: ${m} in "${line.trim().slice(0, 100)}"`);
+        if (ev.rotation?.comboBank) banks.push({ where, ...ev.rotation.comboBank });
+      }
+    }
+  }
+  ok('premise: every class, talent branch and weapon type is evaluated', runs > 100 && fails.length === 0, `${runs} evaluated; ${fails.slice(0, 3).join(' | ')}`);
+  ok('no line sheet prints of them holds a template token outside quoted text', hits.length === 0, `${hits.length}: ${[...new Set(hits)].slice(0, 3).join(' | ')}`);
+  // The reader that printed one: the bank a finisher spends is named as the
+  // client names its status (Improved Mixture's, on the Rogue's poison
+  // branch, on build 26790459).
+  ok('the bank a finisher spends is named by the client\'s rule for its status', banks.every((b) => b.name === skillName(cdb, b.status)),
+    banks.filter((b) => b.name !== skillName(cdb, b.status)).slice(0, 2).map((b) => `${b.where}: ${b.name} vs ${skillName(cdb, b.status)}`).join(' | ')
+      || `${banks.length} builds bank`);
+} catch (e) { crashed(e); } })();
+
+// An infusion is printed by the name its catalog entry and its set reader
+// give it - the sheet's infusion block, the refusals, the UI, the gap rows -
+// and both read texts.name raw. No infusion on the installed rows needs the
+// rule (each name is plain text), so the rows are made to: a fresh copy of the
+// data whose first infusion authors a linked name, as ten skill rows do.
+group('names: an infusion is named by the client\'s rule - in the catalog, by its set reader, and as the sheet lists its set');
+if (on) await (async () => { try {
+  const names = await import('../src/cdb.mjs');
+  const { buildInfusionPlan } = await import('../src/infusion.mjs');
+  const { infusionSets } = await import('../src/loadout.mjs');
+  const LINKED = /\[[!;A-Za-z0-9][A-Za-z0-9_]+(-[A-Za-z0-9_]+)?\][A-Za-z]*/;
+  const fresh = loadCdb({ quiet: true });
+  const pattern = fresh.lines('item').find((it) => it.type === 'InfusionPattern' && fresh.byId('skill').get(it.props?.ref?.skill));
+  const donor = fresh.lines('skill').find((s) => typeof s.texts?.name === 'string' && LINKED.test(s.texts.name) && names.skillNameOf(fresh, s.id).resolved);
+  ok('premise: an infusion pattern names a skill row, and a skill row authors a linked name the rule fills', !!pattern && !!donor, `${pattern?.id} ${donor?.id}`);
+  const id = pattern.props.ref.skill;
+  const row = fresh.byId('skill').get(id);
+  row.texts = { ...(row.texts ?? {}), name: donor.texts.name };
+  const want = names.skillName(fresh, id);
+  ok(`premise: the rule fills ${id}'s name, now ${JSON.stringify(donor.texts.name)}, to text with no link in it`, want !== donor.texts.name && !LINKED.test(want), want);
+  const cat = buildCatalog(fresh, buildContext(fresh));
+  ok('the catalog names the infusion by the rule', cat.infusions.get(id)?.name === want, cat.infusions.get(id)?.name);
+  // The set reader, over the copy's rows; the profiles it asks are the
+  // install's, which the name does not touch.
+  const eng = createEngine({ quiet: true });
+  const read = buildInfusionPlan(fresh, cat, eng.combat, eng.plan).read(id, 1);
+  ok('...and so does its set reader, whose name opens the gap row a set leaves', read?.name === want, read?.name);
+  const l = emptyLoadout(cat, 'Mage', 25);
+  const armour = cat.combatSlots().filter((s) => !/Weapon/.test(s.id)).slice(0, 2);
+  for (const s of armour) l.gear[s.id] = { item: 'Any', infusion: id };
+  const sets = infusionSets(cat, l);
+  ok('...and the set a build wears is listed under it, as the sheet\'s infusion block and the refusals print it', armour.length === 2 && sets.length === 1 && sets[0].name === want, JSON.stringify(sets.map((x) => x.name)));
+} catch (e) { crashed(e); } })();
+
+// --- which row a description's ref token reads ------------------------------------
+// One rule for names and descriptions: the client's fn@23369 (build 26790459) reads texts.refs
+// by column, and a row with no texts.refs reads its automatic reference
+// ($HSkill.getSkillRef) for ref_/ref1_ and nothing else. The description
+// filler used to read a row's status steps at any index instead and never the
+// back-reference, so a status's own text that quotes the skill laying it
+// printed "?" where the game prints the figure.
+group('names: a description\'s ref token reads the row the client\'s rule names - texts.refs by column, else the automatic reference for the first only');
+if (on) await (async () => { try {
+  const { Cdb, skillRef } = await import('../src/cdb.mjs');
+  const text = await import('../src/text.mjs');
+  const sheet = (name, lines) => ({ name, columns: [], lines });
+  const rows = [
+    { id: 'Lay', texts: { name: 'Lay Down' }, vars: { dmg: 3 }, steps: [{ props: { status: { ref: 'Lay_Status' } } }] },
+    { id: 'Lay_Status', texts: { name: 'Laid', desc: 'From ::ref_name::, ::ref1_name:: again; not ::ref2_name::.' } },
+    { id: 'Two', texts: { name: 'Two Steps' }, steps: [{ props: { status: { ref: 'Two_A' } } }, { props: { status: { ref: 'Two_B' } } }] },
+    { id: 'Two_A', texts: { name: 'First' } },
+    { id: 'Two_B', texts: { name: 'Second' } },
+    { id: 'Cols', texts: { name: 'Cols', refs: { ref2: 'Two_B' } } },
+  ];
+  const c = new Cdb({ sheets: [sheet('skill', rows), ...['gameTerm', 'attribute', 'affinity', 'unit', 'faction', 'icon', 'item', 'rarity', 'itemType', 'statusType', 'gameBeat', 'aptitude'].map((n) => sheet(n, []))] }, { game: null });
+  const fill = (id, desc) => { const notes = []; return { out: text.fillDesc(c, desc, { skillRow: c.byId('skill').get(id), notes }), notes }; };
+  ok('a row with no texts.refs reads, for ref_ and ref1_, the row that names it, and prints no row for ref2_',
+    fill('Lay_Status', c.byId('skill').get('Lay_Status').texts.desc).out === `From Lay Down, Lay Down again; not ${text.MISS}.`, fill('Lay_Status', c.byId('skill').get('Lay_Status').texts.desc).out);
+  ok('...a row whose steps lay statuses reads its first, and only for the first token', fill('Two', '::ref_name:: / ::ref2_name::').out === `First / ${text.MISS}`, fill('Two', '::ref_name:: / ::ref2_name::').out);
+  ok('...a row with texts.refs reads them by column, and never its automatic reference', fill('Cols', '::ref_name:: / ::ref2_name::').out === `${text.MISS} / Second`, fill('Cols', '::ref_name:: / ::ref2_name::').out);
+  ok('...and the reference it reads is cdb.mjs\'s, the one names use', skillRef(c, 'Lay_Status')?.id === 'Lay' && skillRef(c, 'Two')?.id === 'Two_A');
+  // The installed rows the two rules split on: a status whose text quotes the
+  // skill that lays it.
+  const quoted = cdb.lines('skill').filter((s) => s.texts?.refs == null && skillRef(cdb, s.id)
+    && /::ref1?_(?!name::)[a-zA-Z]+\d*%?::/.test(s.texts?.desc ?? '') && !(s.steps ?? []).some((st) => st.props?.status?.ref));
+  const left = quoted.filter((s) => { const notes = []; text.fillDesc(cdb, s.texts.desc, { skillRow: s, own: s.vars ?? {}, notes }); return notes.some((n) => /references no status/.test(n.why)); });
+  ok('on this install, every status text that quotes the row laying it reads that row', left.length === 0, `${quoted.length} rows (${quoted.slice(0, 4).map((s) => `${s.id} <- ${skillRef(cdb, s.id).id}`).join(', ')}); left: ${left.map((s) => s.id).join(', ')}`);
+} catch (e) { crashed(e); } })();
+
+// The two readers read refs one way. The client (fn@23369 ops 80-95, build 26790459) reads
+// texts.refs by NAME - get_ref, get_ref2, get_ref3, get_ref4 - and its
+// parseIdx (fn@23370, build 26790459) makes a "0" index -1, which reads no column and leaves
+// the token. The description filler mapped every key of texts.refs by the
+// digits in it, so a column of a shape not seen yet ("refNote") landed on
+// `ref` - and, the keys in one order, took its place - and it read "0" as 0.
+group('names: a ref is read by its column\'s name alone, and a "0" index reads nothing - in a name and a description alike');
+if (on) await (async () => { try {
+  const names = await import('../src/cdb.mjs');
+  const text = await import('../src/text.mjs');
+  const sheet = (name, lines) => ({ name, columns: [], lines });
+  const rows = [
+    { id: 'A', texts: { name: 'Alpha' }, vars: { dmg: 5 } },
+    { id: 'B', texts: { name: 'Beta' }, vars: { dmg: 7 } },
+    { id: 'Host', texts: { name: '::ref_name:: rider', desc: 'deals ::ref_dmg:: as ::ref_name::; zero: ::ref0_dmg::', refs: { ref: 'A', refNote: 'B' } } },
+    { id: 'Host2', texts: { name: '::ref_name:: rider', desc: 'deals ::ref_dmg:: as ::ref_name::; zero: ::ref0_dmg::', refs: { refNote: 'B', ref: 'A' } } },
+    { id: 'Vals', texts: { name: 'Vals', desc: 'first ::val::, none ::val0::' }, affixes: [{ ref: 'TAttribute_Flat', val: 4 }] },
+  ];
+  const c = new Cdb({ sheets: [sheet('skill', rows), sheet('affix', []), ...['gameTerm', 'attribute', 'affinity', 'unit', 'faction', 'icon', 'item', 'rarity', 'itemType', 'statusType', 'gameBeat', 'aptitude'].map((n) => sheet(n, []))] }, { game: null });
+  const fill = (id) => { const notes = []; const r = c.byId('skill').get(id); return { out: text.fillDesc(c, r.texts.desc, { skillRow: r, notes }), notes }; };
+  ok('premise: fn@23370 reads "0" as -1, "" and "1" as 0, "2" as 1', names.refIndex('0') === -1 && names.refIndex('') === 0 && names.refIndex('1') === 0 && names.refIndex('2') === 1);
+  for (const id of ['Host', 'Host2']) {
+    const { out, notes } = fill(id);
+    ok(`${id}: a column named neither ref nor ref2-ref4 is no ref, whatever the order of the keys - name and description read \`ref\``,
+      names.skillName(c, id) === 'Alpha rider' && out.startsWith('deals 5 as Alpha;'), `${names.skillName(c, id)} | ${out}`);
+    ok(`${id}: ...and ::ref0_dmg:: names no ref: a miss, with a note that says why`, out.endsWith(`zero: ${text.MISS}`) && notes.some((n) => n.token === '::ref0_dmg::' && /index -1/.test(n.why)),
+      `${out} | ${JSON.stringify(notes)}`);
+  }
+  ok('...and both readers give one row for each of ref, ref2, ref3, ref4 and "0"', ['', '1', '2', '3', '4', '0'].every((d) => names.refRowOf(c, c.byId('skill').get('Host'), names.refIndex(d))?.id === (d === '' || d === '1' ? 'A' : undefined)));
+  const vals = fill('Vals');
+  ok('a ::val0:: is no affix either: a miss with its note, where ::val:: reads the first', /^first 4, none \?$/.test(vals.out.replace(text.MISS, '?')) && vals.notes.some((n) => n.token === '::val0::'),
+    `${vals.out} | ${JSON.stringify(vals.notes)}`);
 } catch (e) { crashed(e); } })();
 
 
@@ -8608,7 +9107,7 @@ if (on) await (async () => { try {
 
 // --- a cast that starts another row is read with it --------------------------
 // A CastSkill step starts the row its `props.targetSkill` names
-// (SkillStep.doApply@48499 case 5 -> BaseSkill.startSkill@12063). From build
+// (SkillStep.doApply@48499 case 5 -> BaseSkill.startSkill@12063, a server-only stub). From build
 // 26954612 Deceiver Trick is that shape: its stun, its damage and its rank-3
 // reset sit in Halos_Demon_Skill2_Area, and every reader read the host alone.
 // skills.mjs `castSkillView` is the one place that follows it.
@@ -13624,7 +14123,7 @@ if (on) await (async () => { try {
 // --- a stack on the hero is counted --------------------------------------------------
 // A self buff with a duration and nothing on a cooldown behind it, that a
 // swing, a finisher or a press hands out a stack of, used to be credited at
-// its cap from the first second. The rule is read (GameObject.addStacks@4637:
+// its cap from the first second. The rule is read (GameObject.addStacks@4637 on build 25959898:
 // one stack an application up to the cap, the whole status's window restarted;
 // the whole status goes at once) and the fight has the events, so it counts.
 // MEASURED 2026-10-13, the Warrior's sixty seconds of the chain from cold: the
@@ -13748,8 +14247,8 @@ if (on) await (async () => { try {
     // fills with its granter's (`::ref_name::`, a link to the finisher, on
     // 26790459, the first build read that writes it so) - either way the
     // ledger names it by granter and gift.
-    const { skillNameOf } = await import('../src/skills.mjs');
-    const shown = skillNameOf(eng.cdb.byId('skill'), 'Staff_SummonDemon_Combo_R3_Buff');
+    const { skillNameOrNull } = await import('../src/cdb.mjs');
+    const shown = skillNameOrNull(eng.cdb, 'Staff_SummonDemon_Combo_R3_Buff');
     ok('a nameless status is named by its granter and what it gives',
       (!shown || shown === fin) && !!r3
       && r3.name.startsWith(fin) && r3.name !== fin
@@ -13879,11 +14378,11 @@ if (on) await (async () => { try {
 // bench read texts.name raw, and printed `::ref_name::` as a counted stack in
 // verify, a line of the DAMAGE table, a talent's status and eight names of the
 // audit; and a rune's `::ref1_damage%::` stayed raw, the client's index
-// (`ref1` is texts.refs.ref) not being the bench's. skills.mjs skillNameOf is
+// (`ref1` is texts.refs.ref) not being the bench's. cdb.mjs skillNameOf is
 // the client's rule, and what it cannot fill is no name - never the token.
 group('a name the data writes as a template is printed as the game fills it, never as the template');
 if (on) await (async () => { try {
-  const { skillNameOf, refKeyOf } = await import('../src/skills.mjs');
+  const { Cdb, skillNameOrNull, refIndex } = await import('../src/cdb.mjs');
   const TOKEN = /::[A-Za-z0-9_%#-]+::/;
   // The rule, on rows of its own.
   const rows = new Map(Object.entries({
@@ -13902,30 +14401,34 @@ if (on) await (async () => { try {
     M: { id: 'M', texts: { name: '', refs: { ref: 'A' } } },
     N: { id: 'N', texts: { name: '' } },
   }));
-  const said = Object.fromEntries([...rows.keys()].map((k) => [k, skillNameOf(rows, k)]));
+  const sheet = (name, lines) => ({ name, columns: [], lines });
+  const asCdb = (m) => new Cdb({ sheets: [sheet('skill', [...m.values()]), ...['gameTerm', 'attribute', 'affinity', 'unit', 'faction', 'icon', 'item', 'rarity', 'itemType', 'statusType', 'gameBeat', 'aptitude'].map((n) => sheet(n, []))] }, { game: null });
+  const own = asCdb(rows);
+  const said = Object.fromEntries([...rows.keys()].map((k) => [k, skillNameOrNull(own, k)]));
   ok('a plain name stands; a template is filled from the row its refs name, by the client\'s index (ref, ref1 = ref, ref2)',
     said.A === 'Plain' && said.B === 'Plain' && said.C === 'Dark Plain' && said.D === 'Plain', JSON.stringify(said));
   ok('...a token it cannot fill - an index no row answers, the item in hand, a cycle, a row that is not there - is no name, never the token',
     said.E === null && said.F === null && said.G === null && said.H === null && said.K === null, JSON.stringify(said));
   ok('...no name of its own is the name of the row its refs.ref names, filled; nothing at all is no name', said.I === 'Plain' && said.J === null, JSON.stringify(said));
-  // The departures it says it makes (skillNameOf's comment): a value in a
+  // The departures it says it makes (cdb.mjs's header): a value in a
   // name is not filled - the client shows it at the context's rank, or at
-  // every rank (fn@23369, displayVar), and this reads no context - and a name
+  // every rank (fn@23369 on build 26790459, displayVar), and this reads no context - and a name
   // written '' is no name, where the client shows nothing.
   ok('...a value in a name is no name, never a guess at the number; a name written \'\' is no name, the rule going on to its refs.ref',
     said.L === null && said.M === 'Plain' && said.N === null, JSON.stringify({ L: said.L, M: said.M, N: said.N }));
-  ok('refKeyOf reads N as the client does: none or 1 the first ref, 2-4 the next, anything else none',
-    refKeyOf('') === 'ref' && refKeyOf('1') === 'ref' && refKeyOf('2') === 'ref2' && refKeyOf('4') === 'ref4' && refKeyOf('5') === null && refKeyOf('0') === null);
+  const col = (d) => ['ref', 'ref2', 'ref3', 'ref4'][refIndex(d)] ?? null;
+  ok('refIndex reads N as the client does: none or 1 the first ref, 2-4 the next, anything else none',
+    col('') === 'ref' && col('1') === 'ref' && col('2') === 'ref2' && col('4') === 'ref4' && col('5') === null && col('0') === null);
 
   // On this install: no row's name is ever the template.
   const eng = createEngine({ quiet: true });
   const skills = eng.cdb.byId('skill');
   const templated = eng.cdb.lines('skill').filter((s) => typeof s.texts?.name === 'string' && TOKEN.test(s.texts.name));
-  const raw = templated.filter((s) => TOKEN.test(skillNameOf(skills, s.id) ?? ''));
+  const raw = templated.filter((s) => TOKEN.test(skillNameOrNull(eng.cdb, s.id) ?? ''));
   ok(`every name the data writes as a template is filled or none (${templated.length} on this install)`, raw.length === 0, raw.slice(0, 5).map((s) => s.id).join(', '));
   // ...and each of its tokens is one the reader fills: a row's name, or the
   // item in hand (none, with no item). A patch that writes a value into a
-  // name - which the client fills and skillNameOf does not - is named here,
+  // name - which the client fills and the bench's reader does not - is named here,
   // not left to print the row's id in silence.
   const kinds = templated.flatMap((s) => [...s.texts.name.matchAll(/::(-?)(ref(\d*)_)?([a-zA-Z]+)(\d*)(%?)(#?)::/g)]
     .map((m) => (m[2] && m[4] === 'name' && !m[1] && !m[5] && !m[6] && !m[7] ? 'a row\'s name' : m[0])));
@@ -13977,15 +14480,15 @@ if (on) await (async () => { try {
     for (const s of ev.throughput.stackBuffs ?? []) {
       // The name the game shows stands where it is not the granter's; the
       // granter's alone - linked or written out - is never the name.
-      const shown = skillNameOf(skills, s.status);
-      const granter = skillNameOf(skills, s.from);
+      const shown = skillNameOrNull(eng.cdb, s.status);
+      const granter = skillNameOrNull(eng.cdb, s.from);
       if (TOKEN.test(s.name) || s.name === granter) stackRaw.push(`${s.status}: ${s.name}`);
       if (shown && shown !== granter && s.name !== shown) stackRaw.push(`${s.status}: ${s.name} for its own ${shown}`);
       if (s.status === 'GA_Craft_FinalCombo_Status') frenzy = s;
     }
   }
   ok('premise: Brutal Frenzy\'s stack is counted, its row writing out its granter\'s own name', !!frenzy
-    && skills.get(frenzy.status)?.texts?.name === skillNameOf(skills, frenzy.from) && !skills.get(frenzy.status).texts.name.includes('::'),
+    && skills.get(frenzy.status)?.texts?.name === skillNameOrNull(eng.cdb, frenzy.from) && !skills.get(frenzy.status).texts.name.includes('::'),
     JSON.stringify(frenzy ?? null));
   ok('a counted stack is named, and never by its granter\'s name alone - linked or written out; a name of its own that is not its granter\'s stands',
     stackRaw.length === 0, stackRaw.join(' | '));
@@ -13996,10 +14499,10 @@ if (on) await (async () => { try {
 // automatic reference (ops 54-62) - which, for a row whose texts.refs.ref
 // names a row, is that same row: $DataCache.initSkills@21115 gives a row its
 // own first reference (ops 125-151). So the client never reads the ref of
-// the ref, and skillNameOf, which went on down the chain, now stops there.
+// the ref, and the bench's reader (cdb.mjs), which went on down the chain, stops there.
 group('a row with no name is named by what its refs.ref row writes, and the reader goes no further, as the client');
 if (on) await (async () => { try {
-  const { skillNameOf } = await import('../src/skills.mjs');
+  const { Cdb, skillNameOrNull } = await import('../src/cdb.mjs');
   const rows = new Map(Object.entries({
     A: { id: 'A', texts: { name: 'Plain' } },
     B: { id: 'B', texts: { name: '::ref_name::', refs: { ref: 'A' } } },
@@ -14010,7 +14513,9 @@ if (on) await (async () => { try {
     R: { id: 'R', texts: { refs: { ref: 'B' } } },
     S: { id: 'S', texts: { refs: { ref: 'S' } } },
   }));
-  const said = Object.fromEntries([...rows.keys()].map((k) => [k, skillNameOf(rows, k)]));
+  const sheet = (name, lines) => ({ name, columns: [], lines });
+  const own = new Cdb({ sheets: [sheet('skill', [...rows.values()]), ...['gameTerm', 'attribute', 'affinity', 'unit', 'faction', 'icon', 'item', 'rarity', 'itemType', 'statusType', 'gameBeat', 'aptitude'].map((n) => sheet(n, []))] }, { game: null });
+  const said = Object.fromEntries([...rows.keys()].map((k) => [k, skillNameOrNull(own, k)]));
   ok('one ref down: the name that row writes, a template in it filled', said.P === 'Plain' && said.R === 'Plain' && said.M === 'Plain', JSON.stringify(said));
   ok('two refs down - a ref row with no name, or one written \'\' - is no name, not the name further down', said.O === null && said.Q === null, JSON.stringify(said));
   ok('...and a row whose refs.ref is itself is no name', said.S === null, JSON.stringify(said));
@@ -14025,7 +14530,7 @@ if (on) await (async () => { try {
 group('the UI\'s text readers print a skill name the data writes as a template as the game fills it, never as the template');
 if (on) await (async () => { try {
   const { resolveTerm, fillLinks, fillDesc } = await import('../ui/api.mjs');
-  const { skillNameOf } = await import('../src/skills.mjs');
+  const { skillName } = await import('../src/cdb.mjs');
   const TOKEN = /::[A-Za-z0-9_%#-]+::/;
   const skills = cdb.byId('skill');
   const templated = cdb.lines('skill').filter((s) => typeof s.texts?.name === 'string' && TOKEN.test(s.texts.name));
@@ -14033,9 +14538,9 @@ if (on) await (async () => { try {
   const linkRaw = templated.filter((s) => TOKEN.test(String(resolveTerm(cdb, s.id) ?? '')) || TOKEN.test(fillLinks(cdb, `[${s.id}]`)));
   ok(`a [Skill] link to each prints a name, never the template (${templated.length})`, linkRaw.length === 0,
     linkRaw.slice(0, 4).map((s) => `${s.id} -> ${resolveTerm(cdb, s.id)}`).join(' | '));
-  const other = templated.filter((s) => resolveTerm(cdb, s.id) !== (skillNameOf(skills, s.id) ?? s.id));
+  const other = templated.filter((s) => resolveTerm(cdb, s.id) !== skillName(cdb, s.id));
   ok('...the name the CLI prints of it, or its id where the rule leaves none', other.length === 0,
-    other.slice(0, 4).map((s) => `${s.id} -> ${resolveTerm(cdb, s.id)} / ${skillNameOf(skills, s.id)}`).join(' | '));
+    other.slice(0, 4).map((s) => `${s.id} -> ${resolveTerm(cdb, s.id)} / ${skillName(cdb, s.id)}`).join(' | '));
   // A description that names a templated row: its own (`::name::`), or the
   // row its refs name (`::ref<N>_name::`).
   const refKey = (d) => ['ref', 'ref', 'ref2', 'ref3', 'ref4'][Number(d || 1)] ?? null;
@@ -15024,7 +15529,8 @@ if (on) await (async () => { try {
 // sentence says the slot it reads.
 group('a slot a status puts a skill on is said in the data\'s own shape, never as undefined');
 if (on) await (async () => { try {
-  const { overrideTargetOf, skillNameOf } = await import('../src/skills.mjs');
+  const { overrideTargetOf } = await import('../src/skills.mjs');
+  const { skillName: nameByRule } = await import('../src/cdb.mjs');
   const eng = createEngine({ quiet: true });
   const skills = eng.cdb.byId('skill');
   const sig = eng.cdb.enumValues('skill', 'type').indexOf('SignatureSkill');
@@ -15050,7 +15556,7 @@ if (on) await (async () => { try {
   ok('the audit prints no undefined', !eng.audit.some((a) => /\bundefined\b/.test(`${a.what} ${a.why}`)),
     eng.audit.filter((a) => /\bundefined\b/.test(`${a.what} ${a.why}`)).map((a) => a.what.slice(0, 80)).join(' | '));
   const phrase = (at) => (at?.type ? (at.index > 0 ? `slot ${at.index + 1} of the ${at.type} slots` : `the ${at.type} slot`)
-    : at?.skill ? `the slot that holds ${skillNameOf(skills, at.skill) ?? at.skill}` : null);
+    : at?.skill ? `the slot that holds ${nameByRule(eng.cdb, at.skill)}` : null);
   const named = armed.filter((a) => overrides.some(({ o }) => o?.skill && skills.has(o.skill) && phrase(overrideTargetOf(eng.cdb, o))
     && a.why.includes(` arms it on ${phrase(overrideTargetOf(eng.cdb, o))} `)));
   ok('...and each names the slot its override does, as the reader reads it', named.length === armed.length,
@@ -15060,7 +15566,7 @@ if (on) await (async () => { try {
 // THE SLOT AN ARMED ULTIMATE TAKES IS READ IN EITHER SHAPE THE DATA WRITES IT,
 // AND SAID WHEN IT IS NEITHER. On 25959898 the override names `slot`, an input
 // row named for the skill type; 26790459 writes `target.type` - a structRef
-// into skill@type and an index, which st.skill.Status.getSkillTypeOverride@16749
+// into skill@type and an index, which build 26790459's st.skill.Status.getSkillTypeOverride@16749
 // matches. The reader took `slot` alone, read null on 26790459, and the fight
 // blocked nothing while Hidden Power stood: Judgment pressed inside the window
 // on the default Priest, the line dropped its slot clause, and nothing said
@@ -15113,6 +15619,36 @@ if (on) await (async () => { try {
     !asShipped.gap && /in the Signature slot, which presses nothing else meanwhile/.test(asShipped.why), JSON.stringify({ gap: asShipped.gap?.why, why: asShipped.why.slice(0, 400) }));
   const none = fightWith({ flags: 0, target: { type: { ref: T.indexOf('Skill'), index: 0 } } });
   ok('...and a slot of a type the bar holds none of is said too', /is no skill your bar presses/.test(none.gap?.why ?? ''), none.gap?.why ?? 'no gap');
+} catch (e) { crashed(e); } })();
+
+// --- the slot a skill override takes, said -----------------------------------
+// The counter's sentence says which slot of the bar the armed skill takes.
+// Build 26790459 names it by a skill type and an index, or by a skill, where
+// it had a slot name; it printed "the undefined slot". The index is handed to
+// a lookup on the owner whose body is not read, so it is printed as the index
+// it is - never as an ordinal ("the 2th") that says more than was read.
+group('infusion: the slot a skill override takes is said by its type and index, or by its skill - never as undefined');
+if (on) await (async () => { try {
+  const { skillOverrideSlot } = await import('../src/infusion.mjs');
+  const { skillName, skillNameOf } = await import('../src/cdb.mjs');
+  const sig = cdb.enumValues('skill', 'type').indexOf('SignatureSkill');
+  const named = cdb.lines('skill').find((s) => skillNameOf(cdb, s.id).resolved && skillName(cdb, s.id) !== s.id);
+  ok('premise: skill.type has a SignatureSkill case, and some row has a name', sig >= 0 && !!named);
+  const cases = [
+    [{ slot: 'SignatureSkill' }, 'the SignatureSkill slot'],
+    [{ target: { type: { ref: sig, index: 0 } }, flags: 1 }, 'the SignatureSkill slot'],
+    [{ target: { type: { ref: sig, index: 1 } } }, 'the SignatureSkill slot (index 1 of that type)'],
+    [{ target: { type: { ref: sig, index: 2 } } }, 'the SignatureSkill slot (index 2 of that type)'],
+    [{ target: { skill: named.id } }, `the slot that holds ${skillName(cdb, named.id)} (${named.id})`],
+  ];
+  for (const [ov, want] of cases) ok(`${JSON.stringify(ov)} -> "${want}"`, skillOverrideSlot(cdb, ov) === want, skillOverrideSlot(cdb, ov));
+  for (const ov of [{ target: {} }, { target: { type: { ref: 9999 } } }, {}, null]) {
+    ok(`${JSON.stringify(ov)} is said to be a shape not read, not printed as undefined`,
+      /^a slot of the bar this reader cannot name/.test(skillOverrideSlot(cdb, ov)), skillOverrideSlot(cdb, ov));
+  }
+  const installed = cdb.lines('skill').flatMap((s) => [].concat(s.props?.status?.skillOverride ?? []));
+  const bad = installed.map((ov) => skillOverrideSlot(cdb, ov)).filter((t) => /undefined|null|\b\d+(?:st|nd|rd|th)\b/.test(t));
+  ok('every skill override this install authors is said without undefined or an ordinal', installed.length > 0 && bad.length === 0, `${installed.length} overrides; ${bad.join(' | ')}`);
 } catch (e) { crashed(e); } })();
 
 // --- a cast armed by ground pickups is priced on a stated share ----------------
@@ -16078,7 +16614,7 @@ if (on) await (async () => { try {
 // --- the spheres played without a Rise lie in the bank too ------------------------
 // Abyssal Rise's object step carries a global id, and a script that plays that
 // global step plays it on the caster's own Abyssal Rise
-// (SkillScript.playGlobalStep@6839), so what it lays is one more sphere to
+// (SkillScript.playGlobalStep@6839, build 25959898), so what it lays is one more sphere to
 // gather. Two rows do: Aquatic Embrace's rank-3 roll on its own use, and the
 // recast's onProjectileEnd where each orb ends. Both were left out.
 group('the spheres played without a Rise lie in the bank too: the finisher\'s roll and where each orb ends');
@@ -16565,6 +17101,20 @@ if (on) await (async () => { try {
     .reduce((s, x) => s + x.total.damage, 0);
   ok('...and leaving it out makes the column short',
     without < t.dps * t.fight - 1, `${without.toFixed(0)} vs ${(t.dps * t.fight).toFixed(0)}`);
+} catch (e) { crashed(e); } })();
+
+// A label names one line. Two lines of one name are told apart by their kind,
+// and two of one name AND kind (two "Zealous Spins (active)", a status named
+// by the skill that puts it up) by their row's id.
+group('the damage table: every line is labelled once - by name, then name and kind, then the row\'s id');
+if (on) await (async () => { try {
+  const fmt = await import('../src/format.mjs');
+  const line = (id, name, kind, dmg) => ({ id, name, kind, total: { damage: dmg }, hits: 1, perCast: { damage: dmg, heal: 0, shield: 0 }, interval: 1 });
+  const ev = { throughput: { fight: 10, dps: 1.4, lines: [line('Spin_A', 'Zealous Spins', 'active', 5), line('Spin_B', 'Zealous Spins', 'active', 4),
+    line('Spin_Dot', 'Zealous Spins', 'over time', 3), line('Bone', 'Bonethrow', 'active', 2)] } };
+  const rows = fmt.damageBlock(ev).split('\n').slice(3).map((l) => l.replace(/\s{2,}[\d,.]+.*$/, '').trim());
+  ok('labels are unique, and say no more than they need to',
+    JSON.stringify(rows) === JSON.stringify(['Zealous Spins (active, Spin_A)', 'Zealous Spins (active, Spin_B)', 'Zealous Spins (over time)', 'Bonethrow']), JSON.stringify(rows));
 } catch (e) { crashed(e); } })();
 
 // --- the coverage report may not refuse what the model scores ----------------
@@ -18708,11 +19258,13 @@ if (on) await (async () => { try {
     const envUi = buildEnvelope({ engine: c120, loadout: l, metrics: {}, ev, pinned: { gear: [], augments: [], skills: [] } });
     ok('the UI\'s envelope records the frame rate its numbers were priced at', envUi.fps === 120, String(envUi.fps));
     // Every envelope the CLI writes records the tick source beside it; each
-    // of them records the frame rate too.
+    // of them records the frame rate too - wherever on its line the key
+    // stands (sheet's and rank's envelopes once put three keys on one line,
+    // and a count of lines that open with it missed them).
     const cliText = readFileSync(fileURLToPath(new URL('../bin/bench.mjs', import.meta.url)), 'utf8');
-    const ticks = (cliText.match(/^\s*tickSource: s\.engine\.opts\.assume\.tickSource,\s*$/gm) ?? []).length;
-    const frames = (cliText.match(/^\s*tickSource: s\.engine\.opts\.assume\.tickSource,\s*\n\s*fps: s\.engine\.opts\.assume\.fps,\s*$/gm) ?? []).length;
-    ok('...and so does every envelope the CLI writes', ticks >= 3 && frames === ticks, `${frames} of ${ticks}`);
+    const ticks = (cliText.match(/tickSource: s\.engine\.opts\.assume\.tickSource,/g) ?? []).length;
+    const frames = (cliText.match(/tickSource: s\.engine\.opts\.assume\.tickSource,\s*fps: s\.engine\.opts\.assume\.fps,/g) ?? []).length;
+    ok('...and so does every envelope the CLI writes - sheet, rank, optimize, rotation and layouts', ticks >= 5 && frames === ticks, `${frames} of ${ticks}`);
     const benchCli = (...args) => spawnSync(process.execPath, [fileURLToPath(new URL('../bin/bench.mjs', import.meta.url)), ...args],
       { encoding: 'utf8', env: { ...process.env, NO_COLOR: '1' }, timeout: 300_000 });
     const d2 = mkdtempSync(join(tmpdir(), 'bench-frame-env-'));
@@ -19082,7 +19634,8 @@ if (on) await (async () => { try {
     // [row, class, weapon, ranks named, ranks not, kind, what the sentence quotes]
     ['Shield_Avalanche_Skill1_Shield', 'Warrior', 'Shield_Avalanche', [1, 3], [], 'foe is passive', /isAlly\(hit\.target\) && stacks >= vars\.var1/],
     ['Daggers_Demondash_Skill1_Status', 'Rogue', 'Daggers_Demondash', [3], [1, 2], 'no rate', /lastUses\.length >= vars\.var2.*a var its script keeps/],
-    ['Book_Frozenground_Combo_Mortars', 'Priest', 'Book_Frozenground', [1, 3], [], 'no rate', /starts Book_Frozenground_Combo_Mortars from onDamage, behind `ctx\.scriptData\.hasConsumed`/],
+    // (A row is named by its game name with its id beside it, as Biting Cold is below.)
+    ['Book_Frozenground_Combo_Mortars', 'Priest', 'Book_Frozenground', [1, 3], [], 'no rate', /starts Frigid Frostball \(Book_Frozenground_Combo_Mortars\) from onDamage, behind `ctx\.scriptData\.hasConsumed`/],
     ['Book_Frozenground_Skill2_Dot', 'Priest', 'Book_Frozenground', [3], [1], 'no rate', /Biting Cold \(Book_Frozenground_Skill2_Debuff\).*from onStacksChange/],
     ['Book_Frozenground_Skill2_HoT', 'Priest', 'Book_Frozenground', [3], [1], 'no rate', /Protective Cold \(Book_Frozenground_Skill2_Buff\).*from onStacksChange/],
     ['Book_Frozenground_Passive_Shield', 'Priest', 'Book_Frozenground', [3], [1], 'foe is passive', /from onStop, behind `ctx\.stopReason == Consume`/],
@@ -22967,7 +23520,7 @@ if (on) await (async () => { try {
   ok('...as a context-level rider with a certain crit', reg?.level === 'ctx' && reg?.forcedCrit === true
     && /\.critChance\s*=\s*1\b/.test(proc.script));
   // The amount is the STATUS row at the rank it was applied at: a status takes
-  // its instigator skill's rank (Status.get_rank@15802), and the instigator is
+  // its instigator skill's rank (Status.get_rank@15802, build 25959898), and the instigator is
   // the passive (SkillScript.addStatus@6879 ops 13-16 pass this.skill).
   const procOver = proc.props.rankOverride.find((o) => o.vars?.damage != null);
   const r1 = eng.evaluate(build(), { target: soft, rank: procOver.minRank - 1 });
@@ -24727,7 +25280,10 @@ if (on) await (async () => { try {
   near('...and an authored-level ring keeps its own', iLevel('Finger_Z2RCraft_CriAP'), 160, 1e-9);
   // The one the player caught: authored level 6, offered at 260. World loot
   // makes it within [-2, +1] of a roll's level, so it exists at 8 at most.
-  near('the level-6 necklace prices at 80, the top of its world-loot band, not 260', iLevel('Necklace_Z1_Cri'), 80, 1e-9);
+  // (Where the client holds generateWorldLootItem only as a server-only stub
+  // the band's top is unread, and the bench prices it at its row: 60.)
+  if (cat.sources().worldLoot?.cap != null) near('the level-6 necklace prices at 80, the top of its world-loot band, not 260', iLevel('Necklace_Z1_Cri'), 80, 1e-9);
+  else near('the level-6 necklace prices at 60, its row, where the top of its world-loot band is unread - not 260', iLevel('Necklace_Z1_Cri'), 60, 1e-9);
   // A weapon still scales - authored level 4, generated at the character's.
   near('a weapon still generates at the source level', iLevel('GA_Craft'), 260, 1e-9);
   // Gear with NO authored level has nothing to keep, so it takes yours.
@@ -24831,10 +25387,15 @@ if (on) await (async () => { try {
     // Waist_RBagon_Ass): a shut table holds none.
     const byTable = gone.filter((x) => /loot table/.test(x.why));
     const byMerchant = gone.filter((x) => /merchant is \w+-gated/.test(x.why));
+    // (Build 26297974 withholds nothing: no shut table holds a stat-bearing
+    // row there - the walk here says so - and no gated merchant sells a row
+    // alone. An empty list is held to that walk.)
+    const shutRows = cat.items.filter((it) => it.aptitudes.length && !it.isAugment
+      && tablesOf(it.id).length > 0 && tablesOf(it.id).every(shutTable)).map((it) => it.id);
     ok('every withheld row sits in a shut loot table - one nothing names or a shut Heroic names - or is sold by a gated merchant alone',
-      gone.length > 0 && byTable.length + byMerchant.length === gone.length
+      (gone.length > 0 || shutRows.length === 0) && byTable.length + byMerchant.length === gone.length
         && byTable.every((x) => tablesOf(x.item.id).length > 0 && tablesOf(x.item.id).every(shutTable)),
-      gone.filter((x) => !byMerchant.includes(x) && !tablesOf(x.item.id).every(shutTable)).map((x) => x.item.id).join(', '));
+      gone.filter((x) => !byMerchant.includes(x) && !tablesOf(x.item.id).every(shutTable)).map((x) => x.item.id).join(', ') || `${gone.length} withheld, ${shutRows.length} stat-bearing rows in shut tables`);
     ok('...and the compiled code names none of those tables either',
       byTable.every((x) => tablesOf(x.item.id).every((t) => src.code.namedBy(t).length === 0)));
     ok('every withheld row says why in a sentence', gone.every((x) => /loot table|merchant/.test(x.why)), gone.map((x) => x.why).join(' | '));
@@ -24853,9 +25414,14 @@ if (on) await (async () => { try {
     ok('the default candidates offer none of them', ![...everyCandidate()].some((id) => goneIds.has(id)));
     ok('...and includeUnreleased offers every one of them again',
       [...goneIds].every((id) => everyCandidate({ includeUnreleased: true }).has(id)));
+    // (The run-wide setting offers what the option does - every withheld row
+    // again, and on a build that withholds none, nothing the option would not.)
+    const byOption = everyCandidate({ includeUnreleased: true });
     cat.setIncludeUnreleased(true);
-    ok('...as does the run-wide setting --include-all turns on', [...goneIds].some((id) => everyCandidate().has(id)));
+    const runWide = everyCandidate();
     cat.setIncludeUnreleased(false);
+    ok('...as does the run-wide setting --include-all turns on', [...goneIds].every((id) => runWide.has(id))
+      && runWide.size === byOption.size && [...byOption].every((id) => runWide.has(id)), `${runWide.size} run-wide, ${byOption.size} by the option, ${goneIds.size} withheld`);
 
     // A TABLE NAMED BY CODE ALONE IS NOT DEAD. Two of the game's own are
     // handed out by a function that loads the id as a literal, with no row
@@ -25167,10 +25733,12 @@ if (on) try {
 // --- what a merchant sells, as the client reads it ----------------------------
 // ent.Element.getShopItems@7660 builds a merchant's list: a line that names a
 // loot table sells every item of it and of every table it nests (the closure
-// fn@35691, no filter) and its own `item` is not read; a line that names none
-// sells its item; a shop-list entry sells its table's DIRECT item lines at
-// amount 1 with no price; every line takes the ITEM ROW's level (fn@35690 ops
-// 14-15), and the line's own `level` is read nowhere. A line with no price is
+// fn@19732 on build 26954612, inline on 26297974; no filter) and its own `item`
+// is not read; a line that names none sells its item; a shop-list entry sells
+// its table's DIRECT item lines at amount 1 with no price; a line's offer takes
+// the LINE's own `level` (fn@19731 ops 13-16 on build 26954612, getShopItems
+// ops 44-45 on 26297974 - the build of 2026-10-17 took the item row's), and a
+// piece is made at it above 0, else at its row's. A line with no price is
 // priced by ent.Element.getCost@7661: round(sellPrice x amount x the row's
 // shopPriceMultiplier, else Const.Items.BaseMerchantSellPriceMultiplier) in
 // the one currency getCost names. ent.Element.implInlineBuyItem@7681 holds a
@@ -25189,7 +25757,7 @@ if (on) try {
     const asRead = readPrefabRows(cdb.meta.game, { named: real.code.paks });
     const items = cdb.byId('item');
     const tables = cdb.byId('lootTable');
-    // fn@35691's walk: every item line, every nested table's - a table nested
+    // The nested walk (fn@19732 on build 26954612): every item line, every nested table's - a table nested
     // twice sold twice; only a table nesting itself is cut.
     const reach = (id, path = []) => (path.includes(id) ? []
       : (tables.get(id)?.loot ?? []).flatMap((l) => [...(l.item && items.has(l.item) ? [l.item] : []), ...(l.lootTable ? reach(l.lootTable, [...path, id]) : [])]));
@@ -25252,9 +25820,9 @@ if (on) try {
       const noMult = of(live, 'SynthNoLevel')[0];
       ok('...and by Const.Items.BaseMerchantSellPriceMultiplier when the merchant states none', noMult?.price?.[0]?.amount === Math.round(levelless.sellPrice * 1 * mult),
         JSON.stringify(noMult?.price));
-      ok('a bought piece arrives at its ROW\'s level - the line\'s own level is read nowhere', it?.arrives === priced.level && it.arrives !== 99, String(it?.arrives));
+      ok('a bought piece arrives at the level its line states, above 0 - the offer copies the line\'s own level, on both builds', it?.arrives === 99, String(it?.arrives));
       const shopOf = (src, id, m) => src.release(id).sources.find((s) => s.kind === 'shop' && s.merchant === `element:${m}`);
-      ok('...so the offer floors and tops the piece at that level', shopOf(live, priced.id, 'SynthItem')?.floor === priced.level && shopOf(live, priced.id, 'SynthItem')?.ceiling === priced.level);
+      ok('...so the offer floors and tops the piece at that level', shopOf(live, priced.id, 'SynthItem')?.floor === 99 && shopOf(live, priced.id, 'SynthItem')?.ceiling === 99);
       ok('a row with no level is bought with none of its own: no floor, no top', noMult?.arrives === null && shopOf(live, levelless.id, 'SynthNoLevel')?.floor === null
         && !('ceiling' in (shopOf(live, levelless.id, 'SynthNoLevel') ?? { ceiling: 1 })));
 
@@ -25674,11 +26242,11 @@ if (on) try {
 } catch (e) { crashed(e); }
 
 // --- a SOURCE cell and the copy it prices ------------------------------------------
-// A bought piece is made at its row's level (sources.mjs shopLines, read off
-// ent.Element.getBuyTransaction@7643 - inferred), and a row that also drops is
-// priced at the character's: at 28 the Guild Merchant's "Glory" is a level-4
-// copy beside a level-28 score. So a merchant leads the cell only when its
-// copy is the one priced.
+// A bought piece is made at the level its line states, or else at its row's
+// (sources.mjs shopLines, read off ent.Element.getBuyTransaction@7643), and a
+// row that also drops is priced at the character's: at 28 the Guild
+// Merchant's "Glory" is a level-4 copy beside a level-28 score. So a merchant
+// leads the cell only when its copy is the one priced.
 group('a SOURCE cell names a merchant first only when that merchant\'s copy is the one priced, and otherwise says the level the merchant makes it at');
 if (on) try {
   const bench = (...a) => spawnSync(process.execPath, [fileURLToPath(new URL('../bin/bench.mjs', import.meta.url)), ...a],
@@ -25689,21 +26257,27 @@ if (on) try {
   const cap = eng.ctx.consts.maxLevel;
   const openOffers = (id) => src.offers(id).filter((o) => o.placed && o.gate.open && !o.shadowed);
   // Every stat-bearing row an open merchant sells whose copy is made at
-  // another level than the one the cap prices it at.
-  const elsewhere = cat.items.filter((it) => (it.aptitudes.length || it.isAugment) && !cat.withheld(it) && openOffers(it.id).length
-    && !openOffers(it.id).some((o) => (it.level == null && o.arrives == null) || o.arrives === cat.instanceLevel(it, { charLevel: cap })));
-  ok('premise: an open merchant sells rows priced at the cap at another level than its copy', elsewhere.length > 0, elsewhere.map((it) => it.id).join(', '));
+  // another level than the one a character of level C prices it at.
+  const elsewhereAt = (C) => cat.items.filter((it) => (it.aptitudes.length || it.isAugment) && !cat.withheld(it) && openOffers(it.id).length
+    && !openOffers(it.id).some((o) => (it.level == null && o.arrives == null) || o.arrives === cat.instanceLevel(it, { charLevel: C })));
+  // At the cap - or, where some merchant makes a copy at the cap itself (the
+  // Guild Merchant's lines make the starter and crafted weapons at 20 and at
+  // 25 on build 26297974, whose cap is 25), at the highest level under it
+  // where a row is priced otherwise.
+  const L = [...Array(cap).keys()].map((i) => cap - i).find((C) => elsewhereAt(C).length > 0) ?? cap;
+  const elsewhere = elsewhereAt(L);
+  ok(`premise: an open merchant sells rows priced at another level than its copy, at level ${L} (the cap is ${cap})`, elsewhere.length > 0, elsewhere.map((it) => it.id).join(', '));
   const bad = elsewhere.filter((it) => {
     const o = openOffers(it.id)[0];
-    const t = cat.sourceLabel(it, { charLevel: cap }).text;
+    const t = cat.sourceLabel(it, { charLevel: L }).text;
     return t.startsWith(o.name) || !t.includes(o.arrives != null ? `level ${o.arrives}` : 'no level of its own');
   });
   ok('...each says first where the priced copy comes from, then the merchant and the level its copy is made at', bad.length === 0,
-    bad.map((it) => `${it.id}: ${cat.sourceLabel(it, { charLevel: cap }).text}`).join(' | '));
+    bad.map((it) => `${it.id}: ${cat.sourceLabel(it, { charLevel: L }).text}`).join(' | '));
   // ...and bench items prints that cell.
   const shown = elsewhere.filter((it) => it.slots.includes('Slot_Weapon1'));
   const cls = cat.classes.find((c) => shown.some((it) => it.aptitudes.includes(c.aptitude))) ?? cat.classes[0];
-  const listing = bench('items', '--class', cls.unit, '--slot', 'weapon1', '--level', String(cap));
+  const listing = bench('items', '--class', cls.unit, '--slot', 'weapon1', '--level', String(L));
   const lines = listing.stdout.split('\n');
   const mine = shown.filter((it) => it.aptitudes.includes(cls.aptitude) && lines.some((l) => l.startsWith(`${it.id} `)));
   ok('bench items prints it so: a row the merchant makes at another level does not lead with the merchant', listing.status === 0 && mine.length > 0
@@ -25712,12 +26286,13 @@ if (on) try {
       const o = openOffers(it.id)[0];
       return l.includes(`; ${o.name}`) && l.includes(`makes it at level ${o.arrives}`);
     }), `${cls.unit}: ${mine.map((it) => lines.find((x) => x.startsWith(`${it.id} `))?.replace(/\s+/g, ' ')).join(' | ')}`);
-  // At the level the merchant's copy is made at, it is the one priced.
-  const atRow = elsewhere.find((it) => (it.level ?? 0) > 0 && cat.instanceLevel(it, { charLevel: it.level }) === it.level
-    && openOffers(it.id).some((o) => o.arrives === it.level));
-  ok('at a character level equal to the row\'s, the merchant\'s copy is the one priced and leads the cell', !!atRow
-    && cat.sourceLabel(atRow, { charLevel: atRow.level }).text.startsWith(openOffers(atRow.id).find((o) => o.arrives === atRow.level).name),
-    atRow ? `${atRow.id} at ${atRow.level}: ${cat.sourceLabel(atRow, { charLevel: atRow.level }).text}` : 'none');
+  // At the level the merchant's copy is made at - its row's where the line
+  // states none - it is the one priced.
+  const atCopy = (it) => openOffers(it.id).find((o) => (o.arrives ?? 0) > 0 && cat.instanceLevel(it, { charLevel: o.arrives }) === o.arrives);
+  const atRow = elsewhere.find((it) => !!atCopy(it));
+  ok('at a character level equal to the one the merchant makes its copy at, that copy is the one priced and leads the cell', !!atRow
+    && cat.sourceLabel(atRow, { charLevel: atCopy(atRow).arrives }).text.startsWith(atCopy(atRow).name),
+    atRow ? `${atRow.id} at ${atCopy(atRow).arrives}: ${cat.sourceLabel(atRow, { charLevel: atCopy(atRow).arrives }).text}` : 'none');
   // A row sold by a merchant and by nothing else is priced at the level the
   // merchant makes it at, and names the merchant - a synthetic merchant
   // selling a row with a level that nothing in the install names. Not a
@@ -25762,7 +26337,7 @@ if (on) try {
 // The prefab reader used to open three archives it named itself, so the
 // sentence was only ever proven for those three. It opens every .pak in the
 // game directory now, and checks that list against the one the game's own
-// loader opens (fn@22704, Main.hx:208-217).
+// loader opens (fn@22704 on build 25959898, Main.hx:208-217).
 group('every archive of the install is searched');
 if (on) await (async () => { try {
   const eng = createEngine({ quiet: true });
@@ -26040,7 +26615,7 @@ if (on) await (async () => { try {
       moved('short', { sheets: retype(`5:${names.slice(0, 1).join(',')}`) }), new RegExp(`names only ${names[0]}`));
     ok('no reason anywhere speaks of a status by its index', stale.length === 0, stale.slice(0, 4).join(', '));
 
-    // THE DIFFICULTY OF A LOOT LINE. fn@21756 passes a line when
+    // THE DIFFICULTY OF A LOOT LINE. fn@21756 (build 25959898) passes a line when
     // index(min) <= the run's difficulty <= index(max); a Heroic-only line is
     // one whose min is the case NAMED Heroic.
     const tables = cdb.lines('lootTable');
@@ -28023,7 +28598,7 @@ if (on) await (async () => { try {
     at(/pickInfusionBonusStat@/) > 0 && at(read) > at(/pickInfusionBonusStat@/)
       && text.slice(at(read)).split('\n').slice(0, 4).some((l) => /st\.Player\.rollLuck@/.test(l)),
     fn ? `fn@${fn.findex}` : 'not found');
-  ok('...and the audit cites it at its findex on this build', !!fn && line.includes(`ent.Hero.makeLootItem@${fn.findex}`));
+  ok('...and the audit cites it by its name (the number a hint)', !!fn && /\bent\.Hero\.makeLootItem@\d+/.test(line));
 } catch (e) { crashed(e); } })();
 
 // --- infusion: the search ---------------------------------------------------
@@ -28996,6 +29571,443 @@ if (on) await (async () => { try {
   }
 } catch (e) { crashed(e); } })();
 
+// --- a sweep resumes only what this very run computed ---------------------------
+// `bench layouts` writes one file per weapon pair as it finishes, and resumed
+// any file it found there. A pair file written in August on another build, at
+// level 25, was printed on a later build as "Mage 28 ... 545.1" for a pair that
+// build scores 703.1, and resumed rows beside fresh ones inverted the ranking.
+// Every pair file now records the run it was computed under
+// (src/checkpoint.mjs) and resumes only under the same run.
+group('a sweep\'s pair file resumes only under the run it was computed under: the game, the level files, the code, every setting, and at least its restarts');
+if (on) await (async () => { try {
+  const { runRecord, staleReasons, canonical, digest, runKey } = await import('../src/checkpoint.mjs');
+  const ids = { cdbSha: '045f0d27aa', bootSha: 'e9fff3f5bb', levelsSha: 'cc11', code: '7b43323b', tree: 'd60bcbdb' };
+  const settings = { base: { class: 'Mage', level: 28 }, level: 28, goal: 'dps', rarities: new Set(['Rare', 'Epic']), exclude: /^GM_/,
+    assume: { behindFraction: 0.41, fps: 60 }, fight: { seconds: 200, lookahead: 8 } };
+  const want = runRecord({ ...ids, settings, depth: { restarts: 3 } });
+  const keyed = (reasons) => reasons.map((r) => r.key).sort().join(',');
+  // The August files as they are on disk: their hashes, version, level and
+  // restarts, and no record of the run.
+  const august = { version: '0.2.0', cdbSha: 'b7a48efb20f2', bootSha: '90b98741', goal: 'dps', level: 25, restarts: 3,
+    main: 'Staff_Censer', arsenal: 'Book_Start', score: 545.11, build: { class: 'Mage', level: 25 } };
+  const ar = staleReasons(august, want);
+  ok('a pair file that records no run is another run\'s, said with the version and the data it was written on',
+    ar.length === 1 && ar[0].key === 'record' && /records no run/.test(ar[0].said) && /0\.2\.0/.test(ar[0].said) && /b7a48efb/.test(ar[0].said), JSON.stringify(ar));
+  ok('...and so is one whose record is in a form this version does not read', keyed(staleReasons({ run: { ...want, v: 2 } }, want)) === 'record');
+  ok('the same run, read back from its file, resumes', staleReasons(JSON.parse(JSON.stringify({ run: want })), want).length === 0);
+  ok('...the record is the same text however its settings were put together: a Set in any order, keys in any order, a key left undefined',
+    JSON.stringify(runRecord({ ...ids, depth: { restarts: 3 }, settings: { fight: { lookahead: 8, seconds: 200 }, assume: { fps: 60, behindFraction: 0.41, unset: undefined },
+      exclude: /^GM_/, rarities: new Set(['Epic', 'Rare']), goal: 'dps', level: 28, base: { level: 28, class: 'Mage' } } })) === JSON.stringify(want));
+  const moved = (edit) => { const r = JSON.parse(JSON.stringify(want)); edit(r); return keyed(staleReasons({ run: r }, want)); };
+  ok('another data.cdb, hlboot.dat, set of level files or model code is another run, each named',
+    moved((r) => { r.cdbSha = 'x'; }) === 'cdbSha' && moved((r) => { r.bootSha = 'x'; }) === 'bootSha'
+      && moved((r) => { r.levelsSha = null; }) === 'levelsSha' && moved((r) => { r.code = 'x'; }) === 'code' && moved((r) => { delete r.code; }) === 'code');
+  // The code a file is judged by is the model's - src/ and bin/ - and not the
+  // whole tree, which moves with the suite, the tools and the UI too: a sweep
+  // cut short after a commit to test/ alone resumed nothing.
+  ok('...while the whole tree is kept to say which checkout wrote the file, and never compared',
+    moved((r) => { r.tree = 'x'; }) === '' && moved((r) => { delete r.tree; }) === '' && want.tree === 'd60bcbdb');
+  const { modelTreeHash } = await import('../src/rate-record.mjs');
+  const trees = mkdtempSync(join(tmpdir(), 'bench-run-code-'));
+  try {
+    let n = 0;
+    const codeOf = (files) => {
+      const d = join(trees, String(n++));
+      for (const [rel, text] of Object.entries(files)) { mkdirSync(join(d, rel, '..'), { recursive: true }); writeFileSync(join(d, rel), text); }
+      return modelTreeHash(d);
+    };
+    const base = { 'src/engine.mjs': 'export const a = 1;\n', 'bin/bench.mjs': '// the command\n', 'test/run.mjs': '// the suite\n',
+      'tools/smoke.mjs': '// a tool\n', 'ui/server.mjs': '// the UI\n', 'ui/lib/api.mjs': '// the UI\n' };
+    const was = codeOf(base);
+    ok('the model\'s code moves with src/ and bin/, and not with the suite, the tools or the UI',
+      /^[0-9a-f]{16}$/.test(was) && codeOf({ ...base, 'test/run.mjs': '// the suite, a line more\n', 'tools/smoke.mjs': '// another tool\n', 'ui/server.mjs': '//\n', 'ui/lib/api.mjs': '//\n' }) === was
+        && codeOf({ ...base, 'src/engine.mjs': 'export const a = 2;\n' }) !== was && codeOf({ ...base, 'bin/bench.mjs': '// the command, changed\n' }) !== was
+        && codeOf({ ...base, 'src/new.mjs': '// a module added\n' }) !== was);
+  } finally {
+    rmSync(trees, { recursive: true, force: true });
+  }
+  ok('...as is another setting, named by its path - a nested one, a list, one left out, one added',
+    moved((r) => { r.settings.level = 25; }) === 'settings.level' && moved((r) => { r.settings.assume.behindFraction = 1; }) === 'settings.assume.behindFraction'
+      && moved((r) => { r.settings.rarities = ['Epic']; }) === 'settings.rarities' && moved((r) => { delete r.settings.goal; }) === 'settings.goal'
+      && moved((r) => { r.settings.weights = { dps: 1 }; }) === 'settings.weights');
+  ok('a file that searched harder than this run asks resumes; one that searched less, or does not say, is computed again',
+    moved((r) => { r.depth.restarts = 5; }) === '' && moved((r) => { r.depth.restarts = 1; }) === 'depth.restarts' && moved((r) => { delete r.depth.restarts; }) === 'depth.restarts');
+  const said = staleReasons({ run: { ...JSON.parse(JSON.stringify(want)), cdbSha: 'b7a48efb20f2', settings: { ...JSON.parse(JSON.stringify(want.settings)), level: 25 } } }, want)
+    .map((r) => r.said);
+  ok('...and each difference is said, the file\'s side first', said.includes('data.cdb b7a48efb, this run\'s 045f0d27') && said.includes('level 25, this run 28'), JSON.stringify(said));
+  ok('a number JSON cannot hold, and a setting kept as its digest, still compare', canonical(NaN) === 'NaN' && canonical(Infinity) === 'Infinity'
+    && digest({ a: 1, b: [2] }) === digest({ b: [2], a: 1 }) && digest({ a: 1 }) !== digest({ a: 2 }) && /^[0-9a-f]{16}$/.test(digest(null)));
+  // One spelling per value: a Date was spelled {} - every date the same - and
+  // a file computed under one resumed under another. A shape the record has
+  // no spelling for is refused, by path, before anything is computed.
+  const dated = (at) => runRecord({ ...ids, settings: { at }, depth: { restarts: 3 } });
+  ok('a Date is its ISO time, so two dates are two runs', canonical(new Date(0)) === '1970-01-01T00:00:00.000Z'
+    && keyed(staleReasons({ run: dated(new Date(0)) }, dated(new Date(1)))) === 'settings.at' && staleReasons({ run: dated(new Date(5)) }, dated(new Date(5))).length === 0);
+  const refusal = (fn) => { try { fn(); return 'not refused'; } catch (e) { return e instanceof TypeError ? e.message : `${e?.constructor?.name}: ${e?.message}`; } };
+  class Wrapped { constructor(x) { this._x = x; } get x() { return this._x; } }
+  const loop = { a: 1 };
+  loop.self = loop;
+  const refused = {
+    bigint: refusal(() => runRecord({ ...ids, settings: { n: 10n } })),
+    instance: refusal(() => runRecord({ ...ids, settings: { base: { w: new Wrapped(5) } } })),
+    objectKeys: refusal(() => runRecord({ ...ids, settings: { m: new Map([[{ a: 1 }, 'x'], [{ a: 2 }, 'y']]) } })),
+    sameKey: refusal(() => runRecord({ ...ids, settings: { m: new Map([[1, 'a'], ['1', 'b']]) } })),
+    fn: refusal(() => runRecord({ ...ids, settings: { pick() {} } })),
+    symbol: refusal(() => runRecord({ ...ids, settings: { s: Symbol('s') } })),
+    loop: refusal(() => runRecord({ ...ids, settings: { base: loop } })),
+  };
+  ok('a BigInt, a class instance, a Map keyed by objects or by two spellings of one key, a function, a symbol and a value that holds itself are refused, each by its path',
+    /^settings\.n is a bigint/.test(refused.bigint) && /^settings\.base\.w is a Wrapped/.test(refused.instance) && /^settings\.m is a Map with a key that is an object/.test(refused.objectKeys)
+      && /^settings\.m is a Map with two keys spelled "1"/.test(refused.sameKey) && /^settings\.pick is a function/.test(refused.fn) && /^settings\.s is a symbol/.test(refused.symbol)
+      && /^settings\.base\.self holds itself/.test(refused.loop), JSON.stringify(refused));
+  const shared = { k: 1 };
+  ok('...while a Map keyed by text is the object of its keys, and one object met twice (not a loop) is spelled twice',
+    JSON.stringify(canonical(new Map([['b', 1], ['a', new Set([2, 1])]]))) === JSON.stringify(canonical({ a: [1, 2], b: 1 }))
+      && JSON.stringify(canonical({ a: shared, b: [shared] })) === '{"a":{"k":1},"b":[{"k":1}]}');
+  ok('a file whose settings are not an object differs at the top, named so', keyed(staleReasons({ run: { ...JSON.parse(JSON.stringify(want)), settings: 'x' } }, want)) === 'settings'
+    && staleReasons({ run: { ...JSON.parse(JSON.stringify(want)), settings: 'x' } }, want)[0].said.startsWith('settings x, this run '));
+  // The default folder's name. Named by data.cdb alone, a patch that shipped
+  // only level files - build 25959898 opened two Heroics that way - or a
+  // second sweep with another --level wrote into the last one's folder and
+  // over its files.
+  ok('a sweep\'s default folder is named by the run less its code and restarts: other game files, the level files alone too, or another setting is another name',
+    /^[0-9a-f]{8}$/.test(runKey(want)) && ['cdbSha', 'bootSha', 'levelsSha'].every((k) => runKey({ ...want, [k]: 'x' }) !== runKey(want))
+      && runKey({ ...want, settings: { ...want.settings, level: 25 } }) !== runKey(want) && runKey({ ...want, settings: { ...want.settings, fight: { seconds: 20, lookahead: 8 } } }) !== runKey(want));
+  ok('...and newer code or a deeper search the same name, where each file is judged on its own', runKey({ ...want, tree: 'other' }) === runKey(want)
+    && runKey({ ...want, code: 'other' }) === runKey(want)
+    && runKey({ ...want, depth: { restarts: 9 } }) === runKey(want) && runKey(JSON.parse(JSON.stringify(want))) === runKey(want));
+} catch (e) { crashed(e); } })();
+
+// --- every flag a sweep reads has a place in its record -------------------------
+// The record's settings were a list written by hand, tied to nothing: a flag
+// added to the bench later that moves a pair's number would be left out of it,
+// and a sweep would resume across two values of it without a word. Every flag
+// read on the way to a layouts run is now placed (src/checkpoint.mjs
+// LAYOUTS_FLAGS) - held at a path of the record, or outside it with why - and
+// any flag given that the table does not place goes into the record as typed.
+// The functions read are found by following the run, not listed: a list let a
+// read moved into a helper fall out of the scan. And a flag no layouts run
+// reads, which another command reads only for what it prints (--verbose, a
+// Common flag), is said to be inert, so giving it does not move the folder.
+group('bench layouts places every flag it reads in its run record - held at a path of it, or outside it with why - and keeps any other flag given as typed');
+if (on) await (async () => { try {
+  const { LAYOUTS_FLAGS, flagsBeyond, runRecord, staleReasons, runKey } = await import('../src/checkpoint.mjs');
+  const { FLAGS } = await import('../src/flags.mjs');
+  const src = readFileSync(new URL('../bin/bench.mjs', import.meta.url), 'utf8').replace(/\r\n/g, '\n');
+  // The text of each function a layouts run reads flags in, found by walking
+  // the run from the command: every function declared in the file that the
+  // command hands its `args` to, first or after other arguments -
+  // commonSetup(args), loadBuild(args, ...), a helper(engine, args) - and
+  // every one those hand them to, however deep, so a read moved into a helper
+  // of its own (`talentPointsFlag(args)`) is still read here. Each call is
+  // tried on its own, its parentheses counted: a helper inside another call
+  // (`Number(helper(args) ?? args.flags.x)`) is found, and so is one whose
+  // other arguments nest calls of their own, however deep. applyQuestlog is
+  // the one opened by name: main() runs it before every command. Not opened: a
+  // method (`x.helper(args)`), a function held in a const, and one handed a
+  // copy (`helper({ ...args })`); and a lone parenthesis inside a string or a
+  // pattern is counted as code's. And a read is found as `args.flags.<name>`:
+  // a helper that names what it is handed other than `args` is opened, but its
+  // reads are not seen.
+  const handedArgs = (text) => {
+    const out = [];
+    for (const m of text.matchAll(/(?<![\w$.])([A-Za-z_$][\w$]*)\(/g)) {
+      // The call's own arguments: what stands at its own depth, each call
+      // nested in them blanked.
+      let own = '';
+      for (let p = m.index + m[0].length, depth = 1; p < text.length; p++) {
+        depth += text[p] === '(' ? 1 : text[p] === ')' ? -1 : 0;
+        if (depth === 0) break;
+        own += depth === 1 && text[p] !== ')' ? text[p] : ' ';
+      }
+      if (/(?<![\w$.])args\b/.test(own)) out.push(m[1]);
+    }
+    return out;
+  };
+  const walk = (text) => {
+    const fns = new Map();
+    for (const m of text.matchAll(/\n(?:async )?function ([A-Za-z_$][\w$]*)\(/g)) {
+      const end = text.indexOf('\n}\n', m.index + m[0].length);
+      if (end > 0 && !fns.has(m[1])) fns.set(m[1], text.slice(m.index, end));
+    }
+    const i = text.indexOf('\n  layouts(args) {');
+    const j = i < 0 ? -1 : text.indexOf('\n  },\n', i);
+    const path = { layouts: j < 0 ? '' : text.slice(i, j) };
+    const open = ['layouts', 'applyQuestlog'];
+    for (let k = 0; k < open.length; k++) {
+      path[open[k]] ??= fns.get(open[k]) ?? '';
+      for (const name of handedArgs(path[open[k]])) {
+        if (fns.has(name) && !open.includes(name)) open.push(name);
+      }
+    }
+    return path;
+  };
+  // The reads, by the patterns the flag table's own scan follows.
+  const readsOf = (path) => {
+    const read = new Set();
+    const take = (re) => { for (const t of Object.values(path)) for (const m of t.matchAll(re)) read.add(m[1]); };
+    take(/\bargs\.flags\.([A-Za-z_]\w*)/g);
+    take(/\bargs\.flags\[\s*['"`]([^'"`]+)['"`]\s*\]/g);
+    take(/\bargs\.repeated\??\.([A-Za-z_]\w*)/g);
+    take(/\bargs\.repeated\[\s*['"`]([^'"`]+)['"`]\s*\]/g);
+    take(/\b(?:numFlag|from)\(\s*['"`]([^'"`]+)['"`]/g);
+    take(/\bfilterBy\([^,()]+(?:\([^()]*\))?,\s*['"`]([^'"`]+)['"`]\s*\)/g);
+    for (const t of Object.values(path)) for (const m of t.matchAll(/for \(const \[flag, key\] of (\[\[[^\n]*\]\])\)/g)) for (const n of m[1].matchAll(/\[\s*'([^']+)'\s*,/g)) read.add(n[1]);
+    return read;
+  };
+  const toy = '\n  layouts(args) {\n    const s = commonSetup(args);\n    const wide = widenSearch(s.engine, args);\n'
+    + '    const width = Number(searchWidth(args) ?? args.flags.restarts);\n    const deep = deepen(Math.max(0, Number(String(s.level))), args);\n  },\n'
+    + '\nfunction commonSetup(args) {\n  return pointsFlag(args) + Number(args.flags.level);\n}\n'
+    + '\nfunction pointsFlag(args) {\n  return args.flags[\'talent-points\'];\n}\n'
+    + '\nfunction widenSearch(engine, args) {\n  return args.flags.all ? engine : null;\n}\n'
+    + '\nfunction searchWidth(args) {\n  return args.flags.stars;\n}\n'
+    + '\nfunction deepen(level, args) {\n  return args.flags.rank ? level : 0;\n}\n'
+    + '\nfunction elsewhere(args) {\n  return args.flags.verbose;\n}\n';
+  ok('premise: the walk follows the arguments from the command into a helper of a helper, into one handed them after another argument - one nesting calls three deep included - and into one inside another call, and reads no function the run does not hand them to',
+    [...readsOf(walk(toy))].sort().join() === 'all,level,rank,restarts,stars,talent-points', [...readsOf(walk(toy))].join());
+  const path = walk(src);
+  const opened = ['layouts', 'applyQuestlog', 'commonSetup', 'readBuildFile', 'readImport', 'loadBuild', 'parseWeights', 'engineOptions'];
+  ok('premise: the walk opens each function a layouts run is known to read its flags in, and finds it in bin/bench.mjs',
+    opened.every((k) => (path[k] ?? '').length > 100), Object.entries(path).map(([k, t]) => `${k} ${t.length}`).join(', '));
+  const read = readsOf(path);
+  const known = ['class', 'level', 'build', 'questlog', 'import', 'fight', 'target-health', 'weight', 'drops', 'profile-peak', 'main', 'restarts', 'out'];
+  ok('premise: the scan finds flags a layouts run is known to read', known.every((n) => read.has(n)), known.filter((n) => !read.has(n)).join(', '));
+  const unplaced = [...read].filter((n) => !Object.hasOwn(LAYOUTS_FLAGS, n)).sort();
+  ok('every flag read on the way to a layouts run is placed in LAYOUTS_FLAGS (src/checkpoint.mjs) - a new one fails here until it is held at a path or said to be outside',
+    unplaced.length === 0, unplaced.join(', '));
+  const names = Object.keys(LAYOUTS_FLAGS);
+  const kinds = (e) => ['held', 'outside', 'inert'].filter((k) => e[k] !== undefined);
+  const malformed = names.filter((n) => {
+    const e = LAYOUTS_FLAGS[n];
+    const [k, more] = kinds(e);
+    return !(Object.hasOwn(FLAGS, n) && !FLAGS[n].alias) || !k || more !== undefined
+      || (k === 'held' ? !(typeof e.held === 'string' && /^(settings|depth)\.[\w.]+$/.test(e.held)) : !(typeof e[k] === 'string' && e[k].length > 15));
+  });
+  ok('...and every entry is a flag of the table, either held at a path of the record\'s settings or depth, or outside it with a reason, or inert with a reason',
+    malformed.length === 0, malformed.join(', '));
+  // An entry held or outside that nothing on the way reads is a flag gone, or
+  // a read moved into a function this scan does not open - either way the
+  // check above has lost its reach.
+  const unread = names.filter((n) => LAYOUTS_FLAGS[n].inert === undefined && !read.has(n));
+  ok('...and every entry held or outside is read on the way, so the scan still reaches every function that reads one', unread.length === 0, unread.join(', '));
+  // An inert entry is one no layouts run reads: read on the way, it could
+  // move a pair's number, and it is held - or outside, with why.
+  const inertRead = names.filter((n) => LAYOUTS_FLAGS[n].inert !== undefined && read.has(n));
+  ok('...and no inert entry - one another command reads for what it prints, how it exits or where it serves - is read on the way', inertRead.length === 0, inertRead.join(', '));
+  // Any other flag given: kept as typed.
+  const given = { flags: { class: 'mage', level: '28', top: '5', 'new-flag': 'A', verbose: true }, repeated: { pin: ['chest=X', 'neck=Y'], weight: ['dps=1'] } };
+  ok('a flag the table does not place - one added to the bench later - is kept as typed, a repeated one as its list in order, and a placed one is not, nor an inert one (--verbose)',
+    JSON.stringify(flagsBeyond(given, LAYOUTS_FLAGS)) === JSON.stringify({ top: '5', 'new-flag': 'A', pin: ['chest=X', 'neck=Y'] }),
+    JSON.stringify(flagsBeyond(given, LAYOUTS_FLAGS)));
+  const ids = { cdbSha: '045f0d27aa', bootSha: 'e9fff3f5bb', levelsSha: 'cc11', tree: 'd60bcbdb' };
+  const typed = (v) => runRecord({ ...ids, settings: { level: 28, flags: flagsBeyond({ flags: { 'new-flag': v } }, LAYOUTS_FLAGS) }, depth: { restarts: 3 } });
+  ok('...so two values of it are two runs, in two folders, and one value the same run', staleReasons({ run: typed('A') }, typed('B')).map((r) => r.key).join() === 'settings.flags.new-flag'
+    && runKey(typed('A')) !== runKey(typed('B')) && staleReasons({ run: typed('A') }, typed('A')).length === 0);
+  // --verbose is a Common flag of the help: added when a sweep is resumed, it
+  // sent the sweep to a new folder to compute every pair again.
+  const given2 = (flags) => runRecord({ ...ids, settings: { level: 28, flags: flagsBeyond({ flags }, LAYOUTS_FLAGS) }, depth: { restarts: 1 } });
+  ok('...while --verbose, --all, --check, --open, --port and --host keep the run and its folder - and --top, which another command searches by, does not',
+    ['verbose', 'all', 'check', 'open', 'port', 'host'].every((n) => LAYOUTS_FLAGS[n]?.inert !== undefined
+      && runKey(given2({ class: 'Warrior', [n]: n === 'port' ? '8080' : true })) === runKey(given2({ class: 'Warrior' }))
+      && staleReasons({ run: given2({ class: 'Warrior' }) }, given2({ class: 'Warrior', [n]: true })).length === 0)
+    && runKey(given2({ class: 'Warrior', top: '5' })) !== runKey(given2({ class: 'Warrior' })));
+} catch (e) { crashed(e); } })();
+
+// The command itself, on a cheap pair this install offers: an August-shaped
+// file seeded in --out is computed again and written over under this run's
+// record; that answer, put where the default folder is, resumes, beside the
+// file of a "previous build" that differs in its level files only, which is
+// left alone in a folder of its own; a file that searched harder than asked
+// resumes too; another run's file of a pair this run cannot compute is said
+// to be left, not written over; a file cut short is not called another
+// run's; a folder the ranking cannot be written in stops the sweep before it
+// starts; and a pair whose file cannot be written is ranked, marked and said.
+// Two sweeps compute: one pair at 20 s, two at 5 s.
+group('bench layouts: a pair file that cannot stand for this run\'s answer is computed again and written over - another run\'s only where its record says so - or, when its pair cannot be computed, left and said so; one that cannot be written is ranked, marked and said, exit 1; this run\'s resumes; and the default folder is named by the run, so another build\'s is never written over');
+if (on) await (async () => { try {
+  const { statSync } = await import('node:fs');
+  const dir = mkdtempSync(join(tmpdir(), 'bench-layouts-'));
+  const bench = (...args) => spawnSync(process.execPath, [fileURLToPath(new URL('../bin/bench.mjs', import.meta.url)), ...args],
+    { cwd: dir, encoding: 'utf8', env: { ...process.env, NO_COLOR: '1' }, timeout: 600_000 });
+  const lines = (r, re) => r.stdout.split('\n').filter((l) => re.test(l)).join(' | ');
+  try {
+    const { runKey, LAYOUTS_FLAGS } = await import('../src/checkpoint.mjs');
+    const { modelTreeHash } = await import('../src/rate-record.mjs');
+    const repoRoot = fileURLToPath(new URL('..', import.meta.url));
+    // The pair is read from the install, as the sweep reads it: a weapon id
+    // written here turns this group red on the patch that renames or gates
+    // it, for no fault of a resume. Two-handed weapons with a kit of their
+    // own are the cheap pair: one slow weapon swings, and no offhand is
+    // searched beside it (a pair of dual swords and an axe took twice as
+    // long). Where the install offers none, any other pair does.
+    const warrior = cat.classes.find((c) => c.unit === 'Warrior');
+    const offered = (slot) => (warrior ? cat.candidates(slot, { aptitude: warrior.aptitude, charLevel: K.maxLevel, rarityRoll: true }) : []).map((c) => c.item);
+    const kit = (it) => (it.skills ?? []).length > 1;
+    const pick = (list, not) => list.find((it) => it.id !== not && cat.handednessOf(it) === 'THWeapon' && kit(it))
+      ?? list.find((it) => it.id !== not && !cat.allowsOffhand(it) && kit(it)) ?? list.find((it) => it.id !== not);
+    const mains = offered('Slot_Weapon1');
+    const W1 = pick(mains)?.id;
+    const W2 = pick(offered('Slot_Weapon2'), W1)?.id;
+    if (!W1 || !W2) throw new Error(`this install offers a Warrior at level ${K.maxLevel} no (mainhand, arsenal) pair to sweep: ${mains.length} mainhands`);
+    const only = (id) => `^${id.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}$`;
+    // --top is bench weapons' flag: layouts does not read it, the table does
+    // not place it, and given here it stands for a flag added to the bench
+    // later, which the record must keep as typed.
+    const sweep = ['layouts', '--class', 'Warrior', '--main', only(W1), '--arsenal', only(W2), '--restarts', '1', '--lookahead', '0', '--fight', '20', '--show', '0',
+      '--top', '5'];
+    const pair = `${W1}__${W2}.json`;
+    const readJson = (p) => (existsSync(p) ? JSON.parse(readFileSync(p, 'utf8')) : null);
+    mkdirSync(join(dir, 'out'));
+    writeFileSync(join(dir, 'out', pair), JSON.stringify({ version: '0.2.0', cdbSha: 'b7a48efb20f2', bootSha: '90b98741', goal: 'dps', level: 25, restarts: 3,
+      main: W1, arsenal: W2, score: 545.11, metrics: { dps: 545.11 }, build: { class: 'Warrior', level: 25, gear: {}, talents: {} } }));
+    const first = bench(...sweep, '--out', 'out');
+    const env1 = readJson(join(dir, 'out', pair));
+    const index1 = readJson(join(dir, 'out', 'index.json'));
+    ok('a sweep says before it starts that a file in its folder cannot stand for its answer - computed under another run - and why',
+      first.status === 0 && /1 pair file in out\/ cannot stand for this run's answer, and will be computed again:/.test(first.stdout)
+        && /computed under another run: it records no run it was computed under - written by bench 0\.2\.0 on cdb b7a48efb/.test(first.stdout),
+      `exit ${first.status} (${pair}): ${lines(first, /another run|records no run/)} ${first.stderr.slice(-400)}`);
+    ok('...computes it again instead of resuming it, and says so under the table', /1 of 1 pairs legal, 1 computed again over another run's file/.test(first.stdout)
+      && !/resumed from/.test(first.stdout), lines(first, /pairs legal/));
+    ok('...and writes over it: this run\'s number, under this run\'s record - the install\'s data, the model\'s code, the settings typed, the restarts searched',
+      env1?.score > 0 && env1.score !== 545.11 && env1.run?.v === 1 && env1.run.cdbSha === cdb.meta.cdbSha && env1.run.bootSha === cdb.meta.bootSha
+        && /^[0-9a-f]{64}$/.test(env1.run.levelsSha ?? '') && env1.run.code === modelTreeHash(repoRoot) && /^[0-9a-f]{16}$/.test(env1.run.tree ?? '')
+        && env1.run.depth?.restarts === 1
+        && env1.run.settings?.fight?.seconds === 20 && env1.run.settings.fight.lookahead === 0 && env1.run.settings.base?.class === 'Warrior'
+        && env1.run.settings.goal === 'dps', JSON.stringify(env1?.run ?? null).slice(0, 600));
+    // Where the table says each flag is held, the record holds something -
+    // null included - and the one flag it does not place is there as typed.
+    const has = (obj, p) => {
+      let o = obj;
+      for (const k of p.split('.')) {
+        if (o === null || typeof o !== 'object' || !Object.hasOwn(o, k)) return false;
+        o = o[k];
+      }
+      return true;
+    };
+    const missing = Object.entries(LAYOUTS_FLAGS).filter(([, w]) => w.held && !has(env1?.run, w.held)).map(([n, w]) => `--${n} at ${w.held}`);
+    ok('every path LAYOUTS_FLAGS holds a flag at is in the record the sweep wrote', !!env1?.run && missing.length === 0, missing.join(', '));
+    ok('...and a flag it does not place, given to the sweep, is in it as typed - the flags it places are not', !Object.hasOwn(LAYOUTS_FLAGS, 'top')
+      && JSON.stringify(env1?.run?.settings?.flags) === JSON.stringify({ top: '5' }), JSON.stringify(env1?.run?.settings?.flags));
+    ok('...and the index ranks it under the same record', !!index1?.run && JSON.stringify(index1.run) === JSON.stringify(env1?.run)
+      && index1.pairs?.[0]?.score === env1.score && index1.pairs[0].restarts === 1, JSON.stringify(index1?.pairs?.[0] ?? null).slice(0, 300));
+
+    // The default folder. This run's answer is put where its name says; a
+    // "previous build" - the same data.cdb, other level files, a score of its
+    // own - sits in the folder its run is named by, and in the one a name by
+    // data.cdb alone gave both.
+    const home = `bench-layouts-Warrior-dps-${runKey(env1?.run)}`;
+    const before = { ...env1, score: 999.9, run: { ...env1?.run, levelsSha: '1'.repeat(64) } };
+    const elsewhere = [`bench-layouts-Warrior-dps-${runKey(before.run)}`, `bench-layouts-Warrior-dps-${cdb.meta.cdbSha.slice(0, 8)}`];
+    for (const d of [home, ...elsewhere]) mkdirSync(join(dir, d));
+    writeFileSync(join(dir, home, pair), JSON.stringify(env1, null, 2));
+    for (const d of elsewhere) writeFileSync(join(dir, d, pair), JSON.stringify(before, null, 2));
+    const second = bench(...sweep);
+    ok('with no --out the sweep goes to bench-layouts-<class>-<goal>-<run>/, <run> named by its record less code and restarts, and resumes this run\'s file there',
+      second.status === 0 && second.stdout.includes(`reports land in ${home}/ (named by this run's game files and settings`)
+        && /1 of 1 pairs resume from .*, computed under this same run/.test(second.stdout) && /1 of 1 pairs legal, 1 resumed from/.test(second.stdout)
+        && !/computed again/.test(second.stdout), `exit ${second.status}: ${lines(second, /land in|resume|again/)}`);
+    ok('...while the previous build\'s file - same data.cdb, other level files - is left as it was, in a folder of its own and in the one data.cdb alone named',
+      elsewhere.every((d) => readFileSync(join(dir, d, pair), 'utf8') === JSON.stringify(before, null, 2) && !existsSync(join(dir, d, 'index.json')))
+        && readdirSync(dir).filter((n) => n.startsWith('bench-layouts-')).sort().join() === [home, ...elsewhere].sort().join(),
+      readdirSync(dir).join(', '));
+    // Written on another checkout of the same model code - the suite or a
+    // tool changed since - and searched harder than asked.
+    writeFileSync(join(dir, home, pair), JSON.stringify({ ...env1, run: { ...env1.run, tree: '0'.repeat(16), depth: { restarts: 4 } } }));
+    const third = bench(...sweep);
+    const index3 = readJson(join(dir, home, 'index.json'));
+    ok('a file that searched with more restarts than asked resumes - written on another tree of the same model code too - and the index says how many it searched with',
+      third.status === 0 && /1 resumed from/.test(third.stdout) && index3?.pairs?.[0]?.restarts === 4 && index3.pairs[0].score === env1.score,
+      `${lines(third, /resume|again/)} ${JSON.stringify(index3?.pairs?.[0] ?? null).slice(0, 200)}`);
+
+    // A pair this run cannot compute writes nothing, so another run's file of
+    // it is not "written over": it was announced so and stayed as it was. A
+    // base whose stat profile this install does not have makes the search
+    // throw at once, on the same pair.
+    const august = JSON.stringify({ version: '0.2.0', cdbSha: 'b7a48efb20f2', main: W1, arsenal: W2,
+      score: 545.11, build: { class: 'Warrior', level: 25, gear: {} } });
+    mkdirSync(join(dir, 'left'));
+    writeFileSync(join(dir, 'left', pair), august);
+    writeFileSync(join(dir, 'no-such-profile.json'), JSON.stringify({ class: 'Warrior', level: 28, profile: 'NoSuchProfile' }));
+    const fourth = bench('layouts', '--build', 'no-such-profile.json', '--main', only(W1), '--arsenal', only(W2), '--restarts', '1', '--lookahead', '0',
+      '--fight', '20', '--show', '0', '--out', 'left');
+    const pairRe = pair.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+    ok('another run\'s file of a pair this run cannot compute is announced as one that will be computed again, then listed after the sweep as left as it was, with why',
+      fourth.status === 0 && /1 pair file in left\/ cannot stand for this run's answer, and will be computed again:/.test(fourth.stdout)
+        && /computed under another run: it records no run/.test(fourth.stdout)
+        && /0 of 1 pairs legal, /.test(fourth.stdout) && /1 pair file in left\/ is left as it was: its pair could not be computed on this run/.test(fourth.stdout)
+        && new RegExp(`${pairRe} - unknown profile "NoSuchProfile"`).test(fourth.stdout) && !/written over|computed again over/.test(fourth.stdout),
+      `exit ${fourth.status}: ${lines(fourth, new RegExp(`another run|legal|left as|${pairRe}`))} ${fourth.stderr.slice(-300)}`);
+    ok('...and it is: the file is byte for byte the one that was there', readFileSync(join(dir, 'left', pair), 'utf8') === august);
+
+    // A file cut short - what a crash or a Ctrl+C while it was written
+    // leaves - holds no answer for its pair, and says nothing of whose run
+    // it was: it is not called another run's. (The same throwing base, so
+    // nothing is computed.)
+    const cut = readFileSync(join(dir, home, pair), 'utf8').slice(0, 300);
+    mkdirSync(join(dir, 'cut'));
+    writeFileSync(join(dir, 'cut', pair), cut);
+    const fifth = bench('layouts', '--build', 'no-such-profile.json', '--main', only(W1), '--arsenal', only(W2), '--restarts', '1', '--lookahead', '0',
+      '--fight', '20', '--show', '0', '--out', 'cut');
+    ok('a pair file cut short is announced as one that cannot stand for this run\'s answer because it does not read as JSON - not as another run\'s',
+      fifth.status === 0 && /1 pair file in cut\/ cannot stand for this run's answer, and will be computed again:/.test(fifth.stdout)
+        && /^ +1  it does not read as JSON$/m.test(fifth.stdout) && !/computed under another run|over another run's file/.test(fifth.stdout)
+        && readFileSync(join(dir, 'cut', pair), 'utf8') === cut,
+      `exit ${fifth.status}: ${lines(fifth, /stand for|read as JSON|another run's|under another run|legal/)} ${fifth.stderr.slice(-300)}`);
+
+    // A folder the sweep cannot write its ranking in stops it before any
+    // pair is computed, with a sentence - not hours later.
+    mkdirSync(join(dir, 'nowrite', 'index.json'), { recursive: true });
+    const sixth = bench(...sweep, '--out', 'nowrite');
+    ok('a sweep whose index.json cannot be written stops before it computes anything, saying which file and why, exit 1',
+      sixth.status === 1 && /index\.json cannot be written \(EISDIR\) - a sweep writes its ranking there as it goes/.test(sixth.stderr)
+        && !existsSync(join(dir, 'nowrite', pair)) && !/pairs legal/.test(sixth.stdout), `exit ${sixth.status}: ${sixth.stderr.slice(-300)}`);
+
+    // Two pairs in one sweep, each over a file that holds no answer for it.
+    // One file is cut short: computed again and written, and counted as such
+    // - not as another run's. Where the other's file goes a folder stands,
+    // so its file cannot be written (EISDIR on every system, an
+    // administrator's too - a read-only file, a full disk or a scanner
+    // holding the file fail the same write): that pair is computed and
+    // ranked all the same, marked not saved in index.json, given whole by
+    // --json from memory, listed with why, and the run exits 1. Before, the
+    // write failed inside the search's catch, and the pair dropped out of the
+    // ranking as one its class cannot hold, with exit 0.
+    const W3 = pick(offered('Slot_Weapon2').filter((it) => it.id !== W2), W1)?.id;
+    if (!W3) throw new Error(`this install offers a Warrior a single arsenal beside ${W1}`);
+    const [heldPair, cutPair] = [pair, `${W1}__${W3}.json`];
+    mkdirSync(join(dir, 'held', heldPair), { recursive: true });
+    writeFileSync(join(dir, 'held', cutPair), readFileSync(join(dir, home, pair), 'utf8').slice(0, 300));
+    const held = bench('layouts', '--class', 'Warrior', '--main', only(W1), '--arsenal', `^(?:${only(W2).slice(1, -1)}|${only(W3).slice(1, -1)})$`,
+      '--restarts', '1', '--lookahead', '0', '--fight', '5', '--show', '0', '--out', 'held', '--json', 'held.json');
+    const heldIndex = readJson(join(dir, 'held', 'index.json'));
+    const heldJson = readJson(join(dir, 'held.json'));
+    const heldRe = heldPair.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+    ok('premise: the sweep took both pairs, and said before it started that neither file stands for its answer - one cannot be read, one is cut short - and that neither is another run\'s',
+      /2 pair files in held\/ cannot stand for this run's answer, and will be computed again:/.test(held.stdout)
+        && /^ +1  it cannot be read \(EISDIR\)$/m.test(held.stdout) && /^ +1  it does not read as JSON$/m.test(held.stdout)
+        && !/computed under another run/.test(held.stdout), `exit ${held.status}: ${lines(held, /stand for|read|another run|legal/)} ${held.stderr.slice(-300)}`);
+    ok('a pair whose file cannot be written is ranked all the same and said, as it happens and after the sweep, with why - and the run exits 1',
+      held.status === 1 && /2 of 2 pairs legal/.test(held.stdout) && new RegExp(`${heldRe} could not be written \\(EISDIR\\) - the pair is ranked all the same`).test(held.stdout)
+        && /1 pair file in held\/ could not be written: its pair is ranked above, and marked not saved in index\.json/.test(held.stdout)
+        && new RegExp(`^ +${heldRe} - EISDIR$`, 'm').test(held.stdout) && /every layout but the 1 not saved is in held\//.test(held.stdout),
+      `exit ${held.status}: ${lines(held, /written|legal|saved/)} ${held.stderr.slice(-300)}`);
+    const unsaved = heldIndex?.pairs?.find((r) => r.arsenal === W2);
+    const saved = heldIndex?.pairs?.find((r) => r.arsenal === W3);
+    ok('...marked so in index.json - no file, saved false, a score - and given whole in --json, from memory',
+      heldIndex?.pairs?.length === 2 && unsaved?.saved === false && unsaved.file === null && unsaved.score > 0 && saved?.saved === undefined
+        && typeof saved?.file === 'string' && saved.file.endsWith(cutPair)
+        && heldJson?.pairs?.length === 2 && heldJson.pairs.some((p) => p.main === W1 && p.arsenal === W2 && p.score === unsaved.score && !!p.build && p.run?.code === env1.run.code),
+      JSON.stringify(heldIndex?.pairs ?? null).slice(0, 400));
+    ok('...while the pair over a file cut short is written, and counted as computed again over a file that held no answer for its pair - not another run\'s',
+      /1 computed again over a file that held no answer for its pair/.test(held.stdout) && !/over another run's file/.test(held.stdout)
+        && readJson(join(dir, 'held', cutPair))?.arsenal === W3 && statSync(join(dir, 'held', heldPair)).isDirectory(),
+      lines(held, /pairs legal/));
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+} catch (e) { crashed(e); } })();
+
 // --- a cooldown whose payload is a timed buff is a CAST ---------------------
 // `passive` is the bucket for things that are simply true. A skill you press
 // does not belong in it, however little damage it does: the fight never casts a
@@ -29464,6 +30476,182 @@ if (on) await (async () => { try {
   ok('bench sheet --character exits non-zero instead of printing an empty sheet',
     run.status !== 0 && !/SLOT\s+ITEM/.test(run.stdout), `exit ${run.status}`);
   ok('...and says which command reads the flag', /--character/.test(run.stderr) && /bench verify/.test(run.stderr), run.stderr.trim());
+  // Every other flag only verify reads: `bench audit --bar 1`, `bench classes
+  // --pair x.json --pair y.json` and `bench audit --price-as Dummy` exited 0,
+  // the flag taken and never looked at.
+  for (const [cmd, ...a] of [
+    ['audit', '--bar', '1'], ['classes', '--pair', 'x.json', '--pair', 'y.json'], ['audit', '--price-as', 'Dummy'],
+    ['sheet', '--class', 'Warrior', '--capture', 'x.csv'], ['slots', '--since', '1'], ['slots', '--until', '1'], ['rank', '--slot', 'Neck', '--window', '1..2'],
+    ['classes', '--snapshot', '3'], ['classes', '--snapshots'], ['optimize', '--class', 'Warrior', '--split'], ['targets', '--replay'],
+    ['talents', '--all-instances'], ['items', '--sessions', '2'], ['items', '--dump', 'x.json'],
+  ]) {
+    const flag = a.find((x) => x.startsWith('--') && !['--class', '--slot'].includes(x));
+    const r = bench(cmd, ...a);
+    ok(`bench ${cmd} ${flag} is refused with a sentence that names bench verify, and runs nothing`, r.status !== 0 && r.stdout === ''
+      && r.stderr.startsWith(`${flag} is read by \`bench verify\` only, and \`bench ${cmd}\` would ignore it`), `${r.status}: ${r.stderr.trim()}`);
+  }
+} catch (e) { crashed(e); } })();
+
+// `--json <file.json>` is a common flag: "write the result as JSON". `bench
+// audit`, `rank`, `talents` and `sheet` took it and wrote nothing, with exit 0
+// (the next `sheet --build` of that file died on ENOENT), and `verify --json
+// <file>` printed the ledger to stdout and never wrote the file. The contract:
+// a command that writes JSON writes the file it is given, and prints its text
+// beside it (a bare --json prints the JSON instead); a command that writes
+// none refuses the flag with a sentence, and writes nothing.
+group('--json <file> writes that file on every command that takes it, and is refused with a sentence where nothing is written');
+if (on) await (async () => { try {
+  const BENCH = fileURLToPath(new URL('../bin/bench.mjs', import.meta.url));
+  const bench = (...a) => spawnSync(process.execPath, [BENCH, ...a], { encoding: 'utf8', env: { ...process.env, NO_COLOR: '1' }, timeout: 300_000 });
+  const dir = mkdtempSync(join(tmpdir(), 'bench-json-out-'));
+  const read = (p) => { try { return JSON.parse(readFileSync(p, 'utf8')); } catch { return null; } };
+  const parsed = (s) => { try { return JSON.parse(s); } catch { return null; } };
+  try {
+    for (const cmd of ['classes', 'slots', 'items', 'rarity', 'targets', 'profiles', 'weapons', 'ui']) {
+      const out = join(dir, `${cmd}.json`);
+      const r = bench(cmd, '--json', out);
+      ok(`bench ${cmd} --json <file> is refused, says it writes no JSON, and writes nothing`, r.status !== 0
+        && new RegExp(`--json is not read by \`bench ${cmd}\``).test(r.stderr) && !existsSync(out), `${r.status}: ${r.stderr.trim()}`);
+    }
+    const bare = bench('optimize', '--class', 'Warrior', '--json');
+    ok('a bare --json where only a file will do is refused, naming the form', bare.status !== 0 && /bench optimize --json needs the file to write: --json <file\.json>/.test(bare.stderr), bare.stderr.trim());
+
+    const auditOut = join(dir, 'audit.json');
+    const audit = bench('audit', '--json', auditOut);
+    const aj = read(auditOut);
+    ok('bench audit --json <file>: the table printed, every entry written, with the game data it was read on', audit.status === 0
+      && /ASSUMPTIONS AND GAPS \((\d+)\)/.test(audit.stdout) && aj?.count === Number(/ASSUMPTIONS AND GAPS \((\d+)\)/.exec(audit.stdout)[1])
+      && aj.assumptions.length === aj.count && aj.assumptions.every((a) => typeof a.what === 'string' && typeof a.severity === 'string')
+      && aj.cdbSha === cdb.meta.cdbSha, `${audit.status} ${audit.stderr.slice(-300)}`);
+    const auditBare = parsed(bench('audit', '--json').stdout);
+    ok('...and a bare --json prints the same entries instead of the table', auditBare?.count === aj?.count
+      && JSON.stringify(auditBare.assumptions) === JSON.stringify(aj?.assumptions));
+
+    const talentsOut = join(dir, 'talents.json');
+    const talents = bench('talents', '--class', 'Warrior', '--json', talentsOut);
+    const tj = read(talentsOut);
+    const tree = createEngine({ quiet: true }).talents.treeFor('Warrior');
+    ok('bench talents --json <file>: the class asked for, every node of its tree, the rules', talents.status === 0 && tj?.classes?.length === 1
+      && tj.classes[0].unit === 'Warrior' && tj.classes[0].nodes.length === tree.nodes.length
+      && tj.classes[0].nodes.every((n) => tree.nodes.some((x) => x.skill === n.skill))
+      && Array.isArray(tj.rules?.thresholds), `${talents.status} ${talents.stderr.slice(-300)}`);
+
+    const rankOut = join(dir, 'rank.json');
+    const rank = bench('rank', '--slot', 'Neck', '--class', 'Warrior', '--all', '--json', rankOut);
+    const rj = read(rankOut);
+    const printedRows = rank.stdout.split('\n').filter((l) => /^\s*>?\s*Necklace_/.test(l)).length;
+    ok('bench rank --json <file>: every row ranked, best first, each with its score and the build it was ranked against', rank.status === 0
+      && rj?.slot === 'Slot_Neck' && rj.rows.length === printedRows && rj.rows.length > 1
+      && rj.rows.every((r, i) => typeof r.item === 'string' && Number.isFinite(r.score) && (i === 0 || rj.rows[i - 1].score >= r.score))
+      && rj.build?.class === 'Warrior', `${rank.status} ${rj?.rows?.length} vs ${printedRows}`);
+
+    const sheetOut = join(dir, 'sheet.json');
+    const dpsOf = (r) => Number((/^damage \/ s\s+([\d,.]+)/m.exec(r.stdout)?.[1] ?? 'NaN').replace(/,/g, ''));
+    const sheet = bench('sheet', '--class', 'Warrior', '--target-level', '3', '--json', sheetOut);
+    const sj = read(sheetOut);
+    const again = bench('sheet', '--build', sheetOut);
+    ok('bench sheet --json <file> writes the envelope --build reads, and --build prices the same build the same', sheet.status === 0
+      && sj?.build?.class === 'Warrior' && Number.isFinite(sj.metrics?.dps) && again.status === 0 && dpsOf(again) === dpsOf(sheet)
+      && Math.abs(sj.metrics.dps - dpsOf(sheet)) < 0.06, `${dpsOf(sheet)} / ${dpsOf(again)} / ${sj?.metrics?.dps}: ${again.stderr.slice(-300)}`);
+
+    const ledgerOut = join(dir, 'ledger.json');
+    const ex = (n) => fileURLToPath(new URL(`../docs/examples/${n}`, import.meta.url));
+    const verify = bench('verify', '--capture', ex('combat-log.jsonl'), '--import', ex('sheet-warrior.json'), '--target', 'Dummy', '--json', ledgerOut);
+    const vj = read(ledgerOut);
+    ok('bench verify --json <file> writes the ledger there and prints the text one', verify.status === 0
+      && vj?.character === 'Tester' && Array.isArray(vj.rows) && /^coverage /m.test(verify.stdout) && verify.stdout.includes(`wrote ${ledgerOut}`)
+      && vj.game?.cdbSha === cdb.meta.cdbSha, `${verify.status} ${verify.stderr.slice(-400)}`);
+    const verifyBare = parsed(bench('verify', '--capture', ex('combat-log.jsonl'), '--import', ex('sheet-warrior.json'), '--target', 'Dummy', '--json').stdout);
+    ok('...a bare --json prints the same ledger instead', verifyBare?.character === 'Tester' && verifyBare.rows?.length === vj?.rows?.length);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+} catch (e) { crashed(e); } })();
+
+// Two leftovers of that contract: `update --row` took --json and returned
+// before any write (exit 0, no file), and the common help line promised that
+// every --json output reads back with --build - which the audit, talents,
+// verify and import JSON do not (`sheet --build <talents.json>` died on "no
+// class").
+group('--json on a run that writes no JSON is refused, and only a command that writes a build says --build reads it back');
+if (on) await (async () => { try {
+  const BENCH = fileURLToPath(new URL('../bin/bench.mjs', import.meta.url));
+  const bench = (...a) => spawnSync(process.execPath, [BENCH, ...a], { encoding: 'utf8', env: { ...process.env, NO_COLOR: '1' }, timeout: 300_000 });
+  const dir = mkdtempSync(join(tmpdir(), 'bench-json-left-'));
+  try {
+    const rowOut = join(dir, 'row.json');
+    const row = bench('update', '--row', 'rarity:Epic', '--json', rowOut);
+    ok('bench update --row --json <file> is refused with a sentence, and writes nothing', row.status !== 0 && !existsSync(rowOut) && row.stdout === ''
+      && /^bench update --row prints one row's changes and writes no JSON - run it without --json/.test(row.stderr), `${row.status}: ${row.stderr.trim()}`);
+    const talentsOut = join(dir, 'talents.json');
+    const talents = bench('talents', '--class', 'Warrior', '--json', talentsOut);
+    const back = bench('sheet', '--build', talentsOut);
+    ok('a report read as a build is refused naming the commands that write builds, and that a report is not one', talents.status === 0 && back.status !== 0
+      && /A build file is either the envelope --json writes on sheet, rank, optimize, rotation or layouts, or a bare loadout/.test(back.stderr)
+      && /what audit, talents, verify, import and update write is a report, not a build/.test(back.stderr), back.stderr.trim());
+    const help = bench('--help').stdout;
+    ok('the common --json line says which commands write a build --build reads back, and which write a report', !/read it back with\s+--build to reproduce the run exactly/.test(help)
+      && /What\s+sheet, rank, optimize, rotation and layouts write\s+is a build --build reads back to reproduce the\s+run; audit, talents, verify, import and update\s+write a report, not a build/.test(help));
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+} catch (e) { crashed(e); } })();
+
+// The common --json line said "A bare --json prints it instead (not optimize,
+// rotation, layouts)", and a bare `bench update --json` printed the text report
+// and wrote bench-drift.json in the current folder.
+group('the common --json help line says what a bare --json does where it is not printed: update writes bench-drift.json, optimize, rotation and layouts need the file named');
+if (on) await (async () => { try {
+  const BENCH = fileURLToPath(new URL('../bin/bench.mjs', import.meta.url));
+  const dir = mkdtempSync(join(tmpdir(), 'bench-json-bare-'));
+  const bench = (...a) => spawnSync(process.execPath, [BENCH, ...a], { cwd: dir, encoding: 'utf8', env: { ...process.env, NO_COLOR: '1' }, timeout: 300_000 });
+  try {
+    const help = bench('--help').stdout.replace(/\s+/g, ' ');
+    ok('the help says a bare --json prints it, but for update\'s own file and the three that need the file named', !/\(not optimize, rotation, layouts\)/.test(help)
+      && /A bare --json prints it instead \(update writes bench-drift\.json; optimize, rotation and layouts need the file named\)/.test(help),
+      help.slice(help.indexOf('--json <file.json>'), help.indexOf('--json <file.json>') + 300));
+    const update = bench('update', '--json');
+    const parsed = (() => { try { JSON.parse(update.stdout); return true; } catch { return false; } })();
+    ok('...as bench update does: a bare --json writes bench-drift.json in the current folder and prints the text report, not the JSON', update.status === 0
+      && existsSync(join(dir, 'bench-drift.json')) && !parsed && /^BYTECODE /m.test(update.stdout), `${update.status} ${update.stderr.slice(-300)}`);
+    for (const cmd of ['optimize', 'rotation', 'layouts']) {
+      const r = bench(cmd, '--class', 'Warrior', '--json');
+      ok(`...and as bench ${cmd} does: a bare --json is refused, naming the file to write`, r.status !== 0 && r.stdout === ''
+        && r.stderr.includes(`bench ${cmd} --json needs the file to write: --json <file.json>`), `${r.status}: ${r.stderr.trim()}`);
+    }
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+} catch (e) { crashed(e); } })();
+
+// `audit --json` wrote each entry as {severity, what, why} and nothing else,
+// and `what` carries counts that move with the data ("measured on 2 skills,
+// read for 5 more" on 25632706, "... 7 more" on this install) - so two builds'
+// audits, which the JSON was written to be held side by side, could not be
+// paired entry by entry.
+group('bench audit --json keys every entry by its claim with the numbers masked, so two builds\' audits pair entry by entry');
+if (on) await (async () => { try {
+  const BENCH = fileURLToPath(new URL('../bin/bench.mjs', import.meta.url));
+  const read = () => { try { return JSON.parse(spawnSync(process.execPath, [BENCH, 'audit', '--json'], { encoding: 'utf8', env: { ...process.env, NO_COLOR: '1' }, timeout: 300_000 }).stdout); } catch { return null; } };
+  const a = read();
+  const keys = (a?.assumptions ?? []).map((x) => x.key);
+  ok('every entry carries a key, and no two share one', keys.length === a?.count && keys.length > 50 && keys.every((k) => typeof k === 'string' && k.length > 0)
+    && new Set(keys).size === keys.length, `${keys.length} of ${a?.count}, ${new Set(keys).size} distinct`);
+  // An entry its source gives a key of its own keeps it - a measured row a
+  // build can owe (bench update's measurements), keyed by a literal of the
+  // source that no data moves; every other key is its claim, masked.
+  const slug = (what) => String(what ?? '').toLowerCase().replace(/\d+(?:[.,]\d+)*/g, '#').replace(/[^a-z#]+/g, '-').replace(/^-+|-+$/g, '') || 'entry';
+  const derived = (x) => x.key === slug(x.what) || x.key.startsWith(`${slug(x.what)}~`);
+  const srcText = drift.sourceFiles([fileURLToPath(new URL('../src', import.meta.url))]).map((p) => readFileSync(p, 'utf8')).join('\n');
+  const own = (a?.assumptions ?? []).filter((x) => !derived(x));
+  const counted = (a?.assumptions ?? []).filter((x) => /\d/.test(x.what) && derived(x));
+  ok('...no key holds a digit: a count, a level or a measured value that moves with the data does not move it, and each stands masked where it stood',
+    counted.length > 10 && keys.every((k, i) => !derived(a.assumptions[i]) || !/\d/.test(k.replace(/~\d+$/, ''))) && counted.every((x) => /#/.test(x.key)),
+    counted.filter((x) => !/#/.test(x.key)).map((x) => x.key).join(', '));
+  ok('...and a key an entry is given by its source is a literal of the source - one no data moves',
+    own.every((x) => srcText.includes(`key: '${x.key}'`)), own.filter((x) => !srcText.includes(`key: '${x.key}'`)).map((x) => x.key).join(', '));
+  const again = read();
+  ok('...and the same install keys the same entries the same way', JSON.stringify((again?.assumptions ?? []).map((x) => x.key)) === JSON.stringify(keys));
 } catch (e) { crashed(e); } })();
 
 // --- a flag nobody reads is refused ---------------------------------------------
@@ -29554,6 +30742,85 @@ if (on) try {
   const s = bench('sheet', '--class', 'Mage', '--send');
   ok('...and a flag bench submit alone reads still names it alone', s.status !== 0 && /^--send is read by `bench submit` only, and `bench sheet` would ignore it/m.test(s.stderr), s.stderr.trim());
 } catch (e) { crashed(e); }
+
+// --- the help: each flag once in its section, and no reference to nothing ------
+// `bench --help` defined --talent-points twice in Common flags, with two
+// defaults ("the full allowance" and "the full 16"), and sent the reader to
+// "see )" for how a rarity cap is derived. The table check above passed both:
+// every name it printed was a flag. A section defines each flag once, and a
+// cross-reference names something.
+group('the help defines each flag once in a section, and every cross-reference in it names something');
+if (on) await (async () => { try {
+  const help = spawnSync(process.execPath, [fileURLToPath(new URL('../bin/bench.mjs', import.meta.url)), '--help'],
+    { encoding: 'utf8', env: { ...process.env, NO_COLOR: '1' }, timeout: 120_000 }).stdout.replace(/\r\n/g, '\n');
+  const flat = (text) => text.replace(/\n[ \t]+/g, ' ');
+  // A section opens at a line in column 0. A DEFINITION is a line that opens,
+  // two spaces in, with the flag(s) it defines followed by two spaces or more
+  // (its description), by the end of the line, or by a placeholder - one in
+  // brackets or one in capitals: `--talent-points <n>`, `--class, --level`,
+  // `--zip [<file>]`, `--rank N`, `--level=<n>`. A flag shown in use
+  // (`--pin chest=Chest_...`, `--no-augment weapon1`) is an example.
+  const DEFINITION = /^ {2}(-{1,2}[A-Za-z][\w-]*(?:=\S*)?(?:, *-{1,2}[A-Za-z][\w-]*(?:=\S*)?)*)(?= {2,}|$| +(?:<|\[|[A-Z][A-Z0-9_]*(?!\w)))/;
+  const definedTwice = (text) => {
+    const twice = [];
+    let section = '', seen = new Map();
+    for (const line of text.split('\n')) {
+      if (/^\S/.test(line)) { section = line; seen = new Map(); continue; }
+      const m = DEFINITION.exec(line);
+      if (!m) continue;
+      for (const name of m[1].split(/, */).map((x) => x.split('=')[0]).filter((x) => x.startsWith('--'))) {
+        if (seen.has(name)) twice.push(`${section}: ${name} - "${seen.get(name)}" and "${line.trim()}"`);
+        else seen.set(name, line.trim());
+      }
+    }
+    return twice;
+  };
+  // Read across the wrapped lines: a "see" that names nothing - a closing
+  // bracket after it (`see )`, `(see: )`), or a dash's "- see" that ends its
+  // clause (`derived - see.`) - a "see bench" that has lost its command
+  // (`see bench )`, or a code span holding bench alone), an empty pair of
+  // brackets, or an empty code span. "what you see." and "(see: bench rarity)" are prose,
+  // not gaps.
+  const emptyRefs = (text) => {
+    const one = flat(text);
+    return [...one.matchAll(/\bsee\s*:?\s*[)\]]|(?:^|\s)-\s*see\s*(?::\s*)?(?:[.,;)\]]|$)|\bsee\s*:?\s*`?bench`?\s*(?:[)\].,;:]|$)|\(\s*\)|\[\s*\]|``/gm)]
+      .map((m) => one.slice(Math.max(0, m.index - 50), m.index + m[0].length + 2));
+  };
+  // The command each "see bench" names, '' where it names none.
+  const seeBenchOf = (text) => [...flat(text).matchAll(/\bsee\s*:?\s*`?bench\b`?(?:\s*([a-z][a-z-]*))?/g)].map((m) => m[1] ?? '');
+  // Premise: the checks find what they are for, in a help that has it, and
+  // nothing in one that has none.
+  const bad = 'Common flags\n  --a <n>     one\n  --a <n>     two\n  --pin x=1   an example\n  --pin y=2   another\n  --b         a cap (default: derived - see )\n'
+    + '  --rank <n>  a rank\n  --rank N    the same flag again, its placeholder in capitals\n  --level=<n>   three\n  --level=<n>   four\n'
+    + '  --no-augment weapon1   an example\n  --no-augment weapon2   another\n';
+  ok('premise: a flag defined twice in a section is found, whatever its placeholder is written as, and a flag shown in use twice is not',
+    definedTwice(bad).map((t) => /: (--[\w-]+) - /.exec(t)?.[1]).join() === '--a,--rank,--level', JSON.stringify(definedTwice(bad)));
+  const prose = 'Common flags\n  --c         what you see.\n  --d         a cap (see: bench rarity)\n  --e         derived - see bench rarity, or\n'
+    + '              derived - see.\n';
+  ok('premise: a "see" that names nothing is found - before a closing bracket, or a dash\'s that ends its clause - and "what you see.", "(see: bench rarity)" and "- see bench rarity" are not',
+    emptyRefs(bad).length === 1 && /see \)/.test(emptyRefs(bad)[0]) && emptyRefs(prose).length === 1 && /derived - see\./.test(emptyRefs(prose)[0]),
+    JSON.stringify([emptyRefs(bad), emptyRefs(prose)]));
+  const noName = 'Common flags\n  --f         a cap (default: derived per slot - see bench )\n  --g         a list (see `bench`)\n'
+    + '  --h         a rank (see `bench rarity`, or see: bench rarity)\nCommands\n  bench rarity  the rarities\n';
+  ok('premise: a "see bench" that names no command is found - before a bracket, or with its code span closed on bench alone - and "see `bench rarity`" and "see: bench rarity" are not',
+    emptyRefs(noName).length === 2 && /see bench \)/.test(emptyRefs(noName)[0]) && /see `bench`\)/.test(emptyRefs(noName)[1])
+      && JSON.stringify(seeBenchOf(noName)) === JSON.stringify(['', '', 'rarity', 'rarity']), JSON.stringify([emptyRefs(noName), seeBenchOf(noName)]));
+  const twice = definedTwice(help);
+  ok('no section of the help defines a flag twice', twice.length === 0, twice.join(' | '));
+  ok('...while a section of its own may restate one with what it means there (--game, --json)',
+    (help.match(/^ {2}--game <path>/gm) ?? []).length >= 2 && (help.match(/^ {2}--json </gm) ?? []).length >= 2);
+  const gaps = emptyRefs(help);
+  ok('no cross-reference in the help is empty', gaps.length === 0, gaps.join(' | '));
+  const commands = new Set([...help.matchAll(/^ {2}bench ([a-z]+) /gm)].map((m) => m[1]));
+  const seeBench = seeBenchOf(help);
+  ok('every "see bench" names a command the help lists', seeBench.length > 0 && seeBench.every((c) => commands.has(c)),
+    `${seeBench.map((c) => c || '(none)').join(', ')} - of ${[...commands].join(', ')}`);
+  ok('--talent-points is defined once, and its default is no frozen number', (help.match(/^ {2}--talent-points /gm) ?? []).length === 1
+    && !/^ {2}--talent-points [^\n]*\d+\)/m.test(help));
+  const one = flat(help);
+  ok('--game says what is read without it: FAREVER_DIR, then the install remembered in .cache/game-path.txt',
+    /--game <path>\s+the Farever install/.test(one) && one.includes('FAREVER_DIR') && one.indexOf('FAREVER_DIR') < one.indexOf('.cache/game-path.txt'));
+} catch (e) { crashed(e); } })();
 
 // --- the patch-day smoke gate ------------------------------------------------------
 // tools/smoke.mjs runs every command a patch-day agent leans on, each in a
@@ -30873,6 +32140,771 @@ if (on) await (async () => { try {
   ok('none of the counts typed in on the 2026-08-11 sheet is still printed', stale.length === 0, stale.map(String).join(' '));
 } catch (e) { crashed(e); } })();
 
+// A figure the audit states of "this build" is a fact about whatever build is
+// installed, so it is counted off the installed rows as the entry is built -
+// the census above. One typed into the source holds on the build it was typed
+// on alone: "5 on every sub-skill of this build" printed on a build whose
+// Electric Dash pays 10. So no clause that names "this build" and states a
+// figure is found, figure and all, in the source the audit is written in. A
+// clause with no figure ("nothing on this build grants it", "NOT MEASURED on
+// this build") is either a branch the rows choose or a reading nobody has
+// taken, and the printed text cannot tell a branch from prose; the lint reads
+// figures, which a branch does not print as written.
+group('the audit: a figure it states of "this build" is counted off the installed rows - the Spark a sub-skill pays among them');
+if (on) await (async () => { try {
+  const engine = createEngine({ quiet: true });
+  const { skillName } = await import('../src/cdb.mjs');
+  // The source as it prints: comment lines out, concatenated literals joined
+  // ('a ' +\n 'b' reads 'a b'), escaped quotes unescaped. An interpolated
+  // figure stays `${...}` in it, so a counted clause is never found there.
+  const asPrinted = (text) => text.split(/\r?\n/).filter((l) => !/^\s*(?:\/\/|\*|\/\*)/.test(l)).join('\n')
+    .replace(/['`]\s*\+\s*['`]/g, '').replace(/\\'/g, '\'');
+  const srcDir = fileURLToPath(new URL('../src/', import.meta.url));
+  const source = readdirSync(srcDir).filter((f) => f.endsWith('.mjs')).map((f) => asPrinted(readFileSync(join(srcDir, f), 'utf8'))).join('\n');
+  const clauses = (text) => String(text).split(/[;()[\]]|[.:](?=\s|$)/).map((c) => c.trim()).filter((c) => /\bthis build\b/.test(c));
+  const typedIn = (clause, src) => /\d/.test(clause) && src.includes(clause);
+  const typed = [...new Set(engine.audit.flatMap((a) => clauses(`${a.what} ${a.why}`)).filter((c) => typedIn(c, source)))];
+  ok('no audit clause that names "this build" states a figure typed into the source: each figure beside it is counted off the installed rows',
+    typed.length === 0, typed.join(' | '));
+  ok('premise: that lint finds a figure typed in across two concatenated literals, and passes one counted as it prints and a clause with no figure',
+    typedIn(clauses('itself - round(max(5, its cooldown)), 5 on every sub-skill of this build); a chain')[0] ?? '', asPrinted("  why: 'itself - round(max(5, its cooldown)), 5 on ' +\n           'every sub-skill of this build); a chain'"))
+      && !typedIn('15 rows of this build author it', asPrinted('  why: `${rows.length} rows of this build author it`'))
+      && !typedIn('nothing on this build grants it', asPrinted("  what: 'nothing on this build grants it'"))
+      && !typedIn('5 on every sub-skill of this build', asPrinted("  // 5 on every sub-skill of this build")));
+
+  // The Spark a sub-skill's use pays, as the entry states it: getSparkCost's
+  // round(max(Mage_Spark_SpellMinCost, its cooldown x Mage_Spark_SpellCDCostRatio))
+  // over each installed sub-skill row, the constants as the sheet gives them.
+  const cdb = engine.cdb;
+  const TYPE = cdb.enumValues('skill', 'type');
+  const sub = cdb.lines('skill').filter((s) => TYPE[s.type] === 'WeaponSubSkill');
+  const constant = (id, dflt) => cdb.byId('constant').get(id)?.v?.float ?? cdb.byId('constant').get(id)?.v?.int ?? dflt;
+  const min = constant('Mage_Spark_SpellMinCost', 5), ratio = constant('Mage_Spark_SpellCDCostRatio', 1);
+  const pays = (s) => Math.round(Math.max(min, (s.cooldown ?? 0) * ratio));
+  const why = engine.audit.find((a) => /a weapon SUB-skill is a weapon skill/.test(a.what))?.why ?? '';
+  const said = /of the sub-skill itself - (.*?)\); a chain a recast takes/.exec(why)?.[1] ?? '';
+  const costs = [...new Set(sub.map(pays))].sort((a, b) => a - b);
+  const saidCosts = [...new Set([...said.matchAll(/\b(\d+) on\b/g)].map((m) => +m[1]))].sort((a, b) => a - b);
+  ok('premise: the install has sub-skills, and the entry says what a sub-skill\'s use pays', sub.length > 0 && said.length > 0, said);
+  ok('the sub-skill entry states every Spark cost the rule gives an installed sub-skill, and no other', JSON.stringify(saidCosts) === JSON.stringify(costs),
+    `said ${saidCosts.join(', ')}; the rows give ${sub.map((s) => `${s.id} ${pays(s)}`).join(', ')}`);
+  const byCost = costs.map((c) => [c, sub.filter((s) => pays(s) === c)]).sort((a, b) => b[1].length - a[1].length || a[0] - b[0]);
+  ok('...the commonest cost with how many sub-skills pay it, and each other cost with the sub-skills that pay it, by name',
+    (byCost.length === 1 ? said.includes(`${byCost[0][0]} on each of the ${sub.length} sub-skills installed`) || sub.length === 1
+      : said.includes(`${byCost[0][0]} on ${byCost[0][1].length} of the ${sub.length} sub-skills installed`))
+      && byCost.slice(1).every(([c, l]) => l.every((s) => said.includes(skillName(cdb, s.id)))), said);
+} catch (e) { crashed(e); } })();
+
+// --- what a verified row stands on --------------------------------------------
+// "verified" is what a row was written as. A measurement holds on the build it
+// was taken on (the capture's own build, never the build accepted since), a
+// read while the code it cites is the body the fingerprint recorded. Which
+// measurements a row rests on is its own `measured` record, never a guess at
+// its prose. On any other install the row keeps its KIND, is marked, and says
+// which half no longer stands; bench update lists each owed measurement as
+// in-game work, keyed by the entry, with the row's own way of settling it.
+// claims.mjs.
+group('the audit: a verified row stands only on the build it was measured on and while the code it cites is unchanged, and says which it is not');
+if (on) await (async () => { try {
+  const claims = await import('../src/claims.mjs');
+  const fmt = await import('../src/format.mjs');
+  // A library with a manifest that installed `Farever` at a build of our choosing.
+  const lib = mkdtempSync(join(tmpdir(), 'bench-claims-'));
+  const gameDir = join(lib, 'steamapps', 'common', 'Farever');
+  mkdirSync(gameDir, { recursive: true });
+  const at = (build) => writeFileSync(join(lib, 'steamapps', 'appmanifest_3672400.acf'), `"AppState"\n{\n\t"appid"\t\t"3672400"\n\t"installdir"\t\t"Farever"\n\t"buildid"\t\t"${build}"\n}\n`);
+  const repoRoot = fileURLToPath(new URL('..', import.meta.url));
+  const fake = { meta: { game: gameDir, cdbSha: 'not-the-accepted-one', bootSha: null }, audit: [
+    { severity: 'verified', key: 'measured', what: 'measured row', measured: [{ ...claims.CAPTURE_2026_10, quote: 'MEASURED 2026-10-13' }],
+      why: 'MEASURED 2026-10-13 (probe v10): it read 12. To settle in game: press it twice on the dummy.' },
+    { severity: 'verified', key: 'read', what: 'read row', measured: [], why: 'Read: nothing measured.' },
+    { severity: 'assumption', key: 'assumed', what: 'assumed row', measured: [{ ...claims.CAPTURE_2026_10 }], why: 'MEASURED 2026-10-13: an assumption is not a verified claim.' },
+    // Written in lower case, dated and nothing more: the record decides, and
+    // the date takes the build of the capture on record for it.
+    { severity: 'verified', key: 'lower', what: 'lower-case row', measured: [{ on: '2026-10-13', quote: 'measured 2026-10-13' }],
+      why: 'Read off the row (measured 2026-10-13: it logged 15 (a whole number), where 16 would mean the rider; then two more). Next.' },
+    // Measured again on another build: the old record stays as history, and
+    // the row rests on the new one alone.
+    { severity: 'verified', key: 'again', what: 're-measured row',
+      measured: [{ ...claims.CAPTURE_2026_08, history: true, quote: 'MEASURED BEFORE' }, { on: '2026-12-01', build: '99', capture: 'a session on build 99', quote: 'MEASURED AGAIN' }],
+      why: 'MEASURED BEFORE (the old client): 3 a swing. MEASURED AGAIN on build 99: 4 a swing. More.' },
+    // The record's own build wins over the capture its date falls in.
+    { severity: 'verified', key: 'own-build', what: 'own-build row', measured: [{ on: '2026-10-13', build: '12345', quote: 'Logged' }], why: 'Logged 3. Read.' },
+    // A measurement nobody can place.
+    { severity: 'verified', key: 'unplaced', what: 'unplaced row', measured: [{ on: null, build: null, capture: 'a session nobody wrote down', why: 'its build was not recorded' }], why: 'Seen once.' },
+  ] };
+  const row = (st, key) => st.rows[fake.audit.findIndex((a) => a.key === key)];
+  try {
+    at('99');
+    let st = claims.auditStanding(fake, { repoRoot, checkReads: false });
+    ok('on another build a measured verified row does not stand, and says where it was measured and that this is not it',
+      !row(st, 'measured').holds && /^measured on 25782799, not on this build \(99\)$/.test(row(st, 'measured').says ?? ''), row(st, 'measured').says);
+    ok('...a row that rests on reads alone stands', row(st, 'read').holds);
+    ok('a row whose text says "measured" in lower case, with only a date in its record, is owed off the build that date\'s capture names',
+      !row(st, 'lower').holds && /^measured on 25782799, not on this build \(99\)$/.test(row(st, 'lower').says ?? ''), row(st, 'lower').says);
+    ok('a row measured again on build 99 stands on 99: its old record is history and holds nothing up', row(st, 'again').holds, row(st, 'again').says);
+    ok('a record\'s own build wins over the capture its date falls in', /^measured on 12345, /.test(row(st, 'own-build').says ?? ''), row(st, 'own-build').says);
+    ok('a measurement nobody can place says so, and does not stand anywhere',
+      !row(st, 'unplaced').holds && /a session nobody wrote down, whose build is not on record \(its build was not recorded\)/.test(row(st, 'unplaced').says ?? ''), row(st, 'unplaced').says);
+    ok('...and the summary counts the verified rows that stand and those measured elsewhere', st.summary.verified === 6 && st.summary.standing === 2 && st.summary.measuredElsewhere === 4, JSON.stringify(st.summary));
+    const owed = claims.owedMeasurements(fake, { repoRoot });
+    const owedBy = Object.fromEntries(owed.map((o) => [o.key, o]));
+    ok('the owed measurements are the verified rows measured elsewhere, by their keys - not the assumption, not the row measured here',
+      JSON.stringify(owed.map((o) => o.key)) === JSON.stringify(['measured', 'lower', 'own-build', 'unplaced']), JSON.stringify(owed.map((o) => o.key)));
+    ok('...each with the row\'s own sentence for settling it', owedBy.measured?.settle === 'To settle in game: press it twice on the dummy.', owedBy.measured?.settle);
+    ok('...or, with none, the row\'s own words for the measurement from its record\'s quote, the bracket they sit in kept whole',
+      owedBy.lower?.settle === 'take again what it quotes - measured 2026-10-13: it logged 15 (a whole number), where 16 would mean the rider; then two more', owedBy.lower?.settle);
+    ok('...or, with no words to quote, which capture to take again', /^take again the measurement it rests on - a session nobody wrote down/.test(owedBy.unplaced?.settle ?? ''), owedBy.unplaced?.settle);
+    const printed = fmt.auditBlock(fake);
+    ok('printed, the KIND stays "verified", marked, and the WHY opens on the standing',
+      /verified \*\s+measured row\s+\[measured on 25782799, not on this build \(99\)\] MEASURED 2026-10-13/.test(printed) && /verified\s+read row/.test(printed)
+        && /4 of the 6 verified rows do not stand on this install/.test(printed), printed);
+    // A row of another KIND that carries a measured record - the RATE entry
+    // is an assumption measured in one capture - says where it stands too.
+    ok('...and so does a row of another KIND that carries a measured record, keeping its KIND',
+      /assumption \*\s+assumed row\s+\[measured on 25782799, not on this build \(99\)\] MEASURED 2026-10-13: an assumption/.test(printed), printed.split('\n').find((l) => /assumed row/.test(l)));
+    at('25782799');
+    st = claims.auditStanding(fake, { repoRoot, checkReads: false });
+    ok('on the build a capture names, the rows measured in it stand - "measured" in lower case as well', row(st, 'measured').holds && row(st, 'lower').holds);
+    ok('...and the row measured again on 99 does not stand there', !row(st, 'again').holds && /^measured on 99, not on this build \(25782799\)$/.test(row(st, 'again').says ?? ''), row(st, 'again').says);
+    at('24452851');
+    ok('...nor on the build its history record names', !claims.auditStanding(fake, { repoRoot, checkReads: false }).rows[fake.audit.findIndex((a) => a.key === 'again')].holds);
+    // A folder Steam did not install - a custody copy - is the build its own
+    // custody.json records (tools/custody.mjs writes one into every copy),
+    // when that record's hashes are the copy's own: never by a folder's name.
+    const kept = join(lib, 'custody', '25782799_2026-10-08_manifest-1');
+    mkdirSync(kept, { recursive: true });
+    const keptEngine = { ...fake, meta: { game: kept, cdbSha: 'cdb-of-the-copy', bootSha: 'boot-of-the-copy' } };
+    let sk = claims.auditStanding(keptEngine, { repoRoot, checkReads: false });
+    ok('a copy with no Steam manifest above it and no custody.json is a build nobody can tell, and the standing says why',
+      sk.build === null && /no Steam app manifest names it, and it holds no custody\.json/.test(sk.buildWhy ?? '')
+        && /^measured on 25782799, and this install's build cannot be told$/.test(row(sk, 'measured').says ?? ''), `${sk.build} ${sk.buildWhy} | ${row(sk, 'measured').says}`);
+    writeFileSync(join(kept, 'custody.json'), JSON.stringify({ tool: 'tools/custody.mjs', buildid: '25782799', cdbSha: 'cdb-of-the-copy', bootSha: 'boot-of-the-copy' }));
+    sk = claims.auditStanding(keptEngine, { repoRoot, checkReads: false });
+    ok('...with a custody.json that names the copy\'s own hashes, it is that build: what was measured on it stands there, and no more',
+      sk.build === '25782799' && sk.buildFrom === 'its custody.json' && row(sk, 'measured').holds && !row(sk, 'again').holds,
+      `${sk.build} ${sk.buildFrom} | ${row(sk, 'measured').says} | ${row(sk, 'again').says}`);
+    writeFileSync(join(kept, 'custody.json'), JSON.stringify({ tool: 'tools/custody.mjs', buildid: '25782799', cdbSha: 'another-cdb', bootSha: 'boot-of-the-copy' }));
+    sk = claims.auditStanding(keptEngine, { repoRoot, checkReads: false });
+    ok('...and a custody.json that names other files names no build', sk.build === null && /custody\.json names another data\.cdb or hlboot\.dat/.test(sk.buildWhy ?? ''),
+      `${sk.build} ${sk.buildWhy}`);
+  } finally { rmSync(lib, { recursive: true, force: true }); }
+
+  // The installed audit. Every verified row carries its record and its key,
+  // and every row whose text speaks of a measurement carries one: "measured"
+  // in any case and not denied, "Checked <date>", "capture predicts", a
+  // reading by hand. The record is the evidence; this holds the prose to it.
+  const engine = createEngine({ quiet: true });
+  const { RATE_ENTRY } = await import('../src/rate-record.mjs');
+  const entries = engine.audit.filter((a) => a.severity === 'verified' || RATE_ENTRY.test(a.what ?? ''));
+  ok('premise: the audit has verified rows, and the RATE entry', entries.length > 10 && entries.some((a) => RATE_ENTRY.test(a.what)));
+  const keys = entries.map((a) => a.key);
+  ok('every verified row and the RATE entry carries a key of its own - a slug that no count off the install can move',
+    keys.every((k) => typeof k === 'string' && /^[a-z0-9]+(?:-[a-z0-9]+)*$/.test(k)) && new Set(keys).size === keys.length,
+    entries.filter((a) => typeof a.key !== 'string').map((a) => a.what.slice(0, 50)).join(' | ') || keys.filter((k, i) => keys.indexOf(k) !== i).join(', '));
+  ok('...and a `measured` record, empty where it rests on reads alone', entries.every((a) => Array.isArray(a.measured)),
+    entries.filter((a) => !Array.isArray(a.measured)).map((a) => a.key ?? a.what.slice(0, 50)).join(', '));
+  const denied = /\b(?:not|none|nothing|no|never)\b/i;
+  const speaks = (text) => [...text.matchAll(/\bmeasured\b/gi)].some((m) => {
+    const clause = text.slice(0, m.index).split(/[.;:]\s/).pop().slice(-48);
+    return !denied.test(clause);
+  }) || /\bChecked \d{4}-\d{2}-\d{2}\b|\bcapture predicts\b|\b(?:checked|confirmed) in game\b|\bstopwatch\b|\bheld by the [\w-]+ capture\b|\bread off the character sheet\b/i.test(text);
+  const silent = entries.filter((a) => speaks(`${a.what} ${a.why}`) && !a.measured?.length);
+  ok('every verified row whose text speaks of a measurement carries a record of it', silent.length === 0, silent.map((a) => a.key ?? a.what.slice(0, 60)).join(', '));
+  ok('premise: the lint reads the words it is for - a lower-case "measured" speaks, "NOT MEASURED" and "unmeasured" do not',
+    speaks('a (measured 2026-10-13: 15)') && speaks('Checked 2026-10-13 on build 25782799') && !speaks('NOT MEASURED: the read') && !speaks('it is unmeasured') && !speaks('no summon was measured here'));
+  const bad = [];
+  for (const a of entries) {
+    for (const m of a.measured ?? []) {
+      const cap = m.on ? claims.CAPTURES.find((c) => m.on >= c.first && m.on <= c.last) : null;
+      if (m.on != null && !/^\d{4}-\d{2}-\d{2}$/.test(m.on)) bad.push(`${a.key}: on ${m.on}`);
+      if (!(typeof m.build === 'string' && /^\d+$/.test(m.build)) && !(m.build === null && m.why) && !(m.build === undefined && cap)) bad.push(`${a.key}: no build and no reason`);
+      if (cap && typeof m.build === 'string' && m.build !== cap.build) bad.push(`${a.key}: ${m.on} is ${cap.build}'s, the record says ${m.build}`);
+      if (m.quote && !String(a.why).includes(m.quote)) bad.push(`${a.key}: quote not in its WHY: ${m.quote}`);
+    }
+  }
+  ok('every record names its build (or says why it cannot), agrees with the capture its date falls in, and quotes the row\'s own words', bad.length === 0, bad.join(' | '));
+  // A record list that is all history is a row measured on no build it still
+  // rests on: the audit owes it a measurement everywhere, and the source has
+  // lost the record it rests on now.
+  const allHistory = entries.filter((a) => a.measured?.length && a.measured.every((m) => m.history));
+  ok('every row that carries measured records carries one that is not history', allHistory.length === 0, allHistory.map((a) => a.key).join(', '));
+  // What an owed item hands a session: the row's own words, whole - never a
+  // clause cut inside its brackets, never a measurement of a build before.
+  const balanced = (s) => { let d = 0; for (const ch of s) { if ('(['.includes(ch)) d++; else if (')]'.includes(ch) && --d < 0) return false; } return d === 0; };
+  const owedHere = claims.owedMeasurements(engine, { repoRoot });
+  const byKey = new Map(entries.map((a) => [a.key, a]));
+  const owedBad = owedHere.filter((o) => !balanced(o.settle ?? '(') || (byKey.get(o.key)?.measured ?? []).some((m) => m.history && m.quote && o.settle.includes(m.quote)));
+  ok('every owed item\'s settle sentence has whole brackets and quotes no history record', owedBad.length === 0, owedBad.map((o) => `${o.key}: ${o.settle}`).join(' | '));
+  // An owed item is worded by its entry's KIND: the RATE entry is an
+  // assumption measured in one capture, and its item never calls it verified.
+  const kindBad = owedHere.filter((o) => o.kind !== byKey.get(o.key)?.severity || /\bverified\b/.test(claims.owedWhy(o)) !== (o.kind === 'verified'));
+  ok('every owed item carries its entry\'s KIND, and only a verified row\'s item says "verified"', kindBad.length === 0,
+    kindBad.map((o) => `${o.key} (${o.kind}): ${claims.owedWhy(o).slice(0, 120)}`).join(' | '));
+  ok('...an item of another KIND says what was measured where, and not that it was verified',
+    claims.owedWhy({ key: 'x', kind: 'assumption', what: 'a rate', measuredOn: ['25782799'], settle: 'count it' })
+      === '"a rate" - an assumption measured on 25782799, and not measured on this build - count it'
+      && claims.owedWhy({ key: 'y', kind: 'verified', what: 'a rule', measuredOn: ['25782799'], settle: 'take it' })
+      === '"a rule" - verified on a measurement of 25782799, and not taken on this build - take it',
+    claims.owedWhy({ key: 'x', kind: 'assumption', what: 'a rate', measuredOn: ['25782799'], settle: 'count it' }));
+  const all = engine.audit.map((a) => `${a.what} ${a.why}`);
+  ok('no audit row prints undefined, NaN or [object Object]', all.every((t) => !/\bundefined\b|\bNaN\b|\[object Object\]/.test(t)),
+    all.filter((t) => /\bundefined\b|\bNaN\b|\[object Object\]/.test(t)).map((t) => t.slice(0, 120)).join(' | '));
+  // A name the rule fills is followed by what the sentence says of it, not
+  // run into it ("Bloodfeast:15% at one point" was the heal-share entry).
+  const runOn = /[A-Za-z]:\d+(?:\.\d+)?%/;
+  ok('no audit row runs a name into the figure after its colon', all.every((t) => !runOn.test(t)),
+    all.flatMap((t) => t.match(new RegExp(`.{0,40}${runOn.source}`, 'g')) ?? []).join(' | '));
+  const undated = /\b[Tt]he accepted build\b|\baccepted build's\b|\baccepted one\b|\bACCEPTED\b|\baccepted (?:rule|hash|reading)\b/;
+  ok('no audit row calls a build "the accepted build": the build it means is named by its date or number', all.every((t) => !undated.test(t)),
+    all.filter((t) => undated.test(t)).map((t) => t.slice(0, 120)).join(' | '));
+  // A read or a price written into a sentence was made on one build, and the
+  // sentence prints on every other: it names that build. "On this build" is
+  // left to what is counted off the install as the row prints, and to what
+  // was NOT read or measured, which stays true until someone does.
+  const thisBuild = /(?<!\bnot )\b(?:READ|read|priced) on (?:this build|the installed rows)\b|\bthis build's read\b/;
+  ok('no audit row says a read or a price was made "on this build" or "on the installed rows": it names the build',
+    all.every((t) => !thisBuild.test(t)), all.flatMap((t) => t.match(new RegExp(`.{0,60}(?:${thisBuild.source})`, 'g')) ?? []).join(' | '));
+  // ...nor dates a change by "this build": "until this build", "this build's
+  // rows refused them" were true on the build they were written on, and are
+  // false on every later one. The build is named.
+  const datedByThisBuild = /\b(?:until|since|before|after) this build\b|\bthis build(?:'s rows)? (?:refused|added|changed|moved|dropped|removed)\b/;
+  ok('no audit row dates a change by "this build" ("until this build", "this build\'s rows refused them"): it names the build',
+    all.every((t) => !datedByThisBuild.test(t)), all.flatMap((t) => t.match(new RegExp(`.{0,60}(?:${datedByThisBuild.source})`, 'g')) ?? []).join(' | '));
+  ok('premise: that lint reads the phrases it is for, and not a count off the install',
+    datedByThisBuild.test('carried it until this build') && datedByThisBuild.test('until this build\'s rows refused them') && datedByThisBuild.test('this build\'s rows refused them')
+      && !datedByThisBuild.test('15 rows of this build author it') && !datedByThisBuild.test('a status this build applies') && !datedByThisBuild.test('until build 25782799'));
+  // ...and the build it names is the one its own row and record say. The
+  // base-attack rule was read on 2026-10-12, with 25782799 installed (its
+  // WHAT says so), not on the hotfix build accepted after it.
+  const baseAttack = byKey.get('base-attack-scaling');
+  const readOn = (t) => [...new Set([...String(t).matchAll(/\b[Rr]ead on build (\d+)\b/g)].map((m) => m[1]))];
+  ok('the base-attack entry names, for its read, the build its WHAT says it was read on',
+    !!baseAttack && readOn(baseAttack.what).length === 1 && JSON.stringify(readOn(baseAttack.why)) === JSON.stringify(readOn(baseAttack.what)),
+    `${readOn(baseAttack?.what)} vs ${readOn(baseAttack?.why)}`);
+  // The RATE figures are of a build only as far as a count on record says
+  // they are: while model/rate-ledger.json holds another count, the entry ties
+  // them to none.
+  const rateEntry = entries.find((a) => RATE_ENTRY.test(a.what));
+  const rateRecord = (await import('../src/rate-record.mjs')).loadRateRecord(repoRoot);
+  const recordQuoted = !!rateRecord?.figures && (await import('../src/rate-record.mjs')).unquoted(rateEntry, rateRecord.figures).length === 0;
+  const buildOfFigures = /\bpriced on build \d+|\brows of build \d+|\bbuild \d+'s rows\b/;
+  ok('the RATE entry ties its figures to a build only when the count on record is of them',
+    !!rateEntry && (recordQuoted || !buildOfFigures.test(`${rateEntry.what} ${rateEntry.why}`)),
+    `${recordQuoted} ${`${rateEntry?.what} ${rateEntry?.why}`.match(new RegExp(`.{0,40}(?:${buildOfFigures.source}).{0,20}`))?.[0]}`);
+  // What settles the RATE entry on a new build is a count of that build's
+  // windows, and no tool counts a session's windows yet: tools/rate-ledger.mjs
+  // holds the 2026-10-13 journal's alone, and its --write re-prices those. So
+  // until it takes a session's windows, the way to settle the entry says no
+  // tool counts one, and never offers --write as that count.
+  const rateTool = readFileSync(fileURLToPath(new URL('../tools/rate-ledger.mjs', import.meta.url)), 'utf8');
+  const rateSettle = (rateEntry?.measured ?? []).find((m) => !m.history)?.settle ?? '';
+  ok('the RATE entry\'s way to settle it says no tool counts a new session while tools/rate-ledger.mjs takes none, and offers no --write as that count',
+    /--journal\b/.test(rateTool) || (/\bNo tool counts a new session yet\b/.test(rateSettle) && !/:\s*node tools\/rate-ledger\.mjs --write\b/.test(rateSettle) && balanced(rateSettle)),
+    rateSettle);
+
+  // bench update carries the owed measurements and the unfilled names as work.
+  // Its report is some 1.4 MB, and the folder goes with the run.
+  const updDir = mkdtempSync(join(tmpdir(), 'bench-claims-update-'));
+  const out = join(updDir, 'drift.json');
+  let run, work;
+  try {
+    run = spawnSync(process.execPath, [fileURLToPath(new URL('../bin/bench.mjs', import.meta.url)), 'update', '--json', out],
+      { encoding: 'utf8', env: { ...process.env, NO_COLOR: '1' } });
+    work = existsSync(out) ? JSON.parse(readFileSync(out, 'utf8')).work : null;
+  } finally { rmSync(updDir, { recursive: true, force: true }); }
+  ok('the update report\'s folder is gone with the run', !existsSync(updDir));
+  // On the build the fingerprint records, bench update stops at "No drift"
+  // and lists no work at all: what an earlier acceptance left owed is carried
+  // past it by the deferred-work ledger, not by the drift's work list. So the
+  // report is held to what it is either way, never to this install's state.
+  // (When the ledger lands, the owed items are held to ITS open items here.)
+  const noDrift = /^No drift: the install matches the fingerprint from /m.test(run.stdout ?? '');
+  const owedItems = work?.filter((w) => w.kind === 'measurement-owed') ?? [];
+  if (noDrift) {
+    ok('on the build its fingerprint records, bench update says "No drift" and lists no work - owed measurements included',
+      run.status === 0 && Array.isArray(work) && work.length === 0, `${run.status} ${run.stderr?.slice(0, 200)} ${work?.length}`);
+  } else {
+    ok('bench update lists every owed measurement as in-game work, each with how to settle it',
+      run.status === 0 && Array.isArray(work) && owedItems.length === owedHere.length
+        && owedItems.every((w) => w.needs === 'in-game' && / - \S/.test(w.why)), `${run.status} ${run.stderr?.slice(0, 200)} ${owedItems.length} vs ${owedHere.length}`);
+    ok('...each by its entry\'s key, the WHAT beside it: an id no count off the install can move',
+      JSON.stringify(owedItems.map((w) => w.id).sort()) === JSON.stringify(owedHere.map((o) => o.key).sort())
+        && owedItems.every((w) => byKey.get(w.id)?.what === w.what), JSON.stringify(owedItems.slice(0, 2).map((w) => [w.id, w.what?.slice(0, 40)])));
+    ok('...each worded by its entry\'s KIND, as the audit words it',
+      owedItems.every((w) => w.why === claims.owedWhy(owedHere.find((o) => o.key === w.id) ?? {})),
+      owedItems.filter((w) => w.why !== claims.owedWhy(owedHere.find((o) => o.key === w.id) ?? {})).slice(0, 1).map((w) => w.why.slice(0, 160)).join(''));
+    // ...and the printed report shows them: a block of their own with their
+    // count, its items listed under it - not after the drift's in-game items,
+    // past the cap, where they printed nowhere but in --json. The count is of
+    // rows, each with its way to settle it, and the header puts no number of
+    // sessions on them: many rest on one capture, and grouping them into
+    // sessions is the planner's.
+    const text = String(run.stdout ?? '');
+    const block = new RegExp(`^  MEASUREMENTS OWED  ${owedItems.length} audit rows are owed a measurement on this build\\b(?![^\\n]*\\bsessions?\\b)[^\\n]*\\beach says how to settle it\\b`, 'm').exec(text);
+    const shown = block ? owedItems.filter((w) => text.slice(block.index).includes(`measurement-owed`.padEnd(22) + ` ${w.id}\n`)) : [];
+    const firstOther = text.search(/^ {2}\[in-game\] (?!measurement-owed)/m);
+    ok('...and the printed report lists them in a block of their own, with their count, ahead of the other in-game items',
+      owedItems.length === 0 || (!!block && shown.length === Math.min(owedItems.length, 25) && (firstOther < 0 || firstOther > block.index)),
+      block ? `${shown.length} of ${owedItems.length} shown under it` : text.split('\n').filter((l) => /WORK LIST|OWED/.test(l)).join(' | '));
+  }
+  const { skillNameGaps, NAME_GAP_NOTES } = await import('../src/cdb.mjs');
+  const gapsHere = new Map(skillNameGaps(cdb).map((g) => [g.id, g]));
+  const named = work?.filter((w) => w.kind === 'skill-name-unfilled') ?? [];
+  ok('...and each skill name the text rule leaves at the id: model work where a reader or a row is to answer, a note where the circle or the live item is the data\'s',
+    Array.isArray(work) && named.every((w) => gapsHere.has(w.id) && w.needs === (NAME_GAP_NOTES.has(gapsHere.get(w.id).cause) ? 'none' : 'model')),
+    JSON.stringify(named.filter((w) => !gapsHere.has(w.id) || w.needs !== (NAME_GAP_NOTES.has(gapsHere.get(w.id).cause) ? 'none' : 'model')).slice(0, 2)));
+} catch (e) { crashed(e); } })();
+
+// --- an old value, dated --------------------------------------------------------------
+// An old value is the value of the build it was read or measured on, and a row
+// dates it by that build. "Until build N" says when the value changed, which no
+// kept data can say: the builds between two kept ones were never kept. Brutal
+// Frenzy's 0.3 x Strength on a 15% roll and the DamageModifier affix of Brood
+// Leap's status are 24452851's - the build Brutal Frenzy's "additional 28" was
+// read in game on - and the rows of the later build 25632706 are already the
+// new ones; the audit had dated both "until build 25782799". (The bench's own
+// rules, which a capture refused, end on the build whose rows refused them.)
+group('the audit: an old value is dated by the build its record or its rows carry it on, never "until" a build');
+if (on) await (async () => { try {
+  const engine = createEngine({ quiet: true });
+  // The clause a history record's quote sits in, cut at ; ( and ): where it
+  // names a build, the record's is among them - by its number, or by a date
+  // ("the 2026-08-11 build") the capture windows give that build for.
+  const { CAPTURES } = await import('../src/claims.mjs');
+  const clauseOf = (text, quote) => {
+    const i = String(text).indexOf(quote);
+    if (i < 0) return null;
+    let s = i, e = i + quote.length;
+    while (s > 0 && !/[;()]/.test(text[s - 1])) s--;
+    while (e < text.length && !/[;()]/.test(text[e])) e++;
+    return text.slice(s, e).trim();
+  };
+  const byDate = (d) => CAPTURES.find((c) => d >= c.first && d <= c.last)?.build ?? `the ${d} build`;
+  const buildsIn = (t) => [...String(t).matchAll(/\bbuilds? (\d{6,})\b|\b(\d{4}-\d{2}-\d{2}) build\b/g)].map((m) => m[1] ?? byDate(m[2]));
+  const history = engine.audit.flatMap((a) => (a.measured ?? []).filter((m) => m.history && m.quote && m.build).map((m) => ({ a, m, clause: clauseOf(a.why, m.quote) })));
+  ok('premise: some audit row carries a history record with its build and a quote of its own words, and one of those clauses names a build',
+    history.length > 0 && history.every((h) => h.clause != null) && history.some((h) => buildsIn(h.clause).length), String(history.length));
+  const misdated = history.filter((h) => buildsIn(h.clause).length && !buildsIn(h.clause).includes(h.m.build));
+  ok('a history record\'s quote sits in a clause that, where it names a build, names the build the record was taken on',
+    misdated.length === 0, misdated.map((h) => `${h.a.key}: "${h.clause}" names ${buildsIn(h.clause).join(', ')}, its record ${h.m.build}`).join(' | '));
+  ok('premise: that lint reads the clause around the quote, and no further than its ; or bracket, and a build named by a date as that date\'s capture build',
+    clauseOf('the cast (it was 3 on build 1234567, the measured "28"; now 5 on build 7654321)', 'the measured "28"') === 'it was 3 on build 1234567, the measured "28"'
+      && JSON.stringify(buildsIn('on the 2026-08-11 build, until build 25782799\'s rows')) === JSON.stringify(['24452851', '25782799']));
+  const all = engine.audit.map((a) => `${a.what} ${a.why}`);
+  const until = /\buntil build \d+\b(?!'s rows refused)/;
+  ok('no audit row dates where an old value of the game\'s ended by "until build N": it names the build each value is on',
+    all.every((t) => !until.test(t)), all.flatMap((t) => t.match(new RegExp(`.{0,80}${until.source}`, 'g')) ?? []).join(' | '));
+  ok('premise: that lint reads a change dated by "until", and not the bench\'s own rule a build\'s rows refused',
+    until.test('carried it as an affix until build 25782799)') && until.test('a 15% roll until build 25782799, the measured')
+      && !until.test('the bench carried those two rules until build 25782799\'s rows refused them') && !until.test('an affix on build 24452851'));
+} catch (e) { crashed(e); } })();
+
+// --- a measurement taken again -------------------------------------------------------
+// A session on a new build settles a row's owed measurement on the work
+// ledger, and the audit reads that settlement as data - no constant added to
+// the source per session. A settlement is a measurement of the build it was
+// settled on, and of no other: claims.mjs holds it to the installed build
+// (its boot and data the install's) itself. Only a judgement that met the bar
+// is credited; one with no bar on record keeps the item owed and says so.
+// The RATE entry's measurement is a count: one of this install's rows,
+// recorded in model/rate-ledger.json on this install, is it taken again.
+group('the audit: a measurement taken again reaches the audit as a settlement - on the build it was settled on alone, and only when it met the bar');
+if (on) await (async () => { try {
+  const claims = await import('../src/claims.mjs');
+  const fmt = await import('../src/format.mjs');
+  const lib = mkdtempSync(join(tmpdir(), 'bench-claims-settled-'));
+  const gameDir = join(lib, 'steamapps', 'common', 'Farever');
+  mkdirSync(gameDir, { recursive: true });
+  const at = (build) => writeFileSync(join(lib, 'steamapps', 'appmanifest_3672400.acf'), `"AppState"\n{\n\t"appid"\t\t"3672400"\n\t"installdir"\t\t"Farever"\n\t"buildid"\t\t"${build}"\n}\n`);
+  const repoRoot = fileURLToPath(new URL('..', import.meta.url));
+  const meta = { game: gameDir, cdbSha: 'cdb-of-99', bootSha: 'boot-of-99' };
+  const fake = { meta, audit: [
+    { severity: 'verified', key: 'measured', what: 'measured row', measured: [{ ...claims.CAPTURE_2026_10, quote: 'MEASURED 2026-10-13' }],
+      why: 'MEASURED 2026-10-13 (probe v10): it read 12. To settle in game: press it twice on the dummy.' },
+    { severity: 'verified', key: 'other', what: 'another measured row', measured: [{ ...claims.CAPTURE_2026_10 }], why: 'MEASURED 2026-10-13: 3.' },
+  ] };
+  const evidence = { bytes: 1234, sha256: `ab12cd34${'0'.repeat(56)}` };
+  const settledOn = (build, met, extra = {}) => new Map([['measured', [{ build: { steamBuild: build, cdbSha: 'cdb-of-99', bootSha: 'boot-of-99', branch: 'public', ...extra },
+    at: '2026-12-01T10:00:00.000Z', evidence, ...(met === undefined ? {} : { met }) }]]]);
+  const standing = (settled) => claims.auditStanding(fake, { repoRoot, checkReads: false, settled }).rows[0];
+  try {
+    at('99');
+    ok('premise: with nothing settled, the row measured on 25782799 is owed on build 99', !standing(null).holds
+      && claims.owedMeasurements(fake, { repoRoot }).some((o) => o.key === 'measured'));
+    const s99 = standing(settledOn('99', true));
+    ok('a settlement on build 99 that met the bar stands the row on 99, and says which session it stands on',
+      s99.holds && s99.says === 'measured again on 99, 2026-12-01, evidence ab12cd34', JSON.stringify(s99));
+    ok('...and the owed measurements leave it out there, so the work list and the ledger agree',
+      !claims.owedMeasurements(fake, { repoRoot, settled: settledOn('99', true) }).some((o) => o.key === 'measured')
+        && claims.owedMeasurements(fake, { repoRoot, settled: settledOn('99', true) }).some((o) => o.key === 'other'));
+    ok('...printed, the row is unmarked and says it was measured again',
+      /verified\s+measured row\s+\[measured again on 99, 2026-12-01, evidence ab12cd34\] MEASURED 2026-10-13/.test(fmt.auditBlock(fake, { settled: settledOn('99', true) })));
+    ok('a settlement whose boot is another than the install\'s is not of this build: not credited',
+      !standing(settledOn('99', true, { bootSha: 'another-boot' })).holds);
+    at('25782799');
+    const s25 = standing(settledOn('99', true));
+    ok('on 25782799 the row measured again on 99 does not stand: the settlement is of 99, and the record before it history',
+      !s25.holds && /^measured on 99, not on this build \(25782799\)$/.test(s25.says ?? ''), s25.says);
+    at('26790459');
+    ok('...nor on 26790459', !standing(settledOn('99', true)).holds
+      && claims.owedMeasurements(fake, { repoRoot, settled: settledOn('99', true) }).find((o) => o.key === 'measured')?.measuredOn.join() === '99');
+    at('99');
+    const unmet = standing(settledOn('99', false));
+    ok('a settlement whose evidence did not meet the bar is not credited, and says so', !unmet.holds
+      && /^measured on 25782799, not on this build \(99\); settled on 99, 2026-12-01, and its evidence did not meet the bar$/.test(unmet.says ?? ''), unmet.says);
+    const noBar = standing(settledOn('99', undefined));
+    ok('...nor one that records no bar: the item stays owed, and says the settlement has no bar on record', !noBar.holds
+      && /; settled on 99, 2026-12-01, no bar recorded$/.test(noBar.says ?? '')
+      && claims.owedMeasurements(fake, { repoRoot, settled: settledOn('99', undefined) }).some((o) => o.key === 'measured'), noBar.says);
+    // The RATE entry: a count of this install's rows, on this install.
+    const rateRow = { severity: 'assumption', key: 'rate', what: 'RATE against the capture, like for like: a fixture', measured: [{ ...claims.CAPTURE_2026_10 }], why: 'MEASURED 2026-10-13: 505.7 a second.' };
+    const withRate = { meta, audit: [rateRow] };
+    const repo = mkdtempSync(join(tmpdir(), 'bench-claims-rate-'));
+    try {
+      mkdirSync(join(repo, 'model'), { recursive: true });
+      const count = (o) => writeFileSync(join(repo, 'model', 'rate-ledger.json'), JSON.stringify({ at: '2026-12-02T09:00:00.000Z', cdbSha: 'cdb-of-99', bootSha: 'boot-of-99', rows: { onThisBuild: true }, ...o }));
+      count({});
+      const r = claims.auditStanding(withRate, { repoRoot: repo, checkReads: false }).rows[0];
+      ok('the RATE entry stands where model/rate-ledger.json holds a count of this install\'s rows, on this install, and says so',
+        r.holds && r.says === 'counted again on this build, 2026-12-02 (model/rate-ledger.json)' && !claims.owedMeasurements(withRate, { repoRoot: repo }).length, JSON.stringify(r));
+      count({ rows: { onThisBuild: false, reason: 'recorded on another build' } });
+      ok('...not where the count re-priced another build\'s rows', !claims.auditStanding(withRate, { repoRoot: repo, checkReads: false }).rows[0].holds);
+      count({ bootSha: 'another-boot' });
+      ok('...nor where it was counted on another install', !claims.auditStanding(withRate, { repoRoot: repo, checkReads: false }).rows[0].holds);
+    } finally { rmSync(repo, { recursive: true, force: true }); }
+  } finally { rmSync(lib, { recursive: true, force: true }); }
+} catch (e) { crashed(e); } })();
+
+// A settlement names its build by the Steam number and the files. On the
+// installed build's number with other files - another hlboot.dat, none on
+// record (a bare Steam build id carries none), another data.cdb - it is not
+// credited, and the row says which file stops it; it never reads "measured
+// on 99, not on this build (99)". A row whose every record is history rests
+// on no measurement now, and is owed one on every build rather than standing
+// on none. And where the install's build cannot be told, the summary does
+// not call a measurement "of another build".
+group('the audit: a settlement on this build\'s number with other files says which file stops it, a row whose every record is history is owed, and a build nobody can tell is not "another build"');
+if (on) await (async () => { try {
+  const claims = await import('../src/claims.mjs');
+  const fmt = await import('../src/format.mjs');
+  const lib = mkdtempSync(join(tmpdir(), 'bench-claims-files-'));
+  const gameDir = join(lib, 'steamapps', 'common', 'Farever');
+  mkdirSync(gameDir, { recursive: true });
+  const at = (build) => writeFileSync(join(lib, 'steamapps', 'appmanifest_3672400.acf'), `"AppState"\n{\n\t"appid"\t\t"3672400"\n\t"installdir"\t\t"Farever"\n\t"buildid"\t\t"${build}"\n}\n`);
+  const repoRoot = fileURLToPath(new URL('..', import.meta.url));
+  const meta = { game: gameDir, cdbSha: 'cdb-of-99', bootSha: 'boot-of-99' };
+  const measuredRow = { severity: 'verified', key: 'measured', what: 'measured row', measured: [{ ...claims.CAPTURE_2026_10, quote: 'MEASURED 2026-10-13' }],
+    why: 'MEASURED 2026-10-13 (probe v10): it read 12. To settle in game: press it twice on the dummy.' };
+  const fake = { meta, audit: [measuredRow] };
+  const evidence = { bytes: 1234, sha256: `ab12cd34${'0'.repeat(56)}` };
+  const settled = (build) => new Map([['measured', [{ build, at: '2026-12-01T10:00:00.000Z', evidence, met: true }]]]);
+  const standing = (s, e = fake) => claims.auditStanding(e, { repoRoot, checkReads: false, settled: s }).rows[0];
+  const owed = (s, e = fake) => claims.owedMeasurements(e, { repoRoot, settled: s });
+  try {
+    at('99');
+    const noHash = /^measured on 99 \(settled with no hlboot\.dat on record, so it cannot be told to be this install's\), so it is not credited on this install$/;
+    const cases = [
+      ['another hlboot.dat', { steamBuild: '99', cdbSha: 'cdb-of-99', bootSha: 'another-boot' }, /^measured on 99 \(settled against another hlboot\.dat than this install's\), so it is not credited on this install$/],
+      ['no hlboot.dat on record', { steamBuild: '99', cdbSha: 'cdb-of-99' }, noHash],
+      ['another data.cdb', { steamBuild: '99', cdbSha: 'another-cdb', bootSha: 'boot-of-99' }, /^measured on 99 \(settled against another data\.cdb than this install's\), so it is not credited on this install$/],
+      ['a bare Steam build id, which carries no hashes', '99', noHash],
+    ];
+    ok('premise: the same settlement on the install\'s own files is credited', standing(settled({ steamBuild: '99', cdbSha: 'cdb-of-99', bootSha: 'boot-of-99' })).holds);
+    for (const [what, build, says] of cases) {
+      const s = standing(settled(build));
+      ok(`a settlement on the installed build 99 with ${what} is not credited, and says which file stops it - never "not on this build (99)"`,
+        !s.holds && says.test(s.says ?? '') && !/not on this build \(99\)/.test(s.says ?? ''), s.says);
+      const o = owed(settled(build)).find((x) => x.key === 'measured');
+      ok('...and it stays owed, the work item naming the file too', !!o && /^99 \(settled /.test(o.measuredOn.join()) && !/not on this build \(99\)/.test(claims.owedWhy(o)),
+        o ? claims.owedWhy(o).slice(0, 200) : 'not owed');
+      // It was taken on 99: the item says it is not credited here, never
+      // that it was "not taken on this build".
+      ok('...and the work item says it is not credited on this install, not that it was not taken on this build',
+        !!o && /\), and not credited on this install - /.test(claims.owedWhy(o)) && !/not taken on this build/.test(claims.owedWhy(o)),
+        o ? claims.owedWhy(o).slice(0, 240) : 'not owed');
+    }
+    const printedFiles = fmt.auditBlock(fake, { settled: settled({ steamBuild: '99', cdbSha: 'cdb-of-99', bootSha: 'another-boot' }) });
+    ok('...and the summary counts it as settled on other files, not as a measurement of another build',
+      /1 of the 1 verified rows do not stand on this install/.test(printedFiles)
+        && /- 0 rest on a measurement of another build, 1 on a session settled on this build's number with other files than this install's, /.test(printedFiles),
+      printedFiles.split('\n')[1]);
+    at('25782799');
+    const elsewhere = standing(settled({ steamBuild: '99', cdbSha: 'cdb-of-99', bootSha: 'another-boot' }));
+    ok('on another build, the settlement on 99 is of another build, as before', /^measured on 99, not on this build \(25782799\)$/.test(elsewhere.says ?? ''), elsewhere.says);
+    const owedElsewhere = owed(settled({ steamBuild: '99', cdbSha: 'cdb-of-99', bootSha: 'another-boot' })).find((x) => x.key === 'measured');
+    ok('...and its work item says it was not taken on this build',
+      !!owedElsewhere && /verified on a measurement of 99, and not taken on this build - /.test(claims.owedWhy(owedElsewhere)),
+      owedElsewhere ? claims.owedWhy(owedElsewhere).slice(0, 200) : 'not owed');
+    // Every record history.
+    const hist = { severity: 'verified', key: 'all-history', what: 'all-history row', measured: [{ ...claims.CAPTURE_2026_08, history: true, quote: 'MEASURED BEFORE' }],
+      why: 'MEASURED BEFORE (the old client): 3 a swing. To settle in game: swing ten times.' };
+    const withHist = { meta, audit: [hist] };
+    for (const b of ['99', '24452851']) {
+      at(b);
+      const s = standing(null, withHist);
+      ok(`on ${b}, a row whose every measured record is history does not stand, and says it rests on no measurement now`,
+        !s.holds && s.says === 'every measured record it carries is marked history: it rests on no measurement now, on this build or any other', s.says);
+      const o = owed(null, withHist).find((x) => x.key === 'all-history');
+      ok(`...and on ${b} it is owed, the work item saying so and how to settle it`, !!o && o.allHistory === true
+        && claims.owedWhy(o) === '"all-history row" - a verified row whose every measured record is marked history: it rests on no measurement now, on this build or any other - To settle in game: swing ten times.',
+        o ? claims.owedWhy(o) : 'not owed');
+    }
+    ok('...and the summary counts it as resting on no measurement now', /- 0 rest on a measurement of another build, 1 on no measurement now \(every record it carries is history\), /.test(fmt.auditBlock(withHist)),
+      fmt.auditBlock(withHist).split('\n')[1]);
+    // A copy whose build nobody can tell: no Steam manifest above it, no
+    // custody.json in it.
+    const kept = join(lib, 'custody', 'copy');
+    mkdirSync(kept, { recursive: true });
+    const printedKept = fmt.auditBlock({ meta: { game: kept, cdbSha: 'cdb-of-the-copy', bootSha: 'boot-of-the-copy' }, audit: [measuredRow] });
+    ok('where the install\'s build cannot be told, the summary says the measurement cannot be matched to it - not that it is of another build',
+      /- 1 rest on a measurement this install cannot be matched to \(its build cannot be told: no Steam app manifest names it, and it holds no custody\.json\), /.test(printedKept)
+        && !/a measurement of another build/.test(printedKept), printedKept.split('\n')[1]);
+  } finally { rmSync(lib, { recursive: true, force: true }); }
+} catch (e) { crashed(e); } })();
+
+// --- what a read stands on -------------------------------------------------------
+// A read stands while the code it cites is the body the fingerprint recorded:
+// body SAME on a placement the gate did not guess. Anything less - a body the
+// fingerprint never hashed, a closure never recorded or left among twins, a
+// SUSPECT pick, a stub with no body on record - is unchecked, not "the same".
+// A release ships no model/fingerprint.json, so there every read is unchecked,
+// and the audit has to say so rather than let every verified row stand on it.
+// Whether this install is the build the repository was accepted on moves with
+// every --accept, and the gaps of the committed fingerprint with it, so none
+// of that is a premise here: the repository is held to re-checking its reads
+// exactly when the install is not its accepted build, and what a read stands
+// on is checked in copies whose accepted build and fingerprint are set.
+group('the audit: a read stands only on a body the fingerprint recorded as the same - with nothing to compare, it is unchecked, and a copy with no fingerprint says so');
+if (on) await (async () => { try {
+  const claims = await import('../src/claims.mjs');
+  const fmt = await import('../src/format.mjs');
+  const { readHlb } = await import('../src/lib/hl.mjs');
+  const { cpSync } = await import('node:fs');
+  const repoRoot = fileURLToPath(new URL('..', import.meta.url));
+  const engine = createEngine({ quiet: true });
+  const accepted = acceptedBuild(repoRoot, engine.meta);
+  const verified = (st) => engine.audit.map((a, i) => [a, st.rows[i]]).filter(([a]) => a.severity === 'verified');
+  // The citations a row's text carries that the source writes. A row may also
+  // cite what it read off this install's own code as it was printed (the item
+  // a skill shares with names the function codefacts.mjs read the rule in, at
+  // this install's number): that read is made here, and stands on any install
+  // - on build 26297974 no source line writes the number it prints.
+  const written = new Set(drift.scanCitationSites(drift.citationRoots(repoRoot)).map((s) => `${s.name}@${s.cached}`));
+  const cites = (a) => [...new Set(`${a.what} ${a.why}`.match(/[A-Za-z_$][A-Za-z0-9_$.]*[A-Za-z0-9_$]@\d{3,6}\b(?!-\d)/g) ?? [])].filter((k) => written.has(k));
+  // The repository, on either side of an acceptance.
+  const fp = drift.loadFingerprint(repoRoot);
+  const st = claims.auditStanding(engine, { repoRoot });
+  ok('the repository re-checks its reads exactly when this install is not the build it was accepted on', st.onAccepted === !!accepted?.same, JSON.stringify(accepted));
+  if (st.onAccepted) {
+    // There the reads rest on the acceptance, but for the citations it let
+    // through stale (--with-stale-citations), which it says it did not check.
+    const deferredKeys = new Set((fp?.staleCitations ?? []).map((d) => d.key));
+    const citeDeferred = verified(st).filter(([a]) => cites(a).some((k) => deferredKeys.has(k))).length;
+    ok('...and on that build no read reads as changed, the unchecked ones are those that cite a citation the acceptance let through stale, and no fingerprint is said to be missing',
+      st.summary.readChanged === 0 && st.summary.readUnchecked === citeDeferred && st.noRecord === null && !st.readError, `${JSON.stringify(st.summary)} vs ${citeDeferred}`);
+  } else {
+    ok('...and off it, the repository carries its fingerprint, and the audit says nothing of a missing one', !!fp?.citations && st.noRecord === null && !st.readError, st.readError ?? st.noRecord);
+  }
+  // A copy of the source whose accepted build is not this install, and whose
+  // fingerprint is the repository's with no body on record for the cast-bar
+  // row's citations - whatever build was accepted last, its reads are checked
+  // and those three have nothing to be compared with. Every record of the
+  // functions they resolve to goes, under any spelling: the gate finds a
+  // record by the function as well as by the citation as written.
+  const code = readHlb(`${engine.meta.game}/hlboot.dat`);
+  const real = drift.resolveCitations(code, drift.citationRoots(repoRoot), { known: fp?.citations ?? null, deferred: fp?.staleCitations ?? null }).report;
+  const castRow = engine.audit.find((a) => a.key === 'cast-bar-duration');
+  const castCites = castRow ? cites(castRow) : [];
+  const castFns = new Set(real.filter((c) => castCites.includes(`${c.name}@${c.cached}`)).map((c) => c.qualified).filter(Boolean));
+  const castNames = new Set(castCites.map((k) => k.slice(0, k.lastIndexOf('@'))));
+  const table = Object.fromEntries(Object.entries(fp?.citations ?? {})
+    .filter(([k, r]) => !castCites.includes(k) && !castNames.has(k) && !(r && typeof r === 'object' && castFns.has(r.qualified))));
+  ok('premise: the cast-bar row cites code, and the repository carries a fingerprint to take its records out of',
+    castCites.length > 0 && !!fp?.citations && castFns.size > 0, `${castCites.join(', ')} | ${[...castFns].join(', ')}`);
+  const notHere = { at: '2026-01-01T00:00:00.000Z', cdbSha: 'not-this-install', bootSha: 'not-this-install-either' };
+  const fx = mkdtempSync(join(tmpdir(), 'bench-claims-fixture-'));
+  let sf = null;
+  try {
+    cpSync(join(repoRoot, 'src'), join(fx, 'src'), { recursive: true });
+    mkdirSync(join(fx, 'model'), { recursive: true });
+    writeFileSync(join(fx, 'model', 'accepted-build.json'), JSON.stringify(notHere));
+    writeFileSync(join(fx, 'model', 'fingerprint.json'), JSON.stringify({ ...fp, ...notHere, citations: table }));
+    sf = claims.auditStanding(engine, { repoRoot: fx });
+    ok('premise: the fixture repository is not this install\'s accepted build, so its reads are checked against its own fingerprint',
+      !sf.onAccepted && sf.noRecord === null && !sf.readError, `${sf.onAccepted} ${sf.noRecord} ${sf.readError}`);
+    // A row stands only where every citation of it the gate reports is the
+    // body the fixture's fingerprint recorded.
+    const { report } = drift.resolveCitations(code, drift.citationRoots(fx), { known: table, deferred: fp?.staleCitations ?? null });
+    const gate = new Map(report.filter((c) => c.name && c.cached != null).map((c) => [`${c.name}@${c.cached}`, c]));
+    const standingOnLess = verified(sf).filter(([, r]) => r.holds).flatMap(([a]) => cites(a).filter((k) => gate.has(k))
+      .filter((k) => !(gate.get(k).body === 'SAME' && !gate.get(k).suspect)).map((k) => `${a.key}: ${k} ${gate.get(k).state}/${gate.get(k).body ?? '-'}`));
+    ok('every verified row that stands has body SAME for every citation it is matched to', standingOnLess.length === 0, standingOnLess.join(' | '));
+    const cast = verified(sf).find(([a]) => a.key === 'cast-bar-duration');
+    ok('the cast-bar row, whose citations have no body on record, does not stand, and says they were not re-checked',
+      !!cast && !cast[1].holds && /^read on another build and not re-checked on this one: .*\(no body on record\)/.test(cast[1].says ?? ''), cast?.[1].says);
+    ok('...and the summary counts the rows that rest on an unchecked read', sf.summary.readUnchecked >= 1 && sf.summary.readUnchecked === verified(sf).filter(([, r]) => r.unchecked.length).length, JSON.stringify(sf.summary));
+  } finally { rmSync(fx, { recursive: true, force: true }); }
+  // A fingerprint whose every recorded body is another than the install's:
+  // every read of a cited function reads as one the accepted build does not
+  // carry. That is said with no direction in time - pointed at an older
+  // build's copy, the code is not "changed since" - and each function once,
+  // whatever spellings the row cites it under ("Hero.attack@N" and
+  // "ent.Hero.attack@N" are one read).
+  const other = Object.fromEntries(Object.entries(fp?.citations ?? {})
+    .map(([k, r]) => [k, r && typeof r === 'object' && r.shape ? { ...r, shape: `not-${r.shape}` } : r]));
+  const fx2 = mkdtempSync(join(tmpdir(), 'bench-claims-fixture-'));
+  try {
+    cpSync(join(repoRoot, 'src'), join(fx2, 'src'), { recursive: true });
+    mkdirSync(join(fx2, 'model'), { recursive: true });
+    writeFileSync(join(fx2, 'model', 'accepted-build.json'), JSON.stringify(notHere));
+    writeFileSync(join(fx2, 'model', 'fingerprint.json'), JSON.stringify({ ...fp, ...notHere, citations: other }));
+    const s2 = claims.auditStanding(engine, { repoRoot: fx2 });
+    const { report } = drift.resolveCitations(code, drift.citationRoots(fx2), { known: other, deferred: fp?.staleCitations ?? null });
+    const fnOf = new Map(report.filter((c) => c.name && c.cached != null)
+      .map((c) => [`${c.name}@${c.cached}`, c.qualified ? `${c.qualified}@${c.now ?? c.cached}` : `${c.name}@${c.now ?? c.cached}`]));
+    const offRows = verified(s2).filter(([, r]) => r.changed.length);
+    ok('premise: with every recorded body another, verified rows read as code the accepted build does not carry', offRows.length > 10, `${offRows.length}`);
+    ok('...each says the code it cites here differs from the body that build carries, and none says it "changed since"',
+      offRows.every(([, r]) => /the code it cites here differs from the body the build accepted 2026-01-01 carries: .* - re-read/.test(r.says ?? ''))
+        && verified(s2).every(([, r]) => !/changed since/.test(r.says ?? '')),
+      offRows.filter(([, r]) => !/differs from the body the build accepted 2026-01-01 carries/.test(r.says ?? '')).map(([a, r]) => `${a.key}: ${r.says}`).slice(0, 2).join(' | '));
+    const twice = verified(s2).flatMap(([a, r]) => {
+      const fns = [...r.changed, ...r.unchecked].map((s) => s.slice(0, s.indexOf(' (')));
+      const by = fns.map((k) => fnOf.get(k) ?? k);
+      return by.filter((f, i) => by.indexOf(f) !== i).map((f) => `${a.key}: ${f} (${fns.filter((k, j) => by[j] === f).join(' = ')})`);
+    });
+    ok('...and lists each function it cites once, whatever spellings it cites it under', twice.length === 0, twice.slice(0, 3).join(' | '));
+  } finally { rmSync(fx2, { recursive: true, force: true }); }
+  // A copy laid out as a release lays it out: the source, the accepted build's
+  // record, and no fingerprint - its accepted build not this install, so its
+  // reads are checked, against nothing.
+  const rel = mkdtempSync(join(tmpdir(), 'bench-claims-release-'));
+  try {
+    cpSync(join(repoRoot, 'src'), join(rel, 'src'), { recursive: true });
+    mkdirSync(join(rel, 'model'), { recursive: true });
+    writeFileSync(join(rel, 'model', 'accepted-build.json'), JSON.stringify(notHere));
+    const sr = claims.auditStanding(engine, { repoRoot: rel });
+    ok('with no model/fingerprint.json, the audit says the copy carries no record of the bodies its rows cite', sr.noRecord === claims.NO_RECORD && !sr.readError, `${sr.noRecord} ${sr.readError}`);
+    const citing = verified(sr).filter(([a]) => cites(a).length);
+    ok('premise: verified rows cite code', citing.length > 10, `${citing.length}`);
+    ok('...and no verified row that cites code stands there', citing.every(([, r]) => !r.holds), citing.filter(([, r]) => r.holds).map(([a]) => a.key).join(', '));
+    ok('...each saying which reads were not re-checked', citing.every(([, r]) => r.changed.length || /read on another build and not re-checked on this one/.test(r.says ?? '')),
+      citing.filter(([, r]) => !r.changed.length && !/not re-checked/.test(r.says ?? '')).map(([a, r]) => `${a.key}: ${r.says}`).slice(0, 3).join(' | '));
+    ok('premise: the release copy leaves more reads unchecked than the fixture repository, which has a fingerprint to compare with',
+      !!sf && sr.summary.readUnchecked > sf.summary.readUnchecked, `${sr.summary.readUnchecked} vs ${sf?.summary.readUnchecked}`);
+    // And the same copy accepted on this install: its reads rest on that
+    // acceptance, and a fingerprint it does not ship is nothing to mention.
+    writeFileSync(join(rel, 'model', 'accepted-build.json'), JSON.stringify({ at: '2026-01-02T00:00:00.000Z', cdbSha: engine.meta.cdbSha, bootSha: engine.meta.bootSha }));
+    const sa = claims.auditStanding(engine, { repoRoot: rel });
+    ok('a release copy accepted on this install stands its reads, and says nothing of a fingerprint it does not ship',
+      sa.onAccepted && sa.noRecord === null && verified(sa).every(([, r]) => !r.changed.length && !r.unchecked.length),
+      `${sa.onAccepted} ${sa.noRecord} ${verified(sa).filter(([, r]) => r.changed.length || r.unchecked.length).map(([a]) => a.key).slice(0, 3).join(', ')}`);
+  } finally { rmSync(rel, { recursive: true, force: true }); }
+  // The bytecode cannot be read: no read is taken as standing.
+  const lib = mkdtempSync(join(tmpdir(), 'bench-claims-noboot-'));
+  try {
+    const fake = { meta: { game: lib, cdbSha: 'not-the-accepted-one', bootSha: null }, audit: [
+      { severity: 'verified', key: 'cites', what: 'a read row', measured: [], why: 'Read from Some.function@12345 ops 1-2.' },
+      { severity: 'verified', key: 'plain', what: 'a row that cites nothing', measured: [], why: 'Read off the data.' },
+    ] };
+    const sb = claims.auditStanding(fake, { repoRoot, checkReads: true });
+    ok('when the bytecode cannot be read, a row that cites code does not stand, and says why', !!sb.readError && !sb.rows[0].holds
+      && /not re-checked on this one: Some\.function@12345 \(the bytecode could not be read\)/.test(sb.rows[0].says ?? ''), `${sb.readError} | ${sb.rows[0].says}`);
+    ok('...while one that cites none stands', sb.rows[1].holds);
+    ok('...and the printed summary says the citations could not be checked', /could not be checked/.test(fmt.auditBlock(fake)));
+  } finally { rmSync(lib, { recursive: true, force: true }); }
+  const printed = fmt.auditBlock(engine);
+  ok('printed on this install, the summary counts the rows on a read nothing could re-check', /\d+ on a read nothing could re-check on this build/.test(printed),
+    printed.split('\n').slice(0, 3).join(' / '));
+} catch (e) { crashed(e); } })();
+
+// A citation the gate cannot find is worded as the gate words it. "Not in
+// this build" is a claim about the game, and the gate makes it only where no
+// reading of the spelling finds anything: a name that resolves under another
+// spelling, a class, a local's name is "not found under that name here" with
+// the gate's own hint, and a closure whose recorded body no function carries
+// now is "rewritten or gone". The entries are the gate's shapes (drift.mjs
+// resolveCitations), and every kind of hint the gate gives is held.
+group('the audit: a citation the gate cannot find is worded as the gate words it - "not in this build" only where no reading of its spelling finds anything');
+if (on) await (async () => { try {
+  const claims = await import('../src/claims.mjs');
+  const spelling = { name: 'BaseSkill.onInflictDamageEval', cached: 6126, state: 'MISSING', hint: { kind: 'spelling', suggestion: 'script.SkillScript.onInflictDamageEval@6945',
+    text: 'no function is spelled BaseSkill.onInflictDamageEval; onInflictDamageEval resolves - did you mean script.SkillScript.onInflictDamageEval@6945 (one of 70)' } };
+  const anon = { name: 'fn', cached: 19874, state: 'MISSING', hint: { kind: 'anon', predicted: 21316,
+    text: '$DataCache.initUnits, which created it on the accepted build, creates no closure with the recorded body now, and no unnamed function within 4000 slots of fn@21316 has it (413 ops) - rewritten or gone' } };
+  const cls = { name: 'BaseSkill', cached: 6000, state: 'MISSING', hint: { kind: 'class', text: 'st.skill.BaseSkill is a class, not a function; write the method after it' } };
+  const bare = { name: 'Gone.thing', cached: 1234, state: 'MISSING' };
+  ok('a name the gate finds under another spelling is "not found under that name here", with the gate\'s suggestion',
+    claims.readOff(spelling) === 'not found under that name here; did you mean script.SkillScript.onInflictDamageEval@6945 (one of 70)', claims.readOff(spelling));
+  ok('...a closure whose recorded body nothing carries now is "rewritten or gone"', /^rewritten or gone\b/.test(claims.readOff(anon) ?? ''), claims.readOff(anon));
+  ok('...a class is "not found under that name here", with the gate\'s hint', claims.readOff(cls) === `not found under that name here: ${cls.hint.text}`, claims.readOff(cls));
+  ok('...and only a function no reading of its spelling finds is "not in this build"',
+    claims.readOff(bare) === 'not in this build' && claims.readOff(bare, true) === 'not in this build' && [spelling, anon, cls].every((c) => !/not in this build/.test(claims.readOff(c))));
+  ok('a stub and another body read as before, and the same body undoes nothing',
+    claims.readOff({ state: 'OK', body: 'STRIPPED' }) === 'a server-only stub here' && claims.readOff({ state: 'MOVED', body: 'CHANGED' }) === 'another body here'
+      && claims.readOff({ state: 'MOVED', body: 'SAME' }) === null);
+  // Every kind of hint the gate gives a MISSING citation, read off the gate.
+  const gate = readFileSync(fileURLToPath(new URL('../src/drift.mjs', import.meta.url)), 'utf8');
+  const kinds = [...new Set([...gate.matchAll(/hint = \{\s*kind: '(\w+)'/g)].map((m) => m[1]))];
+  ok('every kind of hint the gate gives is worded from the hint, never as "not in this build"',
+    kinds.length >= 4 && kinds.every((k) => { const w = claims.readOff({ state: 'MISSING', hint: { kind: k, text: 'what the gate says', suggestion: 'x.y@1' } }); return !!w && !/not in this build/.test(w); }),
+    kinds.join(', '));
+} catch (e) { crashed(e); } })();
+
+// --- what a read stands on, on the accepted build ----------------------------------
+// On the build the repository was accepted on, the reads are not re-checked:
+// they rest on what the acceptance checked. That is not everything - an
+// --accept --with-stale-citations lets citations through that nobody
+// re-anchored or re-read, and records them as it does (the fingerprint's
+// staleCitations). A row that cites one does not stand there as if it had
+// been checked: it says it was accepted stale. Held on copies accepted on this
+// install, so it holds whichever build the repository itself was accepted on.
+group('the audit: on the accepted build a read rests on the acceptance, and a citation it let through stale is said to be unchecked, never standing');
+if (on) await (async () => { try {
+  const claims = await import('../src/claims.mjs');
+  const { cpSync } = await import('node:fs');
+  const repoRoot = fileURLToPath(new URL('..', import.meta.url));
+  const engine = createEngine({ quiet: true });
+  const cites = (a) => [...new Set(`${a.what} ${a.why}`.match(/[A-Za-z_$][A-Za-z0-9_$.]*[A-Za-z0-9_$]@\d{3,6}\b(?!-\d)/g) ?? [])];
+  // The rows that rest on reads alone and cite code: what stands on them is
+  // the acceptance, and nothing else.
+  const readOnly = engine.audit.map((a, i) => [a, i]).filter(([a]) => a.severity === 'verified' && Array.isArray(a.measured) && !a.measured.length && cites(a).length);
+  ok('premise: some verified rows rest on reads alone, and cite code', readOnly.length >= 2, readOnly.map(([a]) => a.key).join(', '));
+  const [[target, ti]] = readOnly;
+  const deferredKey = cites(target)[0];
+  const at = '2026-01-03T00:00:00.000Z';
+  const acceptedHere = (staleCitations) => {
+    const dir = mkdtempSync(join(tmpdir(), 'bench-claims-accepted-'));
+    cpSync(join(repoRoot, 'src'), join(dir, 'src'), { recursive: true });
+    mkdirSync(join(dir, 'model'), { recursive: true });
+    const stamp = { at, cdbSha: engine.meta.cdbSha, bootSha: engine.meta.bootSha };
+    writeFileSync(join(dir, 'model', 'accepted-build.json'), JSON.stringify(stamp));
+    writeFileSync(join(dir, 'model', 'fingerprint.json'), JSON.stringify({ ...stamp, citations: {}, ...(staleCitations ? { staleCitations } : {}) }));
+    return dir;
+  };
+  const clean = acceptedHere(null);
+  const deferring = acceptedHere([{ key: deferredKey, state: 'MOVED', now: 1, in: ['src/damage.mjs'] }]);
+  try {
+    const sc = claims.auditStanding(engine, { repoRoot: clean });
+    ok('premise: a copy accepted on this install is on its accepted build, and reads nothing to check its reads',
+      sc.onAccepted && sc.noRecord === null && !sc.readError, `${sc.onAccepted} ${sc.noRecord} ${sc.readError}`);
+    ok('with nothing let through stale, a row resting on reads alone stands on the acceptance',
+      readOnly.every(([, i]) => sc.rows[i].holds), readOnly.filter(([, i]) => !sc.rows[i].holds).map(([a, i]) => `${a.key}: ${sc.rows[i].says}`).join(' | '));
+    const sd = claims.auditStanding(engine, { repoRoot: deferring });
+    ok('a row that cites a citation the acceptance let through stale does not stand, and says it was accepted stale',
+      !sd.rows[ti].holds && new RegExp(`^read on another build and not re-checked on this one: .*${deferredKey.replace(/[$.]/g, '\\$&')} \\(accepted stale on 2026-01-03, --with-stale-citations\\)`).test(sd.rows[ti].says ?? ''),
+      `${target.key}: ${sd.rows[ti].says}`);
+    ok('...while a row that cites none of them still stands, and the summary counts the one that does not',
+      readOnly.filter(([a]) => !cites(a).includes(deferredKey)).every(([, i]) => sd.rows[i].holds)
+        && sd.summary.readUnchecked === engine.audit.filter((a) => a.severity === 'verified' && cites(a).includes(deferredKey)).length,
+      JSON.stringify(sd.summary));
+  } finally {
+    rmSync(clean, { recursive: true, force: true });
+    rmSync(deferring, { recursive: true, force: true });
+  }
+} catch (e) { crashed(e); } })();
+
 // --- a hit that ignores resistance ------------------------------------------
 // `hit.ignoreResistance = true` in a skill's own onDamageEval is the whole of
 // "Ignores [Armor]." on Groundswell Strike and Aimed Shot, and nothing read it.
@@ -31552,27 +33584,33 @@ if (on) await (async () => { try {
   // commands, the tools, the UI server, the living docs and this file's own
   // comments: the roots `bench update` scans, so the gate and the command
   // cannot disagree about what one is - must resolve by name in the live
-  // bytecode with the written findex still true, onto a function that is
-  // still the function the sentence read. On patch day this test failing IS
-  // the alarm: MOVED means re-anchor (`bench update --reanchor`), MISSING
-  // means a formula's source no longer exists, CHANGED that the body under the
-  // name is not the one the fingerprint recorded, STUB that the client no
-  // longer carries the body at all - and a stub stays an alarm until an
-  // --accept has annotated it. All stop the build, on purpose. One check per
-  // root, so a failure says whose sentences are stale.
+  // bytecode onto a function that is still the function the sentence read.
+  // The number written is a hint: one set of citations stands on the live
+  // build and a preview alike, and a number that only moved is no fault. On
+  // patch day this test failing IS the alarm: MISSING means a formula's
+  // source no longer exists under that name, SUSPECT a bare name several
+  // functions answer to, CHANGED that the body under the name is not the one
+  // the fingerprint recorded and no re-read is on the record for the body it
+  // has now, STUB that the client no longer carries the body at all - and a
+  // stub stays an alarm until an --accept has annotated it or its sentence
+  // says which build its read dates from. A read of another build, whose
+  // line says so, is judged on that build (drift.mjs citationFault). All
+  // stop the build, on purpose. One check per root, so a failure says whose
+  // sentences are stale.
   const code = readHlb(requireBoot([]));
   const srcDir = fileURLToPath(new URL('../src', import.meta.url));
   {
     const repoRoot = fileURLToPath(new URL('..', import.meta.url));
     const accepted = drift.loadFingerprint(repoRoot);
-    const cites = resolveCitations(code, citationRoots(repoRoot), { known: accepted?.citations ?? null, deferred: accepted?.staleCitations ?? null });
-    const stale = new Set(drift.staleCitations(cites.report).map((x) => x.key));
+    // This install's build, as bench update knows it: a line naming another
+    // build is a read of that one.
+    const build = drift.installIdentity(cdb.meta.game, { meta: cdb.meta }).build ?? null;
+    const cites = resolveCitations(code, citationRoots(repoRoot), { known: accepted?.citations ?? null, deferred: accepted?.staleCitations ?? null, build });
     // A body cited since the last --accept, on another build than the one the
     // table was recorded on, is one nobody compared: an alarm like CHANGED.
     const unread = new Set(drift.unreadCitations(cites.report, { sameBoot: !!accepted?.bootSha && accepted.bootSha === cdb.meta.bootSha }).map((c) => `${c.name}@${c.cached}`));
-    const why = (c) => (stale.has(`${c.name}@${c.cached}`) ? (c.suspect ? 'SUSPECT' : c.state === 'STUB' ? 'STUB, stale number' : c.state)
-      : c.state === 'STUB' && !c.stub.recorded ? 'STUB, not annotated by an --accept'
-      : c.body === 'CHANGED' ? 'BODY CHANGED' : unread.has(`${c.name}@${c.cached}`) ? 'BODY NEVER RECORDED' : null);
+    const rereads = drift.loadWorklog(repoRoot).rereads ?? [];
+    const why = (c) => drift.citationFault(c, { code, rereads, unread });
     const byRoot = new Map();
     for (const c of cites.report) {
       for (const at of c.at ?? []) {
@@ -31585,7 +33623,7 @@ if (on) await (async () => { try {
     }
     ok('the gate reads what bench update reads: the source, the living docs and the comments of this file', ['src', 'docs', 'test'].every((r) => byRoot.has(r)), [...byRoot.keys()].join(', '));
     for (const [root, r] of byRoot) {
-      ok(`every bytecode citation in ${root}${/\./.test(root) ? '' : '/'} resolves - name, number and body (${r.n} sites)`, r.bad.length === 0, r.bad.join('; '));
+      ok(`every bytecode citation in ${root}${/\./.test(root) ? '' : '/'} resolves - by its name and its body, the number a hint (${r.n} sites)`, r.bad.length === 0, r.bad.join('; '));
     }
   }
 
@@ -32662,7 +34700,8 @@ if (on) await (async () => { try {
   try {
     writeFileSync(join(dir, 'x.mjs'), '// guarded@100\n');
     const table = drift.resolveCitations(A, dir).resolved;                                 // the --accept on A
-    writeFileSync(join(dir, 'x.mjs'), '// guarded@100 computeDamage@101\n// computeDamage@101 again\n');
+    // (The third name on its first line names nothing: the stale citation beside the one never recorded.)
+    writeFileSync(join(dir, 'x.mjs'), '// guarded@100 computeDamage@101 gone@102\n// computeDamage@101 again\n');
     const rep = drift.resolveCitations(B2, dir, { known: table }).report;
     const nr = drift.neverRecordedBodies(drift.unreadCitations(rep), B2);
     ok('one entry per function never recorded: its body on this build, none before, every citation of it',
@@ -33386,8 +35425,15 @@ if (on) await (async () => { try {
     mkdirSync(join(dir, 'model'), { recursive: true });
     const code = readHlb(requireBoot([]));
     const first = buildFingerprint(cdb, { code, srcDir: citationRoots(dir) });
-    // A function the table holds a plain body of, cited by its full name.
-    const rec = Object.entries(first.citations ?? {}).find(([k, r]) => r?.qualified && r.shape && !r.stub && !r.anon && k.startsWith(`${r.qualified}@`))?.[1];
+    // A function the table holds a plain body of, cited by its full name -
+    // and whose number plus one no citation of the copy is written at: a
+    // stale spelling of that number landing elsewhere makes the two disagree,
+    // and the re-anchor rightly leaves both to a person (src/text.mjs cites
+    // $HText.signedPercentValue at 21885, one past the function this picked
+    // on build 26297974).
+    const cited = new Set(drift.scanCitationSites(citationRoots(dir)).map((s) => s.cached));
+    const rec = Object.entries(first.citations ?? {}).find(([k, r]) => r?.qualified && r.shape && !r.stub && !r.anon && k.startsWith(`${r.qualified}@`)
+      && !cited.has(r.findex + 1))?.[1];
     const q = rec?.qualified;
     const k0 = `${q}@${rec?.findex}`, wrong = `${q}@${rec?.findex + 1}`;
     writeFileSync(join(dir, 'src', 'zz-moved-citation.mjs'), `// Read from ${wrong} (a sandbox citation at a number it does not have).\n`);
@@ -34241,6 +36287,291 @@ if (on) try {
   }
 } catch (e) { crashed(e); }
 
+// --- a pointer in the tree leads to something in the tree -------------------------
+// A pointer a clone cannot follow is a broken one. Committed docs and a test
+// cited scripts and a design note kept in the git-ignored scratch folder -
+// there on one machine, in no clone and no download - docs/MODEL.md linked to
+// a heading since renamed, and ui/API.md named a script by its path on one
+// machine's drive. Held here, over everything the repository holds: every
+// relative link of every Markdown document leads to a file git tracks and,
+// with an #anchor, to a heading that file has; no committed file names a path
+// in the scratch folder (whose name is put together below, so that this file
+// does not hold it whole); and no committed file - a document, the code, a
+// header of a vendored file - names a path on one machine: a drive path other
+// than a Steam library's or Windows' Program Files, the kinds its reader has
+// too, or a user's home folder in any of the spellings listed below.
+//
+// What is known wrong today is named in KNOWN, file by file, until its
+// document is fixed; a path that is a sample, not a pointer, in SAMPLES. An
+// entry of either that no longer applies fails the check, so neither list can
+// outlive its reason.
+group('a link in the docs leads to a file git tracks and a heading it has, and no committed file points into the ignored scratch folder or names a path on one machine\'s drive');
+if (on) await (async () => { try {
+  const root = fileURLToPath(new URL('..', import.meta.url));
+  const git = spawnSync('git', ['ls-files'], { cwd: root, encoding: 'utf8' });
+  const tracked = git.status === 0 ? new Set(git.stdout.split('\n').filter(Boolean)) : null;
+  const isTracked = (rel) => (tracked ? tracked.has(rel) || [...tracked].some((f) => f.startsWith(`${rel}/`)) : existsSync(join(root, rel)));
+  // Every file the checks read: what git tracks or, with no git, what the
+  // folders hold less what the bench and its tools write there.
+  const walked = [];
+  const walk = (rel) => {
+    for (const e of readdirSync(join(root, rel || '.'), { withFileTypes: true })) {
+      const at = rel ? `${rel}/${e.name}` : e.name;
+      if (!e.isDirectory()) { walked.push(at); continue; }
+      if (!['node_modules', 'dist', 'out'].includes(e.name) && !/^bench-/.test(e.name) && (!e.name.startsWith('.') || e.name === '.github')) walk(at);
+    }
+  };
+  if (!tracked) walk('');
+  const files = (tracked ? [...tracked] : walked).filter((f) => existsSync(join(root, f))).sort();
+  // The documents held to it: every Markdown file the repository holds -
+  // README.md, CHANGELOG.md, docs/*.md and ui/*.md, all shipped in the
+  // download - found, not listed, so a new one is held from its first commit.
+  const DOCS = files.filter((f) => f.endsWith('.md'));
+  const KNOWN = [
+    // The heading it links to is now "What the capture settled (2026-10-13)".
+    { check: 'link', file: 'docs/MODEL.md', names: '#what-the-capture-says-so-far-2026-10-13' },
+    // Two August scripts kept only in the scratch folder of one machine.
+    { check: 'scratch', file: 'docs/ROADMAP.md', names: '_meterbuild.mjs' },
+    { check: 'scratch', file: 'docs/ROADMAP.md', names: '_bakefit.mjs' },
+    // The instrumentation mod, named by its folder on one machine's drive.
+    { check: 'drive', file: 'docs/GROUND-TRUTH.md', names: 'farever-hlx' },
+  ];
+  const used = new Set();
+  const excused = (check, file, text) => {
+    const k = KNOWN.find((x) => x.check === check && x.file === file && text.includes(x.names));
+    if (k) used.add(k);
+    return !!k;
+  };
+  // A heading's anchor as GitHub makes it: lower case, punctuation dropped,
+  // spaces to hyphens, a repeat numbered.
+  const anchorsOf = (text) => {
+    const out = new Set();
+    const seen = new Map();
+    let fence = false;
+    for (const line of text.split(/\r?\n/)) {
+      if (/^\s*```/.test(line)) { fence = !fence; continue; }
+      const h = fence ? null : /^#{1,6}\s+(.*?)\s*#*\s*$/.exec(line);
+      if (!h) continue;
+      const s = h[1].trim().toLowerCase().replace(/<[^>]+>/g, '').replace(/[^\p{L}\p{N}\s_-]/gu, '').replace(/\s/g, '-');
+      const n = seen.get(s) ?? 0;
+      seen.set(s, n + 1);
+      out.add(n ? `${s}-${n}` : s);
+    }
+    return out;
+  };
+  // Every relative link outside code (a fence or a `span`) that leads nowhere.
+  const linkProblems = (rel, text, { follows, anchorsAt }) => {
+    const bad = [];
+    let fence = false;
+    text.split(/\r?\n/).forEach((line, i) => {
+      if (/^\s*```/.test(line)) { fence = !fence; return; }
+      if (fence) return;
+      for (const m of line.replace(/`[^`]*`/g, '').matchAll(/\]\(([^)\s]+)(?:\s+"[^"]*")?\)/g)) {
+        if (/^[a-z][a-z0-9+.-]*:/i.test(m[1])) continue;
+        const [path, anchor] = m[1].split('#');
+        const to = path ? join(rel, '..', decodeURIComponent(path)).replace(/\\/g, '/') : rel;
+        if (path && !follows(to)) { bad.push(`${rel}:${i + 1} ${m[1]} - no such file is tracked`); continue; }
+        if (anchor && to.endsWith('.md') && !anchorsAt(to).has(anchor)) bad.push(`${rel}:${i + 1} ${m[1]} - no such heading`);
+      }
+    });
+    return bad;
+  };
+  // Premise: what is checked is found where it is wrong.
+  const fake = { 'a.md': '# What the capture settled (2026-10-13)\n\n## Two\n## Two\n', 'b.md': '[ok](a.md#what-the-capture-settled-2026-10-13) [ok](a.md#two-1) [ok](#here)\n# Here\n'
+    + '[gone](a.md#what-the-capture-says-so-far-2026-10-13) [gone](notes/x.mjs) `[code](not/a/link)` [web](https://example.invalid/x)\n' };
+  const fakeBad = linkProblems('b.md', fake['b.md'], { follows: (p) => p in fake, anchorsAt: (p) => anchorsOf(fake[p] ?? '') });
+  ok('premise: a renamed heading and a file no clone holds are found; a heading repeated, an anchor of the file itself, code and a web address are not',
+    fakeBad.length === 2 && /says-so-far.*no such heading/.test(fakeBad[0]) && /notes\/x\.mjs.*no such file/.test(fakeBad[1]), JSON.stringify(fakeBad));
+  const inDocs = ['README.md', 'CHANGELOG.md', ...['docs', 'ui'].flatMap((d) => readdirSync(join(root, d)).filter((f) => f.endsWith('.md')).map((f) => `${d}/${f}`))];
+  ok('premise: the documents held to it are every Markdown file there is - README, CHANGELOG, docs/ and ui/', DOCS.length >= inDocs.length && inDocs.every((f) => DOCS.includes(f)),
+    inDocs.filter((f) => !DOCS.includes(f)).join(', '));
+  const texts = new Map();
+  const textOf = (rel) => { if (!texts.has(rel)) texts.set(rel, existsSync(join(root, rel)) ? readFileSync(join(root, rel), 'utf8') : ''); return texts.get(rel); };
+  const bad = DOCS.flatMap((rel) => linkProblems(rel, textOf(rel), { follows: isTracked, anchorsAt: (p) => anchorsOf(textOf(p)) }))
+    .filter((p) => !excused('link', p.slice(0, p.indexOf(':')), p));
+  ok(`every relative link of the ${DOCS.length} documents leads to a tracked file, and every anchor to a heading it has`, bad.length === 0, bad.join(' | '));
+  // Every committed text file: code, tests, the UI, the documents, the model's
+  // records, the workflows and a file with no extension (LICENSE) - every
+  // tracked file but one holding a NUL byte (an image). .gitignore names the
+  // scratch folder to keep it out, the one mention it may have.
+  const TEXTS = files.filter((rel) => !textOf(rel).includes('\0'));
+  const scratch = ['.scr', 'atch/'].join('');
+  const pointers = [];
+  for (const rel of TEXTS) {
+    if (rel === '.gitignore') continue;
+    textOf(rel).split(/\r?\n/).forEach((line, i) => { if (line.includes(scratch) && !excused('scratch', rel, line)) pointers.push(`${rel}:${i + 1}`); });
+  }
+  ok('premise: the scans read the documents, the code, the workflows and a file with no extension, and no image',
+    TEXTS.includes('README.md') && TEXTS.includes('bin/bench.mjs') && TEXTS.some((f) => f.startsWith('.github/')) && TEXTS.includes('LICENSE')
+      && files.some((f) => f.endsWith('.png')) && !TEXTS.some((f) => f.endsWith('.png')));
+  ok('no committed file points into the git-ignored scratch folder', pointers.length === 0, pointers.join(', '));
+  // A path in a committed file is one its reader has too only when it is a
+  // Steam library's (it goes through steamapps) outside a user's folder, or in
+  // Windows' own Program Files, where Steam installs by default. Any other
+  // drive path that names a folder - a checkout, a kept copy of the game, a
+  // user's folder - and a user's home, with or without a path after the name:
+  // on Linux or macOS (/home/<name>, /Users/<name>), as a shell on Windows
+  // spells a drive (/c/users/<name>, /mnt/c/Users/<name>, Cygwin's
+  // /cygdrive/c/Users/<name>), and a Windows user's folder however it is
+  // written - \Users\<name>\ after its drive or with none, behind another
+  // folder (..\Users\<name> or ../Users/<name>), a Steam library in it
+  // included - each in any
+  // case, as Windows and macOS read a path, is one machine's, and ships in the
+  // download as a pointer nobody else can follow: the header of a vendored
+  // file named one. A drive with nothing named after it ("E:\\…" in a sample)
+  // points nowhere, and a placeholder (/home/<you>/) names nobody. A drive
+  // path runs to a quote, a backtick, the line's end or the next drive path on
+  // the line, so a path written beside a Steam library's, after Program Files
+  // or after a sample is read, and excused or found, on its own.
+  const onOneMachine = (text) => [
+    ...[...text.matchAll(/(?<![A-Za-z0-9])[A-Za-z]:[\\/]+\w(?:(?!(?<![A-Za-z0-9])[A-Za-z]:[\\/])[^`"'\n])*/g)].map((m) => m[0])
+      .filter((p) => !/steamapps/i.test(p) && !/^[A-Za-z]:[\\/]+Program Files\b/i.test(p)),
+    ...[...text.matchAll(/(?<![\w~$-]|(?<![.])\.)(?:(?:\/mnt|\/cygdrive)?\/[a-z]\/users|\/home|\/users)\/[^\s\\/`"'<>()[\]{}*]+(?:\/[^`"'\s]*)?/gi)].map((m) => m[0]),
+    ...[...text.matchAll(/(?<![\w$\\])\\+users\\+[^\s\\/`"'<>()[\]{}*]+(?:\\[^`"'\s]*)?/gi)].map((m) => m[0]),
+  ];
+  const premiseFound = onOneMachine('see `D:\\work\\x\\y.mjs` and "E:\\SteamLibrary\\steamapps\\common\\Farever", "game": "E:\\\\…", C:/Program Files (x86)/Steam, /home/<you>/.steam,'
+    + ' `/home/someone/game/captures`, `/c/Users/someone/x.mjs`, https://example.invalid/home/a/b or https://example.invalid/a:b,'
+    + ' `cd /home/someone`, {"dir": "/Users/someone"}, `/c/users/someone/x.mjs`, `\\Users\\someone\\AppData\\Local\\x`, `C:\\Program Files (x86)\\..\\Users\\someone\\x`,'
+    + ' `/mnt/D/USERS/someone/x.mjs`, `\\USERS\\someone\\x`, https://example.invalid/USERS/a/b,'
+    + ' `C:\\Users\\someone\\SteamLibrary\\steamapps\\common\\Farever`, `/cygdrive/c/Users/someone/x.mjs`, `../../Users/someone/x`, `C:/Program Files (x86)/../Users/someone/x`');
+  ok('premise: a drive path to a checkout and a user\'s home folder - with nothing after the name, in a shell\'s spelling or Cygwin\'s, in any case, with no drive, behind .., or holding a Steam library - are found, and a Steam library\'s path, Program Files, an elided path, a placeholder and a web address are not',
+    JSON.stringify(premiseFound) === JSON.stringify(['D:\\work\\x\\y.mjs', '/home/someone/game/captures', '/c/Users/someone/x.mjs', '/home/someone', '/Users/someone', '/c/users/someone/x.mjs',
+      '/mnt/D/USERS/someone/x.mjs', '/cygdrive/c/Users/someone/x.mjs', '/Users/someone/x', '/Users/someone/x', '\\Users\\someone\\AppData\\Local\\x', '\\Users\\someone\\x', '\\USERS\\someone\\x',
+      '\\Users\\someone\\SteamLibrary\\steamapps\\common\\Farever']),
+    JSON.stringify(premiseFound));
+  // A path that is a sample, not a pointer - a test's fixture, a made-up
+  // folder a comment explains with - named file by file by the made-up start
+  // of the paths it stands for, up to a separator: a path is excused only when
+  // it starts there, so a real one that holds a sample's text further on (the
+  // stack line of a real tree named B ends as a fixture's does) is still
+  // found. Each start is put together from two parts, so this list does not
+  // hold it whole and cannot excuse itself.
+  const at = (...parts) => parts.join('');
+  const SAMPLES = [
+    // suite-diff's fixtures: the stack line of a run in each of two made-up trees.
+    { file: 'test/run.mjs', at: at('D:', '/B/test/run.mjs') },
+    { file: 'test/run.mjs', at: at('D:', '/T/test/run.mjs') },
+    // This check's own premise: a checkout, and a user's home spelt each way it finds.
+    { file: 'test/run.mjs', at: at('D:', '\\\\work\\\\x\\\\y.mjs') },
+    { file: 'test/run.mjs', at: at('/home', '/someone') },
+    { file: 'test/run.mjs', at: at('/Users', '/someone') },
+    { file: 'test/run.mjs', at: at('/c/Users', '/someone') },
+    { file: 'test/run.mjs', at: at('/c/users', '/someone') },
+    { file: 'test/run.mjs', at: at('/mnt/D/USERS', '/someone') },
+    { file: 'test/run.mjs', at: at('/cygdrive/c/Users', '/someone') },
+    { file: 'test/run.mjs', at: at('\\\\Users', '\\\\someone') },
+    { file: 'test/run.mjs', at: at('\\\\USERS', '\\\\someone') },
+    // The accented folder a Steam root came back garbled from (the reader's comment).
+    { file: 'src/lib/game.mjs', at: at('C:', '\\Jeux') },
+  ];
+  const sampleOf = (file, p) => SAMPLES.find((x) => x.file === file && p.startsWith(x.at) && /^(?:[\\/:]|$)/.test(p.slice(x.at.length)));
+  const realStack = ['    at file:///C:/', 'Users/other/AppData/Local/Temp/w5', '/B/test/run.mjs:19300:5'].join('');
+  const fixture = ['    at file:///D:', '/B/test/run.mjs:19300:5'].join('');
+  ok('premise: a sample excuses a path that starts with its made-up root, up to a separator, and no other - the stack line of a real tree named B, user\'s folder and all, is found',
+    onOneMachine(fixture).length === 1 && onOneMachine(fixture).every((p) => sampleOf('test/run.mjs', p))
+      && onOneMachine(realStack).length === 2 && onOneMachine(realStack).every((p) => !sampleOf('test/run.mjs', p))
+      && !sampleOf('test/run.mjs', at('/home', '/someone2/x')) && !sampleOf('src/lib/game.mjs', at('/home', '/someone')),
+    JSON.stringify([...onOneMachine(fixture), ...onOneMachine(realStack)].map((p) => [p, !!sampleOf('test/run.mjs', p)])));
+  // A kept copy's path on the line of a Steam library's, before it or after
+  // it, after Program Files or after a sample's stack frame: each is found.
+  const kept = at('D:', '/work/kept-copy');
+  const beside = [
+    `E:/SteamLibrary/steamapps/common/Farever beside ${kept}`,
+    `${kept} beside E:\\SteamLibrary\\steamapps\\common\\Farever`,
+    `C:/Program Files (x86)/Steam and ${kept}`,
+    `${fixture} then at file:///${kept}:7:1`,
+  ].map((line) => onOneMachine(line).filter((p) => !sampleOf('test/run.mjs', p)));
+  ok('premise: a drive path ends where the next one on its line starts, so a path beside a Steam library\'s, after Program Files or after a sample is found',
+    JSON.stringify(beside) === JSON.stringify([[kept], [`${kept} beside `], [kept], [`${kept}:7:1`]]), JSON.stringify(beside));
+  const sampled = new Set();
+  const isSample = (file, p) => {
+    const s = sampleOf(file, p);
+    if (s) sampled.add(s);
+    return !!s;
+  };
+  const drives = [];
+  for (const rel of TEXTS) {
+    textOf(rel).split(/\r?\n/).forEach((line, i) => { for (const p of onOneMachine(line)) if (!excused('drive', rel, p) && !isSample(rel, p)) drives.push(`${rel}:${i + 1} ${p}`); });
+  }
+  ok('no committed file names a path on one machine - a drive path other than a Steam library\'s or Program Files, or a user\'s home folder', drives.length === 0, drives.join(' | '));
+  const gone = KNOWN.filter((k) => !used.has(k)).map((k) => `${k.file} ${k.names} (${k.check})`);
+  ok('...and every known fault named in KNOWN is still there - one fixed is to be dropped from the list', gone.length === 0, gone.join(', '));
+  const unsampled = SAMPLES.filter((s) => !sampled.has(s)).map((s) => `${s.file} ${s.at}`);
+  ok('...and every sample named in SAMPLES is still there - one gone is to be dropped from the list', unsampled.length === 0, unsampled.join(', '));
+} catch (e) { crashed(e); } })();
+
+// --- an import names what its module exports ----------------------------------------
+// Exports nothing outside their own module read were made private. A name one
+// module stops exporting while another file still imports it fails only when
+// that file is loaded - a tool, a UI check script or a module no group of a
+// filtered run reaches. Held here without loading anything, over every
+// tracked script: each name imported by a relative path, by `import {...}`,
+// a default import or `const {...} = await import(...)`, is exported by the
+// module it names.
+group('every name a file imports from another module of the tree is one that module exports');
+if (on) await (async () => { try {
+  const root = fileURLToPath(new URL('..', import.meta.url));
+  const exportsOf = (src) => {
+    const out = new Set();
+    for (const m of src.matchAll(/^export\s+(?:async\s+)?function\s*\*?\s*([A-Za-z_$][\w$]*)/gm)) out.add(m[1]);
+    for (const m of src.matchAll(/^export\s+(?:const|let|var|class)\s+([A-Za-z_$][\w$]*)/gm)) out.add(m[1]);
+    for (const m of src.matchAll(/^export\s*\{([^}]*)\}/gm)) {
+      for (const n of m[1].split(',')) { const k = n.trim().split(/\s+as\s+/).pop(); if (k) out.add(k); }
+    }
+    if (/^export\s+default\b/m.test(src)) out.add('default');
+    return out;
+  };
+  // files: Map of a path (forward slashes, from the root) to its text.
+  const importProblems = (files) => {
+    const problems = [];
+    let checked = 0;
+    for (const [f, src] of files) {
+      const refs = [];
+      for (const m of src.matchAll(/\bimport\s*\{([^}]*)\}\s*from\s*['"](\.{1,2}\/[^'"]+)['"]/g)) refs.push([m[1], m[2], m.index]);
+      for (const m of src.matchAll(/\b(?:const|let)\s*\{([^}]*)\}\s*=\s*await\s+import\(\s*['"](\.{1,2}\/[^'"]+)['"]\s*\)/g)) refs.push([m[1], m[2], m.index]);
+      for (const m of src.matchAll(/\bimport\s+[A-Za-z_$][\w$]*\s+from\s*['"](\.{1,2}\/[^'"]+)['"]/g)) refs.push(['default', m[1], m.index]);
+      for (const [list, spec, at] of refs) {
+        const target = join(f, '..', spec).split('\\').join('/');
+        const line = src.slice(0, at).split('\n').length;
+        if (!files.has(target)) { problems.push(`${f}:${line} imports ${spec} - no such module is tracked`); continue; }
+        const exported = exportsOf(files.get(target));
+        for (const n of list.split(',').map((x) => x.trim().split(/\s*:\s*|\s+as\s+/)[0].trim()).filter(Boolean)) {
+          checked++;
+          if (!exported.has(n)) problems.push(`${f}:${line} imports ${n} from ${spec} - not exported there`);
+        }
+      }
+    }
+    return { checked, problems };
+  };
+  // The stand-in modules' text is put together so that this file, which the
+  // scan reads too, holds no import statement of theirs.
+  const IMPORT = ['im', 'port'].join('');
+  const fake = importProblems(new Map([
+    ['lib/a.mjs', 'export function one() {}\nexport const two = 2;\nconst three = 3;\nexport { three as four };\nexport default 5;\n'],
+    ['b.mjs', `${IMPORT} {\n  one, two as deux,\n} from './lib/a.mjs';\n${IMPORT} five from './lib/a.mjs';\nconst { four } = await ${IMPORT}('./lib/a.mjs');\n`
+      + `${IMPORT} { three } from './lib/a.mjs';\n${IMPORT} { x } from './lib/gone.mjs';\n${IMPORT} { readFileSync } from 'node:fs';\n`],
+  ]));
+  ok('premise: a name its module does not export, and a module that is not there, are found; an alias, a default, a re-export under another name and a package are not',
+    fake.checked === 5 && fake.problems.join(' | ') === 'b.mjs:6 imports three from ./lib/a.mjs - not exported there | b.mjs:7 imports ./lib/gone.mjs - no such module is tracked',
+    JSON.stringify(fake));
+  const git = spawnSync('git', ['ls-files'], { cwd: root, encoding: 'utf8' });
+  const listed = git.status === 0 ? git.stdout.split('\n') : [];
+  if (!listed.length) {
+    const walk = (rel) => {
+      for (const e of readdirSync(join(root, rel), { withFileTypes: true })) {
+        const at = `${rel}/${e.name}`;
+        if (e.isDirectory()) { if (!['node_modules', 'dist', 'out'].includes(e.name) && !e.name.startsWith('.')) walk(at); } else listed.push(at);
+      }
+    };
+    for (const d of ['src', 'bin', 'tools', 'test', 'ui']) walk(d);
+  }
+  const scripts = new Map(listed.filter((f) => /\.(mjs|js)$/.test(f) && existsSync(join(root, f))).map((f) => [f, readFileSync(join(root, f), 'utf8')]));
+  const real = importProblems(scripts);
+  ok('premise: the scan reads the tree\'s imports - the bench\'s, the suite\'s and the UI\'s', real.checked > 300 && scripts.has('bin/bench.mjs') && scripts.has('ui/web/app.js'),
+    `${real.checked} names in ${scripts.size} files`);
+  ok(`every name a tracked script imports by a relative path is exported by its module (${real.checked} names)`, real.problems.length === 0, real.problems.join(' | '));
+} catch (e) { crashed(e); } })();
+
 // --- drift: re-anchoring -----------------------------------------------------
 group('drift: re-anchoring rewrites what moved and nothing else');
 if (on) await (async () => { try {
@@ -34312,21 +36643,32 @@ if (on) await (async () => { try {
   const g = (over, opts) => drift.acceptGate({ report: rep(over), ...opts });
   ok('a clean report is accepted', g([]).ok === true && g([]).stale.length === 0);
   for (const [what, c] of [
-    ['MOVED', { name: 'm', cached: 2, state: 'MOVED', now: 9 }],
     ['MISSING', { name: 'x', cached: 3, state: 'MISSING' }],
     ['SUSPECT', { name: 's', cached: 4, state: 'MOVED', now: 8, suspect: true }],
-    ['a stub whose number is stale', { name: 't', cached: 5, state: 'STUB', stale: true, now: 7, stub: { thrown: '!isServer' } }],
+    ['an AMBIGUOUS bare name placed by its neighbours\' shift', { name: 'r', cached: 7, state: 'MOVED', now: 9, ambiguous: true, qualified: 'a.B.r' }],
     ['a stale anonymous number', { name: 'fn', cached: 6, state: 'ANON', stale: true }],
   ]) {
     const r = g([c]);
     ok(`${what} blocks, and the refusal names the citation and the tool that fixes the free ones`,
       r.ok === false && r.stale.length === 1 && r.reason.includes(`${c.name}@${c.cached}`) && /--reanchor/.test(r.reason), JSON.stringify(r));
   }
-  ok('a stub at its current findex does NOT block: it is recorded with its annotation, or accept could never pass',
-    g([{ name: 't', cached: 5, state: 'STUB', stale: false, stub: { thrown: '!isServer' } }]).ok === true);
-  const deferred = g([{ name: 'm', cached: 2, state: 'MOVED', now: 9 }], { withStale: true });
+  // The number written is a hint: a citation found by its name away from it
+  // (MOVED), a stub wherever it sits, and a read whose line names another
+  // build (ELSEWHERE) block nothing here - what an acceptance holds a
+  // citation to is its name and the body under it (the bodies gate), and a
+  // stub's sentence to what its lines say or an acceptance recorded
+  // (citationFault, which the suite's gate and bench update apply).
+  for (const [what, c] of [
+    ['a number that only moved', { name: 'm', cached: 2, state: 'MOVED', now: 9 }],
+    ['a stub at another findex', { name: 't', cached: 5, state: 'STUB', stale: true, now: 7, stub: { thrown: '!isServer' } }],
+    ['a stub at its current findex', { name: 't', cached: 5, state: 'STUB', stale: false, stub: { thrown: '!isServer' } }],
+    ['a read of another build', { name: 'e', cached: 8, state: 'ELSEWHERE', readOn: ['26297974'] }],
+  ]) {
+    ok(`${what} does NOT block: the number is a hint`, g([c]).ok === true && g([c]).stale.length === 0, JSON.stringify(g([c])));
+  }
+  const deferred = g([{ name: 'x', cached: 3, state: 'MISSING' }], { withStale: true });
   ok('--with-stale-citations is a conscious deferral: accepted, and the list goes into the fingerprint',
-    deferred.ok === true && deferred.stale.length === 1 && deferred.stale[0].key === 'm@2' && deferred.stale[0].now === 9, JSON.stringify(deferred));
+    deferred.ok === true && deferred.stale.length === 1 && deferred.stale[0].key === 'x@3' && deferred.stale[0].state === 'MISSING', JSON.stringify(deferred));
   ok('an unreadable bytecode blocks whatever else is passed',
     g([], { codeError: 'bad opcode', withStale: true }).ok === false && /bad opcode/.test(g([], { codeError: 'bad opcode' }).reason));
   ok('--against blocks: the diff on screen is not against the fingerprint being replaced',
@@ -34344,17 +36686,21 @@ if (on) await (async () => { try {
   // list the fingerprint keeps is read back against today's report. One is
   // still stale, one was rewritten since (its key is gone from the source),
   // one is written the same way and resolves now.
+  // (A deferral recorded before the number became a hint may name a MOVED
+  // citation or a stub: today each reads back as no fault - OK.)
   const fpD = { ...fpA, at: '2026-10-12T00:00:00.000Z', staleCitations: [
-    { key: 'm@2', state: 'MOVED', now: 9 }, { key: 'x@3', state: 'MISSING' }, { key: 't@5', state: 'STUB', now: 7 }] };
-  const today = rep([{ name: 'm', cached: 2, state: 'MOVED', now: 9, at: ['src/x.mjs:4'] }, { name: 't', cached: 5, state: 'STUB', stale: false, stub: { thrown: '!isServer' } }]);
+    { key: 's@2', state: 'SUSPECT', now: 9 }, { key: 'x@3', state: 'MISSING' }, { key: 't@5', state: 'STUB', now: 7 }, { key: 'm@6', state: 'MOVED', now: 9 }] };
+  const today = rep([{ name: 's', cached: 2, state: 'MOVED', now: 9, suspect: true, at: ['src/x.mjs:4'] }, { name: 't', cached: 5, state: 'STUB', stale: false, stub: { thrown: '!isServer' } },
+    { name: 'm', cached: 6, state: 'MOVED', now: 9 }]);
   const def = drift.deferredCitations(fpD, today);
   ok('the citations an --accept deferred are read back with what each is today',
-    def.map((d) => `${d.key}:${d.was}>${d.state}:${d.open}`).join() === 'm@2:MOVED>MOVED:true,x@3:MISSING>GONE:false,t@5:STUB>OK:false' && def[0].at.join() === 'src/x.mjs:4',
+    def.map((d) => `${d.key}:${d.was}>${d.state}:${d.open}`).join() === 's@2:SUSPECT>SUSPECT:true,x@3:MISSING>GONE:false,t@5:STUB>OK:false,m@6:MOVED>OK:false' && def[0].at.join() === 'src/x.mjs:4',
     JSON.stringify(def));
   ok('a fingerprint that deferred nothing has nothing to read back', drift.deferredCitations(fpA, today).length === 0 && drift.deferredCitations(null, today).length === 0);
+  const fpE = { ...fpD, staleCitations: fpD.staleCitations.slice(0, 2) };
   ok('a deferral list naming a citation that is no longer stale is a gap: the next --accept shortens it',
     drift.fingerprintGaps(fpD, fpD, { report: today }).join() === 'staleCitations'
-      && drift.fingerprintGaps(fpD, fpD, { report: rep([{ name: 'm', cached: 2, state: 'MOVED', now: 9 }, { name: 'x', cached: 3, state: 'MISSING' }, { name: 't', cached: 5, state: 'STUB', stale: true, now: 7, stub: { thrown: '!isServer' } }]) }).length === 0,
+      && drift.fingerprintGaps(fpE, fpE, { report: rep([{ name: 's', cached: 2, state: 'MOVED', now: 9, suspect: true }, { name: 'x', cached: 3, state: 'MISSING' }]) }).length === 0,
     drift.fingerprintGaps(fpD, fpD, { report: today }).join());
 
   // And the command is wired to it: --accept --against exits non-zero having
@@ -34495,7 +36841,7 @@ if (on) try {
     ok('a preview Steam has an update queued for is refused even with --preview: the folder is not one build until Steam is done',
       queued.verdict === 'preview' && g(queued, { preview: true }).ok === false && /Steam is not done with the install \(.*26999999/.test(g(queued, { preview: true }).reason),
       g(queued, { preview: true }).reason);
-    const both = drift.acceptGate({ report: [{ name: 'm', cached: 2, state: 'MOVED', now: 9 }], install: p });
+    const both = drift.acceptGate({ report: [{ name: 'm', cached: 2, state: 'MISSING' }], install: p });
     ok('every reason that holds is given at once', both.ok === false && /preview/.test(both.reason) && /m@2/.test(both.reason), both.reason);
     ok('a caller that passes no install is judged on its citations alone, as before', drift.acceptGate({ report: [] }).ok === true && drift.acceptGate({ report: [] }).recorded === undefined);
 
@@ -35185,7 +37531,7 @@ if (on) try {
       && /1 of them provisional/.test(drift.acceptedLines(drift.acceptedStampOf(fpA, pre), null)[0][1]), JSON.stringify(pre.items['unit-changed:U']));
   const text = verifyJson();
   ok('...and an in-game item settles on its own line met against the bar: the figures it was judged on are kept, and the file by its size and sha256 - never its name or its content',
-    settle('unit-changed:U', { evidence: { file: 'C:/somewhere/verify-Someone.json', text } }) === null
+    settle('unit-changed:U', { evidence: { file: join('somewhere', 'verify-Someone.json'), text } }) === null
       && log.items['unit-changed:U'].settled.evidence.sha256.length === 64 && log.items['unit-changed:U'].settled.evidence.bytes === Buffer.byteLength(text)
       && JSON.stringify(log.items['unit-changed:U'].settled.evidence.judged) === JSON.stringify({ lines: [{ id: 'U', hits: 40, liveMean: 100, modelMean: 100.4, verdict: 'met', delta: 0.004, ci: [-0.003, 0.009] }], band: BAR })
       && !JSON.stringify(log.items['unit-changed:U']).includes('somewhere') && !JSON.stringify(log.items['unit-changed:U']).includes('Someone'), JSON.stringify(log.items['unit-changed:U'].settled));
@@ -37951,8 +40297,10 @@ if (on) await (async () => { try {
   // recorded it - with twins next door or without, with an owner or without -
   // or the gate could never be passed. Every eleventh unnamed function is
   // cited, recorded, and resolved against its own record.
+  // (Of the unnamed functions a citation can name: `fn@` takes three digits
+  // or more, and build 26954612 places an unnamed function at findex 37.)
   {
-    const unnamed = code.functions.filter((f) => !code.fnNames.has(f.findex)).filter((_, i) => i % 11 === 0);
+    const unnamed = code.functions.filter((f) => !code.fnNames.has(f.findex) && f.findex >= 100).filter((_, i) => i % 11 === 0);
     const adir = mkdtempSync(join(tmpdir(), 'bench-anon-'));
     writeFileSync(join(adir, 'x.mjs'), unnamed.map((f) => `// fn@${f.findex}`).join('\n') + '\n');
     const once = drift.resolveCitations(code, adir);
@@ -38632,7 +40980,11 @@ if (on) await (async () => { try {
     // Columns the work list makes model items of: none on a cosmetic path.
     const COSMETIC = /(^|[@.])(visuals?|gfx|fxs?|sounds?|anims?|models?|prefabs?|icons?|colou?rs?|texts?|camRumble|bellFx|linkFx)([@.]|$)|^(gameTerm|color|icon|gameBeat|text|faction)([@.]|$)/i;
     const plainCols = (s) => Object.keys(here.schema.sheets[s]).filter((c) => !COSMETIC.test(`${s}.${c}`));
-    const sheet = Object.keys(here.schema.sheets).find((s) => plainCols(s).length >= 25);
+    // ...on a sheet the bench reads (SHEETS, a nested one by its top), where
+    // a column is model work whatever it holds: the first sheet of 25 such
+    // columns is `element@props` on builds 26297974 and 26954612, and the
+    // readers consume none of its columns - 24 notes and one model item.
+    const sheet = Object.keys(here.schema.sheets).find((s) => SHEETS.includes(s.split('@')[0]) && plainCols(s).length >= 25);
     const dropped = plainCols(sheet).slice(0, 25);
     const schema = { ...here.schema, sheets: { ...here.schema.sheets, [sheet]: Object.fromEntries(Object.entries(here.schema.sheets[sheet]).filter(([c]) => !dropped.includes(c))) } };
     const shopKey = Object.keys(now.shops)[0];
@@ -40380,8 +42732,21 @@ if (on) await (async () => { try {
   const text = readers.map((r) => r.text).join('\n');
   const named = [...declared].filter((h) => text.includes(h)).length;
   // (--all: which modules count as readers does not depend on which build the
-  // rows are of, and the live log may hold none of this one's.)
-  const hc = spawnSync(process.execPath, [join(repoRoot, 'tools', 'hook-coverage.mjs'), '--top', '1', '--all', '--game', cdb.meta.game], { encoding: 'utf8', timeout: 300_000 });
+  // rows are of, and the live log may hold none of this one's. And a capture
+  // of this install's own boot, written here, is what it weighs: a kept copy
+  // of a build holds no capture of its own, and the count is over every hook
+  // the scripts declare, whatever the rows.)
+  const { bootFacts } = await import('../src/capture.mjs');
+  const boot = bootFacts(cdb.meta.game);
+  const swing = cdb.lines('skill').find((s) => /_Base_Attack$/.test(s.id))?.id;
+  const capDir = mkdtempSync(join(tmpdir(), 'bench-hook-coverage-'));
+  const capFile = join(capDir, 'bench-probe.csv');
+  const t0 = Date.now() - 3600e3;
+  writeFileSync(capFile, ['ts_ms,event,source,target,skill_id,amount,crit,stacks,max_stacks,extra',
+    `${t0},session,,,bench-probe,10,,,,probe=v10;boot_bytes=${boot?.bytes};boot_mtime_ms=${Math.round(boot?.mtimeMs ?? 0)}`,
+    ...Array.from({ length: 5 }, (_, i) => `${t0 + 1000 * (i + 1)},inflict,Tester,Dummy#1,${swing},10,0,,,affinity=Physical;hits=1`), ''].join('\n'));
+  const hc = spawnSync(process.execPath, [join(repoRoot, 'tools', 'hook-coverage.mjs'), '--top', '1', '--all', '--capture', capFile, '--game', cdb.meta.game], { encoding: 'utf8', timeout: 300_000 });
+  rmSync(capDir, { recursive: true, force: true });
   ok('tools/hook-coverage.mjs judges a hook read against those modules, and names them',
     hc.status === 0 && new RegExp(`named in a script reader:\\s+${named}\\b`).test(hc.stdout) && hc.stdout.includes('src/infusion.mjs'),
     `exit ${hc.status}: ${String(hc.stdout).split('\n').filter((x) => /named|readers/.test(x)).join(' | ')}${hc.stderr}`);
@@ -40491,7 +42856,10 @@ if (on) await (async () => { try {
   ok('premise: every function the pin holds is found, and the two constants', PINNED.every((n) => fnText(n).length > 40) && consts.split('\n').length === 2
     && HASHED.every((n) => fnIn(driftText, n).length > 40),
     [...PINNED.filter((n) => fnText(n).length <= 40), ...HASHED.filter((n) => fnIn(driftText, n).length <= 40)].join(', ') + ` / ${consts}`);
-  const RECIPE_CODE = { recipe: 2, code: '83fbc4f8b74c' };
+  // (Recipe 3: the code reads level files in JSON text and walks custom-type
+  // and dynamic columns, and recipe 2's code was measured writing another
+  // record of builds 25632706, 26297974 and 26954612 than this one.)
+  const RECIPE_CODE = { recipe: 3, code: '71b921078cf9' };
   ok(`PREFAB_RECIPE ${PREFAB_RECIPE} is the recipe of the code that writes the record and hashes it, as it stands (its text hashes ${hash})`,
     PREFAB_RECIPE === RECIPE_CODE.recipe && hash === RECIPE_CODE.code,
     `the code that writes the level-file record or hashes it changed - ${PINNED.join(', ')} or the constants STATUS_COLS and short in src/sources.mjs, or ${HASHED.join(', ')} in src/drift.mjs: `
@@ -40699,6 +43067,94 @@ if (on) await (async () => { try {
   } finally {
     rmSync(parent, { recursive: true, force: true });
   }
+} catch (e) { crashed(e); } })();
+
+// --- ui/API.md's meta.accepted is the object acceptedBuild returns ---------------
+// ui/API.md is the UI's contract, and its bootstrap sample spells out
+// `meta.accepted`, which ui/api.mjs hands on as acceptedBuild returns it. A
+// field the function gains left the sample behind without a word; and the
+// sentence above it said `bench update` compares the level files, where it can
+// only once an acceptance has recorded them in the fingerprint and says n/a
+// for them until then. The sample's fields are held to the function's, and the
+// sentence to what `bench update` prints, run as a command.
+group('ui/API.md\'s meta.accepted sample names every field acceptedBuild returns, and says when bench update compares the level files');
+if (on) await (async () => { try {
+  const { cpSync } = await import('node:fs');
+  const repoRoot = fileURLToPath(new URL('..', import.meta.url));
+  const api = readFileSync(join(repoRoot, 'ui', 'API.md'), 'utf8').replace(/\r\n/g, '\n');
+  const server = readFileSync(join(repoRoot, 'ui', 'api.mjs'), 'utf8').replace(/\r\n/g, '\n');
+  // The sample's own fields: the keys at the top level of the object after
+  // `"accepted": null |`, read with its braces counted, so a field holding an
+  // object - written out, or elided as {…} - is one field and the keys inside
+  // it are not; a brace or a key in a string or a // comment does not count.
+  const sampleKeys = (text) => {
+    const at = /"accepted":\s*null\s*\|\s*\{/.exec(text);
+    const keys = [];
+    let depth = 0;
+    for (let i = at ? at.index + at[0].length - 1 : text.length; i < text.length; i++) {
+      const c = text[i];
+      if (c === '/' && text[i + 1] === '/') {
+        i = text.indexOf('\n', i);
+        if (i < 0) break;
+      } else if (c === '"') {
+        let j = i + 1;
+        while (j < text.length && text[j] !== '"') j += text[j] === '\\' ? 2 : 1;
+        if (depth === 1 && /^\s*:/.test(text.slice(j + 1, j + 64))) keys.push(text.slice(i + 1, j));
+        i = j;
+      } else if (c === '{') depth++;
+      else if (c === '}' && --depth === 0) break;
+    }
+    return keys.sort();
+  };
+  const nested = '"accepted": null | { "at": "<ISO time>", // when; {at} is "not": a key\n'
+    + '  "steam": null | { "verdict": "live", "live": 26297974 },\n  "owed": null | {…}, "same": false },\n"notice": null';
+  ok('premise: the sample\'s fields are read at its top level - a field holding an object, written out or elided as {…}, is one field, and a key inside it or in a comment is not',
+    JSON.stringify(sampleKeys(nested)) === JSON.stringify(['at', 'owed', 'same', 'steam']), JSON.stringify(sampleKeys(nested)));
+  const sample = sampleKeys(api);
+  const tmp = mkdtempSync(join(tmpdir(), 'bench-api-accepted-'));
+  drift.syncAcceptedStamp(tmp, { at: '2026-10-17T00:00:00.000Z', cdbSha: 'aaa', bootSha: 'bbb' });
+  const got = acceptedBuild(tmp, { cdbSha: 'aaa', bootSha: 'bbb' });
+  rmSync(tmp, { recursive: true, force: true });
+  const fields = Object.keys(got ?? {}).sort();
+  ok('premise: the sample is found, acceptedBuild answers for a copy holding a stamp, and the server puts its answer into meta as it is',
+    sample.length > 0 && fields.length > 0 && /\n\s*const accepted = acceptedBuild\(/.test(server) && /\n\s+accepted,\n/.test(server),
+    `${JSON.stringify(sample)} / ${JSON.stringify(got)}`);
+  ok('the sample names every field acceptedBuild returns, and no other - a field added to it is added to the sample, with when it is null',
+    JSON.stringify(sample) === JSON.stringify(fields),
+    `missing from the sample: ${fields.filter((k) => !sample.includes(k)).join(', ') || 'none'}; in the sample, not returned: ${sample.filter((k) => !fields.includes(k)).join(', ') || 'none'}`);
+  // What bench update prints of the level files, run on a sandbox holding src/,
+  // bin/ and the committed fingerprint under a data.cdb hash no install has,
+  // so there is drift to report: once with no record of the level files, once
+  // with this install's.
+  const parent = mkdtempSync(join(tmpdir(), 'bench-api-levels-'));
+  let none;
+  let recorded;
+  try {
+    const dir = join(parent, 'repo');
+    for (const d of ['src', 'bin', 'package.json']) cpSync(join(repoRoot, d), join(dir, d), { recursive: true });
+    mkdirSync(join(dir, 'model'), { recursive: true });
+    const { prefabs: _levels, ...stored } = JSON.parse(readFileSync(join(repoRoot, 'model', 'fingerprint.json'), 'utf8'));
+    const update = (fp) => {
+      writeFileSync(join(dir, 'model', 'fingerprint.json'), JSON.stringify({ ...fp, cdbSha: '0'.repeat(64) }, null, 1) + '\n');
+      const r = spawnSync(process.execPath, [join(dir, 'bin', 'bench.mjs'), 'update', '--game', cdb.meta.game],
+        { cwd: dir, encoding: 'utf8', maxBuffer: 1 << 26, env: { ...process.env, NO_COLOR: '1' } });
+      return { status: r.status, err: String(r.stderr).slice(0, 300), levels: String(r.stdout).split('\n').filter((l) => /^DRIFT since|^\s+levels\s/.test(l)).join('\n') };
+    };
+    none = update(stored);
+    recorded = update({ ...stored, prefabs: buildFingerprint(cdb).prefabs });
+  } finally {
+    rmSync(parent, { recursive: true, force: true });
+  }
+  const flat = api.replace(/\s+/g, ' ');
+  ok('...and the sentence on the level files says bench update compares them once an acceptance has recorded them, and n/a until then - as bench update prints: n/a, recorded on --accept, with no record; compared with one',
+    /`bench update` compares them once an acceptance has recorded them[^.]*n\/a/.test(flat)
+      // (On a sandbox whose data.cdb is another build than the stored one,
+      // bench update says what that leaves out, and that the next --accept
+      // records this build's; on the same build, that --accept records them.)
+      && /^DRIFT since .*level files n\/a\b/m.test(none.levels)
+      && /^\s+levels\s+the level files are not in the stored fingerprint(?: - recorded on --accept, diffed from then on|, and this install is another build .* the next --accept records this build's)/m.test(none.levels)
+      && /^DRIFT since .*level files same\b/m.test(recorded.levels),
+    `${(/`bench update` compares them[^.]*\./.exec(flat) ?? ['(no such sentence)'])[0]}\nno record (exit ${none.status}):\n${none.levels}\n${none.err}\nthis install's (exit ${recorded.status}):\n${recorded.levels}\n${recorded.err}`);
 } catch (e) { crashed(e); } })();
 
 // --- release: what a bump writes into the changelog ----------------------------
@@ -42611,6 +45067,69 @@ if (on) try {
     rmSync(dir, { recursive: true, force: true });
   }
 } catch (e) { crashed(e); }
+
+// git clone does not carry its source's local config, and the identity a
+// repository commits under lives there: lanes cloned from a repository whose
+// own config sets a public no-reply address committed under the machine's
+// global identity instead. clone now sets the source's own user.name and
+// user.email in the lane, and says when the source sets none - printing no
+// address either way. The machine's global config is stood in for, so the
+// check is the same on any machine and never reads the real one.
+group('tools/lanes.mjs: clone sets the source\'s own user.name and user.email in the lane, and says when the source sets none, printing no address');
+if (on) await (async () => { try {
+  const dir = mkdtempSync(join(tmpdir(), 'bench-lanes-ident-'));
+  try {
+    const machine = join(dir, 'machine.gitconfig');
+    writeFileSync(machine, '[user]\n\tname = Stand-in\n\temail = stand-in@example.invalid\n');
+    const isolated = { GIT_CONFIG_GLOBAL: machine, GIT_CONFIG_NOSYSTEM: '1' };
+    const env = { ...process.env, ...isolated };
+    const git = (cwd, ...args) => spawnSync('git', ['-c', 'core.autocrlf=false', '-c', 'commit.gpgsign=false', ...args], { cwd, encoding: 'utf8', env });
+    const local = (repo, key) => {
+      const r = spawnSync('git', ['-C', repo, 'config', '--local', '--get', key], { encoding: 'utf8', env });
+      return r.status === 0 ? r.stdout.trim() : null;
+    };
+    const source = (name, ident) => {
+      const d = join(dir, name);
+      mkdirSync(d);
+      writeFileSync(join(d, 'a.mjs'), 'export const a = 1;\n');
+      git(d, 'init', '-q');
+      for (const [key, value] of Object.entries(ident)) git(d, 'config', key, value);
+      git(d, 'add', '-A');
+      git(d, 'commit', '-q', '-m', 'base');
+      return d;
+    };
+    const pub = source('pub', { 'user.name': 'Pub', 'user.email': 'pub@example.invalid' });
+    const bare = source('bare', {});
+    const half = source('half', { 'user.email': 'pub@example.invalid' });
+    ok('premise: git runs, reads the stand-in global config, and one source sets Pub <pub@example.invalid> in its own config, one none, one the address alone',
+      git(dir, '--version').status === 0
+        && spawnSync('git', ['config', '--global', '--get', 'user.email'], { encoding: 'utf8', env }).stdout.trim() === 'stand-in@example.invalid'
+        && local(pub, 'user.name') === 'Pub' && local(pub, 'user.email') === 'pub@example.invalid'
+        && local(bare, 'user.name') === null && local(bare, 'user.email') === null && local(half, 'user.name') === null);
+    const runs = {};
+    for (const name of ['pub', 'bare', 'half']) runs[name] = toolRun('lanes.mjs', ['clone', join(dir, name), join(dir, `lane-${name}`)], { ...isolated, FAREVER_DIR: '' });
+    const lane = (name) => join(dir, `lane-${name}`);
+    ok('a source that sets an identity in its own config gives a lane that sets the same identity in its own',
+      runs.pub.status === 0 && local(lane('pub'), 'user.name') === 'Pub' && local(lane('pub'), 'user.email') === 'pub@example.invalid',
+      `${runs.pub.status}: ${runs.pub.stdout} ${runs.pub.stderr}`);
+    git(lane('pub'), 'commit', '-q', '--allow-empty', '-m', 'lane work');
+    const by = git(lane('pub'), 'log', '-1', '--format=%an <%ae> | %cn <%ce>').stdout.trim();
+    ok('...so a commit made in the lane carries it, as author and committer, and not the machine\'s', by === 'Pub <pub@example.invalid> | Pub <pub@example.invalid>', by);
+    ok('a source that sets none gives a lane that sets none, and the clone says the lane\'s commits will carry this machine\'s global identity',
+      runs.bare.status === 0 && local(lane('bare'), 'user.name') === null && local(lane('bare'), 'user.email') === null
+        && /the source's own git config sets no user\.name or user\.email: the lane's commits will carry this machine's global identity/.test(runs.bare.stdout),
+      `${runs.bare.status}: ${runs.bare.stdout} ${runs.bare.stderr}`);
+    ok('...and one that sets the address alone gives a lane with that address, and says the name will be the machine\'s',
+      runs.half.status === 0 && local(lane('half'), 'user.email') === 'pub@example.invalid' && local(lane('half'), 'user.name') === null
+        && /sets no user\.name: the lane's commits will carry this machine's global user\.name/.test(runs.half.stdout),
+      `${runs.half.status}: ${runs.half.stdout} ${runs.half.stderr}`);
+    ok('...and no clone prints an address or a name, the machine\'s or the source\'s',
+      Object.values(runs).every((r) => !/@example\.invalid|Stand-in|\bPub\b/.test(r.stdout + r.stderr)),
+      Object.values(runs).map((r) => r.stdout + r.stderr).join(' | '));
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+} catch (e) { crashed(e); } })();
 
 // What a review of the lanes found: during an unresolved merge markers said
 // each marker line once per index stage, and never read a new file a merge
@@ -44662,11 +47181,43 @@ if (on) await (async () => { try {
   rmSync(dir, { recursive: true, force: true });
 } catch (e) { crashed(e); } })();
 
+// `capture.mjs sources` printed each source's count of distinct TARGETS under
+// a header that read SKILLS: a player with ten skills read as 1. The header
+// says what the column counts, on a log where the two counts differ.
+group('capture.mjs sources: the column after CRIT counts the kinds of target each source hit, and says so');
+if (on) await (async () => { try {
+  const dir = mkdtempSync(join(tmpdir(), 'bench-capture-sources-'));
+  try {
+    const path = join(dir, 'sources.csv');
+    writeFileSync(path, [
+      'ts_ms,event,source,target,skill_id,amount,crit,stacks,max_stacks,extra',
+      // Three skills on one kind of target (two instances of it)...
+      '1000,inflict,Alpha,Dummy#1,Skill_A,10,0,,,',
+      '1100,inflict,Alpha,Dummy#2,Skill_B,10,0,,,',
+      '1200,inflict,Alpha,Dummy#1,Skill_C,10,1,,,',
+      // ...and one skill on two kinds.
+      '1300,inflict,Beta,Ratsar#7,Skill_D,5,0,,,',
+      '1400,inflict,Beta,Dummy#1,Skill_D,5,0,,,',
+      '',
+    ].join('\n'));
+    const run = (...a) => spawnSync(process.execPath, [fileURLToPath(new URL('../bin/capture.mjs', import.meta.url)), ...a], { encoding: 'utf8', env: { ...process.env, NO_COLOR: '1' } });
+    const text = run('sources', '--file', path);
+    const rows = Object.fromEntries(text.stdout.split('\n').filter((l) => /^(Alpha|Beta)\b/.test(l)).map((l) => { const c = l.trim().split(/\s+/); return [c[0], c.at(-1)]; }));
+    ok('the header names the column TARGETS, not SKILLS', text.status === 0 && /^SOURCE\s+HITS\s+TOTAL\s+CRIT\s+TARGETS$/m.test(text.stdout) && !/SKILLS/.test(text.stdout), text.stdout + text.stderr);
+    ok('...and it counts kinds of target: two instances of the Dummy are one, a Ratsar beside it two - whatever the skills', rows.Alpha === '1' && rows.Beta === '2', JSON.stringify(rows));
+    const json = JSON.parse(run('sources', '--file', path, '--json').stdout || '[]');
+    ok('--json gives the same count under its own name', json.find((g) => g.key === 'Alpha')?.distinctTargets === 1 && json.find((g) => g.key === 'Beta')?.distinctTargets === 2, JSON.stringify(json.map((g) => [g.key, g.distinctTargets])));
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+} catch (e) { crashed(e); } })();
+
 // --- which log, and which build ---------------------------------------------
 // A log is evidence about the build it was recorded on, and only that one.
-// The probe's file is rotated when the game is patched, and from probe v10 on
-// every boot opens the log with a `session` row naming the hlboot.dat it ran
-// against. These pin the three things a reader needs from that: finding the
+// The probe appends to its file across builds (a person may move an old one
+// aside), and from probe v10 on every boot opens the log with a `session` row
+// naming the hlboot.dat it ran against. These pin the three things a reader
+// needs from that: finding the
 // file (or saying plainly that there is none yet), telling which build a
 // window belongs to, and reading the level its targets stood at.
 group('capture: which log, and which build');
@@ -44816,6 +47367,27 @@ if (on) await (async () => { try {
 
   rmSync(dir, { recursive: true, force: true });
   rmSync(game, { recursive: true, force: true });
+} catch (e) { crashed(e); } })();
+
+// The probe APPENDS to its log across builds (BenchProbeMod opens it with
+// File.append) and opens every boot with a session row; the readers split a
+// log by those rows. Nothing starts a new log per build - a person may move an
+// old one aside, and nothing has to. What the bench prints says so.
+group('capture: what the bench says of the probe log - appended across builds, split by its session rows');
+if (on) await (async () => { try {
+  const cap = await import('../src/capture.mjs');
+  const said = cap.describeMissingCapture({ path: 'hlx/logs/bench-probe.csv', defaulted: true, others: [] });
+  ok('a missing default log is described as the one file every boot appends to, not as a new build\'s new log',
+    /appends every boot to this one file/.test(said) && /session row/.test(said) && !/new log/.test(said), said);
+  const repoRoot = fileURLToPath(new URL('..', import.meta.url));
+  // Every way the claim has been worded: a new log per build, a log the game
+  // or a patch rotates ("a log the game rotated at a patch", "if the game has
+  // rotated it"), read across the line breaks of a comment.
+  const newLogClaim = /starts a new log with each build|(?:log|file) is rotated when the game is patched|game (?:has )?rotated|rotat\w* (?:at|when|with) (?:a|the|each) (?:patch|build)/;
+  const flat = (t) => t.replace(/\r?\n[ \t]*(?:\/\/|\*)?[ \t]*/g, ' ');
+  const claimsNewLog = drift.sourceFiles(['src', 'bin', 'tools', 'ui'].map((d) => join(repoRoot, d)))
+    .filter((p) => newLogClaim.test(flat(readFileSync(p, 'utf8'))));
+  ok('no source file says the probe starts a new log with each build, or that the game rotates it', claimsNewLog.length === 0, claimsNewLog.join(', '));
 } catch (e) { crashed(e); } })();
 
 // --- the tools that read a capture say which build it is of -----------------
@@ -45581,7 +48153,8 @@ if (on) await (async () => { try {
   const onThis = { onThisBuild: true, sessions: [{ ts: 1 }] };
   const prePatch = { onThisBuild: false, sessions: [] };          // probe v9 or older, before the boot
   const laterBuild = { onThisBuild: false, sessions: [{ ts: 1 }] }; // v10+, naming another boot
-  ok('with no --target the engine keeps its own default', modelTarget({ era: onThis }).name === null);
+  ok('with no filter and no --price-as, modelTarget leaves the target to the engine (the command names one from the rows first: inferTarget)',
+    modelTarget({ era: onThis }).name === null);
   {
     const t = modelTarget({ filter: 'Ratsar', unit: 'Ratsar', era: onThis });
     ok('left alone, the model stands on what the capture was filtered to', t.name === 'Ratsar' && t.note === null);
@@ -45726,6 +48299,205 @@ if (on) await (async () => { try {
 
     rmSync(dir, { recursive: true, force: true });
   }
+} catch (e) { crashed(e); } })();
+
+// --- no --target: the rows name it ---------------------------------------------------
+// Left without --target, verify read every row and priced the model on the
+// engine's `reference` foe. Every default window of the 2026-10-13 capture was
+// all on the training Dummy, and priced on reference each read about 8.5% per
+// hit off for that reason alone - in either direction (Emsai looked better,
+// Emsei went from 11 match / 0 miss to 0 / 7) - while the intake recipe, the
+// import hint and a self-running update all leave the flag out. The window's
+// own rows name the filter now, and the run goes on as if it had been typed.
+group('verify: with no --target the window\'s own rows name it - one unit, or a combat log\'s boss among several - and rows on several units are refused with the list');
+if (on) await (async () => { try {
+  const { inferTarget } = await import('../src/verify.mjs');
+  const yes = () => true;
+  const one = inferTarget({ units: [{ unit: 'Dummy', rows: 40 }, { unit: '', rows: 3 }, { unit: 'Crab', rows: 0 }], accepts: yes });
+  ok('every counted row on one unit: that unit, said why (a row with no target, or none at all, is not a unit)',
+    one.unit === 'Dummy' && /every row of the window is on Dummy/.test(one.why) && one.leftOut.length === 0, JSON.stringify(one));
+  const cannot = inferTarget({ units: [{ unit: 'Someone_Else', rows: 4 }], accepts: () => false });
+  ok('...one the model cannot stand on is refused, naming --price-as', !cannot.unit && /cannot stand on - price the model on a target with --price-as <target>/.test(cannot.refuse ?? ''));
+  const several = [{ unit: 'Crab_Z1D', rows: 3 }, { unit: 'Ratsar', rows: 120 }, { unit: 'Ratsar_Add', rows: 9 }];
+  const boss = inferTarget({ units: several, bossKind: 'Ratsar', accepts: yes });
+  ok('several units, in a log whose header names one of them as its boss: the boss, the others left out and counted', boss.unit === 'Ratsar'
+    && /the log's header names Ratsar as its encounter/.test(boss.why) && boss.leftOut.map((u) => `${u.unit}:${u.rows}`).join() === 'Ratsar_Add:9,Crab_Z1D:3', JSON.stringify(boss));
+  const refused = inferTarget({ units: several, bossKind: 'Somebody_Absent', accepts: yes });
+  ok('...and otherwise no one answer: refused, the units listed most rows first with their counts, --target and --price-as reference named',
+    !refused.unit && /land on 3 units - Ratsar \(120\), Ratsar_Add \(9\), Crab_Z1D \(3\): name the one to read with --target <unit>/.test(refused.refuse ?? '')
+      && /--price-as reference is the open-world read/.test(refused.refuse), refused.refuse);
+  ok('no row at all: nothing inferred, nothing refused', inferTarget({ units: [] }).unit === null && !inferTarget({ units: [] }).refuse);
+
+  // The command, on a log all on the Dummy and on one that is not.
+  const { bootFacts } = await import('../src/capture.mjs');
+  const { dirname } = await import('node:path');
+  const game = dirname(requireBoot());
+  const boot = bootFacts(game);
+  const engine = createEngine({ quiet: true });
+  const slotIds = ['Slot_Weapon1', 'Slot_Head', 'Slot_Chest', 'Slot_Hands', 'Slot_Legs', 'Slot_Feet'];
+  const gear = slotIds.map((slot) => engine.cat.candidates(slot, { aptitude: 'Fighter', charLevel: 25 })[0]).filter(Boolean);
+  const other = engine.cdb.lines('unit').find((u) => u.id !== 'Dummy' && (() => { try { return !!engine.combat.foe(u.id, 25)?.unit; } catch { return false; } })())?.id;
+  ok('premise: gear, and a unit other than the Dummy the model can stand on', gear.length >= 5 && !!other, `${gear.length} ${other}`);
+  const HEADER = 'ts_ms,event,source,target,skill_id,amount,crit,stacks,max_stacks,extra';
+  const log = (t0, rows, head = []) => [
+    HEADER, ...head,
+    `${t0},snap,Tester,,,,,,,level=25;key=k1`,
+    ...gear.map((g) => `${t0},snap_gear,Tester,,${g.item.id},,,,,upgrade=0;rarity=${g.rarity};level=25`),
+    ...rows.map(([target, i]) => `${t0 + 1000 * i},inflict,Tester,${target},Not_A_Model_Skill,${90 + i},0,,,affinity=Physical;hits=1;tlvl=1`),
+    '',
+  ].join('\n');
+  const dir = mkdtempSync(join(tmpdir(), 'bench-verify-infer-'));
+  const today = Math.max(Date.now(), boot.mtimeMs + 60_000);
+  const session = [`${today},session,,,bench-probe,10,,,,probe=v10;boot_bytes=${boot.bytes};boot_mtime_ms=${Math.floor(boot.mtimeMs / 1000) * 1000}`];
+  const dummyLog = join(dir, 'dummy.csv');
+  writeFileSync(dummyLog, log(today + 5000, [1, 2, 3, 4, 5, 6].map((i) => [i === 4 ? 'Dummy#4' : 'Dummy#3', i]), session));
+  const mixedLog = join(dir, 'mixed.csv');
+  writeFileSync(mixedLog, log(today + 5000, [1, 2, 3, 4, 5, 6].map((i) => [i % 3 ? 'Dummy#3' : `${other}#7`, i]), session));
+  const augustLog = join(dir, 'august.csv');
+  writeFileSync(augustLog, log(Date.UTC(2026, 7, 10, 20, 0, 0), [1, 2, 3, 4].map((i) => ['Dummy#3', i])));
+  const BENCH = fileURLToPath(new URL('../bin/bench.mjs', import.meta.url));
+  const run = (...a) => spawnSync(process.execPath, [BENCH, 'verify', '--character', 'Tester', '--class', 'Warrior', ...a], { encoding: 'utf8', env: { ...process.env, NO_COLOR: '1' }, timeout: 180_000 });
+  const asJson = (r) => { try { return JSON.parse(r.stdout); } catch { return null; } };
+  const inferred = asJson(run('--capture', dummyLog, '--json'));
+  const typed = asJson(run('--capture', dummyLog, '--target', 'Dummy', '--json'));
+  // (What the inference itself says - how, the units left out, the rows that
+  // name none, which only a read for a unit counts - is set apart.)
+  const strip = (j) => JSON.stringify({ rows: j?.rows, totals: j?.totals, target: { ...j?.target, inferred: null, inferredFrom: null, otherUnits: null, noUnit: null } });
+  ok('every row on the Dummy and no --target: read as --target Dummy, said so, the instance rule and all', inferred?.target?.filter === 'Dummy' && inferred.target.inferred === true
+    && /every row of the window is on Dummy/.test(inferred.target.inferredFrom ?? '') && inferred.target.instances === 'followed', JSON.stringify(inferred?.target));
+  ok('...and the ledger is the one --target Dummy gives, row for row (the rows that name no unit counted by the read for a unit alone: 0 there, null under --target)',
+    typed?.target?.inferred === false && strip(inferred) === strip(typed) && inferred.target.noUnit === 0 && typed.target.noUnit === null, `${inferred?.target?.noUnit} ${typed?.target?.noUnit}`);
+  const text = run('--capture', dummyLog);
+  ok('...the printed ledger says the target was not given and what the rows named', text.status === 0
+    && /^ {2}no --target was given: every row of the window is on Dummy, so the window is read as --target Dummy$/m.test(text.stdout), text.stdout.split('\n').slice(0, 14).join(' | '));
+  const old = asJson(run('--capture', augustLog, '--json'));
+  ok('a pre-patch window of the Dummy is priced on what the row said then, as a typed --target Dummy is', old?.target?.inferred === true && old.target.pricedAs === 'none', JSON.stringify(old?.target));
+  const mixed = run('--capture', mixedLog);
+  ok('rows on two units and no --target: refused, both listed with their rows, the way out named', mixed.status !== 0
+    && new RegExp(`Tester: the rows of this window land on 2 units - Dummy \\(4\\), ${other} \\(2\\): name the one to read with --target <unit>`).test(mixed.stderr)
+    && /--price-as reference is the open-world read/.test(mixed.stderr), mixed.stderr.trim());
+  const open = asJson(run('--capture', mixedLog, '--price-as', 'reference', '--json'));
+  ok('...--price-as reference reads every row, priced on reference, as the command used to', open?.target?.filter === null && open.target.pricedAs === 'reference'
+    && open.target.inferred === false && (open.rows ?? []).find((r) => r.id === 'Not_A_Model_Skill')?.liveHits === 6, JSON.stringify(open?.target));
+  rmSync(dir, { recursive: true, force: true });
+} catch (e) { crashed(e); } })();
+
+// --- a row that names no unit is not a unit -----------------------------------------------
+// The combat log's reader reads a damage row with no targetKind against `?#<uid>`
+// (`?#-1` with no target at all): a unit `?` that no --target can name. Taken
+// as a unit, one such row beside a dummy log's every other row refused the run
+// with a way out (--target <unit>) that cannot name it, a log of nothing else was
+// "on ?, which the model cannot stand on", and beside a boss `?` was listed
+// among the units whose rows were left out.
+group('verify: with no --target, rows that name no unit - `?` from the log\'s reader, `???` from the probe - are counted apart and said, never taken for a unit');
+if (on) await (async () => { try {
+  const { inferTarget } = await import('../src/verify.mjs');
+  const yes = () => true;
+  const beside = inferTarget({ units: [{ unit: 'Dummy', rows: 5 }, { unit: '?', rows: 1 }], accepts: yes });
+  ok('one row on ? beside five on the Dummy: the Dummy, the row counted apart and said', beside.unit === 'Dummy' && beside.noUnit === 1 && beside.leftOut.length === 0
+    && beside.why === 'every row of the window that names a unit is on Dummy (1 row names none: no target kind in the log, or a name not yet resolved)', JSON.stringify(beside));
+  const probe = inferTarget({ units: [{ unit: 'Dummy', rows: 5 }, { unit: '???', rows: 2 }], accepts: yes });
+  ok('...the probe\'s ??? the same', probe.unit === 'Dummy' && probe.noUnit === 2 && /\(2 rows name none: /.test(probe.why), JSON.stringify(probe));
+  const plain = inferTarget({ units: [{ unit: 'Dummy', rows: 5 }], accepts: yes });
+  ok('...and a window with none says every row, as before, with nothing counted apart', plain.why === 'every row of the window is on Dummy' && plain.noUnit === 0, JSON.stringify(plain));
+  const all = inferTarget({ units: [{ unit: '?', rows: 6 }], accepts: yes });
+  ok('every row on ?, even where the model would take it: refused - the rows name no unit, --target cannot name them, --price-as is the way', !all.unit
+    && /^the 6 rows of this window name no unit \(no target kind in the log, or a name not yet resolved\), which --target cannot name - price every row on one target with --price-as <target>/.test(all.refuse ?? ''), JSON.stringify(all));
+  const units = [{ unit: 'Ratsar', rows: 120 }, { unit: 'Crab_Z1D', rows: 3 }, { unit: '?', rows: 4 }];
+  const boss = inferTarget({ units, bossKind: 'Ratsar', accepts: yes });
+  ok('beside a boss: the boss, ? not among the units left out, its rows counted apart', boss.unit === 'Ratsar' && boss.leftOut.map((u) => `${u.unit}:${u.rows}`).join() === 'Crab_Z1D:3'
+    && boss.noUnit === 4, JSON.stringify(boss));
+  const several = inferTarget({ units, accepts: yes });
+  ok('several units and no boss: refused with the units listed, ? not among them, the rows that name none said apart', !several.unit
+    && /land on 2 units - Ratsar \(120\), Crab_Z1D \(3\), and 4 rows name no unit \(no target kind in the log, or a name not yet resolved\): name the one to read with --target <unit>/.test(several.refuse ?? ''),
+    several.refuse);
+
+  // The command, on the documented combat log with targetKind dropped from its damage rows.
+  const ex = (n) => fileURLToPath(new URL(`../docs/examples/${n}`, import.meta.url));
+  const lines = readFileSync(ex('combat-log.jsonl'), 'utf8').trim().split('\n');
+  const { encounter, ...head } = JSON.parse(lines[0]);
+  const events = lines.slice(1).map((l) => JSON.parse(l));
+  const dir = mkdtempSync(join(tmpdir(), 'bench-verify-nounit-'));
+  // (Each damage row in turn: `kinds[i]` is its targetKind - null drops it - and
+  // the rest keep theirs.)
+  const write = (name, hdr, kinds) => {
+    let i = 0;
+    const ev = events.map((e) => {
+      if (e.kind !== 'damage' || i >= kinds.length) return e;
+      const k = kinds[i++];
+      const { targetKind, ...rest } = e;
+      return k === null ? rest : k === undefined ? e : { ...rest, targetKind: k };
+    });
+    const f = join(dir, name);
+    writeFileSync(f, [JSON.stringify(hdr), ...ev.map((e) => JSON.stringify(e))].join('\n') + '\n');
+    return f;
+  };
+  const damage = events.filter((e) => e.kind === 'damage').length;
+  ok('premise: the example log holds 6 damage rows, all on the Dummy, and names the Dummy its encounter', damage === 6
+    && events.filter((e) => e.kind === 'damage').every((e) => e.targetKind === 'Dummy') && encounter?.bossKind === 'Dummy', JSON.stringify(encounter));
+  const BENCH = fileURLToPath(new URL('../bin/bench.mjs', import.meta.url));
+  const run = (log, ...a) => spawnSync(process.execPath, [BENCH, 'verify', '--capture', log, '--import', ex('sheet-warrior.json'), ...a],
+    { encoding: 'utf8', env: { ...process.env, NO_COLOR: '1' }, timeout: 180_000 });
+  const readJson = (p) => { try { return JSON.parse(readFileSync(p, 'utf8')); } catch { return null; } };
+  // One row with no targetKind, the encounter block taken out.
+  const oneOut = join(dir, 'one.json');
+  const one = run(write('one.jsonl', head, [null]), '--json', oneOut);
+  const oj = readJson(oneOut);
+  ok('one damage row with no targetKind, no encounter named: read as --target Dummy, the row counted apart in --json and said in the text', one.status === 0
+    && oj?.target?.filter === 'Dummy' && oj.target.inferred === true && oj.target.noUnit === 1 && JSON.stringify(oj.target.otherUnits) === '[]'
+    && /^ {2}no --target was given: every row of the window that names a unit is on Dummy \(1 row names none: no target kind in the log, or a name not yet resolved\), so the window is read as --target Dummy$/m.test(one.stdout),
+    `${one.status} ${JSON.stringify(oj?.target)} ${one.stderr.slice(-300)}`);
+  // Every damage row with no targetKind.
+  const none = run(write('none.jsonl', head, Array(damage).fill(null)));
+  ok('...every damage row with none: refused, the rows said to name no unit, --price-as named', none.status !== 0
+    && /Tester: the 6 rows of this window name no unit \(no target kind in the log, or a name not yet resolved\), which --target cannot name - price every row on one target with --price-as <target>/.test(none.stderr),
+    none.stderr.trim().slice(-400));
+  // The encounter kept, one row on another unit and one with no targetKind.
+  const bossOut = join(dir, 'boss.json');
+  const bossRun = run(write('boss.jsonl', { ...head, encounter }, [null, 'Crab_Z1D']), '--json', bossOut);
+  const bj = readJson(bossOut);
+  ok('...beside a boss in the header: the boss, the other unit left out, ? not among them, the row that names none counted and said', bossRun.status === 0
+    && bj?.target?.filter === 'Dummy' && bj.target.noUnit === 1 && bj.target.otherUnits.map((u) => `${u.unit}:${u.rows}`).join() === 'Crab_Z1D:1'
+    && /^ {2}no --target was given: the log's header names Dummy as its encounter, so the window is read as --target Dummy; the rows on Crab_Z1D \(1\) are in no figure below, nor the 1 row that names no unit$/m.test(bossRun.stdout),
+    `${bossRun.status} ${JSON.stringify(bj?.target)} ${bossRun.stdout.split('\n').filter((l) => /--target/.test(l)).join(' | ')}`);
+  rmSync(dir, { recursive: true, force: true });
+} catch (e) { crashed(e); } })();
+
+// --- under --target, the rows that name no unit are not counted ---------------------------
+// Only the read for a unit (no --target) counts the rows that name none. Under
+// --target the ledger wrote `target.noUnit: 0` beside a window holding one -
+// a judge told no row lacked a unit, while combatLog.problems in the same file
+// said one did.
+group('verify: under --target the rows that name no unit are not counted - target.noUnit is null there, never 0 beside a row that names none');
+if (on) await (async () => { try {
+  const ex = (n) => fileURLToPath(new URL(`../docs/examples/${n}`, import.meta.url));
+  const lines = readFileSync(ex('combat-log.jsonl'), 'utf8').trim().split('\n');
+  const { encounter, ...head } = JSON.parse(lines[0]);
+  // (The first damage row with its targetKind dropped, the encounter taken out.)
+  let dropped = false;
+  const events = lines.slice(1).map((l) => JSON.parse(l)).map((e) => {
+    if (e.kind !== 'damage' || dropped) return e;
+    dropped = true;
+    const { targetKind, ...rest } = e;
+    return rest;
+  });
+  ok('premise: one damage row of the example log lost its targetKind', dropped && !!encounter);
+  const dir = mkdtempSync(join(tmpdir(), 'bench-verify-nounit-target-'));
+  const log = join(dir, 'one.jsonl');
+  writeFileSync(log, [JSON.stringify(head), ...events.map((e) => JSON.stringify(e))].join('\n') + '\n');
+  const BENCH = fileURLToPath(new URL('../bin/bench.mjs', import.meta.url));
+  const run = (...a) => spawnSync(process.execPath, [BENCH, 'verify', '--capture', log, '--import', ex('sheet-warrior.json'), ...a],
+    { encoding: 'utf8', env: { ...process.env, NO_COLOR: '1' }, timeout: 180_000 });
+  const readJson = (p) => { try { return JSON.parse(readFileSync(p, 'utf8')); } catch { return null; } };
+  const typedOut = join(dir, 'typed.json');
+  const typed = run('--target', 'Dummy', '--json', typedOut);
+  const tj = readJson(typedOut);
+  ok('--target Dummy on a window with a row that names no unit: noUnit null (not counted), not 0, while the log\'s own problems say the row', typed.status === 0
+    && tj?.target?.filter === 'Dummy' && tj.target.inferred === false && tj.target.inferredFrom === null && tj.target.noUnit === null
+    && (tj.combatLog?.problems ?? []).some((p) => /^1 damage event lacks a target or its targetKind/.test(p)),
+    `${typed.status} ${JSON.stringify(tj?.target)} ${JSON.stringify(tj?.combatLog?.problems)} ${typed.stderr.slice(-300)}`);
+  // (With no --target the same window counts it: the group above, 1.)
+  rmSync(dir, { recursive: true, force: true });
 } catch (e) { crashed(e); } })();
 
 // --- a level is not a difficulty -----------------------------------------------
@@ -46210,6 +48982,1268 @@ if (on) await (async () => { try {
     const rolled = createEngine({ quiet: true, fight: { count: 3 } }).evaluate(l, { rank: 3, target: engine.combat.foe('none', 25) });
     ok('a fight that ROLLS its crits hands over no decomposition', rolled.throughput.lines.every((x) => !x.split));
   }
+} catch (e) { crashed(e); } })();
+
+// --- the bar -----------------------------------------------------------------------------
+// MATCH was ±3% per hit and nothing knew how many hits a mean was over: a swing
+// rolls ±10% of its value, so its mean needs about 128 ordinary swings for ±1%
+// at 95%, and nothing defined or measured the owner's ~99%. judgeLines holds
+// each line to a named, provisional band with the interval of its mean, holds a
+// line that rolls nothing exactly to the log's rounding, and says whether the
+// window meets the band and how many more hits would settle it.
+group('verify: the bar - each line held to a band with its interval, a line that rolls nothing held exactly to the log\'s rounding, and the window\'s verdict with how many more hits settle it');
+if (on) await (async () => { try {
+  const { judgeLines, ACCURACY_BAR, tQuantile, normalQuantile } = await import('../src/verify.mjs');
+  ok('the bar is named and provisional: ±1% per hit at 95%', ACCURACY_BAR.perHit === 0.01 && ACCURACY_BAR.confidence === 0.95 && ACCURACY_BAR.provisional === true);
+  ok('the quantiles are the tables\' - z 1.95996, t(1) 12.706, t(2) 4.303, t(5) 2.571, t(30) 2.042',
+    Math.abs(normalQuantile(0.975) - 1.959964) < 1e-5 && Math.abs(tQuantile(0.975, 1) - 12.7062) < 1e-3 && Math.abs(tQuantile(0.975, 2) - 4.3027) < 1e-3
+      && Math.abs(tQuantile(0.975, 5) - 2.5706) < 5e-3 && Math.abs(tQuantile(0.975, 30) - 2.0423) < 1e-3);
+  const row = (over) => ({
+    status: 'BOTH', id: 'Skill_X', parts: [], liveHits: 5, liveMean: 230, liveDamage: 1150, liveSd: 0, modelMean: 229.3, logLift: 0.5, liveIntegrality: 1,
+    liveNonCritHits: 5, liveNonCritMin: 230, liveNonCritMax: 230, modelNonCrit: 229.3, liveCritHits: 0, modelCrit: 358.2,
+    // The model's fight booked each half at one value (sim.mjs splitTally's extremes).
+    modelNonCritMin: 229.3, modelNonCritMax: 229.3, modelCritMin: 358.2, modelCritMax: 358.2, ...over,
+  });
+  const cmpOf = (rows, totals = {}) => ({ rows, totals: { coverage: 1, phantom: 0, ...totals } });
+  const lineOf = (r, opts) => judgeLines(cmpOf([r]), opts).lines[0];
+  // --- a line that rolls nothing ---------------------------------------------------------
+  const exact = lineOf(row());
+  ok('a line that rolls nothing, one value a half: held exactly - the model\'s 229.3 is the logged 230, the ceiling of it',
+    exact.kind === 'exact' && exact.verdict === 'met' && exact.halves[0].exact === true && exact.halves[0].logged === 230 && exact.more === null, JSON.stringify(exact));
+  const notExact = lineOf(row({ modelMean: 231.2, modelNonCrit: 231.2, modelNonCritMin: 231.2, modelNonCritMax: 231.2 }));
+  ok('...and 231.2 is not: off, however few hits, and no count of them changes that', notExact.kind === 'exact' && notExact.verdict === 'off' && notExact.more === null);
+  ok('...a crit half is held the same way, each to its own', lineOf(row({ liveHits: 7, liveCritHits: 2, liveCritMin: 359, liveCritMax: 359 })).halves.map((h) => `${h.half}:${h.exact}`).join() === 'ordinary:true,critical:true');
+  const frac = lineOf(row({ liveIntegrality: 0, logLift: 0, liveMean: 23.75, modelMean: 23.748, modelNonCrit: 23.748, modelNonCritMin: 23.748, modelNonCritMax: 23.748, liveNonCritMin: 23.75, liveNonCritMax: 23.75 }));
+  const fracOff = lineOf(row({ liveIntegrality: 0, logLift: 0, liveMean: 23.75, modelMean: 23.76, modelNonCrit: 23.76, modelNonCritMin: 23.76, modelNonCritMax: 23.76, liveNonCritMin: 23.75, liveNonCritMax: 23.75 }));
+  ok('a fractional stream is the hit to the hundredth: 23.748 is the logged 23.75, 23.76 is not', frac.verdict === 'met' && fracOff.verdict === 'off', JSON.stringify([frac.halves, fracOff.halves]));
+  const states = lineOf(row({ liveNonCritMin: 220, liveNonCritMax: 240, liveSd: 8, liveHits: 40, liveDamage: 9200 }));
+  ok('...one that shows several values is a mix of states, held by its mean', states.kind === 'mean' && states.states === true && Array.isArray(states.ci));
+  ok('...and one folded from several model lines is never held exactly', lineOf(row({ parts: ['Step2'] })).kind === 'mean');
+  // --- a line that rolls -------------------------------------------------------------------
+  // Held by each half's mean (here the window holds ordinary swings only).
+  const rolls = (id) => id === 'Swing';
+  const n = 100;
+  const swing = row({ id: 'Swing', liveHits: n, liveMean: 100, liveDamage: 100 * n, liveSd: 6, modelMean: 99.5, modelNonCrit: 99.5, modelNonCritMin: 99.5, modelNonCritMax: 99.5,
+    liveNonCrit: 100, liveNonCritSd: 6, liveNonCritMin: 90, liveNonCritMax: 110, liveNonCritHits: n });
+  const swingAt = (hits, over = {}) => ({ ...swing, liveHits: hits, liveDamage: 100 * hits, liveNonCritHits: hits, ...over });
+  const s = lineOf(swing, { rolls, rollRange: 0.1 });
+  const seRel = (100 / (100 * 100)) * (6 / Math.sqrt(n));
+  const half = tQuantile(0.975, n - 1) * seRel;
+  ok('a rolled line is held by each half\'s mean: the ordinary half\'s interval is t(n-1) times its spread over the root of its count',
+    s.kind === 'halves' && s.halves.length === 1 && Math.abs(s.halves[0].delta) < 1e-12 && Math.abs(s.halves[0].ci[0] + half) < 1e-12
+      && Math.abs(s.halves[0].ci[1] - half) < 1e-12 && !s.halves[0].sdFrom, JSON.stringify(s));
+  ok('...an interval that straddles the band is unsettled, with the count that would settle it', s.verdict === 'unsettled' && s.more > 0, `${s.verdict} ${s.more}`);
+  const at = (hits) => lineOf(swingAt(hits), { rolls, rollRange: 0.1 });
+  ok('...and it is the least: that many more hits in the same spread settle it, one fewer does not',
+    at(n + s.more).verdict === 'met' && at(n + s.more - 1).verdict === 'unsettled', `${n + s.more}: ${JSON.stringify(at(n + s.more).halves[0].ci)}`);
+  const off = lineOf({ ...swing, modelMean: 104.5, modelNonCrit: 104.5, modelNonCritMin: 104.5, modelNonCritMax: 104.5 }, { rolls, rollRange: 0.1 });
+  ok('a line whose interval is outside the band is off', off.verdict === 'off' && off.more === null && off.halves[0].ci[0] > 0.01);
+  const lucky = lineOf(swingAt(3, { liveSd: 0, liveNonCritSd: 0, liveNonCritMin: 100, liveNonCritMax: 100 }), { rolls, rollRange: 0.1 });
+  ok('three swings that happened to log one value do not make an interval of zero: the half\'s spread is never under the roll\'s own',
+    lucky.kind === 'halves' && lucky.halves[0].sdFrom === 'roll' && Math.abs(lucky.halves[0].sd - (100 * 0.1) / Math.sqrt(3)) < 1e-9 && lucky.verdict === 'unsettled', JSON.stringify(lucky));
+  ok('a pool has no per-hit claim to hold', lineOf(row({ globalPool: true })).kind === 'pool' && lineOf(row({ globalPool: true })).verdict === null);
+  ok('one hit of a folded line: no spread, unsettled, and no count can be named from it', (() => {
+    const one = lineOf(row({ parts: ['Step2'], liveHits: 1, liveDamage: 230, liveSd: null }));
+    return one.verdict === 'unsettled' && one.ci === null && one.more === null;
+  })());
+  // --- the window ----------------------------------------------------------------------------
+  const both = judgeLines(cmpOf([row(), swingAt(20000)]), { rolls, rollRange: 0.1 });
+  const P = 5 * (229.3 + 0.5) + 20000 * (99.5 + 0.5);
+  const D = 1150 + 2_000_000;
+  ok('every priced hit together: the capture\'s own hits at the model\'s (lifted) hit, against what they dealt',
+    Math.abs(both.perHit.delta - (P / D - 1)) < 1e-12 && both.perHit.hits === 20005 && both.perHit.lines === 2, JSON.stringify(both.perHit));
+  ok('...inside the band, every line met, all covered, nothing phantom: the window meets it', both.verdict === 'met' && both.why.length === 0 && both.counts.met === 2, JSON.stringify(both));
+  const missing = judgeLines(cmpOf([row()], { coverage: 0.97 }), {});
+  ok('3% of the damage MISSING against a 1% band: off, and said', missing.verdict === 'off' && missing.why.some((w) => /3\.0% of the damage recorded is MISSING/.test(w)), JSON.stringify(missing.why));
+  ok('a PHANTOM line: off', judgeLines(cmpOf([row()], { phantom: 1 }), {}).verdict === 'off');
+  ok('a line shown off makes the window off, and names it', (() => {
+    const j = judgeLines(cmpOf([row({ modelMean: 231.2, modelNonCrit: 231.2, modelNonCritMin: 231.2, modelNonCritMax: 231.2 }), swingAt(20000)]), { rolls, rollRange: 0.1 });
+    return j.verdict === 'off' && j.why.some((w) => /1 line is off: Skill_X/.test(w));
+  })());
+  ok('a wider band given with --bar is said not to be the provisional one', judgeLines(cmpOf([row()]), { bar: 0.05 }).bar.provisional === false
+    && judgeLines(cmpOf([row()]), {}).bar.provisional === true);
+  ok('nothing priced: no verdict', judgeLines(cmpOf([]), {}).verdict === null && judgeLines(cmpOf([]), {}).perHit === null);
+
+  // --- the command ------------------------------------------------------------------------
+  const { bootFacts } = await import('../src/capture.mjs');
+  const { dirname } = await import('node:path');
+  const game = dirname(requireBoot());
+  const boot = bootFacts(game);
+  const engine = createEngine({ quiet: true });
+  const slotIds = ['Slot_Weapon1', 'Slot_Head', 'Slot_Chest', 'Slot_Hands', 'Slot_Legs', 'Slot_Feet'];
+  const gear = slotIds.map((slot) => engine.cat.candidates(slot, { aptitude: 'Fighter', charLevel: 25 })[0]).filter(Boolean);
+  const chainId = (() => {
+    const l = emptyLoadout(cat, 'Warrior', 25);
+    l.gear.Slot_Weapon1 = { item: gear[0].item.id, rarity: gear[0].rarity, stars: 0, level: 25 };
+    return engine.plan.resolve(l, 3).filler?.[0]?.prof.id ?? null;
+  })();
+  const t0 = Math.max(Date.now(), boot.mtimeMs + 60_000);
+  const dir = mkdtempSync(join(tmpdir(), 'bench-verify-bar-'));
+  const log = join(dir, 'bar.csv');
+  writeFileSync(log, [
+    'ts_ms,event,source,target,skill_id,amount,crit,stacks,max_stacks,extra',
+    `${t0},session,,,bench-probe,10,,,,probe=v10;boot_bytes=${boot.bytes};boot_mtime_ms=${Math.floor(boot.mtimeMs / 1000) * 1000}`,
+    `${t0 + 500},snap,Tester,,,,,,,level=25;key=k1`,
+    ...gear.map((g) => `${t0 + 500},snap_gear,Tester,,${g.item.id},,,,,upgrade=0;rarity=${g.rarity};level=25`),
+    ...[0, 1, 2, 3, 4, 5, 6, 7].map((i) => `${t0 + 1000 + 1500 * i},inflict,Tester,Dummy#3,${chainId},${30 + (i % 4)},0,,,affinity=Physical;hits=1;tlvl=1`),
+    '',
+  ].join('\n'));
+  const BENCH = fileURLToPath(new URL('../bin/bench.mjs', import.meta.url));
+  const run = (...a) => spawnSync(process.execPath, [BENCH, 'verify', '--character', 'Tester', '--class', 'Warrior', '--capture', log, '--target', 'Dummy', ...a],
+    { encoding: 'utf8', env: { ...process.env, NO_COLOR: '1' }, timeout: 180_000 });
+  const asJson = (r) => { try { return JSON.parse(r.stdout); } catch { return null; } };
+  const j = asJson(run('--json'));
+  const chain = j?.rows?.find((r) => r.id === chainId);
+  ok('--json carries the window\'s judgement and each line\'s own: the swing held by its ordinary half\'s mean, over its 8 hits - and what rolls, read off the installed bytecode, and the family OFF is held to',
+    ['met', 'off', 'unsettled'].includes(j?.accuracy?.verdict)
+    && j.accuracy.bar.perHit === 0.01 && chain?.bar?.kind === 'halves' && chain.bar.hits === 8 && chain.bar.halves.length === 1 && chain.bar.halves[0].half === 'ordinary'
+    && Array.isArray(chain.bar.halves[0].ci) && j.accuracy.perHit?.hits >= 8
+    && j.accuracy.rolls?.read === true && /^\$HSkill\.getEffectRange@\d+$/.test(j.accuracy.rolls.from ?? '')
+    && j.accuracy.tests >= 2 && Math.abs(j.accuracy.offLevel - (1 - 0.05 / j.accuracy.tests)) < 1e-12,
+    JSON.stringify([j?.accuracy, chain?.bar]));
+  const text = run();
+  ok('the printed ledger says the band, the family OFF is held to, the verdict and every priced hit together, and lists the line', text.status === 0
+    && /^BAR {2}±1% per hit, 95% intervals; OFF at \d+\.\d+% over its \d+ tests? \(Holm\): (met|OFF|unsettled) {2}\(the provisional default - --bar <percent> sets the band\)$/m.test(text.stdout)
+    && /^ {2}every priced hit together: [+-]\d+\.\d% \([+-]\d+\.\d% \.\. [+-]\d+\.\d%\) over 8 hits on 1 line/m.test(text.stdout)
+    && new RegExp(`^ {2}${chainId.slice(0, 33)}`, 'm').test(text.stdout.split(/^BAR/m)[1] ?? ''), text.stdout.split(/^BAR/m)[1]?.slice(0, 600) ?? text.stderr.slice(-400));
+  // --bar 99, worked by hand from the inputs: the 8 swings log 30, 31, 32, 33
+  // twice - a mean of 31.5, all ordinary. A swing rolls, so the half's spread
+  // is at least the roll's, 31.5 x WeaponAttack_RandomRange / sqrt(3), and
+  // its interval is t(7) = 2.365 times that over sqrt(8): at the roll's 10%,
+  // 2.365 x 1.819 / 2.828 / 31.5 = 4.8% of the mean either side, so wider
+  // than that only for a model hit far from 31.5. Every priced hit together
+  // is that line with its crit mix's spread (no crit in 8 at a chance under
+  // a half moves the hit by no more than half of crit - ordinary) - a few
+  // tens of percent at most. So with the model's swing anywhere between a
+  // sixth and twice 31.5, every interval sits inside ±99%: met, line and
+  // window both.
+  const wide = asJson(run('--bar', '99', '--json'));
+  const wideChain = wide?.rows?.find((r) => r.id === chainId);
+  const roll = cdb.byId('constant').get('WeaponAttack_RandomRange')?.v?.float;
+  ok('premise: the swing is rolled by a tenth either way, and the model\'s swing is between a sixth of the logged mean and twice it', Math.abs(roll - 0.1) < 1e-9
+    && wideChain?.modelMean > 31.5 / 6 && wideChain.modelMean < 63, `${roll} ${wideChain?.modelMean}`);
+  ok('--bar 99 holds the same window to ±99%, is said not to be the provisional band, and judges by it: met, as worked by hand', wide?.accuracy?.bar?.perHit === 0.99
+    && wide.accuracy.bar.provisional === false && wide.accuracy.perHit.verdict === 'met' && wideChain?.bar?.verdict === 'met' && wide.accuracy.verdict === 'met',
+    JSON.stringify(wide?.accuracy));
+  const bad = run('--bar', 'abc');
+  ok('a --bar that is not a percent is refused', bad.status !== 0 && /--bar needs the per-hit band as a percent/.test(bad.stderr), bad.stderr.trim());
+  rmSync(dir, { recursive: true, force: true });
+} catch (e) { crashed(e); } })();
+
+// --- the help says every way a window is OFF ----------------------------------------------
+// Verify's help said a window is OFF "only where a test clears the band at its
+// level among the window's tests (Holm)", while the judge also makes it OFF with
+// no test at all: MISSING over the band, a PHANTOM line, an exact half that is
+// not the logged value, a crit rate the model holds at 0 or 1 broken. A judge
+// that reads the help is told those cannot make a window OFF.
+group('verify: the help names every way the judge makes a window OFF - a test past its Holm level, MISSING over the band, a PHANTOM line, an exact half not logged, a 0/1 crit rate broken');
+if (on) await (async () => { try {
+  const { judgeLines } = await import('../src/verify.mjs');
+  const cmpOf = (rows, totals = {}) => ({ rows, totals: { coverage: 1, phantom: 0, ...totals } });
+  const row = (over = {}) => ({
+    status: 'BOTH', id: 'Skill_X', parts: [], liveHits: 5, liveMean: 230, liveDamage: 1150, liveSd: 0, modelMean: 229.3, logLift: 0.5, liveIntegrality: 1,
+    liveNonCritHits: 5, liveNonCritMin: 230, liveNonCritMax: 230, modelNonCrit: 229.3, liveCritHits: 0, modelCrit: null, modelCritRate: 0,
+    modelNonCritMin: 229.3, modelNonCritMax: 229.3, modelCritChanceMin: 0, modelCritChanceMax: 0, ...over,
+  });
+  // Each deterministic way, as the judge takes it: none is a test of the family.
+  const ways = {
+    'MISSING is over the band': judgeLines(cmpOf([row()], { coverage: 0.97 }), {}),
+    'a line is PHANTOM': judgeLines(cmpOf([row()], { phantom: 1 }), {}),
+    'an exact half is not the logged value': judgeLines(cmpOf([row({ modelMean: 231.2, modelNonCrit: 231.2, modelNonCritMin: 231.2, modelNonCritMax: 231.2 })]), {}),
+    'a 0/1 crit rate is broken': judgeLines(cmpOf([row({ liveMean: 255.8, liveDamage: 1279, liveCritHits: 1, liveNonCritHits: 4, liveCritMin: 359, liveCritMax: 359 })]), {}),
+  };
+  ok('premise: each of them makes the window OFF', Object.values(ways).every((j) => j.verdict === 'off'), JSON.stringify(Object.entries(ways).map(([k, j]) => [k, j.verdict, j.why])));
+  const help = spawnSync(process.execPath, [fileURLToPath(new URL('../bin/bench.mjs', import.meta.url)), '--help'], { encoding: 'utf8', env: { ...process.env, NO_COLOR: '1' }, timeout: 60_000 });
+  const said = help.stdout.replace(/\s+/g, ' ');
+  const off = /The window is OFF where a test clears the band at its Holm level among the window's tests, or where ([^;]*);/.exec(said)?.[1] ?? '';
+  ok('verify\'s help says the window is OFF where a test clears the band at its Holm level - and not that it is OFF only there', help.status === 0 && off !== ''
+    && !/The window is OFF only where/.test(said), said.slice(said.indexOf('THE BAR'), said.indexOf('THE BAR') + 900));
+  for (const way of Object.keys(ways)) ok(`...and names ${way}`, off.includes(way), off);
+  ok('...and says a line in a mix of states stays out of the priced hits together where its value lies inside the fight\'s range, and is priced at the range\'s nearest end where it lies outside',
+    /a mix of states: it stays unsettled, and out of the priced hits together where the value lies inside the fight's range - outside it, priced there at the range's nearest end\)/.test(said));
+} catch (e) { crashed(e); } })();
+
+// --- exact needs one value a half on both sides ------------------------------------------
+// The exact rule took the model's per-half figure as one value, but it is a mean
+// over the model's own fight, which books a line in every state it played it in.
+// On the 2026-10-13 Warrior (Emsai) the window caught Tear Reality's three crits
+// at 571 in one state, and the fight booked its crit anywhere from 561.51 to
+// 782.72 (mean 665.82, moving with the press order under --replay): the bar
+// called it OFF "exactly", and that one line made the whole window OFF.
+group('verify: a line is held exactly only where both sides hold it at one value a half - one logged value against the model fight\'s several is a mix of states, never off');
+if (on) await (async () => { try {
+  const { judgeLines } = await import('../src/verify.mjs');
+  const { foldSplit } = await import('../src/sim.mjs');
+  const cmpOf = (rows) => ({ rows, totals: { coverage: 1, phantom: 0 } });
+  // Tear Reality as the 2026-10-13 window and the model's fight held it:
+  // three crits logged at 571, the fight's crit 561.51 to 782.72 (mean 665.82).
+  const tear = (over = {}) => ({
+    status: 'BOTH', id: 'GA_Demon_Skill1', parts: [], liveHits: 3, liveMean: 571, liveDamage: 1713, liveSd: 0, liveIntegrality: 1, logLift: 0.5,
+    modelMean: 582.36, modelNonCrit: 381.0, modelCrit: 665.82, modelCritRate: 0.707,
+    modelNonCritMin: 365.71, modelNonCritMax: 440.02, modelCritMin: 561.51, modelCritMax: 782.72,
+    liveNonCritHits: 0, liveNonCritMin: null, liveNonCritMax: null, liveCritHits: 3, liveCritMin: 571, liveCritMax: 571, ...over,
+  });
+  for (const at of [571, 562]) {
+    const j = judgeLines(cmpOf([tear({ liveMean: at, liveDamage: 3 * at, liveCritMin: at, liveCritMax: at })]), {});
+    const l = j.lines[0];
+    ok(`three crits logged at ${at} against the fight's 561.51..782.72: not held exactly, not off - unsettled, a mix of states no count of hits settles`,
+      l.kind === 'mean' && l.states === 'model' && l.verdict === 'unsettled' && l.more === null && /no count of hits settles a mix of states; --replay or a one-state window does/.test(l.why)
+        && l.range[0].range[0] === 561.51 && l.range[0].range[1] === 782.72, JSON.stringify(l));
+    ok(`...and the window is not off for it, nor names it among lines off (${at})`, j.counts.off === 0 && j.verdict !== 'off'
+      && !j.why.some((w) => /GA_Demon_Skill1/.test(w) && /off/.test(w)), JSON.stringify([j.verdict, j.why]));
+  }
+  {
+    // (Without a crit rate, so the range's spread is the only one the model names.)
+    const j = judgeLines(cmpOf([tear({ modelCritRate: null })]), {});
+    const l = j.lines[0];
+    ok('one value logged and no spread in the window: the line takes the spread of the model\'s range, (782.72 - 561.51)/sqrt(12), and its interval is not of zero width',
+      Math.abs(l.sd - (782.72 - 561.51) / Math.sqrt(12)) < 1e-9 && l.sdFrom === 'range' && l.ci && l.ci[1] - l.ci[0] > 0.1,
+      JSON.stringify([l.sd, l.ci]));
+    // (A line in a mix of states is not in the per-hit figure - the next
+    // group - so the window's interval is held on the same numbers folded
+    // from two model lines: held by its mean, and priced per hit.)
+    const f = judgeLines(cmpOf([tear({ modelCritRate: null, parts: ['Step2'] })]), {});
+    ok('...the same numbers on a folded line, held by its mean and priced per hit: the same spread, and the window\'s interval is not of zero width either',
+      f.lines[0].kind === 'mean' && !f.lines[0].states && Math.abs(f.lines[0].sd - (782.72 - 561.51) / Math.sqrt(12)) < 1e-9 && f.perHit.lines === 1
+        && f.perHit.ci && f.perHit.ci[1] - f.perHit.ci[0] > 0.1, JSON.stringify([f.lines[0].sd, f.perHit]));
+  }
+  // One value at the log's resolution, on both sides.
+  const plain = (over = {}) => ({
+    status: 'BOTH', id: 'Skill_X', parts: [], liveHits: 5, liveMean: 230, liveDamage: 1150, liveSd: 0, liveIntegrality: 1, logLift: 0.5,
+    modelMean: 229.3, modelNonCrit: 229.3, modelCrit: null, modelCritRate: 0, modelNonCritMin: 229.3, modelNonCritMax: 229.3,
+    liveNonCritHits: 5, liveNonCritMin: 230, liveNonCritMax: 230, liveCritHits: 0, ...over,
+  });
+  const at = (over) => judgeLines(cmpOf([plain(over)]), {}).lines[0];
+  const one = at();
+  ok('a range of one value, 229.3..229.3: held exactly, and the logged 230 is its ceiling - met', one.kind === 'exact' && one.verdict === 'met'
+    && one.halves[0].value === 230 && one.halves[0].exact === true, JSON.stringify(one));
+  const offOne = at({ modelMean: 231.2, modelNonCrit: 231.2, modelNonCritMin: 231.2, modelNonCritMax: 231.2 });
+  ok('...231.2..231.2 against the logged 230: off, and no count of hits changes that', offOne.kind === 'exact' && offOne.verdict === 'off' && offOne.halves[0].value === 232 && offOne.more === null, JSON.stringify(offOne));
+  const spread = at({ modelNonCritMin: 229.1, modelNonCritMax: 229.9 });
+  ok('229.1..229.9 is one value to a whole-number log (230 either end): held exactly, against that value', spread.kind === 'exact' && spread.verdict === 'met' && spread.halves[0].value === 230, JSON.stringify(spread));
+  const two = at({ modelNonCritMin: 229.1, modelNonCritMax: 230.2 });
+  ok('229.1..230.2 is two (230 and 231): a mix of states, unsettled', two.kind === 'mean' && two.states === 'model' && two.verdict === 'unsettled', JSON.stringify(two));
+  const old = at({ modelNonCritMin: undefined, modelNonCritMax: undefined });
+  ok('a row with no range (a ledger from before the fight kept one) is not held exactly', old.kind === 'mean' && !old.halves, JSON.stringify(old));
+  // The fractional stream: the probe writes Fmt.f2, the hit rounded half up to the hundredth.
+  const frac = (lo, hi, logged) => at({ liveIntegrality: 0, logLift: 0, liveMean: logged, liveDamage: 5 * logged, modelMean: (lo + hi) / 2, modelNonCrit: (lo + hi) / 2,
+    modelNonCritMin: lo, modelNonCritMax: hi, liveNonCritMin: logged, liveNonCritMax: logged });
+  ok('a fractional stream: 23.7451 is logged 23.75 (Fmt.f2 rounds half up), 23.7449 is not', frac(23.7451, 23.7451, 23.75).verdict === 'met' && frac(23.7449, 23.7449, 23.75).verdict === 'off',
+    JSON.stringify([frac(23.7451, 23.7451, 23.75).halves, frac(23.7449, 23.7449, 23.75).halves]));
+  ok('...23.751..23.754 is one hundredth, 23.741..23.749 is two', frac(23.751, 23.754, 23.75).kind === 'exact' && frac(23.741, 23.749, 23.75).states === 'model');
+
+  // The fight keeps the extremes, and a row folded from two lines keeps the widest.
+  {
+    const a = { ncDamage: 300, ncHits: 3, cDamage: 300, cHits: 2, ncLo: 90, ncHi: 110, cLo: 140, cHi: 160, pLo: 0.3, pHi: 0.5 };
+    const b = { ncDamage: 200, ncHits: 2, cDamage: 0, cHits: 0, ncLo: 80, ncHi: 120, pLo: 0, pHi: 0 };
+    const ab = foldSplit({ ...a }, b);
+    ok('two tallies folded: the sums add, each half\'s extremes are the wider of the two, a half one side never booked keeps the other\'s',
+      ab.ncDamage === 500 && ab.ncHits === 5 && ab.ncLo === 80 && ab.ncHi === 120 && ab.cLo === 140 && ab.cHi === 160 && ab.pLo === 0 && ab.pHi === 0.5, JSON.stringify(ab));
+    const { ncLo, ncHi, ...noRange } = b;
+    const half = foldSplit({ ...a }, noRange);
+    ok('...and a side that booked hits of a half without extremes drops that half\'s range', half.ncLo === undefined && half.ncHi === undefined && half.cLo === 140, JSON.stringify(half));
+  }
+  const r = compare({
+    modelLines: [
+      { id: 'S', name: 'S', hits: 5, total: { damage: 500 }, interval: null, split: { ncDamage: 300, ncHits: 3, cDamage: 200, cHits: 2, ncLo: 90, ncHi: 110, cLo: 95, cHi: 105, pLo: 0.4, pHi: 0.4 } },
+      { id: 'S#Step', name: 'S', hits: 5, total: { damage: 500 }, interval: null, split: { ncDamage: 300, ncHits: 3, cDamage: 200, cHits: 2, ncLo: 100, ncHi: 100, cLo: 99, cHi: 101, pLo: 0.4, pHi: 0.4 } },
+    ],
+    captureGroups: [{ key: 'S', hits: 2, total: 200, mean: 100, critRate: 0, integrality: 1, nonCrit: { hits: 2, mean: 100, min: 100, max: 100 }, crit: null }],
+  }).rows.find((x) => x.id === 'S');
+  ok('a BOTH row carries the model\'s range of each half, folded across the lines it is made of', r.modelNonCritMin === 90 && r.modelNonCritMax === 110
+    && r.modelCritMin === 95 && r.modelCritMax === 105 && r.modelCritChanceMin === 0.4 && r.modelCritChanceMax === 0.4, JSON.stringify(r));
+  {
+    const engine = createEngine({ quiet: true });
+    const l = emptyLoadout(cat, 'Warrior', 25);
+    l.gear.Slot_Weapon1 = { item: 'GA_Craft', rarity: 'Epic', stars: 3, level: 25 };
+    engine.plan.pruneSelection(l);
+    const kept = engine.evaluate(l, { rank: 3, target: engine.combat.foe('none', 25) }).throughput.lines.filter((x) => x.split && (x.total?.damage ?? 0) > 0);
+    const inside = (lo, m, hi) => lo - 1e-9 <= m && m <= hi + 1e-9;
+    ok('every line the fight keeps a decomposition for keeps its extremes too, and each half\'s mean lies between them',
+      kept.length > 3 && kept.every((x) => (x.split.ncHits <= 1e-9 || inside(x.split.ncLo, x.split.ncDamage / x.split.ncHits, x.split.ncHi))
+        && (x.split.cHits <= 1e-9 || inside(x.split.cLo, x.split.cDamage / x.split.cHits, x.split.cHi))),
+      kept.filter((x) => !(x.split.ncLo <= x.split.ncDamage / x.split.ncHits)).map((x) => x.id).join(','));
+  }
+} catch (e) { crashed(e); } })();
+
+// --- a mix of states is not in the per-hit figure -----------------------------------------
+// A line the window caught at one value a half where the model's fight booked it
+// at several (Tear Reality above: 571 on every crit against the fight's
+// 561.51..782.72, mean 665.82) is never off at the line - and it was still
+// priced into every priced hit together at the fight's mean. Beside a chain the
+// model has exactly right, 200 of its hits put that figure at +4.6% (+4.1% ..
+// +5.1%) and made the window OFF on a gap the judge itself calls never off: the
+// shape of a window cut warm from a session, replayed on a fight that starts cold.
+group('verify: a line in a mix of states is left out of every priced hit together, named there and held open - beside a chain the model has right, no count of its hits makes the window OFF');
+if (on) await (async () => { try {
+  const { judgeLines } = await import('../src/verify.mjs');
+  const cmpOf = (rows) => ({ rows, totals: { coverage: 1, phantom: 0 } });
+  const tear = (n) => ({
+    status: 'BOTH', id: 'GA_Demon_Skill1', parts: [], liveHits: n, liveMean: 571, liveDamage: 571 * n, liveSd: 0, liveIntegrality: 1, logLift: 0.5,
+    modelMean: 665.82, modelNonCrit: 381.0, modelCrit: 665.82, modelCritRate: 1,
+    modelNonCritMin: 365.71, modelNonCritMax: 440.02, modelCritMin: 561.51, modelCritMax: 782.72, modelCritChanceMin: 1, modelCritChanceMax: 1,
+    liveNonCritHits: 0, liveNonCritMin: null, liveNonCritMax: null, liveCritHits: n, liveCritMin: 571, liveCritMax: 571,
+  });
+  // A rolled swing the model has exactly right (99.5 lifted is the logged 100).
+  const swing = (n, over = {}) => ({
+    status: 'BOTH', id: 'Swing', parts: [], liveHits: n, liveMean: 100, liveDamage: 100 * n, liveSd: 5.8, liveIntegrality: 1, logLift: 0.5,
+    modelMean: 99.5, modelNonCrit: 99.5, modelCrit: null, modelCritRate: 0, modelNonCritMin: 99.5, modelNonCritMax: 99.5, modelCritChanceMin: 0, modelCritChanceMax: 0,
+    liveNonCrit: 100, liveNonCritSd: 5.8, liveNonCritHits: n, liveNonCritMin: 90, liveNonCritMax: 110, liveCritHits: 0, ...over,
+  });
+  const opts = { rolls: (id) => id === 'Swing', rollRange: 0.1, window: { onThisBuild: true, mixed: false, builds: [], played: 'replayed', pressesLogged: true } };
+  for (const nt of [40, 200, 400, 4000]) {
+    const j = judgeLines(cmpOf([tear(nt), swing(3000)]), opts);
+    const t = j.lines.find((l) => l.id === 'GA_Demon_Skill1');
+    ok(`Tear Reality x${nt} logged at 571 against the fight's 561.51..782.72, beside 3000 swings the model has right: a mix of states, and the window not OFF - unsettled, no count named`,
+      t.states === 'model' && t.verdict === 'unsettled' && !t.offAtWindow && j.verdict === 'unsettled' && j.more === null && /GA_Demon_Skill1/.test(j.moreWhy ?? ''),
+      JSON.stringify([j.verdict, j.why, j.perHit]));
+    ok(`...every priced hit together is the swings' alone, and names the line it left out, with its hits and why (x${nt})`,
+      j.perHit.lines === 1 && j.perHit.hits === 3000 && Math.abs(j.perHit.delta) < 1e-12 && j.perHit.verdict === 'met' && !j.perHit.offAtWindow
+        && JSON.stringify(j.perHit.leftOut.map((x) => [x.id, x.hits])) === JSON.stringify([['GA_Demon_Skill1', nt]])
+        && /each inside the model's range, against several in the model's fight: a mix of states - its mean never off/.test(j.perHit.leftOut[0].why) && j.perHit.atRangeEnd.length === 0,
+      JSON.stringify(j.perHit));
+    ok(`...and the line is held open at its share of every line priced (x${nt})`, j.open.length === 1 && j.open[0].id === 'GA_Demon_Skill1' && j.open[0].states === 'model'
+      && Math.abs(j.open[0].share - (571 * nt) / (571 * nt + 100 * 3000)) < 1e-12, JSON.stringify(j.open));
+  }
+  {
+    // Two of its hits, 0.4% of the damage: under the open share, so met - named, not hidden.
+    const j = judgeLines(cmpOf([tear(2), swing(3000)]), opts);
+    ok('two of its hits beside the swings, 0.4% of the damage: met, the line listed open and named as left out', j.verdict === 'met'
+      && j.open[0]?.id === 'GA_Demon_Skill1' && j.perHit.leftOut[0]?.id === 'GA_Demon_Skill1', JSON.stringify([j.verdict, j.why, j.open]));
+  }
+  {
+    // Leaving it out hides no line that is off.
+    const j = judgeLines(cmpOf([tear(200), swing(3000, { modelMean: 104.5, modelNonCrit: 104.5, modelNonCritMin: 104.5, modelNonCritMax: 104.5 })]), opts);
+    ok('a chain 5% off beside it is still found OFF - every priced hit together, and the line', j.verdict === 'off' && j.perHit.offAtWindow === true && j.perHit.lines === 1
+      && j.why.some((w) => /^1 line is off: Swing$/.test(w)), JSON.stringify(j.why));
+  }
+  {
+    const j = judgeLines(cmpOf([tear(200)]), opts);
+    ok('the line alone: every priced hit together holds no hit - no figure, no interval - and the window is unsettled, not "nothing to judge", the line open at its whole share',
+      j.verdict === 'unsettled' && j.perHit.lines === 0 && j.perHit.hits === 0 && j.perHit.delta === null && j.perHit.ci === null && j.perHit.leftOut[0]?.id === 'GA_Demon_Skill1'
+        && j.open[0]?.share === 1 && !j.why.some((w) => /^per hit/.test(w)) && j.why.some((w) => /GA_Demon_Skill1 \(100\.0%, \+16\.7%, a mix of states\)/.test(w)),
+      JSON.stringify([j.verdict, j.why, j.perHit]));
+  }
+} catch (e) { crashed(e); } })();
+
+// --- a value outside the model's range is priced at its nearest end -----------------------
+// The group above leaves out a line caught at one value a half against the
+// fight's several - and it left one out whatever the value was: Tear Reality
+// logged at 400 against the fight's 561.51..782.72, a value no state of the
+// fight logs, read "a mix of states, never off", and beside 3000 swings the
+// model has right no count of its hits made the window OFF (x4000: unsettled,
+// asking for a cold window, where it read +56.1% OFF priced at the fight's
+// mean). The 2026-10-13 Warrior's Tear Reality under --replay is such a line:
+// three crits at 571 against 573.82..574.2, which the log reads 574..575. And a
+// leftOut said "never off" of a line its own crit check made OFF.
+group('verify: a line in a mix of states logged outside the model\'s range is priced at the range\'s nearest end - with enough of its hits a formula error on it makes the window OFF');
+if (on) await (async () => { try {
+  const { judgeLines } = await import('../src/verify.mjs');
+  const cmpOf = (rows) => ({ rows, totals: { coverage: 1, phantom: 0 } });
+  // Tear Reality as the groups above hold it, every crit logged at `at`.
+  const tear = (n, at, over = {}) => ({
+    status: 'BOTH', id: 'GA_Demon_Skill1', parts: [], liveHits: n, liveMean: at, liveDamage: at * n, liveSd: 0, liveIntegrality: 1, logLift: 0.5,
+    modelMean: 665.82, modelNonCrit: 381.0, modelCrit: 665.82, modelCritRate: 1,
+    modelNonCritMin: 365.71, modelNonCritMax: 440.02, modelCritMin: 561.51, modelCritMax: 782.72, modelCritChanceMin: 1, modelCritChanceMax: 1,
+    liveNonCritHits: 0, liveNonCritMin: null, liveNonCritMax: null, liveCritHits: n, liveCritMin: at, liveCritMax: at, ...over,
+  });
+  const swing = (n) => ({
+    status: 'BOTH', id: 'Swing', parts: [], liveHits: n, liveMean: 100, liveDamage: 100 * n, liveSd: 5.8, liveIntegrality: 1, logLift: 0.5,
+    modelMean: 99.5, modelNonCrit: 99.5, modelCrit: null, modelCritRate: 0, modelNonCritMin: 99.5, modelNonCritMax: 99.5, modelCritChanceMin: 0, modelCritChanceMax: 0,
+    liveNonCrit: 100, liveNonCritSd: 5.8, liveNonCritHits: n, liveNonCritMin: 90, liveNonCritMax: 110, liveCritHits: 0,
+  });
+  const opts = { rolls: (id) => id === 'Swing', rollRange: 0.1, window: { onThisBuild: true, mixed: false, builds: [], played: 'replayed', pressesLogged: true } };
+  // Under the range (the log reads its least hit 561.51 as 562) and over it (782.72 as 783).
+  for (const [at, end] of [[400, 562], [900, 783]]) {
+    for (const nt of [200, 4000]) {
+      const j = judgeLines(cmpOf([tear(nt, at), swing(3000)]), opts);
+      const t = j.lines.find((l) => l.id === 'GA_Demon_Skill1');
+      const want = (3000 * 100 + nt * end) / (3000 * 100 + nt * at) - 1;
+      ok(`Tear Reality x${nt} logged at ${at}, outside the fight's 561.51..782.72: still a mix of states, priced in every priced hit together at ${end}, the range's nearest end`,
+        t.states === 'model' && t.verdict === 'unsettled' && JSON.stringify(t.pricedAt) === JSON.stringify([{ half: 'critical', hits: nt, logged: at, priced: end, inside: false }])
+          && j.perHit.lines === 2 && j.perHit.leftOut.length === 0 && JSON.stringify(j.perHit.atRangeEnd) === JSON.stringify([{ id: 'GA_Demon_Skill1', hits: nt }])
+          && Math.abs(j.perHit.delta - want) < 1e-12, JSON.stringify([t.pricedAt, j.perHit]));
+      ok(`...and beside 3000 swings the model has right, the window is OFF on it (x${nt}, ${at})`, j.verdict === 'off' && j.perHit.offAtWindow === true
+        && j.why.some((w) => /^per hit .* is outside ±1\.0%$/.test(w)), JSON.stringify([j.verdict, j.why]));
+    }
+  }
+  {
+    // The range's end as the log reads it: 562 is a value the fight logs (left out), 561 is not (priced at 562).
+    const inside = judgeLines(cmpOf([tear(200, 562), swing(3000)]), opts);
+    const below = judgeLines(cmpOf([tear(200, 561), swing(3000)]), opts);
+    ok('562, the log\'s reading of the fight\'s least hit 561.51, is inside: left out, no gap; 561 is outside: priced at 562, a point a hit',
+      inside.perHit.leftOut[0]?.id === 'GA_Demon_Skill1' && !inside.lines[0].pricedAt && inside.perHit.atRangeEnd.length === 0
+        && below.perHit.leftOut.length === 0 && below.lines[0].pricedAt?.[0].priced === 562
+        && Math.abs(below.perHit.delta - ((300000 + 200 * 562) / (300000 + 200 * 561) - 1)) < 1e-12, JSON.stringify([inside.perHit, below.perHit]));
+  }
+  {
+    // One half inside its range and one outside: the one inside is priced at its own value, no gap.
+    const j = judgeLines(cmpOf([tear(201, 400, { modelCritRate: 0.7, modelCritChanceMin: 0.7, modelCritChanceMax: 0.7, liveMean: (200 * 400 + 381) / 201, liveDamage: 200 * 400 + 381, liveSd: 1,
+      liveNonCritHits: 1, liveNonCritMin: 381, liveNonCritMax: 381, liveCritHits: 200 })]), {});
+    ok('an ordinary hit at 381, inside the fight\'s 365.71..440.02, and crits at 400 outside 561.51..782.72: the ordinary priced at 381, the crits at 562',
+      JSON.stringify(j.lines[0].pricedAt) === JSON.stringify([{ half: 'ordinary', hits: 1, logged: 381, priced: 381, inside: true }, { half: 'critical', hits: 200, logged: 400, priced: 562, inside: false }])
+        && Math.abs(j.perHit.delta - ((381 + 200 * 562) / (381 + 200 * 400) - 1)) < 1e-12, JSON.stringify([j.lines[0].pricedAt, j.perHit]));
+  }
+  {
+    // A fractional stream: 23.741..23.749 is two hundredths to the log (23.74 and 23.75); 23.80 is past them both.
+    const row = { status: 'BOTH', id: 'Tick', parts: [], liveHits: 5, liveMean: 23.8, liveDamage: 119, liveSd: 0, liveIntegrality: 0, logLift: 0,
+      modelMean: 23.745, modelNonCrit: 23.745, modelCrit: null, modelCritRate: 0, modelNonCritMin: 23.741, modelNonCritMax: 23.749,
+      liveNonCritHits: 5, liveNonCritMin: 23.8, liveNonCritMax: 23.8, liveCritHits: 0 };
+    const j = judgeLines(cmpOf([row]), {});
+    ok('a fractional stream logged at 23.80 against 23.741..23.749: priced at 23.75, the range\'s nearest hundredth', j.lines[0].states === 'model'
+      && j.lines[0].pricedAt?.[0].priced === 23.75 && Math.abs(j.perHit.delta - (23.75 / 23.8 - 1)) < 1e-12, JSON.stringify([j.lines[0].pricedAt, j.perHit]));
+  }
+  {
+    // The line alone, three crits at 400: too few to be OFF - and a count of them is named, at which it is.
+    const j = judgeLines(cmpOf([tear(3, 400)]), opts);
+    ok('three crits at 400 alone: unsettled, and the window names the count of hits in the same mix that makes it OFF, every priced hit together pointing outside the band - not that no count settles it',
+      j.verdict === 'unsettled' && j.more?.off === true && j.more.offBy === 'every priced hit together' && j.more.scale > 1 && !j.moreWhy,
+      JSON.stringify([j.verdict, j.more, j.moreWhy, j.perHit]));
+    const k = judgeLines(cmpOf([tear(Math.ceil(3 * j.more.scale) + 1, 400)]), opts);
+    ok('...and at that count it is OFF', k.verdict === 'off' && k.perHit.offAtWindow === true, JSON.stringify([k.verdict, k.why]));
+  }
+  {
+    // A line its own crit check makes OFF is not said to be never off: its mean is.
+    const j = judgeLines(cmpOf([tear(201, 571, { liveMean: (571 * 200 + 381) / 201, liveDamage: 571 * 200 + 381, liveSd: 13.4, liveNonCritHits: 1, liveNonCritMin: 381, liveNonCritMax: 381,
+      liveCritHits: 200, liveCritMin: 571, liveCritMax: 571 }), swing(3000)]), opts);
+    const t = j.lines.find((l) => l.id === 'GA_Demon_Skill1');
+    ok('200 crits at 571 and one ordinary hit at 381 on a line the model always crits: OFF on its crit rate, and the line left out says its MEAN is never off, its crit rate held all the same',
+      j.verdict === 'off' && t.offAtWindow === true && j.why.some((w) => /^crit rate off: GA_Demon_Skill1 .* a line the model always crits, logged ordinary$/.test(w))
+        && /its mean never off/.test(j.perHit.leftOut[0]?.why ?? '') && /its crit rate is held all the same/.test(j.perHit.leftOut[0].why) && !/a mix of states, never off/.test(j.perHit.leftOut[0].why),
+      JSON.stringify([j.verdict, j.why, j.perHit.leftOut]));
+  }
+} catch (e) { crashed(e); } })();
+
+// --- what settles a mix of states, said by who played the fight ---------------------------
+// A line in a mix of states, and the window it leaves open, named their way out
+// as "--replay or a one-state window" on a window replayed already as well (the
+// 2026-10-13 Warrior's Tear Reality under --replay printed it), where --replay
+// settles nothing - and since such a line is never off, the way out it names is
+// the only one. A replayed fight, like every fight, opens cold.
+group('verify: what settles a mix of states is said by who played the fight - never --replay on a window replayed already, or one that pressed nothing');
+if (on) await (async () => { try {
+  const { judgeLines } = await import('../src/verify.mjs');
+  const cmpOf = (rows) => ({ rows, totals: { coverage: 1, phantom: 0 } });
+  // Tear Reality as the group above holds it: 200 crits logged at 571 against the fight's 561.51..782.72.
+  const tear = (n) => ({
+    status: 'BOTH', id: 'GA_Demon_Skill1', parts: [], liveHits: n, liveMean: 571, liveDamage: 571 * n, liveSd: 0, liveIntegrality: 1, logLift: 0.5,
+    modelMean: 665.82, modelNonCrit: 381.0, modelCrit: 665.82, modelCritRate: 1,
+    modelNonCritMin: 365.71, modelNonCritMax: 440.02, modelCritMin: 561.51, modelCritMax: 782.72, modelCritChanceMin: 1, modelCritChanceMax: 1,
+    liveNonCritHits: 0, liveNonCritMin: null, liveNonCritMax: null, liveCritHits: n, liveCritMin: 571, liveCritMax: 571,
+  });
+  const of = (played) => {
+    const j = judgeLines(cmpOf([tear(200)]), played === undefined ? {} : { window: { onThisBuild: true, mixed: false, builds: [], played, pressesLogged: true } });
+    return { j, l: j.lines.find((x) => x.id === 'GA_Demon_Skill1') };
+  };
+  for (const [played, how] of [['replayed', 'the window\'s presses are replayed already'], ['none', 'the window pressed nothing to replay']]) {
+    const { j, l } = of(played);
+    ok(`played '${played}': the line names no --replay, and says what settles it - a window that opens as the model's fight does, cold, or one that logs the line in its states`,
+      l?.states === 'model' && !/--replay/.test(l.why ?? '')
+        && l.why === `no count of hits settles a mix of states, and ${how}: a window that opens as the model's fight does (cold, at its fight's start), or one that logs the line in the fight's several states, settles it`,
+      l?.why);
+    ok(`...and the window it leaves open names no --replay either (${played})`, j.verdict === 'unsettled' && /GA_Demon_Skill1/.test(j.moreWhy ?? '') && !/--replay/.test(j.moreWhy ?? '')
+      && (j.moreWhy ?? '').endsWith(`${how}, so a window that opens as the model's fight does (cold, at its fight's start), or one that logs the line in the fight's several states, settles a mix`),
+      j.moreWhy);
+  }
+  for (const played of ['model', undefined]) {
+    const { j, l } = of(played);
+    ok(`played ${played === undefined ? 'not said' : `'${played}'`}: --replay is the way out the line and the window name`,
+      l?.why === 'no count of hits settles a mix of states; --replay or a one-state window does' && /--replay or a one-state window settles a mix$/.test(j.moreWhy ?? ''),
+      JSON.stringify([l?.why, j.moreWhy, j.verdict]));
+  }
+} catch (e) { crashed(e); } })();
+
+// --- the crit roll, held with its interval -----------------------------------------------
+// An exact line was judged on its two halves only: 200 hits, 180 ordinary at 230
+// and 20 crits at 359, against a model whose halves are 229.3 and 358.2 at a 50%
+// crit rate, read MET while its per-hit mean was 21% off - and the window came
+// out off with no line named. A patch that moves the rating-to-chance
+// conversion leaves every deterministic half right.
+group('verify: each line\'s crit rate is held to the model\'s with its binomial interval, an exact line is met only when its rate is, and a rate off is named');
+if (on) await (async () => { try {
+  const { judgeLines, normalQuantile } = await import('../src/verify.mjs');
+  const judge = (rows) => judgeLines({ rows, totals: { coverage: 1, phantom: 0 } }, {});
+  const row = (n, k, over = {}) => {
+    const live = (n - k) * 230 + k * 359;
+    const mean = live / n;
+    const sd = n > 1 ? Math.sqrt(((n - k) * (230 - mean) ** 2 + k * (359 - mean) ** 2) / (n - 1)) : null;
+    const p = over.modelCritRate ?? 0.5;
+    return {
+      status: 'BOTH', id: 'Skill_Finisher', parts: [], liveHits: n, liveMean: mean, liveDamage: live, liveSd: sd, liveIntegrality: 1, logLift: 0.5,
+      modelMean: (1 - p) * 229.3 + p * 358.2, modelNonCrit: 229.3, modelCrit: 358.2, modelCritRate: p,
+      modelNonCritMin: 229.3, modelNonCritMax: 229.3, modelCritMin: 358.2, modelCritMax: 358.2, modelCritChanceMin: p, modelCritChanceMax: p,
+      liveNonCritHits: n - k, liveNonCritMin: n > k ? 230 : null, liveNonCritMax: n > k ? 230 : null,
+      liveCritHits: k, liveCritMin: k ? 359 : null, liveCritMax: k ? 359 : null, ...over,
+    };
+  };
+  // The reviewer's case.
+  {
+    const j = judge([row(200, 20)]);
+    const l = j.lines[0];
+    // Wilson at 95% for 20 of 200, by hand: 6.57% .. 14.94%.
+    ok('20 crits in 200 against a 50% model: the halves are exact, the rate is not - the line is OFF, its crit check with it',
+      l.kind === 'exact' && l.halves.every((h) => h.exact) && l.verdict === 'off' && l.crit.verdict === 'off'
+        && Math.abs(l.crit.ci[0] - 0.0657) < 5e-4 && Math.abs(l.crit.ci[1] - 0.1494) < 5e-4, JSON.stringify(l));
+    ok('...what the rate moves the hit by: (50% - 10%) x (358.2 - 229.3) / the window\'s mean, +21.2%', Math.abs(l.crit.effect - (0.4 * 128.9) / 242.9) < 1e-9, String(l.crit.effect));
+    ok('...and the window is off and names it, with its rate, interval and the model\'s', j.verdict === 'off'
+      && j.why.includes('crit rate off: Skill_Finisher 10.0% (6.6% .. 14.9%) of 200 hits vs model 50.0%'), JSON.stringify(j.why));
+  }
+  // The right rate over enough hits.
+  {
+    const l = judge([row(4000, 400, { modelCritRate: 0.1 })]).lines[0];
+    ok('400 crits in 4000 against a 10% model: the rate is met, and with exact halves so is the line', l.kind === 'exact' && l.crit.verdict === 'met' && l.verdict === 'met',
+      JSON.stringify(l.crit));
+    const few = judge([row(100, 10, { modelCritRate: 0.1 })]).lines[0];
+    ok('...the same rate over 100 hits: exact halves, but the rate unsettled - the line is unsettled, with the count that settles the rate',
+      few.kind === 'exact' && few.crit.verdict === 'unsettled' && few.verdict === 'unsettled' && few.more === few.crit.more && few.crit.more > 0, JSON.stringify(few.crit));
+    // At the same rate (a tenth of the hits critting): that many more hits
+    // settle it, one fewer does not.
+    const at = (m) => judge([row(100 + m, (100 + m) / 10, { modelCritRate: 0.1 })]).lines[0].crit.verdict;
+    const m = few.crit.more;
+    ok('...and it is the least count at the same rate', at(m) !== 'unsettled' && at(m - 1) === 'unsettled', `${m}: ${at(m)} / ${at(m - 1)}`);
+  }
+  // Five hits, no crit, at a 20% model: not a zero-width "off".
+  {
+    const j = judge([row(5, 0, { modelCritRate: 0.2 })]);
+    const l = j.lines[0];
+    ok('5 hits with no crit at a 20% model: unsettled with how many more settle it, not off', l.verdict === 'unsettled' && l.crit.verdict === 'unsettled'
+      && l.more > 0 && j.verdict !== 'off', JSON.stringify([l, j.verdict]));
+    ok('...its spread is the model\'s crit mix, sqrt(0.2 x 0.8) x (358.2 - 229.3), so the window\'s per-hit interval is not of zero width',
+      Math.abs(l.sd - Math.sqrt(0.16) * 128.9) < 1e-9 && j.perHit.ci[1] - j.perHit.ci[0] > 0.1, JSON.stringify([l.sd, j.perHit]));
+  }
+  // A rule, not a chance.
+  {
+    const never = row(5, 1, { modelCritRate: 0, modelCrit: null, modelCritMin: null, modelCritMax: null, modelMean: 229.3 });
+    const j = judge([never]);
+    ok('a model rate of 0 and one crit: off, named as a line the model never crits', j.lines[0].crit?.structural === true && j.lines[0].crit.verdict === 'off'
+      && j.verdict === 'off' && j.why.some((w) => /^crit rate off: Skill_Finisher 20\.0% .* vs model 0\.0% - a line the model never crits, logged critting$/.test(w)), JSON.stringify(j.why));
+    const always = judge([row(5, 5, { modelCritRate: 1, modelNonCrit: null, modelNonCritMin: null, modelNonCritMax: null, modelMean: 358.2 })]);
+    ok('...a model rate of 1 and every hit a crit: met', always.lines[0].crit?.structural === true && always.lines[0].crit.verdict === 'met');
+  }
+  // No split, no claim.
+  {
+    const l = judge([row(50, 10, { modelCritRate: null, modelNonCrit: null, modelCrit: null })]).lines[0];
+    ok('a row with no crit split makes no crit claim', !('crit' in l), JSON.stringify(l));
+  }
+  // A model whose fight booked the line at several crit chances.
+  {
+    const mixed = row(400, 280, { modelCritRate: 0.5, modelCritChanceMin: 0.25, modelCritChanceMax: 0.75 });
+    const l = judge([mixed]).lines[0];
+    ok('a model that booked the line at 25..75% and a window at 70%: never off for being in that mix, and no count settles it',
+      l.crit.verdict === 'unsettled' && l.crit.more === null && l.crit.states === 'model' && l.crit.modelRange[0] === 0.25, JSON.stringify(l.crit));
+  }
+  ok('(the interval\'s z is the bar\'s 95%)', Math.abs(normalQuantile(0.975) - 1.96) < 1e-3);
+} catch (e) { crashed(e); } })();
+
+// --- a window judged only where it can be ------------------------------------------------
+// The window's verdict ignored what the same ledger knows: that it was recorded
+// on another build, and that it is not one fight (the 2026-10-13 Rogue's span:
+// 9 stretches) - so an automated reader got a confident OFF the ledger's own
+// prose said could not be read that way. A line that is a mix of states
+// promised a hit count more hits of the same mix cannot deliver. And 3000 swings
+// at 0.0% beside one skill +15.0% over 6 hits read MET with an empty why.
+group('verify: a window is judged only where it can be - on this build, one fight, one build - and a met window leaves no large line unsettled');
+if (on) await (async () => { try {
+  const { judgeLines, ACCURACY_BAR } = await import('../src/verify.mjs');
+  const swings = { status: 'BOTH', id: 'Base_Attack', parts: [], liveHits: 3000, liveMean: 100, liveDamage: 300000, liveSd: 5.8, modelMean: 99.5, logLift: 0.5,
+    liveIntegrality: 1, liveNonCritHits: 3000, liveNonCritMin: 90, liveNonCritMax: 110, modelNonCrit: 99.5, liveCritHits: 0 };
+  const big = (hits, over = {}) => ({ status: 'BOTH', id: 'Big_Skill', parts: [], liveHits: hits, liveMean: 500, liveDamage: 500 * hits, liveSd: 150, modelMean: 574.5,
+    logLift: 0.5, liveIntegrality: 1, liveNonCritHits: hits, liveNonCritMin: 300, liveNonCritMax: 700, modelNonCrit: 574.5, liveCritHits: 0, ...over });
+  const opts = { rolls: (id) => id === 'Base_Attack', rollRange: 0.1 };
+  const cmpOf = (rows) => ({ rows, totals: { coverage: 1, phantom: 0 } });
+  {
+    const j = judgeLines(cmpOf([swings, big(6)]), opts);
+    ok('3000 swings at 0.0% and a skill +15.0% over 6 hits holding 1.0% of the damage: not met - unsettled, and the why names the line with its share',
+      j.perHit.verdict === 'met' && j.verdict === 'unsettled' && j.why.some((w) => /Big_Skill \(1\.0%, \+15\.0%/.test(w)) && j.open[0].id === 'Big_Skill'
+        && Math.abs(j.open[0].share - 3000 / 303000) < 1e-12, JSON.stringify([j.verdict, j.why, j.open]));
+    ok('...the most a met window leaves on one unsettled line is half the band\'s share, said beside the bar', j.openShare === ACCURACY_BAR.openOfBand * 0.01 && ACCURACY_BAR.openOfBand === 0.5);
+    ok('...and a line that rolls nothing and shows several values names no count of hits: more of the same mix does not settle it',
+      j.lines.find((l) => l.id === 'Big_Skill').states === true && j.lines.find((l) => l.id === 'Big_Skill').more === null);
+  }
+  {
+    // The same skill over 2 hits holds 0.33% of the damage: under half the band.
+    const j = judgeLines(cmpOf([swings, big(2, { liveSd: 141 })]), opts);
+    ok('...the same skill over 2 hits, 0.3% of the damage: the window is met, and the line is listed as left open', j.verdict === 'met'
+      && j.open.length === 1 && j.open[0].id === 'Big_Skill' && j.why.length === 0, JSON.stringify([j.verdict, j.why, j.open]));
+  }
+  // The window itself.
+  const at = (window) => judgeLines(cmpOf([swings]), { ...opts, window });
+  ok('premise: 3000 swings on this build, one fight, one build: met', at({ onThisBuild: true, mixed: false, stretches: 1, builds: [] }).verdict === 'met');
+  const other = at({ onThisBuild: false, mixed: false, builds: [] });
+  ok('recorded on another build: not judged - never met, never off - with what its lines would read and why', other.verdict === 'unjudged' && other.wouldBe === 'met'
+    && other.why[0] === 'not judged: it was recorded on another build, and a delta there can be the patch\'s', JSON.stringify(other));
+  ok('...a build that cannot be told is not judged either', at({ onThisBuild: null, mixed: false, builds: [] }).verdict === 'unjudged');
+  const notOne = judgeLines(cmpOf([{ ...swings, modelMean: 109.5, modelNonCrit: 109.5 }]), { ...opts, window: { onThisBuild: true, mixed: true, stretches: 9, builds: [] } });
+  ok('not one fight (9 stretches, not played alike): not judged, even where its lines would read OFF', notOne.verdict === 'unjudged' && notOne.wouldBe === 'off'
+    && /^not judged: it is not one fight - 9 stretches of play, not played alike - and a delta there is the mix of states before it is a formula$/.test(notOne.why[0]), JSON.stringify(notOne.why));
+  ok('...nor a window that mixes builds', at({ onThisBuild: true, mixed: false, builds: [3, 4] }).verdict === 'unjudged'
+    && /it mixes builds \(#3, #4 stand inside it\)/.test(at({ onThisBuild: true, mixed: false, builds: [3, 4] }).why[0]));
+
+  // The command: a window recorded on another build says so in its verdict.
+  const { bootFacts } = await import('../src/capture.mjs');
+  const { dirname } = await import('node:path');
+  const boot = bootFacts(dirname(requireBoot()));
+  const engine = createEngine({ quiet: true });
+  const slotIds = ['Slot_Weapon1', 'Slot_Head', 'Slot_Chest', 'Slot_Hands', 'Slot_Legs', 'Slot_Feet'];
+  const gear = slotIds.map((slot) => engine.cat.candidates(slot, { aptitude: 'Fighter', charLevel: 25 })[0]).filter(Boolean);
+  const l = emptyLoadout(cat, 'Warrior', 25);
+  l.gear.Slot_Weapon1 = { item: gear[0].item.id, rarity: gear[0].rarity, stars: 0, level: 25 };
+  const chainId = engine.plan.resolve(l, 3).filler?.[0]?.prof.id ?? null;
+  const t0 = Math.max(Date.now(), boot.mtimeMs + 60_000);
+  const dir = mkdtempSync(join(tmpdir(), 'bench-verify-judged-'));
+  const logOf = (bytes) => {
+    const log = join(dir, `w${bytes}.csv`);
+    writeFileSync(log, [
+      'ts_ms,event,source,target,skill_id,amount,crit,stacks,max_stacks,extra',
+      `${t0},session,,,bench-probe,10,,,,probe=v10;boot_bytes=${bytes};boot_mtime_ms=${Math.floor(boot.mtimeMs / 1000) * 1000}`,
+      `${t0 + 500},snap,Tester,,,,,,,level=25;key=k1`,
+      ...gear.map((g) => `${t0 + 500},snap_gear,Tester,,${g.item.id},,,,,upgrade=0;rarity=${g.rarity};level=25`),
+      ...[0, 1, 2, 3, 4, 5, 6, 7].map((i) => `${t0 + 1000 + 1500 * i},inflict,Tester,Dummy#3,${chainId},${30 + (i % 4)},0,,,affinity=Physical;hits=1;tlvl=1`),
+      '',
+    ].join('\n'));
+    return log;
+  };
+  const BENCH = fileURLToPath(new URL('../bin/bench.mjs', import.meta.url));
+  const run = (log, ...a) => spawnSync(process.execPath, [BENCH, 'verify', '--character', 'Tester', '--class', 'Warrior', '--capture', log, '--target', 'Dummy', ...a],
+    { encoding: 'utf8', env: { ...process.env, NO_COLOR: '1' }, timeout: 180_000 });
+  const asJson = (r) => { try { return JSON.parse(r.stdout); } catch { return null; } };
+  const here = asJson(run(logOf(boot.bytes), '--json'));
+  const away = asJson(run(logOf(boot.bytes + 1), '--json'));
+  ok('the same window, recorded on this build: judged', here?.captureEra?.onThisBuild === true && ['met', 'off', 'unsettled'].includes(here.accuracy.verdict), JSON.stringify(here?.accuracy?.why));
+  ok('...recorded on another: not judged, with what it would read, in --json', away?.captureEra?.onThisBuild === false && away.accuracy.verdict === 'unjudged'
+    && ['met', 'off', 'unsettled'].includes(away.accuracy.wouldBe) && /^not judged: it was recorded on another build/.test(away.accuracy.why[0]), JSON.stringify(away?.accuracy));
+  const text = run(logOf(boot.bytes + 1));
+  ok('...and in the text', /^BAR {2}±1% per hit, 95% intervals; OFF at \d+\.\d+% over its \d+ tests? \(Holm\): not judged \(its lines would read (met|OFF|unsettled)\)/m.test(text.stdout)
+    && /^ {2}why: not judged: it was recorded on another build/m.test(text.stdout), text.stdout.split(/^BAR/m)[1]?.slice(0, 400) ?? text.stderr.slice(-300));
+  rmSync(dir, { recursive: true, force: true });
+} catch (e) { crashed(e); } })();
+
+// --- the judge, on a model that is exactly right -------------------------------------------
+// Every line's mean and every line's crit rate was its own 95% test, and any
+// one of them clearing the band made the window OFF: on a model exactly right,
+// windows drawn as the game draws them read OFF in one of five (the 2026-10-13
+// Warrior's shape) to one of fourteen (the lane's own 60 s and 120 s
+// protocols). And 'met' needed every line over half a percent of the damage
+// settled, crit luck held again inside every rolled line's mean - so it was
+// never reached at any size a session plans, and the one count printed did not
+// settle the window. No test held the judge to a model known to be right.
+group('verify: the judge on a model exactly right - OFF held to the bar\'s confidence over the window\'s tests, met at the size ACCURACY_BAR states, a count that settles it, and OFF still found where the model is off');
+if (on) await (async () => { try {
+  const { judgeLines, ACCURACY_BAR } = await import('../src/verify.mjs');
+  // The game's rules, drawn: a hit crits at its chance, a base attack rolls by
+  // WeaponAttack_RandomRange either way, and the log writes the ceiling.
+  const range = cdb.byId('constant').get('WeaponAttack_RandomRange')?.v?.float;
+  ok('premise: a base attack rolls by a tenth either way on this install', Math.abs(range - 0.1) < 1e-9, String(range));
+  // [line, hits, ordinary, critical, crit chance, rolls] - each at one state.
+  // Emsey's priced lines on the 2026-10-13 capture (the Dummy, the default
+  // window): their hits and the model's halves as that ledger printed them.
+  const EMSEY = [
+    ['PassiveStatus', 228, 95.86, 156.48, 0.075, false], ['Demondash_Combo', 290, 55.45, 84.23, 0.17, false], ['Sig_Finisher', 32, 289.77, 440.17, 0.17, false],
+    ['Skill1_Status', 52, 160.72, 244.13, 0.17, false], ['Demondash_Skill1', 21, 173.98, 264.28, 0.17, false], ['Base_Attack2', 178, 15.75, 23.93, 0.17, true],
+    ['Base_Attack', 179, 15.75, 23.93, 0.17, true], ['Trinket_Status', 90, 36.25, 55.06, 0.075, false], ['Base_Attack3', 156, 15.75, 23.93, 0.17, true],
+    ['Base_Attack4', 151, 15.73, 23.9, 0.17, true], ['FlamingWeapon', 246, 9.94, 15.09, 0.17, false], ['Skill1', 13, 195.25, 296.58, 0.17, false],
+    ['Shadowstep', 18, 86.9, 132.01, 0.17, false], ['Demondash_Skill2', 11, 72.56, 110.22, 0.17, false],
+  ];
+  // The lane's own protocols: 60 s of four skills pressed alone (15 each), and
+  // 120 s of the base-attack chain (four links and the finisher, 30 each).
+  const SKILLS60 = [['SkillA', 15, 420.3, 630.45, 0.25, false], ['SkillB', 15, 310.6, 465.9, 0.25, false], ['SkillC', 15, 655.2, 982.8, 0.25, false], ['SkillD', 15, 180.4, 270.6, 0.25, false]];
+  const CHAIN120 = [['Base1', 30, 112.2, 168.3, 0.25, true], ['Base2', 30, 110.6, 165.9, 0.25, true], ['Base3', 30, 108.1, 162.15, 0.25, true],
+    ['Base4', 30, 115.3, 172.95, 0.25, true], ['Finisher', 30, 230.4, 345.6, 0.25, false]];
+  let seed = 20261013;
+  const rnd = () => { seed = (Math.imul(seed, 1664525) + 1013904223) >>> 0; return seed / 4294967296; };
+  // One half's figures, as the capture's aggregate reports them.
+  const half = (xs) => {
+    if (!xs.length) return null;
+    let m = 0;
+    let m2 = 0;
+    let lo = Infinity;
+    let hi = -Infinity;
+    xs.forEach((x, i) => { const d = x - m; m += d / (i + 1); m2 += d * (x - m); if (x < lo) lo = x; if (x > hi) hi = x; });
+    return { hits: xs.length, mean: m, min: lo, max: hi, sd: xs.length > 1 ? Math.sqrt(m2 / (xs.length - 1)) : null };
+  };
+  // A window drawn from the shape at `scale` times its hits - `err` is what the
+  // game does that the model does not (a chance, a factor on a line's hits, a
+  // point on its ordinary hit) - and the model's fight of the same shape, each
+  // line booked at its one state; joined by compare(), judged as verify does.
+  const windowOf = (shape, scale, err = {}) => {
+    const captureGroups = [];
+    const modelLines = [];
+    for (const [id, n0, nc, c, p, rolled] of shape) {
+      const e = err[id] ?? {};
+      const n = Math.max(1, Math.round(n0 * scale));
+      const ord = [];
+      const crt = [];
+      for (let i = 0; i < n; i++) {
+        const crit = rnd() < (e.chance ?? p);
+        const u = rolled ? 1 + (2 * rnd() - 1) * range : 1;
+        (crit ? crt : ord).push(Math.ceil((crit ? c : nc) * (e.factor ?? 1) * u + (crit ? 0 : e.ordinaryAdd ?? 0) - 1e-9));
+      }
+      const all = half([...ord, ...crt]);
+      captureGroups.push({ key: id, hits: n, total: all.mean * n, mean: all.mean, sd: all.sd, critRate: crt.length / n, crits: crt.length,
+        nonCrit: half(ord), crit: half(crt), integrality: 1 });
+      modelLines.push({ id, name: id, hits: 1000, total: { damage: 1000 * ((1 - p) * nc + p * c) }, interval: null,
+        split: { ncDamage: 1000 * (1 - p) * nc, ncHits: 1000 * (1 - p), cDamage: 1000 * p * c, cHits: 1000 * p, ncLo: nc, ncHi: nc, cLo: c, cHi: c, pLo: p, pHi: p } });
+    }
+    return compare({ modelLines, captureGroups });
+  };
+  const judge = (shape, scale, err) => {
+    const rolled = new Set(shape.filter((x) => x[5]).map((x) => x[0]));
+    return judgeLines(windowOf(shape, scale, err), { rolls: (id) => rolled.has(id), rollRange: range, window: { onThisBuild: true, mixed: false, builds: [] } });
+  };
+  const tally = (shape, scale, trials, err) => {
+    const v = { met: 0, off: 0, unsettled: 0 };
+    for (let i = 0; i < trials; i++) v[judge(shape, scale, err).verdict]++;
+    return v;
+  };
+  // FALSE OFF: no more than the bar allows, 1 - confidence of windows - 5% at
+  // 95%, with room for the draw (6% of 2,000: two and a half sigma above 5%).
+  const allowed = 1 - ACCURACY_BAR.confidence + 0.01;
+  for (const [name, shape] of [['Emsey\'s window', EMSEY], ['the 60 s skills protocol', SKILLS60], ['the 120 s base-chain protocol', CHAIN120]]) {
+    const v = tally(shape, 1, 2000);
+    ok(`a model exactly right, ${name} drawn 2,000 times: OFF in no more than ${Math.round(100 * allowed)}% of them`, v.off / 2000 <= allowed, JSON.stringify(v));
+  }
+  {
+    const j = judge(EMSEY, 1);
+    ok('...the window says how many tests it makes and the level the strongest is held to, each line whether it makes the window OFF, and the crit groups it judged once',
+      j.tests >= EMSEY.length && Math.abs(j.offLevel - (1 - (1 - ACCURACY_BAR.confidence) / j.tests)) < 1e-12 && j.lines.every((l) => typeof l.offAtWindow === 'boolean')
+        && JSON.stringify(j.groups.map((g) => [g.chance, g.lines.length]).sort()) === JSON.stringify([[0.075, 2], [0.17, 12]])
+        && j.lines.filter((l) => l.kind === 'halves').length === 4 && j.lines.filter((l) => l.kind === 'exact').length === 10, JSON.stringify([j.tests, j.offLevel, j.groups.map((g) => g.lines)]));
+  }
+  // MET, at the size ACCURACY_BAR states.
+  const metScale = ACCURACY_BAR.metAt.hits / EMSEY.reduce((s, x) => s + x[1], 0);
+  {
+    const v = tally(EMSEY, metScale, 200);
+    ok(`...and met in at least ${Math.round(100 * ACCURACY_BAR.confidence)}% of windows at the size ACCURACY_BAR.metAt states (${ACCURACY_BAR.metAt.hits.toLocaleString()} hits in Emsey's shape, 200 drawn)`,
+      /Emsey/.test(ACCURACY_BAR.metAt.shape) && v.met / 200 >= ACCURACY_BAR.confidence, JSON.stringify(v));
+  }
+  // A COUNT THAT SETTLES IT: a window short of met, drawn again at the scale its
+  // `more` names (where that is under twenty times), is no longer unsettled in
+  // most draws.
+  {
+    let followed = 0;
+    let settled = 0;
+    for (let i = 0; i < 60; i++) {
+      const j = judge(EMSEY, 10);
+      if (j.verdict !== 'unsettled' || !j.more || j.more.scale > 20) continue;
+      followed++;
+      if (judge(EMSEY, 10 * j.more.scale).verdict !== 'unsettled') settled++;
+    }
+    ok('a window short of met names the scale-up of its own mix that settles it, and drawing that many settles most of them', followed >= 20 && settled / followed >= 0.6,
+      `${settled} of ${followed}`);
+  }
+  // POWER, at the same size: a model off by a crit chance of three points, a
+  // rolled line 3% off, an exact half one point off - each reads OFF in most
+  // draws.
+  const critOff = Object.fromEntries(EMSEY.map((x) => [x[0], { chance: x[4] + 0.03 }]));
+  for (const [what, err] of [['a crit chance three points under the game\'s', critOff], ['a rolled line 3% under the game\'s', { Base_Attack: { factor: 1.03 } }],
+    ['an exact half a point under the game\'s', { Sig_Finisher: { ordinaryAdd: 1 } }]]) {
+    const v = tally(EMSEY, metScale, 40, err);
+    ok(`a model with ${what}: OFF in most windows of that size`, v.off / 40 >= 0.75, JSON.stringify(v));
+  }
+  // THE MODEL'S HIT AS THE LOG READS IT: a line that rolls nothing, booked at
+  // 20.1 and logged as its ceiling 21 forty times, is exact - and so is the
+  // window's per-hit figure, where the half-point lift read it -1.9% and OFF.
+  {
+    const row = { id: 'Tick', skill: 'Tick', status: 'BOTH', parts: [], liveIntegrality: 1, logLift: 0.5, modelMean: 20.1, modelNonCrit: 20.1, modelCrit: null, modelCritRate: 0,
+      modelNonCritMin: 20.1, modelNonCritMax: 20.1, liveHits: 40, liveDamage: 840, liveMean: 21, liveSd: 0, liveNonCritHits: 40, liveNonCritMin: 21, liveNonCritMax: 21, liveCritHits: 0 };
+    const j = judgeLines({ rows: [row], totals: { coverage: 1, phantom: 0 } }, {});
+    ok('a line booked at 20.1 and logged 21 forty times: exact, and every priced hit together reads 0.0% - met', j.lines[0].kind === 'exact' && j.lines[0].verdict === 'met'
+      && Math.abs(j.perHit.delta) < 1e-12 && j.verdict === 'met', JSON.stringify([j.perHit, j.why]));
+  }
+} catch (e) { crashed(e); } })();
+
+// --- metAt is a planning figure for one shape ---------------------------------------
+// ACCURACY_BAR.metAt (50,000 hits) is the size at which a model exactly right
+// reads met on ONE capture's line shape (the 2026-10-13 Rogue's), found by the
+// simulation above - and a session planner was told to size sessions from it.
+// Another class's shape, or the next build's, can need far fewer or far more
+// (the dummy protocols' shapes: about 6,000 and 15,000). It says what it is,
+// and no verdict reads it: a window's own `more` is the count for that window.
+group('verify: ACCURACY_BAR.metAt says it is a planning figure fitted to one capture\'s shape, and no verdict reads it');
+if (on) await (async () => { try {
+  const { judgeLines, ACCURACY_BAR } = await import('../src/verify.mjs');
+  ok('metAt says it was fitted by simulation to one capture of one class, that no verdict reads it, and that another class or build needs its own',
+    /fitted by simulation to one capture of one class/.test(ACCURACY_BAR.metAt.fitted ?? '') && /no verdict reads it/.test(ACCURACY_BAR.metAt.fitted ?? '')
+      && /another class or build needs its own/.test(ACCURACY_BAR.metAt.fitted ?? ''), JSON.stringify(ACCURACY_BAR.metAt));
+  // The same windows judged with metAt moved: nothing they say moves with it.
+  const swing = (n, mean) => ({ status: 'BOTH', id: 'Swing', parts: [], liveHits: n, liveMean: 100, liveDamage: 100 * n, liveSd: 5.8, liveIntegrality: 1, logLift: 0.5,
+    modelMean: mean, modelNonCrit: mean, modelCrit: null, modelCritRate: 0, modelNonCritMin: mean, modelNonCritMax: mean, modelCritChanceMin: 0, modelCritChanceMax: 0,
+    liveNonCrit: 100, liveNonCritSd: 5.8, liveNonCritHits: n, liveNonCritMin: 90, liveNonCritMax: 110, liveCritHits: 0 });
+  const windows = [[40, 99.5], [3000, 99.5], [3000, 101.5], [3000, 104.5]];
+  const judgeAll = () => JSON.stringify(windows.map(([n, m]) => judgeLines({ rows: [swing(n, m)], totals: { coverage: 1, phantom: 0 } }, { rolls: (id) => id === 'Swing', rollRange: 0.1 })));
+  const was = ACCURACY_BAR.metAt.hits;
+  let before;
+  let after;
+  try {
+    before = judgeAll();
+    ACCURACY_BAR.metAt.hits = 1;
+    after = judgeAll();
+  } finally {
+    ACCURACY_BAR.metAt.hits = was;
+  }
+  ok('...four windows - unsettled, met, and two off - judged alike with metAt at 50,000 and at 1', before === after && before.includes('"verdict":"met"') && before.includes('"verdict":"off"'),
+    before?.slice(0, 300));
+} catch (e) { crashed(e); } })();
+
+// --- a window's own met-at figure --------------------------------------------------------
+// A session was to be sized from a window's `more`, read off its own point
+// estimates - which near the band's edge ask for counts no session reaches (a
+// median scale of about 600 on Emsey's 2026-10-13 shape at 1,665 hits) - since
+// the simulation that fitted ACCURACY_BAR.metAt was called too dear to run per
+// window. A judgeLines call costs about a tenth of a millisecond: verify draws
+// that simulation on each window's own lines, and writes the size it needs.
+group('verify: a window\'s own met-at figure - its lines drawn as a model exactly right would have the game deal them, judged alike, at the size that reads met in the bar\'s confidence of windows');
+if (on) await (async () => { try {
+  const { metAtOf, judgeLines, ACCURACY_BAR } = await import('../src/verify.mjs');
+  const range = cdb.byId('constant').get('WeaponAttack_RandomRange')?.v?.float;
+  ok('premise: a base attack rolls by a tenth either way on this install', Math.abs(range - 0.1) < 1e-9, String(range));
+  // The three shapes the group above draws: [line, hits, ordinary, critical, crit chance, rolls].
+  const EMSEY = [
+    ['PassiveStatus', 228, 95.86, 156.48, 0.075, false], ['Demondash_Combo', 290, 55.45, 84.23, 0.17, false], ['Sig_Finisher', 32, 289.77, 440.17, 0.17, false],
+    ['Skill1_Status', 52, 160.72, 244.13, 0.17, false], ['Demondash_Skill1', 21, 173.98, 264.28, 0.17, false], ['Base_Attack2', 178, 15.75, 23.93, 0.17, true],
+    ['Base_Attack', 179, 15.75, 23.93, 0.17, true], ['Trinket_Status', 90, 36.25, 55.06, 0.075, false], ['Base_Attack3', 156, 15.75, 23.93, 0.17, true],
+    ['Base_Attack4', 151, 15.73, 23.9, 0.17, true], ['FlamingWeapon', 246, 9.94, 15.09, 0.17, false], ['Skill1', 13, 195.25, 296.58, 0.17, false],
+    ['Shadowstep', 18, 86.9, 132.01, 0.17, false], ['Demondash_Skill2', 11, 72.56, 110.22, 0.17, false],
+  ];
+  const SKILLS60 = [['SkillA', 15, 420.3, 630.45, 0.25, false], ['SkillB', 15, 310.6, 465.9, 0.25, false], ['SkillC', 15, 655.2, 982.8, 0.25, false], ['SkillD', 15, 180.4, 270.6, 0.25, false]];
+  const CHAIN120 = [['Base1', 30, 112.2, 168.3, 0.25, true], ['Base2', 30, 110.6, 165.9, 0.25, true], ['Base3', 30, 108.1, 162.15, 0.25, true],
+    ['Base4', 30, 115.3, 172.95, 0.25, true], ['Finisher', 30, 230.4, 345.6, 0.25, false]];
+  // A ledger of the shape: only its hits, its model fields and its stream are read.
+  const ledgerOf = (shape) => ({ totals: { coverage: 1, phantom: 0 }, rows: shape.map(([id, n, nc, c, p]) => ({
+    status: 'BOTH', id, parts: [], liveHits: n, liveMean: 1, liveDamage: n, liveIntegrality: 1, logLift: 0.5,
+    modelMean: (1 - p) * nc + p * c, modelNonCrit: nc, modelCrit: c, modelCritRate: p, modelNonCritMin: nc, modelNonCritMax: nc, modelCritMin: c, modelCritMax: c,
+    modelCritChanceMin: p, modelCritChanceMax: p })) });
+  const rollsOf = (shape) => { const rolled = new Set(shape.filter((x) => x[5]).map((x) => x[0])); return (id) => rolled.has(id); };
+  const figure = (shape, o = {}) => metAtOf(ledgerOf(shape), { rolls: rollsOf(shape), rollRange: range, ...o });
+  const emsey = figure(EMSEY);
+  ok(`Emsey's shape: met in ${Math.round(100 * ACCURACY_BAR.confidence)}% of windows at a size within a fifth of the ${ACCURACY_BAR.metAt.hits.toLocaleString()} ACCURACY_BAR.metAt was fitted at`,
+    emsey?.hits >= 0.8 * ACCURACY_BAR.metAt.hits && emsey.hits <= 1.2 * ACCURACY_BAR.metAt.hits && emsey.met >= ACCURACY_BAR.confidence && emsey.trials === 200,
+    JSON.stringify(emsey));
+  ok('...the size is the least tried that reads it: every size it tried below it reads met in fewer windows than that',
+    emsey.sizes.some(([s]) => s === emsey.scale) && emsey.sizes.filter(([s]) => s < emsey.scale).every(([, v]) => v < ACCURACY_BAR.confidence)
+      && emsey.sizes.some(([s]) => s < emsey.scale && s > emsey.scale / 1.2), JSON.stringify(emsey.sizes));
+  ok('...and it is the same figure on every run (one seed)', JSON.stringify(figure(EMSEY)) === JSON.stringify(emsey));
+  const skills = figure(SKILLS60);
+  const chain = figure(CHAIN120);
+  ok('the two dummy protocols\' shapes, put at about 6,000 and 15,000 by the same simulation: within a fifth of each', skills?.hits >= 4800 && skills.hits <= 7200
+    && chain?.hits >= 12000 && chain.hits <= 18000, JSON.stringify([skills?.hits, chain?.hits]));
+  // HELD BY A SECOND DRAW: windows of the shape drawn hit by hit, joined by
+  // compare() and judged - met in the bar's confidence of them at the figure
+  // (with room for the draw), and short of it at two thirds of it.
+  let seed = 7;
+  const rnd = () => { seed = (Math.imul(seed, 1664525) + 1013904223) >>> 0; return seed / 4294967296; };
+  const drawn = (shape, hits) => {
+    const scale = hits / shape.reduce((s, x) => s + x[1], 0);
+    const captureGroups = [];
+    const modelLines = [];
+    for (const [id, n0, nc, c, p, rolled] of shape) {
+      const n = Math.max(1, Math.round(n0 * scale));
+      const ord = [];
+      const crt = [];
+      for (let i = 0; i < n; i++) {
+        const crit = rnd() < p;
+        const u = rolled ? 1 + (2 * rnd() - 1) * range : 1;
+        (crit ? crt : ord).push(Math.ceil((crit ? c : nc) * u - 1e-9));
+      }
+      const half = (xs) => {
+        if (!xs.length) return null;
+        const m = xs.reduce((s, x) => s + x, 0) / xs.length;
+        return { hits: xs.length, mean: m, min: Math.min(...xs), max: Math.max(...xs), sd: xs.length > 1 ? Math.sqrt(xs.reduce((s, x) => s + (x - m) ** 2, 0) / (xs.length - 1)) : null };
+      };
+      const all = half([...ord, ...crt]);
+      captureGroups.push({ key: id, hits: n, total: all.mean * n, mean: all.mean, sd: all.sd, critRate: crt.length / n, crits: crt.length, nonCrit: half(ord), crit: half(crt), integrality: 1 });
+      modelLines.push({ id, name: id, hits: 1000, total: { damage: 1000 * ((1 - p) * nc + p * c) }, interval: null,
+        split: { ncDamage: 1000 * (1 - p) * nc, ncHits: 1000 * (1 - p), cDamage: 1000 * p * c, cHits: 1000 * p, ncLo: nc, ncHi: nc, cLo: c, cHi: c, pLo: p, pHi: p } });
+    }
+    return judgeLines(compare({ modelLines, captureGroups }), { rolls: rollsOf(shape), rollRange: range });
+  };
+  const metShare = (shape, hits, trials) => { let k = 0; for (let i = 0; i < trials; i++) if (drawn(shape, hits).verdict === 'met') k++; return k / trials; };
+  for (const [name, shape, m] of [['the 60 s skills protocol', SKILLS60, skills], ['the 120 s base-chain protocol', CHAIN120, chain]]) {
+    const hits = m?.hits ?? null;
+    const at = hits ? metShare(shape, hits, 200) : null;
+    const under = hits ? metShare(shape, Math.round((2 * hits) / 3), 200) : null;
+    ok(`${name}, drawn hit by hit 200 times: met in at least ${Math.round(100 * (ACCURACY_BAR.confidence - 0.03))}% at the figure (${hits?.toLocaleString() ?? 'none'} hits), and in under ${Math.round(100 * ACCURACY_BAR.confidence)}% at two thirds of it`,
+      hits != null && at >= ACCURACY_BAR.confidence - 0.03 && under < ACCURACY_BAR.confidence, JSON.stringify([at, under]));
+  }
+  // A SHAPE NO SIZE SETTLES: a line the model's fight booked at 15..25 (a mix
+  // of states, its lift's doubt half a point on a 20-point hit, 2.5%) holding
+  // the window. No figure, and the reason a window drawn at the largest size gives.
+  {
+    const mix = { totals: { coverage: 1, phantom: 0 }, rows: [{ status: 'BOTH', id: 'Mixed', parts: [], liveHits: 100, liveMean: 1, liveDamage: 100, liveIntegrality: 1, logLift: 0.5,
+      modelMean: 20, modelNonCrit: 20, modelCrit: null, modelCritRate: 0, modelNonCritMin: 15, modelNonCritMax: 25, modelCritChanceMin: 0, modelCritChanceMax: 0 }] };
+    const m = metAtOf(mix, { maxScale: 64 });
+    ok('a shape held by a line in a mix of states whose lift\'s doubt is wider than the band: no size up to the largest tried reads met, and the reason a window there gives is said',
+      m?.hits === null && m.scale === null && /^no size up to 64 times this window's reads met in 95% of windows of its shape on a model exactly right - at 64 times, a window drawn reads: .*Mixed/.test(m.why ?? '')
+        && m.sizes.length === 7 && m.sizes.every(([, v]) => v < ACCURACY_BAR.confidence), JSON.stringify(m));
+  }
+  ok('...and nothing to draw where the window prices no line', metAtOf({ rows: [], totals: { coverage: 1, phantom: 0 } }) === null);
+
+  // The command writes it beside `more`, and prints it.
+  const ex = (n) => fileURLToPath(new URL(`../docs/examples/${n}`, import.meta.url));
+  const r = spawnSync(process.execPath, [fileURLToPath(new URL('../bin/bench.mjs', import.meta.url)), 'verify', '--capture', ex('combat-log.jsonl'),
+    '--import', ex('sheet-warrior.json'), '--target', 'Dummy', '--json'], { encoding: 'utf8', env: { ...process.env, NO_COLOR: '1' }, timeout: 180_000 });
+  let j = null;
+  try { j = JSON.parse(r.stdout); } catch { j = null; }
+  const m = j?.accuracy?.metAt;
+  ok('verify --json writes accuracy.metAt beside more: the sizes it drew, and a figure or why there is none', r.status === 0 && 'more' in (j?.accuracy ?? {}) && m?.trials === 200
+    && Array.isArray(m.sizes) && m.sizes.length > 0 && (typeof m.hits === 'number' || (m.hits === null && typeof m.why === 'string')), `${r.status} ${JSON.stringify(m ?? null).slice(0, 400)} ${r.stderr.slice(-300)}`);
+  const text = spawnSync(process.execPath, [fileURLToPath(new URL('../bin/bench.mjs', import.meta.url)), 'verify', '--capture', ex('combat-log.jsonl'),
+    '--import', ex('sheet-warrior.json'), '--target', 'Dummy'], { encoding: 'utf8', env: { ...process.env, NO_COLOR: '1' }, timeout: 180_000 });
+  const said = text.stdout.split('\n').find((l) => /^ {2}(a model exactly right reads met|no size up to)/.test(l)) ?? '';
+  ok('...and the text prints the same figure, or the same reason', text.status === 0 && said !== ''
+    && (m?.hits != null ? said.includes(`about ${m.hits.toLocaleString()} priced hits`) : said.startsWith(`  ${m?.why}`)), said || text.stdout.slice(-600));
+} catch (e) { crashed(e); } })();
+
+// --- who played the model's fight -------------------------------------------------------
+// The default window is not replayed - and every protocol the lane wrote used
+// one - so the model played its own rotation of what the window pressed, and
+// each line's mean was that rotation's mix of buffs, stacks and armed presses,
+// not the player's: on the 2026-10-13 Warrior GA_Base_Attack read +11.5% OFF,
+// and +3.1% (unsettled) replayed; Emsey's Daggers_DuplicatePoison_PassiveStatus
+// +19.4% OFF, and -0.8% replayed. Lines right in every value read OFF. And a
+// line that rolls nothing, held by its mean, was compared with a fixed half-
+// point lift: logged in the model's own mix at 21 and 22 for 20.1 and 21.1, it
+// read -1.86% OFF from the lift alone (the true lift there is 0.9).
+group('verify: a window is judged only where the model played it as it was played - its presses replayed, or nothing pressed - and a line held by its mean allows the ceiling its whole lift');
+if (on) await (async () => { try {
+  const { judgeLines } = await import('../src/verify.mjs');
+  const cmpOf = (rows) => ({ rows, totals: { coverage: 1, phantom: 0 } });
+  const exactRow = { status: 'BOTH', id: 'Skill_X', parts: [], liveHits: 5, liveMean: 230, liveDamage: 1150, liveSd: 0, modelMean: 229.3, logLift: 0.5, liveIntegrality: 1,
+    liveNonCritHits: 5, liveNonCritMin: 230, liveNonCritMax: 230, modelNonCrit: 229.3, modelCrit: null, modelCritRate: 0, modelNonCritMin: 229.3, modelNonCritMax: 229.3, liveCritHits: 0 };
+  const at = (played, pressesLogged) => judgeLines(cmpOf([exactRow]), { window: { onThisBuild: true, mixed: false, builds: [], played, ...(pressesLogged === undefined ? {} : { pressesLogged }) } });
+  const model = at('model');
+  ok('the model played its own rotation: not judged - never met, never off - with what it would read, the reason, and the code a judge reruns --replay on',
+    model.verdict === 'unjudged' && model.wouldBe === 'met' && JSON.stringify(model.unjudgedBy) === '["rotation"]'
+      && model.unjudged[0] === 'the model played its own rotation of what the window pressed, not the window\'s presses: each line\'s mean is that rotation\'s mix of states (buffs, stacks, armed presses, a ramp over --fight); --replay plays the window\'s own',
+    JSON.stringify(model.unjudged));
+  ok('...a log that records no press at all says so - its windows cannot be replayed', /^the log records no press, so the model played its own rotation/.test(at('model', false).unjudged[0] ?? '')
+    && at('model', false).unjudgedBy[0] === 'rotation');
+  ok('its presses replayed, or nothing pressed and the chain alone: judged', at('replayed').verdict === 'met' && at('none').verdict === 'met'
+    && at('replayed').unjudgedBy.length === 0 && at('none').unjudgedBy.length === 0);
+  ok('...and with no word on who played it (a direct call, an older ledger), as before', judgeLines(cmpOf([exactRow]), { window: { onThisBuild: true, mixed: false, builds: [] } }).verdict === 'met'
+    && judgeLines(cmpOf([exactRow]), {}).verdict === 'met');
+  // THE LIFT. The model books a tick at 20.1 and 21.1 in its own 50/50 mix and
+  // the window logs 21 and 22 in that same mix: right in every value and in its
+  // mix. Held by its mean, the half-point lift reads it -1.86%; the ceiling's
+  // true lift there is 0.9, anywhere in (0, 1] for a mix of fixed fractions.
+  const tick = (n) => {
+    const hits = [...Array(n / 2).fill(21), ...Array(n / 2).fill(22)];
+    const mean = 21.5;
+    const sd = Math.sqrt(hits.reduce((s, x) => s + (x - mean) ** 2, 0) / (n - 1));
+    return { status: 'BOTH', id: 'Tick', skill: 'Tick', parts: [], liveIntegrality: 1, logLift: 0.5, modelMean: 20.6, modelNonCrit: 20.6, modelCrit: null, modelCritRate: 0,
+      modelNonCritMin: 20.1, modelNonCritMax: 21.1, liveHits: n, liveMean: mean, liveDamage: mean * n, liveSd: sd, liveNonCritHits: n, liveNonCritMin: 21, liveNonCritMax: 22, liveCritHits: 0 };
+  };
+  for (const n of [40, 400]) {
+    const j = judgeLines(cmpOf([tick(n)]), { window: { onThisBuild: true, mixed: false, builds: [], played: 'replayed' } });
+    const l = j.lines[0];
+    ok(`a tick right in every value and in its mix, ${n} hits: its interval allows the ceiling its whole lift, half a point either side - unsettled, not OFF, and no count of hits settles it`,
+      l.kind === 'mean' && l.verdict === 'unsettled' && Math.abs(l.liftDoubt - 0.5 / 21.5) < 1e-12 && l.ci[0] < -0.0186 - 0.5 / 21.5 + 1e-9 && l.more === null
+        && j.verdict === 'unsettled' && j.perHit.liftDoubt > 0, JSON.stringify([l.delta, l.ci, l.liftDoubt, j.verdict]));
+  }
+  // A rolled swing of about 16 is not widened: the roll spreads the fraction
+  // under the ceiling, and the half-point lift is its mean to about 0.2% of a
+  // swing (widened by half a point, a 16 could never be held to ±1%). Drawn
+  // as the game draws it - here one that never crits, so the lift alone is on
+  // trial (crit luck is its group's) - 2,000 swings are met.
+  {
+    let seed = 1613;
+    const rnd = () => { seed = (Math.imul(seed, 1664525) + 1013904223) >>> 0; return seed / 4294967296; };
+    const range = cdb.byId('constant').get('WeaponAttack_RandomRange')?.v?.float;
+    const nc = 15.75;
+    const xs = Array.from({ length: 2000 }, () => Math.ceil(nc * (1 + (2 * rnd() - 1) * range)));
+    const m = xs.reduce((s, x) => s + x, 0) / xs.length;
+    const ord = { hits: xs.length, mean: m, min: Math.min(...xs), max: Math.max(...xs), sd: Math.sqrt(xs.reduce((s, x) => s + (x - m) ** 2, 0) / (xs.length - 1)) };
+    const cmp = compare({
+      modelLines: [{ id: 'Swing', name: 'Swing', hits: 1000, total: { damage: 1000 * nc }, interval: null,
+        split: { ncDamage: 1000 * nc, ncHits: 1000, cDamage: 0, cHits: 0, ncLo: nc, ncHi: nc, pLo: 0, pHi: 0 } }],
+      captureGroups: [{ key: 'Swing', hits: 2000, total: m * 2000, mean: m, sd: ord.sd, critRate: 0, crits: 0, nonCrit: ord, crit: null, integrality: 1 }],
+    });
+    const j = judgeLines(cmp, { rolls: (id) => id === 'Swing', rollRange: range, window: { onThisBuild: true, mixed: false, builds: [], played: 'none' } });
+    const l = j.lines[0];
+    ok('a rolled swing of about 16, 2,000 of them: held by its mean with no lift doubt, and met - the line and the window', l.kind === 'halves' && !('liftDoubt' in l)
+      && l.verdict === 'met' && !('liftDoubt' in j.perHit) && j.verdict === 'met', JSON.stringify([l.halves.map((h) => [h.half, h.delta, h.ci]), j.why]));
+  }
+  // A value logged outside the model's range is said, not made OFF: the fight
+  // prices a chance state at its expectation, and the window can hold a state
+  // the model does not play.
+  {
+    const vals = [[101, 100], [151, 100], [300, 2]];
+    const xs = vals.flatMap(([v, k]) => Array(k).fill(v));
+    const mean = xs.reduce((s, x) => s + x, 0) / xs.length;
+    const sd = Math.sqrt(xs.reduce((s, x) => s + (x - mean) ** 2, 0) / (xs.length - 1));
+    const nonCrit = { hits: xs.length, mean, min: 101, max: 300, sd, values: vals };
+    const cmp = compare({
+      modelLines: [{ id: 'Two', name: 'Two', hits: 100, total: { damage: 12520 }, interval: null, split: { ncDamage: 12520, ncHits: 100, cDamage: 0, cHits: 0, ncLo: 100.2, ncHi: 150.2, pLo: 0, pHi: 0 } }],
+      captureGroups: [{ key: 'Two', hits: xs.length, total: mean * xs.length, mean, sd, critRate: 0, crits: 0, nonCrit, crit: null, integrality: 1 }],
+    });
+    const row = cmp.rows.find((r) => r.id === 'Two');
+    const j = judgeLines(cmp, { window: { onThisBuild: true, mixed: false, builds: [], played: 'replayed' } });
+    const l = j.lines[0];
+    ok('a line the model books at 100.2..150.2 that logged 300 twice: the 300s are named, with their hits and why, and the values inside the range are not',
+      JSON.stringify(l.outside) === JSON.stringify([{ half: 'ordinary', hits: 2, values: [[300, 2]] }]) && l.outsideWhy === 'a state the model does not play, or plays at its expectation',
+      JSON.stringify([l.outside, l.outsideWhy]));
+    ok('...the line is held by its mean, not made OFF for them, and the window\'s ledger row carries the values only for the judge (not in what is written)',
+      l.kind === 'mean' && l.verdict !== 'off' && !l.offAtWindow && !('liveNonCritValues' in JSON.parse(JSON.stringify(row))) && Array.isArray(row.liveNonCritValues),
+      JSON.stringify([l.kind, l.verdict, l.ci]));
+  }
+
+  // The command: a window with presses is priced on the model's own rotation
+  // unless --replay plays it, and says which.
+  const { bootFacts } = await import('../src/capture.mjs');
+  const { dirname } = await import('node:path');
+  const boot = bootFacts(dirname(requireBoot()));
+  const engine = createEngine({ quiet: true });
+  const slotIds = ['Slot_Weapon1', 'Slot_Head', 'Slot_Chest', 'Slot_Hands', 'Slot_Legs', 'Slot_Feet'];
+  const gear = slotIds.map((slot) => engine.cat.candidates(slot, { aptitude: 'Fighter', charLevel: 25 })[0]).filter(Boolean);
+  const l = emptyLoadout(cat, 'Warrior', 25);
+  l.gear.Slot_Weapon1 = { item: gear[0].item.id, rarity: gear[0].rarity, stars: 0, level: 25 };
+  const plan = engine.plan.resolve(l, 3);
+  const chainId = plan.filler?.[0]?.prof.id ?? null;
+  const pressId = plan.active?.[0]?.prof.id ?? null;
+  ok('premise: the weapon holds a skill to press and a chain to swing', chainId != null && pressId != null, `${chainId} ${pressId}`);
+  const t0 = Math.max(Date.now(), boot.mtimeMs + 60_000);
+  const dir = mkdtempSync(join(tmpdir(), 'bench-verify-played-'));
+  const log = join(dir, 'played.csv');
+  writeFileSync(log, [
+    'ts_ms,event,source,target,skill_id,amount,crit,stacks,max_stacks,extra',
+    `${t0},session,,,bench-probe,10,,,,probe=v10;boot_bytes=${boot.bytes};boot_mtime_ms=${Math.floor(boot.mtimeMs / 1000) * 1000}`,
+    `${t0 + 500},snap,Tester,,,,,,,level=25;key=k1`,
+    ...gear.map((g) => `${t0 + 500},snap_gear,Tester,,${g.item.id},,,,,upgrade=0;rarity=${g.rarity};level=25`),
+    ...[0, 1, 2, 3, 4, 5].flatMap((i) => [
+      `${t0 + 1000 + 2500 * i},press,Tester,,${pressId},,,,,`,
+      `${t0 + 1400 + 2500 * i},inflict,Tester,Dummy#3,${pressId},${200 + i},0,,,affinity=Physical;hits=1;tlvl=1`,
+      `${t0 + 2000 + 2500 * i},inflict,Tester,Dummy#3,${chainId},${30 + (i % 3)},0,,,affinity=Physical;hits=1;tlvl=1`,
+    ]),
+    '',
+  ].join('\n'));
+  const BENCH = fileURLToPath(new URL('../bin/bench.mjs', import.meta.url));
+  const run = (out, ...a) => spawnSync(process.execPath, [BENCH, 'verify', '--character', 'Tester', '--class', 'Warrior', '--capture', log, '--target', 'Dummy', '--json', out, ...a],
+    { encoding: 'utf8', env: { ...process.env, NO_COLOR: '1' }, timeout: 180_000 });
+  const readJson = (p) => { try { return JSON.parse(readFileSync(p, 'utf8')); } catch { return null; } };
+  const plainOut = join(dir, 'plain.json');
+  const plain = run(plainOut);
+  const pj = readJson(plainOut);
+  ok('the window as verify reads it by default: the model played its own rotation of what was pressed - not judged, by that code, and the text says why',
+    plain.status === 0 && pj?.replay === null && pj.accuracy.verdict === 'unjudged' && pj.accuracy.unjudgedBy.includes('rotation')
+      && /^ {2}why: not judged: the model played its own rotation of what the window pressed/m.test(plain.stdout), `${plain.status} ${JSON.stringify(pj?.accuracy?.why)} ${plain.stderr.slice(-300)}`);
+  const replayOut = join(dir, 'replay.json');
+  const replayed = run(replayOut, '--replay', '--window', `${t0}..${t0 + 20000}`);
+  const rj = readJson(replayOut);
+  ok('...replayed with --replay --window: its presses played as they were, and judged on who played it', replayed.status === 0 && rj?.replay != null
+    && !rj.accuracy.unjudgedBy.includes('rotation') && rj.accuracy.verdict !== 'unjudged', `${replayed.status} ${JSON.stringify(rj?.accuracy?.why)} ${replayed.stderr.slice(-300)}`);
+  rmSync(dir, { recursive: true, force: true });
+} catch (e) { crashed(e); } })();
+
+// --- what rolls: the type's index, as the bytecode reads it -----------------------------
+// The judge held a line exactly, or by its mean, by whether its skill.type NAME
+// read Attack..Attack4 - and getEffectRange@21204 switches on the type's INDEX
+// (cases 0 to 3), with no name in it. A patch that reordered or inserted types
+// in that list would move what rolls in the game without changing the body the
+// citation gate watches, and the judge would hold the wrong lines exactly. And
+// the cases themselves were then a list written down from build 26790459's
+// switch: a patch that changed them needed a hand edit that only a red suite
+// group revealed. They are read off the installed bytecode at run time now.
+group('verify: what rolls is the skill.type index getEffectRange switches on, read off the installed bytecode at run time - not a type\'s name, and not a list written down');
+if (on) await (async () => { try {
+  const { rollsByType, rollingTypes, judgeLines } = await import('../src/verify.mjs');
+  const { readHlb } = await import('../src/lib/hl.mjs');
+  const code = readHlb(requireBoot([]));
+  const fn = [...code.fnNames].find(([, n]) => n === '$HSkill.getEffectRange')?.[0];
+  // The switch read here off the raw ops, not off the listing the bench reads:
+  // the Switch op's offsets, and the op that sets a register true.
+  const f = fn != null ? code.byFindex.get(fn) : null;
+  const at = f ? f.ops.findIndex((o) => o.op === 'Switch') : -1;
+  const yes = f ? f.ops.findIndex((o) => o.op === 'Bool' && o.args[1] === 1) : -1;
+  const cases = at >= 0 && yes >= 0 ? f.ops[at].extra.map((x, k) => [k, at + 1 + x]).filter(([, to]) => to === yes).map(([k]) => k) : [];
+  ok('premise: this install\'s getEffectRange holds a switch whose cases answer true for some skill.type indices', fn != null && cases.length > 0,
+    `${fn} ${at} ${yes} ${JSON.stringify(f?.ops[at])}`);
+  const read = rollingTypes(code);
+  ok('the bench reads the same cases off the installed bytecode, and says where it read them', JSON.stringify(read.indices) === JSON.stringify(cases)
+    && read.from === `$HSkill.getEffectRange@${fn}` && read.op === at, JSON.stringify(read));
+  // A build whose switch sends case 1 to the op after it (false), and one whose
+  // bytecode has no getEffectRange at all.
+  const doctored = { ...code, byFindex: new Map(code.byFindex) };
+  doctored.byFindex.set(fn, { ...f, ops: f.ops.map((o, i) => (i === at ? { ...o, extra: o.extra.map((x, k) => (k === 1 ? 0 : x)) } : o)) });
+  const moved = rollingTypes(doctored);
+  ok('a patch that changes the case list moves what rolls with it, with no edit here', JSON.stringify(moved.indices) === JSON.stringify(cases.filter((k) => k !== 1)),
+    JSON.stringify(moved));
+  const gone = rollingTypes({ ...code, fnNames: new Map([...code.fnNames].filter(([, n]) => n !== '$HSkill.getEffectRange')) });
+  ok('...and one that cannot be read gives no indices, with why - and then nothing rolls by name or by guess: whether a row rolls is unknown',
+    gone.indices === null && /no \$HSkill\.getEffectRange/.test(gone.why) && rollsByType(cdb, null)('Anything') === null && rollingTypes(null).indices === null, JSON.stringify(gone));
+  // Unknown: no line is held exactly, and the ledger says why.
+  const row = { status: 'BOTH', id: 'Skill_X', parts: [], liveHits: 5, liveMean: 230, liveDamage: 1150, liveSd: 0, modelMean: 229.3, logLift: 0.5, liveIntegrality: 1,
+    liveNonCritHits: 5, liveNonCritMin: 230, liveNonCritMax: 230, modelNonCrit: 229.3, liveCritHits: 0, modelNonCritMin: 229.3, modelNonCritMax: 229.3 };
+  const cmpOf = { rows: [row], totals: { coverage: 1, phantom: 0 } };
+  const known = judgeLines(cmpOf, { rolls: rollsByType(cdb, read.indices), rolling: read });
+  const unknown = judgeLines(cmpOf, { rolls: rollsByType(cdb, null), rolling: gone, rollRange: 0.1 });
+  ok('premise: a line that rolls nothing, at one value a half on both sides, is held exactly where what rolls was read', known.lines[0].kind === 'exact' && known.rolls?.read === true
+    && JSON.stringify(known.rolls.indices) === JSON.stringify(cases) && known.notes.length === 0, JSON.stringify([known.lines[0].kind, known.rolls]));
+  ok('...where it was not, the same line is held by its mean at no less than the roll\'s spread, and the ledger says what could not be read',
+    unknown.lines[0].kind === 'mean' && unknown.lines[0].sd >= (230 * 0.1) / Math.sqrt(3) - 1e-9 && unknown.rolls?.read === false
+      && unknown.notes.some((n) => /^what rolls could not be read - the installed bytecode has no \$HSkill\.getEffectRange: no line is held exactly/.test(n)),
+    JSON.stringify([unknown.lines[0], unknown.rolls, unknown.notes]));
+  // A stand-in data set whose type list is reordered: index 0 is named
+  // Secondary, and the value named Attack sits at index 5.
+  const rows = new Map([['A', { id: 'A', type: 0 }], ['B', { id: 'B', type: 5 }], ['C', { id: 'C', type: 3 }], ['D', { id: 'D' }]]);
+  const fake = { byId: () => rows, enumValues: () => ['Secondary', 'Block', 'Exit', 'Jump', 'Mount', 'Attack'] };
+  const rolls = rollsByType(fake, cases);
+  ok('a row rolls by its index: index 0 whatever it is named, index 3 too, and not the one named Attack at index 5, nor a row with no type or no row',
+    cases.includes(0) && cases.includes(3) && !cases.includes(5)
+      && rolls('A') === true && rolls('C') === true && rolls('B') === false && rolls('D') === false && rolls('Nope') === false);
+  const real = rollsByType(cdb, read.indices);
+  const types = cdb.enumValues('skill', 'type');
+  const ofType = (i) => cdb.lines('skill').find((s) => s.type === i)?.id;
+  const next = Math.max(...cases) + 1;
+  ok('on this install\'s rows: a row of each rolling index rolls, and a row of the next index does not',
+    cases.every((i) => !ofType(i) || real(ofType(i))) && ofType(next) != null && real(ofType(next)) === false,
+    `${types.slice(0, next + 1).join(', ')}: ${[...cases, next].map((i) => `${ofType(i)}=${ofType(i) ? real(ofType(i)) : '-'}`).join(', ')}`);
+} catch (e) { crashed(e); } })();
+
+// --- two gear sets: the paired difference -------------------------------------------------
+// A session that tries gear measures one set on the dummy, then another, and
+// what the bench is for is which is better and by how much. verify held one
+// window against the model and nothing compared two measured windows with the
+// model's predicted difference. --pair holds two ledgers as one difference,
+// per hit on a fixed basket of the lines both price, with its interval.
+group('verify --pair: two windows of one character on one target held as a paired difference, with its interval, against the model\'s');
+if (on) await (async () => { try {
+  const { pairLedgers, tQuantile } = await import('../src/verify.mjs');
+  const rowOf = (id, hits, liveMean, liveSd, modelMean) => ({ id, status: 'BOTH', liveHits: hits, liveMean, liveSd, liveDamage: hits * liveMean, modelMean, logLift: 0.5 });
+  const ledger = (rows, over = {}) => ({
+    game: { cdbSha: 'abc' }, character: 'Tester', level: 25, target: { filter: 'Dummy', pricedAs: 'Dummy' },
+    captureEra: { onThisBuild: true }, totals: { rate: { liveDps: 100 }, phantom: 0 }, modelDps: 110,
+    // Each window judged by itself, with nothing against judging it.
+    accuracy: { verdict: 'met', unjudged: [] }, rows, ...over,
+  });
+  const A = ledger([rowOf('Swing', 400, 100, 6, 99.5), rowOf('Finisher', 100, 230, 0, 229.5), rowOf('OnlyA', 10, 50, 2, 49.5)]);
+  const B = ledger([rowOf('Swing', 400, 103, 6, 102.5), rowOf('Finisher', 120, 236.9, 0, 236.4), rowOf('OnlyB', 9, 70, 2, 69.5)], { totals: { rate: { liveDps: 104 } }, modelDps: 113.3 });
+  const pr = pairLedgers(A, B);
+  const w1 = 800;
+  const w2 = 220;
+  const LA = w1 * 100 + w2 * 230;
+  const LB = w1 * 103 + w2 * 236.9;
+  const MA = w1 * 100 + w2 * 230;
+  const MB = w1 * 103 + w2 * 236.9;
+  ok('per hit, on the lines both windows price, each weighed by its hits in the two together: B over A, measured and the model\'s',
+    Math.abs(pr.index.measured - (LB / LA - 1)) < 1e-12 && Math.abs(pr.index.predicted - (MB / MA - 1)) < 1e-12 && pr.index.lines === 2
+      && pr.index.hitsA === 500 && pr.index.hitsB === 520, JSON.stringify(pr.index));
+  const se = Math.sqrt((w1 * w1 * 36) / 400 / LA ** 2 + (w1 * w1 * 36) / 400 / LB ** 2);
+  const q = tQuantile(0.975, 500 - 2);
+  ok('...the measured interval from both windows\' spreads, on the log of the ratio', Math.abs(pr.index.ci[0] - (Math.exp(Math.log(LB / LA) - q * se) - 1)) < 1e-12
+    && Math.abs(pr.index.ci[1] - (Math.exp(Math.log(LB / LA) + q * se) - 1)) < 1e-12, JSON.stringify(pr.index.ci));
+  ok('...the gap is the model minus the measured, its interval the measured one turned round', Math.abs(pr.index.gap) < 1e-12
+    && Math.abs(pr.index.gapCi[0] - (pr.index.predicted - pr.index.ci[1])) < 1e-12 && Math.abs(pr.index.gapCi[1] - (pr.index.predicted - pr.index.ci[0])) < 1e-12);
+  ok('...and held to the bar: inside ±1% here, so met', pr.index.verdict === 'met' && pr.index.more === null && pr.bar.provisional === true, JSON.stringify(pr.index.gapCi));
+  ok('a line in one window only is named, and in no figure', JSON.stringify(pr.onlyA) === '["OnlyA"]' && JSON.stringify(pr.onlyB) === '["OnlyB"]');
+  ok('each shared line is said the same way', pr.lines.length === 2 && Math.abs(pr.lines.find((l) => l.id === 'Swing').measured - 0.03) < 1e-12
+    && Math.abs(pr.lines.find((l) => l.id === 'Swing').predicted - 0.03) < 1e-12);
+  ok('damage a second beside it, with no interval', Math.abs(pr.dps.measured - 0.04) < 1e-12 && Math.abs(pr.dps.predicted - (113.3 / 110 - 1)) < 1e-12);
+  const wrongModel = pairLedgers(A, ledger(B.rows.map((r) => ({ ...r, modelMean: r.modelMean * 1.03 }))));
+  ok('a model that claims 3% more of a change than the windows show: off', wrongModel.index.verdict === 'off' && wrongModel.index.gap > 0.02, JSON.stringify(wrongModel.index));
+  // A model that moves differently from the measurement, worked by hand: one
+  // line, 400 hits a window at a spread of 6, measured 100 -> 101 (+1.0%,
+  // interval exp(ln 1.01 -/+ 1.966 x 0.0042217) - 1 = +0.165% .. +1.842%).
+  // The model moves it +5.0%: the gap is +4.0% (+3.16% .. +4.83%), outside
+  // ±1% - off. +1.5%: +0.5% (-0.34% .. +1.33%), across the edge - unsettled.
+  // +1.0%: 0 (-0.84% .. +0.83%), inside - met.
+  const byHand = (modelB) => pairLedgers(ledger([rowOf('Swing', 400, 100, 6, 99.5)]), ledger([rowOf('Swing', 400, 101, 6, modelB - 0.5)])).index;
+  const h5 = byHand(105);
+  ok('by hand: measured +1.0% (+0.17% .. +1.84%), the model +5.0% - a gap of +4.0% (+3.16% .. +4.83%): off',
+    h5.verdict === 'off' && Math.abs(h5.measured - 0.01) < 1e-12 && Math.abs(h5.ci[0] - 0.001652) < 2e-5 && Math.abs(h5.ci[1] - 0.018417) < 2e-5
+      && Math.abs(h5.gap - 0.04) < 1e-12 && Math.abs(h5.gapCi[0] - 0.031583) < 2e-5 && Math.abs(h5.gapCi[1] - 0.048348) < 2e-5, JSON.stringify(h5));
+  const h15 = byHand(101.5);
+  ok('...the model +1.5%: a gap of +0.5% (-0.34% .. +1.33%), across the band\'s edge - unsettled', h15.verdict === 'unsettled'
+    && Math.abs(h15.gapCi[0] + 0.003417) < 2e-5 && Math.abs(h15.gapCi[1] - 0.013348) < 2e-5 && h15.more?.a > 0, JSON.stringify(h15));
+  const h1 = byHand(101);
+  ok('...the model +1.0%: no gap (-0.84% .. +0.83%) - met', h1.verdict === 'met' && Math.abs(h1.gapCi[0] + 0.008417) < 2e-5 && Math.abs(h1.gapCi[1] - 0.008348) < 2e-5, JSON.stringify(h1));
+  const few = pairLedgers(ledger([rowOf('Swing', 20, 100, 6, 99.5)]), ledger([rowOf('Swing', 20, 100.4, 6, 99.9)]));
+  ok('twenty swings a window: unsettled, with how many more hits in each would settle it', few.index.verdict === 'unsettled' && few.index.more?.a > 0 && few.index.more?.b > 0,
+    JSON.stringify(few.index));
+  ok('another character, another target, other game data, or a ledger with no spread in it: refused, each with why',
+    /two characters/.test(pairLedgers(A, ledger(B.rows, { character: 'Other' })).refuse ?? '')
+      && /two targets/.test(pairLedgers(A, ledger(B.rows, { target: { filter: 'Ratsar', pricedAs: 'Ratsar' } })).refuse ?? '')
+      && /same game data/.test(pairLedgers(A, ledger(B.rows, { game: { cdbSha: 'def' } })).refuse ?? '')
+      && /no spread for its rows/.test(pairLedgers(A, ledger(B.rows.map(({ liveSd, ...r }) => r))).refuse ?? ''));
+
+  // The command reads the two files and nothing else.
+  const dir = mkdtempSync(join(tmpdir(), 'bench-verify-pair-'));
+  const fa = join(dir, 'a.json');
+  const fb = join(dir, 'b.json');
+  writeFileSync(fa, JSON.stringify(A));
+  writeFileSync(fb, JSON.stringify(B));
+  const BENCH = fileURLToPath(new URL('../bin/bench.mjs', import.meta.url));
+  const run = (...a) => spawnSync(process.execPath, [BENCH, 'verify', ...a], { encoding: 'utf8', env: { ...process.env, NO_COLOR: '1' }, timeout: 120_000 });
+  const out = join(dir, 'pair.json');
+  const text = run('--pair', fa, '--pair', fb, '--json', out);
+  let pj = null;
+  try { pj = JSON.parse(readFileSync(out, 'utf8')); } catch { pj = null; }
+  ok('bench verify --pair A --pair B prints the difference and the bar, and --json writes it', text.status === 0 && /^PAIR {2}/m.test(text.stdout)
+    && /measured \+[\d.]+% \(.*\) {3}the model \+[\d.]+% {3}model minus measured/.test(text.stdout) && /^ {2}BAR {2}±1% on the difference, 95% intervals: met/m.test(text.stdout)
+    && pj?.index?.verdict === 'met' && pj.files?.a === fa, `${text.status} ${text.stdout.slice(0, 600)} ${text.stderr}`);
+  const one = run('--pair', fa);
+  const extra = run('--pair', fa, '--pair', fb, '--character', 'Tester');
+  ok('one ledger, or a flag beside the two it would not read, is refused with a sentence', one.status !== 0 && /--pair takes two ledgers/.test(one.stderr)
+    && extra.status !== 0 && /--pair compares two ledgers already written and prices nothing, so --character has nothing to do beside it/.test(extra.stderr),
+    `${one.stderr.trim()} | ${extra.stderr.trim()}`);
+  rmSync(dir, { recursive: true, force: true });
+} catch (e) { crashed(e); } })();
+
+// --- a pair over a window the single judge refuses ------------------------------------------
+// pairLedgers read neither ledger's own 'unjudged' reasons: Emsey #4 against #5
+// (each recorded on another build, each 'unjudged' alone) read "OFF" as a pair
+// once B's model was 6% higher, and #1 against #2 (another build, not one
+// fight) read 'unsettled' with a note that said only the first of those. A gear
+// swap inside window A is exactly "another build standing inside it".
+group('verify --pair: a difference is judged only where both windows are - each window\'s own reasons are the pair\'s, marked as A\'s or B\'s');
+if (on) await (async () => { try {
+  const { pairLedgers } = await import('../src/verify.mjs');
+  const rowOf = (id, hits, liveMean, liveSd, modelMean) => ({ id, status: 'BOTH', liveHits: hits, liveMean, liveSd, liveDamage: hits * liveMean, modelMean, logLift: 0.5 });
+  const ledger = (rows, unjudged = [], over = {}) => ({
+    game: { cdbSha: 'abc' }, character: 'Tester', level: 25, target: { filter: 'Dummy', pricedAs: 'Dummy' },
+    captureEra: { onThisBuild: true }, totals: { rate: { liveDps: 100 }, phantom: 0 }, modelDps: 110,
+    accuracy: { verdict: unjudged.length ? 'unjudged' : 'met', unjudged }, rows, ...over,
+  });
+  const builds = 'it mixes builds (#3 stand inside it), and a row dealt under another is not evidence about this one';
+  const era = 'it was recorded on another build, and a delta there can be the patch\'s';
+  // The cases worked by hand in the group above: one line, 400 hits a window
+  // at a spread of 6, measured 100 -> 101. The model +5.0% is off (gap +3.16%
+  // .. +4.83%); +1.0% is met (-0.84% .. +0.83%).
+  const A = (unjudged) => ledger([rowOf('Swing', 400, 100, 6, 99.5)], unjudged);
+  const B = (modelB, unjudged) => ledger([rowOf('Swing', 400, 101, 6, modelB - 0.5)], unjudged);
+  const swap = pairLedgers(A([builds]), B(105, []));
+  ok('A mixes builds (a gear swap inside it) and B\'s model is off: not judged, the difference would read off, and the reason is A\'s', swap.index?.verdict === 'unjudged'
+    && swap.index.wouldBe === 'off' && JSON.stringify(swap.index.unjudged) === JSON.stringify([`A: ${builds}`]), JSON.stringify(swap.index));
+  const away = pairLedgers(A([]), B(101, [era]));
+  ok('B recorded on another build, and nothing else: not judged, would read met, the reason B\'s', away.index?.verdict === 'unjudged' && away.index.wouldBe === 'met'
+    && JSON.stringify(away.index.unjudged) === JSON.stringify([`B: ${era}`]) && !away.notes.some((n) => /recorded on this build/.test(n)), JSON.stringify([away.index, away.notes]));
+  const both = pairLedgers(A([era]), B(101.5, [era]));
+  ok('...both windows\' reasons, A\'s first, and a count that would settle it kept, as a single window keeps its own', both.index?.verdict === 'unjudged' && both.index.wouldBe === 'unsettled'
+    && JSON.stringify(both.index.unjudged) === JSON.stringify([`A: ${era}`, `B: ${era}`]) && both.index.more?.a > 0, JSON.stringify(both.index));
+  const plainOff = pairLedgers(A([]), B(105, []));
+  const plainMet = pairLedgers(A([]), B(101, []));
+  ok('both lists empty: the verdicts worked by hand stand - off, met - with no reason and nothing it would read', plainOff.index.verdict === 'off' && plainMet.index.verdict === 'met'
+    && plainOff.index.unjudged.length === 0 && !('wouldBe' in plainOff.index) && !('wouldBe' in plainMet.index), JSON.stringify([plainOff.index, plainMet.index]));
+  const refused = 'a ledger carries no judgement of its window (accuracy.unjudged) - it was written before verify judged whether a window can be judged: run verify --json on that window again';
+  const { accuracy, ...noAccuracy } = A([]);
+  ok('a ledger with no accuracy, or one whose accuracy has no unjudged list, is refused with the sentence', pairLedgers(noAccuracy, B(101, [])).refuse === refused
+    && pairLedgers(A([]), { ...B(101, []), accuracy: { verdict: 'met' } }).refuse === refused, JSON.stringify(pairLedgers(noAccuracy, B(101, [])).refuse));
+
+  // The command.
+  const dir = mkdtempSync(join(tmpdir(), 'bench-verify-pair-unjudged-'));
+  const fa = join(dir, 'a.json');
+  const fb = join(dir, 'b.json');
+  const out = join(dir, 'pair.json');
+  writeFileSync(fa, JSON.stringify(A([builds])));
+  writeFileSync(fb, JSON.stringify(B(105, [])));
+  const BENCH = fileURLToPath(new URL('../bin/bench.mjs', import.meta.url));
+  const text = spawnSync(process.execPath, [BENCH, 'verify', '--pair', fa, '--pair', fb, '--json', out], { encoding: 'utf8', env: { ...process.env, NO_COLOR: '1' }, timeout: 120_000 });
+  let pj = null;
+  try { pj = JSON.parse(readFileSync(out, 'utf8')); } catch { pj = null; }
+  ok('the text says not judged, what the difference would read, and why, by window; --json carries index.unjudged and wouldBe', text.status === 0
+    && /^ {2}BAR {2}±1% on the difference, 95% intervals: not judged \(its difference would read OFF\)/m.test(text.stdout)
+    && text.stdout.includes(`  why: not judged: A: ${builds}`) && pj?.index?.verdict === 'unjudged' && pj.index.wouldBe === 'off'
+    && JSON.stringify(pj.index.unjudged) === JSON.stringify([`A: ${builds}`]), `${text.status} ${text.stdout.slice(0, 700)} ${text.stderr}`);
+  rmSync(dir, { recursive: true, force: true });
 } catch (e) { crashed(e); } })();
 
 // --- one skill id, two hits -------------------------------------------------------
@@ -47152,6 +51186,943 @@ if (on) await (async () => { try {
   const two2 = bench('--window', `${t0 + 1000}..${t0 + 2500}`, '--window', `${t0 + 20_000}..${t0 + 22_000}`, '--replay');
   ok('a replay of two windows is refused: it is one fight', two2.status !== 0 && /--replay plays ONE/.test(two2.stderr + two2.stdout), tail(two2));
   rmSync(dir, { recursive: true, force: true });
+} catch (e) { crashed(e); } })();
+
+// --- the SHEET check, as data ------------------------------------------------------------
+// The SHEET block held the model's sheet to the game's own affix arithmetic
+// (base + the snapshot's affix rows) and printed at most ten rows that were
+// off - and only in the text: `verify --json` returned before it, so a judge
+// reading the JSON never saw the one check that can confirm an item re-bake.
+// No fixture wrote an affix row, so neither output was tested at all. The
+// arithmetic is verify.mjs sheetCheck now, and both outputs are its result.
+group('verify: the SHEET check is in --json as it is in the text - every attribute, a status\'s row out of both sides, a derived one, a clamped one and one the model has no line for said');
+if (on) await (async () => { try {
+  const { sheetCheck, SHEET_TOLERANCE } = await import('../src/verify.mjs');
+  // --- the arithmetic ------------------------------------------------------------------
+  const attrs = [
+    { id: 'Strength', roundUp: true, negativeAllowed: false, scaling: [] },
+    { id: 'SpellPenetrationRating', negativeAllowed: false, scaling: [] },
+    { id: 'Debt', negativeAllowed: true, scaling: [] },
+    { id: 'CritChance', negativeAllowed: false, scaling: [{ from: 'CritChanceRating' }] },
+  ];
+  const base = new Map([['Strength', 33.97]]);
+  const affixes = [
+    { target: 'ETAttribute:Strength', value: 10, source: 'EItem:A' },
+    { target: 'ETAttribute:Strength', value: 5, source: 'EItem:B' },
+    { target: 'ETAttribute:Strength', value: 1000, source: 'ESkill:Some_Status' },
+    { target: 'ETAttribute:SpellPenetrationRating', value: -83, source: 'EItem:A' },
+    { target: 'ETAttribute:Debt', value: -10, source: 'EItem:A' },
+    { target: 'ETAttribute:CritChance', value: 5, source: 'EItem:A' },
+    { target: 'ETAttribute:Made_Up', value: 3, source: 'EItem:A' },
+    { target: '', value: 4, source: 'EItem:Bag' },
+  ];
+  const isStatus = (a) => a.source === 'ESkill:Some_Status';
+  const model = new Map([['Strength', 49], ['SpellPenetrationRating', 0], ['Debt', -10], ['CritChance', 0.1]]);
+  const s = sheetCheck({ affixes, base, model, attrs, isStatus });
+  ok('base plus the affix rows, a status\'s row left out and the sheet\'s rounding applied: Strength 33.97 + 15 reads 49',
+    s?.rows.find((r) => r.attr === 'Strength')?.live === 49 && s.statusRows === 1, JSON.stringify(s?.rows));
+  ok('...an attribute that may go negative is compared negative; one that may not is floored at 0 and said, with the model\'s figure',
+    s?.rows.find((r) => r.attr === 'Debt')?.rel === 0 && JSON.stringify(s.zeroLive) === JSON.stringify([{ attr: 'SpellPenetrationRating', model: 0 }]));
+  ok('...a derived attribute and one the model has no line for are named, not compared, and a row on no attribute is not counted',
+    JSON.stringify(s?.derived) === '["CritChance"]' && JSON.stringify(s.noModel) === '["Made_Up"]' && s.of === 2 && s.within === 2 && s.tolerance === SHEET_TOLERANCE);
+  const offBy = sheetCheck({ affixes, base, model: new Map([...model, ['Strength', 50]]), attrs, isStatus });
+  ok('a model 1/49 above the game is off the 1% line, most negative first', offBy?.within === 1
+    && offBy.rows.map((r) => `${r.attr}:${r.within}`).join() === 'Debt:true,Strength:false' && Math.abs(offBy.rows[1].rel - 1 / 49) < 1e-12);
+  ok('no affix row, no check', sheetCheck({ affixes: [], base, model, attrs }) === null);
+
+  // --- the command -------------------------------------------------------------------
+  const { bootFacts } = await import('../src/capture.mjs');
+  const { dirname } = await import('node:path');
+  const game = dirname(requireBoot());
+  const boot = bootFacts(game);
+  const engine = createEngine({ quiet: true });
+  const slotIds = ['Slot_Weapon1', 'Slot_Head', 'Slot_Chest', 'Slot_Hands', 'Slot_Legs', 'Slot_Feet'];
+  const gear = slotIds.map((slot) => engine.cat.candidates(slot, { aptitude: 'Fighter', charLevel: 25 })[0]).filter(Boolean);
+  const natures = engine.cdb.enumValues('skill', 'nature');
+  const statusSkill = engine.cdb.lines('skill').find((r) => natures[r.nature] === 'Status')?.id;
+  const table = engine.ctx.attrTable.attrs;
+  const derivedAttr = table.find((a) => (a.scaling ?? []).length)?.id;
+  const sheet0 = engine.evaluate(emptyLoadout(engine.cat, 'Warrior', 25), {}).sheet;
+  const base25 = engine.baseStatsFor('Warrior', 25);
+  const clampable = table.find((a) => a.id === 'SpellPenetrationRating' && !a.negativeAllowed && !(a.scaling ?? []).length) ?? null;
+  // Twelve more attributes, each pushed far off: more than the ten the text prints.
+  const far = table.filter((a) => !(a.scaling ?? []).length && sheet0.has(a.id) && !['Strength', 'SpellPenetrationRating'].includes(a.id)).slice(0, 12).map((a) => a.id);
+  ok('premise: gear, a status skill, a derived attribute, the clamped one and twelve more on this install', gear.length >= 5 && !!statusSkill
+    && !!derivedAttr && !!clampable && far.length === 12, `${gear.length} ${statusSkill} ${derivedAttr} ${!!clampable} ${far.length}`);
+  const t0 = Math.max(Date.now(), boot.mtimeMs + 60_000);
+  const HEADER = 'ts_ms,event,source,target,skill_id,amount,crit,stacks,max_stacks,extra';
+  const affix = (i, attr, value, src) => `${t0 + 500},snap_affix,Tester,ETAttribute:${attr},TAttribute_Flat,${value},,,,uid=${i};src=${src}`;
+  const dir = mkdtempSync(join(tmpdir(), 'bench-verify-sheet-'));
+  const log = join(dir, 'sheet.csv');
+  writeFileSync(log, [
+    HEADER,
+    `${t0},session,,,bench-probe,10,,,,probe=v10;boot_bytes=${boot.bytes};boot_mtime_ms=${Math.floor(boot.mtimeMs / 1000) * 1000}`,
+    `${t0 + 500},snap,Tester,,,,,,,level=25;key=k1`,
+    ...gear.map((g) => `${t0 + 500},snap_gear,Tester,,${g.item.id},,,,,upgrade=0;rarity=${g.rarity};level=25`),
+    affix(1, 'Strength', 12, `EItem:${gear[1].item.id}`),
+    affix(2, 'Strength', 900, `ESkill:${statusSkill}`),
+    affix(3, derivedAttr, 5, `EItem:${gear[1].item.id}`),
+    affix(4, 'SpellPenetrationRating', -83, `EItem:${gear[2].item.id}`),
+    ...far.map((a, i) => affix(10 + i, a, 777, `EItem:${gear[2].item.id}`)),
+    ...[1, 2, 3, 4, 5, 6].map((i) => `${t0 + 1000 * i},inflict,Tester,Dummy#3,Not_A_Model_Skill,${90 + i},0,,,affinity=Physical;hits=1;tlvl=1`),
+    '',
+  ].join('\n'));
+  const out = join(dir, 'ledger.json');
+  const run = spawnSync(process.execPath, [fileURLToPath(new URL('../bin/bench.mjs', import.meta.url)), 'verify', '--character', 'Tester', '--class', 'Warrior',
+    '--capture', log, '--target', 'Dummy', '--json', out], { encoding: 'utf8', env: { ...process.env, NO_COLOR: '1' }, timeout: 180_000 });
+  let j = null;
+  try { j = JSON.parse(readFileSync(out, 'utf8')); } catch { j = null; }
+  const head = /^SHEET {2}(\d+)\/(\d+) within 1% of the game's own affix arithmetic$/m.exec(run.stdout);
+  ok('the run prints a SHEET header and writes the same counts as data', run.status === 0 && !!head && j?.sheet?.within === Number(head[1])
+    && j.sheet.of === Number(head[2]), `${run.status}: ${run.stderr.slice(-400)} ${JSON.stringify(j?.sheet ?? null).slice(0, 300)}`);
+  const strength = j?.sheet?.rows.find((r) => r.attr === 'Strength');
+  ok('...Strength is the class base plus the item\'s row, rounded, the status\'s 900 in neither side',
+    strength?.live === Math.round(base25.get('Strength') + 12) && j.sheet.statusRows === 1, JSON.stringify(strength));
+  ok('...the derived attribute and the clamped one are named in the data', j?.sheet?.derived.includes(derivedAttr)
+    && j.sheet.zeroLive.some((z) => z.attr === 'SpellPenetrationRating'), JSON.stringify([j?.sheet?.derived, j?.sheet?.zeroLive]));
+  const off = (j?.sheet?.rows ?? []).filter((r) => !r.within);
+  const printed = [...run.stdout.matchAll(/^ {2}(\w+)\s+(-?[\d.]+)\s+(-?[\d.]+)\s+([+-]?[\d.]+)%$/gm)].map((m) => m[1]);
+  ok('...the text prints the first ten rows that are off, in the data\'s order, and says how many more the data holds',
+    off.length > 10 && JSON.stringify(printed) === JSON.stringify(off.slice(0, 10).map((r) => r.attr))
+      && new RegExp(`\\.\\.\\. and ${off.length - 10} more off by over 1% \\(--json lists every row\\)`).test(run.stdout),
+    `${off.length} off, printed ${printed.join(',')}`);
+  ok('...and every row the data holds is the arithmetic\'s own: rel is model minus game over game, within is |rel| <= 1%',
+    (j?.sheet?.rows ?? []).every((r) => Math.abs(r.rel - (r.model - r.live) / r.live) < 1e-12 && r.within === (Math.abs(r.rel) <= 0.01)));
+  const ex = (n) => fileURLToPath(new URL(`../docs/examples/${n}`, import.meta.url));
+  const imported = spawnSync(process.execPath, [fileURLToPath(new URL('../bin/bench.mjs', import.meta.url)), 'verify', '--capture', ex('combat-log.jsonl'),
+    '--import', ex('sheet-warrior.json'), '--target', 'Dummy', '--json'], { encoding: 'utf8', env: { ...process.env, NO_COLOR: '1' }, timeout: 180_000 });
+  let ij = null;
+  try { ij = JSON.parse(imported.stdout); } catch { ij = null; }
+  ok('a build with no affix row to check says so: sheet null, and the reason', ij !== null && ij.sheet === null && /character sheet, which carries no affix rows/.test(ij.sheetReason ?? ''),
+    JSON.stringify([ij?.sheet, ij?.sheetReason]));
+  rmSync(dir, { recursive: true, force: true });
+} catch (e) { crashed(e); } })();
+
+// --- a row that is not flat is in no SHEET sum ------------------------------------------
+// The SHEET check summed every affix row on an attribute whatever its kind:
+// TAttribute_ARatio 0.5 on Strength read as +0.5 Strength (base 33.97 + 12 +
+// 0.5, shown 46), where the bake takes it as a ratio - and the gaps said of the
+// same row that no check here reads it. Two rows of the 2026-10-13 captures
+// are of that kind (a passive's TAttribute_ARatio 0.1 on Emsei's Armor and on
+// Emsey's MoveSpeedFactor). Base plus a sum is the sheet only where every row
+// on the attribute is flat; one that carries another kind is named, not
+// compared.
+group('verify: an affix row of a kind the bake does not take as flat is in no SHEET sum - the attribute it stands on is named, not compared, in --json and in the text');
+if (on) await (async () => { try {
+  const { sheetCheck } = await import('../src/verify.mjs');
+  const engine = createEngine({ quiet: true });
+  const kindOf = (id) => engine.ctx.affix.kindOf(id);
+  ok('premise: the bake takes TAttribute_Flat as flat, TAttribute_ARatio as an added ratio, and knows no Synthetic_Ratio',
+    kindOf('TAttribute_Flat') === 'flat' && kindOf('TAttribute_ARatio') === 'addRatio' && kindOf('Synthetic_Ratio') == null);
+  const attrs = [{ id: 'Strength', roundUp: true, negativeAllowed: false, scaling: [] }, { id: 'Vitality', roundUp: true, negativeAllowed: false, scaling: [] },
+    { id: 'Faith', roundUp: true, negativeAllowed: false, scaling: [] }];
+  const base = new Map([['Strength', 33.97], ['Vitality', 20], ['Faith', 10]]);
+  const model = new Map([['Strength', 46], ['Vitality', 25], ['Faith', 10]]);
+  const s = sheetCheck({
+    affixes: [
+      { id: 'TAttribute_Flat', target: 'ETAttribute:Strength', value: 12, source: 'EItem:A' },
+      { id: 'TAttribute_ARatio', target: 'ETAttribute:Strength', value: 0.5, source: 'EItem:A' },
+      { id: 'TAttribute_Flat', target: 'ETAttribute:Vitality', value: 5, source: 'EItem:A' },
+      { id: 'Synthetic_Ratio', target: 'ETAttribute:Faith', value: 3, source: 'ESkill:B' },
+    ],
+    base, model, attrs, kindOf,
+  });
+  ok('Strength carries a ratio row: not compared, and named with the row - not 33.97 + 12 + 0.5 read as 46', s && !s.rows.some((r) => r.attr === 'Strength')
+    && JSON.stringify(s.notFlat) === JSON.stringify({ rows: 2, ids: { TAttribute_ARatio: 1, Synthetic_Ratio: 1 }, attrs: { Strength: 1, Faith: 1 } }), JSON.stringify(s));
+  ok('...an id the bake does not know is not flat either (Faith), and an attribute of flat rows alone is compared as before (Vitality 20 + 5)',
+    !s.rows.some((r) => r.attr === 'Faith') && s.rows.find((r) => r.attr === 'Vitality')?.live === 25 && s.of === 1 && s.within === 1, JSON.stringify(s?.rows));
+
+  // The command, on the snapshot that showed it: a piece's ratio row on Strength.
+  const { bootFacts } = await import('../src/capture.mjs');
+  const { dirname } = await import('node:path');
+  const boot = bootFacts(dirname(requireBoot()));
+  const slotIds = ['Slot_Weapon1', 'Slot_Head', 'Slot_Chest', 'Slot_Hands', 'Slot_Legs', 'Slot_Feet'];
+  const gear = slotIds.map((slot) => engine.cat.candidates(slot, { aptitude: 'Fighter', charLevel: 25 })[0]).filter(Boolean);
+  ok('premise: gear', gear.length === 6);
+  const t0 = Math.max(Date.now(), boot.mtimeMs + 60_000);
+  const dir = mkdtempSync(join(tmpdir(), 'bench-verify-sheet-ratio-'));
+  const log = join(dir, 'ratio.csv');
+  writeFileSync(log, [
+    'ts_ms,event,source,target,skill_id,amount,crit,stacks,max_stacks,extra',
+    `${t0},session,,,bench-probe,10,,,,probe=v10;boot_bytes=${boot.bytes};boot_mtime_ms=${Math.floor(boot.mtimeMs / 1000) * 1000}`,
+    `${t0 + 500},snap,Tester,,,,,,,level=25;key=k1`,
+    ...gear.map((g) => `${t0 + 500},snap_gear,Tester,,${g.item.id},,,,,upgrade=0;rarity=${g.rarity};level=25`),
+    `${t0 + 500},snap_affix,Tester,ETAttribute:Strength,TAttribute_Flat,12,,,,uid=1;src=EItem:${gear[1].item.id}`,
+    `${t0 + 500},snap_affix,Tester,ETAttribute:Strength,TAttribute_ARatio,0.5,,,,uid=2;src=EItem:${gear[1].item.id}`,
+    '',
+  ].join('\n'));
+  const out = join(dir, 'ledger.json');
+  const r = spawnSync(process.execPath, [fileURLToPath(new URL('../bin/bench.mjs', import.meta.url)), 'verify', '--character', 'Tester', '--class', 'Warrior', '--capture', log, '--snapshot', '1', '--json', out],
+    { encoding: 'utf8', env: { ...process.env, NO_COLOR: '1' }, timeout: 180_000 });
+  const j = (() => { try { return JSON.parse(readFileSync(out, 'utf8')); } catch { return null; } })();
+  ok('--json: Strength is not among the sheet\'s rows, and the ratio row is in its notFlat with the attribute', r.status === 0 && !!j?.sheet
+    && !j.sheet.rows.some((x) => x.attr === 'Strength') && JSON.stringify(j.sheet.notFlat) === JSON.stringify({ rows: 1, ids: { TAttribute_ARatio: 1 }, attrs: { Strength: 1 } }),
+    `${r.status} ${JSON.stringify(j?.sheet ?? null).slice(0, 400)} ${r.stderr.slice(-300)}`);
+  ok('...the text names it beside the SHEET check, and the gap says it is in no SHEET sum as well as in no bake',
+    /^ {2}1 affix row of a kind that is not flat, in no sum \(TAttribute_ARatio 1\): Strength is not base plus a sum, so not compared$/m.test(r.stdout)
+      && (j?.gaps ?? []).includes('1 affix row a piece applied is of a kind the affix sheet does not call flat, in no piece\'s bake and in no SHEET sum (the attribute it stands on is not compared): TAttribute_ARatio 1'),
+    r.stdout.split('\n').filter((l) => /SHEET|affix row|Strength/.test(l)).join(' | '));
+  rmSync(dir, { recursive: true, force: true });
+} catch (e) { crashed(e); } })();
+
+// --- a snapshot with no fight, and each worn piece ------------------------------------
+// An equip change and a snapshot, with no fight after it, is the cheapest gear
+// measurement there is - and the SHEET check summed affix rows per attribute,
+// so it could not name the piece that was off, and two errors could cancel.
+// The snapshot logs each piece's level and item level, and which piece applied
+// each affix row; the level a piece arrives at was fed in as an input and never
+// tested (Necklace_Z2_Ap logged 17 in every 2026-10-13 Rogue snapshot, the
+// model priced 15). And a snapshot with no damage under it printed a table of
+// lines the model claimed beside nothing.
+group('verify: a snapshot with no fight under it is judged on its sheet and its pieces - each worn piece\'s level, item level and bake against the snapshot\'s own rows');
+if (on) await (async () => { try {
+  const { bootFacts } = await import('../src/capture.mjs');
+  const { dirname } = await import('node:path');
+  const game = dirname(requireBoot());
+  const boot = bootFacts(game);
+  const engine = createEngine({ quiet: true });
+  const C = engine.cat;
+  const slotIds = ['Slot_Weapon1', 'Slot_Head', 'Slot_Chest', 'Slot_Hands', 'Slot_Legs', 'Slot_Feet'];
+  const gear = slotIds.map((slot) => C.candidates(slot, { aptitude: 'Fighter', charLevel: 25 })[0]).filter(Boolean);
+  ok('premise: six pieces of Fighter gear', gear.length === 6, String(gear.length));
+  // What the bench makes of each piece as the snapshot will describe it: the
+  // level it gives one unpinned, the item level at level 25, its bake.
+  const want = gear.map((g, i) => {
+    const item = g.item;
+    const rarity = C.instanceRarity(item, { item: item.id, rarity: g.rarity });
+    const mods = { flat: new Map(), addRatio: new Map(), mulRatio: new Map() };
+    C.contribute(item, slotIds[i], { aptitude: 'Fighter', charLevel: 25, armorReduction: C.armorReductionFor('Fighter'), stars: 0, rarity, level: 25, socketed: [] }, mods);
+    return {
+      item, level: C.instanceLevel(item, { charLevel: 25 }),
+      iLevel: Math.round(10 * C.effectiveLevel(item, { charLevel: 25, stars: 0, rarity, level: 25, socketed: [] })),
+      bake: [...mods.flat].filter(([, v]) => v !== 0),
+    };
+  });
+  ok('premise: the chest bakes something to compare', want[2].bake.length > 0, JSON.stringify(want[2].bake));
+  const t0 = Math.max(Date.now(), boot.mtimeMs + 60_000);
+  const rowsOf = (i, doctor = 0) => want[i].bake.map(([attr, v], k) => `${t0 + 500},snap_affix,Tester,ETAttribute:${attr},TAttribute_Flat,${k === 0 ? v + doctor : v},,,,uid=${i * 100 + k};src=EItem:${want[i].item.id}`);
+  // What is flat is the affix sheet's word (ctx.affix.kindOf, as the bake
+  // reads it), not an id's spelling: InventorySize_Flat ends in _Flat and the
+  // data gives it no attribute kind. A row of it on the chest's own attribute
+  // is not the chest's bake.
+  ok('premise: InventorySize_Flat ends in _Flat and the affix sheet gives it no kind, where TAttribute_Flat is flat',
+    engine.ctx.affix.kindOf('InventorySize_Flat') == null && engine.ctx.affix.kindOf('TAttribute_Flat') === 'flat');
+  const notFlatRow = `${t0 + 500},snap_affix,Tester,ETAttribute:${want[2].bake[0][0]},InventorySize_Flat,7,,,,uid=299;src=EItem:${want[2].item.id}`;
+  const dir = mkdtempSync(join(tmpdir(), 'bench-verify-pieces-'));
+  const log = join(dir, 'pieces.csv');
+  writeFileSync(log, [
+    'ts_ms,event,source,target,skill_id,amount,crit,stacks,max_stacks,extra',
+    `${t0},session,,,bench-probe,10,,,,probe=v10;boot_bytes=${boot.bytes};boot_mtime_ms=${Math.floor(boot.mtimeMs / 1000) * 1000}`,
+    `${t0 + 500},snap,Tester,,,,,,,level=25;key=k1`,
+    // The head logs 10 more item levels than the bench gives it; the hands a
+    // level the bench would not give an unpinned one. The weapon is at
+    // upgrade 2 and the feet Flawless, each logged as the game records the
+    // piece: level x 10 + the rarity's bonus, no star or Flawless in it
+    // (Gear.updateInf@10119, $HItem.getBaseILevel@21155).
+    ...gear.map((g, i) => `${t0 + 500},snap_gear,Tester,,${g.item.id},,,,,upgrade=${i === 0 ? 2 : 0};rarity=${g.rarity};level=${i === 3 ? want[3].level + 2 : 25};ilevel=${want[i].iLevel + (i === 1 ? 10 : 0)}${i === 5 ? ';flawless=1' : ''}`),
+    // The chest's rows are its bake (and a row of a kind that is not flat); the
+    // legs' one point off on their first line. (And a flat row a skill
+    // applied - no piece's - for the sheet to compare: the row that is not
+    // flat stands on the chest's attribute, which the SHEET check then does
+    // not compare.)
+    ...rowsOf(2),
+    notFlatRow,
+    ...rowsOf(4, 1),
+    `${t0 + 500},snap_affix,Tester,ETAttribute:Strength,TAttribute_Flat,5,,,,uid=500;src=ESkill:Not_A_Skill_Here`,
+    '',
+  ].join('\n'));
+  const BENCH = fileURLToPath(new URL('../bin/bench.mjs', import.meta.url));
+  const run = (...a) => spawnSync(process.execPath, [BENCH, 'verify', '--character', 'Tester', '--class', 'Warrior', '--capture', log, '--snapshot', '1', ...a],
+    { encoding: 'utf8', env: { ...process.env, NO_COLOR: '1' }, timeout: 180_000 });
+  let j = null;
+  const r = run('--json');
+  try { j = JSON.parse(r.stdout); } catch { j = null; }
+  const piece = (id) => j?.pieces?.find((p) => p.item === id);
+  ok('a snapshot with nothing under it runs, and says there was no fight', r.status === 0 && j?.noFight === true && Array.isArray(j.pieces) && j.pieces.length === 6,
+    `${r.status} ${r.stderr.slice(-400)}`);
+  ok('...the weapon: logged as the bench makes it - level, item level', piece(gear[0].item.id)?.iLevelAgrees === true && piece(gear[0].item.id).levelAgrees === (want[0].level === 25),
+    JSON.stringify(piece(gear[0].item.id)));
+  const up = engine.ctx.consts.gearUpgradeILevelBonus;
+  const fl = engine.ctx.consts.flawlessILevelBonus;
+  ok('premise: the weapon holds two stars, and a star and Flawless each add item levels to the bake', C.maxStars(gear[0].item, gear[0].rarity) >= 2 && up > 0 && fl > 0,
+    `${C.maxStars(gear[0].item, gear[0].rarity)} ${up} ${fl}`);
+  ok('...at upgrade 2 the record has no star in it, so the logged base agrees - and the bake is made two stars higher', piece(gear[0].item.id)?.logged?.upgrade === 2
+    && piece(gear[0].item.id).model.iLevel === want[0].iLevel && piece(gear[0].item.id).model.bakeILevel === want[0].iLevel + 2 * up, JSON.stringify(piece(gear[0].item.id)));
+  ok('...the Flawless feet: logged at the record, and the check agrees - the bake is made Item_FlawlessILevelBonus higher', piece(gear[5].item.id)?.logged?.flawless === true
+    && piece(gear[5].item.id).iLevelAgrees === true && piece(gear[5].item.id).model.bakeILevel === want[5].iLevel + fl, JSON.stringify(piece(gear[5].item.id)));
+  ok('...the head: an item level 10 above the bench\'s is said, with both', piece(gear[1].item.id)?.iLevelAgrees === false
+    && piece(gear[1].item.id).logged.ilevel === want[1].iLevel + 10 && piece(gear[1].item.id).model.iLevel === want[1].iLevel, JSON.stringify(piece(gear[1].item.id)));
+  ok('...the hands: logged at a level the bench would not give it unpinned, both said', piece(gear[3].item.id)?.levelAgrees === false
+    && piece(gear[3].item.id).logged.level === want[3].level + 2 && piece(gear[3].item.id).model.level === want[3].level, JSON.stringify(piece(gear[3].item.id)));
+  ok('...the chest: its affix rows are its bake, line for line - the InventorySize_Flat row beside them is no part of it', piece(gear[2].item.id)?.bakeAgrees === true
+    && piece(gear[2].item.id).bake.length === want[2].bake.length, JSON.stringify(piece(gear[2].item.id)?.bake));
+  ok('...the legs: one row a point off is named, with both figures', piece(gear[4].item.id)?.bakeAgrees === false
+    && piece(gear[4].item.id).bake.some((b) => b.attr === want[4].bake[0][0] && b.live === want[4].bake[0][1] + 1 && b.model === want[4].bake[0][1]), JSON.stringify(piece(gear[4].item.id)?.bake));
+  ok('...a piece with no affix row logged is not called right or wrong', piece(gear[5].item.id)?.bakeAgrees === null && piece(gear[5].item.id).bake === null);
+  ok('...and the sheet is judged as well', j?.sheet?.of > 0, JSON.stringify(j?.sheet ?? null).slice(0, 200));
+  ok('...its Strength compared, and the chest\'s attribute, which the InventorySize_Flat row stands on, named as not flat and not compared',
+    (j?.sheet?.rows ?? []).some((x) => x.attr === 'Strength') && !(j?.sheet?.rows ?? []).some((x) => x.attr === want[2].bake[0][0])
+      && j?.sheet?.notFlat?.attrs?.[want[2].bake[0][0]] === 1 && j.sheet.notFlat.ids.InventorySize_Flat === 1, JSON.stringify(j?.sheet ?? null).slice(0, 400));
+  const text = run();
+  ok('the printed ledger says there was no fight, prints no damage table, and prints the sheet and the pieces that disagree', text.status === 0
+    && /^no damage row of Tester's in this window: there is no fight to hold the model to/m.test(text.stdout) && !/^SKILL\s+STATUS/m.test(text.stdout)
+    && /^SHEET {2}/m.test(text.stdout) && /^PIECES {2}\d+\/\d+ worn pieces agree with the snapshot/m.test(text.stdout)
+    && new RegExp(`^ {2}Head\\s+${gear[1].item.id}\\s+item level ${want[1].iLevel + 10}, the bench ${want[1].iLevel}`, 'm').test(text.stdout),
+    text.stdout.split('\n').slice(-30).join(' | '));
+  rmSync(dir, { recursive: true, force: true });
+} catch (e) { crashed(e); } })();
+
+// --- an affix row neither check reads is named --------------------------------------
+// The pieces check counted a piece's rows of a kind that is not flat and the
+// ledger never wrote the count; both checks passed over a row whose target is
+// not an attribute without counting it at all. A patch that adds a target kind
+// (a currency, a skill) or an affix kind would be noticed by neither: a
+// snapshot carrying such a row beside an attribute row printed and wrote nothing
+// of it.
+group('verify: an affix row neither check reads is counted and named - one on a target that is not an attribute, by its kind, and a piece\'s of a kind that is not flat - in --json, in the text and in the gaps');
+if (on) await (async () => { try {
+  const { affixTargets } = await import('../src/verify.mjs');
+  // (Target kinds no build has written: invented here.)
+  const counted = affixTargets([
+    { id: 'TAttribute_Flat', target: 'ETAttribute:Strength', value: 12 },
+    { id: 'Synthetic_Affix', target: 'ETSynthetic:Thing', value: 250 },
+    { id: 'Synthetic_Affix', target: 'ETSynthetic:Other', value: 1 },
+    { id: 'Synthetic_Other', target: 'ETSynthetic:Thing', value: 2 },
+    { id: 'Synthetic_Bare', target: 'NoColon', value: 3 },
+    { id: 'Synthetic_None', target: '', value: 4 },
+    { id: 'Synthetic_Proto', target: '__proto__:x', value: 5 },
+  ]);
+  // (With nothing said of the data, every row is open: none is authored.)
+  const all = (rows, ids) => ({ rows, ids, open: { rows, ids }, authored: { rows: 0, ids: {} } });
+  ok('the rows on a target that is not an attribute, by the target\'s kind with the affix ids that wrote them - an attribute row not among them',
+    JSON.stringify(counted) === JSON.stringify({
+      ETSynthetic: all(3, { Synthetic_Affix: 2, Synthetic_Other: 1 }), NoColon: all(1, { Synthetic_Bare: 1 }),
+      '(no target)': all(1, { Synthetic_None: 1 }), ['__proto__']: all(1, { Synthetic_Proto: 1 }),
+    }) && Object.getPrototypeOf(counted) === Object.prototype, JSON.stringify(counted));
+  ok('...and nothing where every row is on an attribute', JSON.stringify(affixTargets([{ id: 'TAttribute_Flat', target: 'ETAttribute:Strength', value: 12 }])) === '{}');
+
+  const { bootFacts } = await import('../src/capture.mjs');
+  const { dirname } = await import('node:path');
+  const boot = bootFacts(dirname(requireBoot()));
+  const engine = createEngine({ quiet: true });
+  const slotIds = ['Slot_Weapon1', 'Slot_Head', 'Slot_Chest', 'Slot_Hands', 'Slot_Legs', 'Slot_Feet'];
+  const gear = slotIds.map((slot) => engine.cat.candidates(slot, { aptitude: 'Fighter', charLevel: 25 })[0]).filter(Boolean);
+  ok('premise: gear, and InventorySize_Flat is a row the affix sheet gives no kind, where TAttribute_Flat is flat', gear.length === 6
+    && engine.ctx.affix.kindOf('InventorySize_Flat') == null && engine.ctx.affix.kindOf('TAttribute_Flat') === 'flat');
+  // The real captures' one such row: a bag's InventorySize_Flat, which its item
+  // row authors with no target, logged with none (src=EItem:LinenBag).
+  const bag = engine.cdb.byId('item').get('LinenBag');
+  ok('premise: LinenBag\'s affix is InventorySize_Flat, on no target', (bag?.affixes ?? []).some((a) => a.ref === 'InventorySize_Flat' && !Object.keys(a.target ?? {}).length),
+    JSON.stringify(bag?.affixes ?? null));
+  const t0 = Math.max(Date.now(), boot.mtimeMs + 60_000);
+  const dir = mkdtempSync(join(tmpdir(), 'bench-verify-affix-unread-'));
+  const log = join(dir, 'unread.csv');
+  writeFileSync(log, [
+    'ts_ms,event,source,target,skill_id,amount,crit,stacks,max_stacks,extra',
+    `${t0},session,,,bench-probe,10,,,,probe=v10;boot_bytes=${boot.bytes};boot_mtime_ms=${Math.floor(boot.mtimeMs / 1000) * 1000}`,
+    `${t0 + 500},snap,Tester,,,,,,,level=25;key=k1`,
+    ...gear.map((g) => `${t0 + 500},snap_gear,Tester,,${g.item.id},,,,,upgrade=0;rarity=${g.rarity};level=25`),
+    `${t0 + 500},snap_affix,Tester,ETAttribute:Strength,TAttribute_Flat,12,,,,uid=1;src=EItem:${gear[1].item.id}`,
+    `${t0 + 500},snap_affix,Tester,ETSynthetic:Thing,Synthetic_Affix,250,,,,uid=2;src=EItem:${gear[1].item.id}`,
+    `${t0 + 500},snap_affix,Tester,ETAttribute:Strength,InventorySize_Flat,7,,,,uid=3;src=EItem:${gear[2].item.id}`,
+    `${t0 + 500},snap_affix,Tester,,InventorySize_Flat,8,,,,uid=4;src=EItem:LinenBag`,
+    '',
+  ].join('\n'));
+  const out = join(dir, 'ledger.json');
+  const r = spawnSync(process.execPath, [fileURLToPath(new URL('../bin/bench.mjs', import.meta.url)), 'verify', '--character', 'Tester', '--class', 'Warrior', '--capture', log, '--snapshot', '1', '--json', out],
+    { encoding: 'utf8', env: { ...process.env, NO_COLOR: '1' }, timeout: 180_000 });
+  const j = (() => { try { return JSON.parse(readFileSync(out, 'utf8')); } catch { return null; } })();
+  ok('--json: the sheet counts the rows on a target that is not an attribute by its kind (the bag\'s as no target, which the data authors so), and the pieces\' row of a kind that is not flat is written with its id',
+    r.status === 0 && j?.noFight === true
+      && JSON.stringify(j.sheet?.otherTargets) === JSON.stringify({
+        ETSynthetic: { rows: 1, ids: { Synthetic_Affix: 1 }, open: { rows: 1, ids: { Synthetic_Affix: 1 } }, authored: { rows: 0, ids: {} } },
+        '(no target)': { rows: 1, ids: { InventorySize_Flat: 1 }, open: { rows: 0, ids: {} }, authored: { rows: 1, ids: { InventorySize_Flat: 1 } } },
+      })
+      && JSON.stringify(j.piecesNotFlat) === JSON.stringify({ rows: 1, ids: { InventorySize_Flat: 1 } }), `${r.status} ${JSON.stringify([j?.sheet?.otherTargets, j?.piecesNotFlat])} ${r.stderr.slice(-300)}`);
+  ok('...the gaps name both, the bag\'s row not among them', (j?.gaps ?? []).includes('the snapshot carries affix rows on targets that are not attributes, which no check here reads and the game\'s data does not explain: '
+      + 'ETSynthetic (1: Synthetic_Affix 1) - nothing in them reached the sheet or the pieces')
+    && (j?.gaps ?? []).includes('1 affix row a piece applied is of a kind the affix sheet does not call flat, in no piece\'s bake and in no SHEET sum (the attribute it stands on is not compared): InventorySize_Flat 1')
+    && !(j?.gaps ?? []).some((g) => /\(no target\)/.test(g)), JSON.stringify(j?.gaps));
+  ok('...and the text prints one line beside each check, the bag\'s row named as the data authors it', /^ {2}1 affix row on a target that is not an attribute, in no sum here: ETSynthetic 1 \(Synthetic_Affix\)$/m.test(r.stdout)
+    && /^ {2}1 affix row the game's data authors with no target, in no sum: InventorySize_Flat 1 - neither the affix nor the item or skill that applied it names one$/m.test(r.stdout)
+    && /^ {2}1 affix row a piece applied is of a kind the affix sheet does not call flat, in no bake here nor in a SHEET sum: InventorySize_Flat 1$/m.test(r.stdout),
+    r.stdout.split('\n').filter((l) => /SHEET|PIECES|affix row/.test(l)).join(' | '));
+  rmSync(dir, { recursive: true, force: true });
+} catch (e) { crashed(e); } })();
+
+// --- a row the data authors with no target is not a gap ------------------------------
+// Every real snapshot carries five rows of a bag's InventorySize_Flat with an
+// empty target, and the group above made each of them a gap and a warning on
+// every real verify - a gap meant to flag a target kind a patch adds. The data
+// explains them: the affix row names no target and the bag lists it with none.
+// And an affix row no check reads was footnoted "arrives as MISSING", which it
+// does not: the game applied it, so one that bears on damage is in the hits.
+group('verify: an affix row the game\'s data authors with no target - a bag\'s InventorySize_Flat - is named as such and is no gap; one the data does not explain stays a gap, said to move PER-HIT, not MISSING');
+if (on) await (async () => { try {
+  const { affixTargets, authoredNoTarget } = await import('../src/verify.mjs');
+  const engine = createEngine({ quiet: true });
+  const data = engine.cat.cdb;
+  const affixRow = data.byId('affix');
+  const noTarget = (e) => !Object.values(e?.target ?? {}).some((v) => v != null);
+  // (Every item the data has that lists InventorySize_Flat, and one that lists TAttribute_Flat.)
+  const bags = data.lines('item').filter((it) => (it.affixes ?? []).some((e) => e.ref === 'InventorySize_Flat')).map((it) => it.id);
+  const sword = data.lines('item').find((it) => (it.affixes ?? []).some((e) => e.ref === 'TAttribute_Flat' && !noTarget(e)))?.id;
+  const plain = data.lines('item').find((it) => it.affixes?.length && !(it.affixes ?? []).some((e) => e.ref === 'InventorySize_Flat'))?.id;
+  // (A skill that lists an affix the data gives no target, with none.)
+  const skill = data.lines('skill').find((s) => (s.affixes ?? []).some((e) => affixRow.get(e.ref) && affixRow.get(e.ref).target == null && noTarget(e)));
+  const skillAffix = skill?.affixes.find((e) => affixRow.get(e.ref)?.target == null && noTarget(e))?.ref;
+  ok('premise: InventorySize_Flat\'s affix row names no target and LinenBag lists it with none; TAttribute_Flat\'s names one; an item and a skill to hold it to',
+    affixRow.get('InventorySize_Flat') && affixRow.get('InventorySize_Flat').target == null && bags.includes('LinenBag')
+      && (data.byId('item').get('LinenBag').affixes ?? []).every((e) => e.ref !== 'InventorySize_Flat' || noTarget(e))
+      && affixRow.get('TAttribute_Flat')?.target != null && !!sword && !!plain && !!skillAffix,
+    JSON.stringify({ bags, sword, plain, skill: skill?.id, skillAffix }));
+  const by = authoredNoTarget(data);
+  const row = (id, source, target = '') => ({ id, target, value: 8, source });
+  ok('a bag\'s InventorySize_Flat with no target, from every item the data has that lists it: authored so', bags.length > 0 && bags.every((b) => by(row('InventorySize_Flat', `EItem:${b}`))), bags.join());
+  ok('...and a skill\'s affix the data gives no target, from that skill: authored so', by(row(skillAffix, `ESkill:${skill?.id}`)));
+  ok('the same affix from an item that does not list it, or from an item the data does not have, or with no source: not explained',
+    !by(row('InventorySize_Flat', `EItem:${plain}`)) && !by(row('InventorySize_Flat', 'EItem:No_Such_Item_Here')) && !by(row('InventorySize_Flat', null)));
+  ok('...an affix whose row names a target, logged with none: not explained', !by(row('TAttribute_Flat', `EItem:${sword}`)));
+  ok('...an affix the data does not have, or a row logged with a target: not explained',
+    !by(row('No_Such_Affix_Here', 'EItem:LinenBag')) && !by(row('InventorySize_Flat', 'EItem:LinenBag', 'ETSynthetic:x')));
+  const split = affixTargets([
+    row('InventorySize_Flat', 'EItem:LinenBag'), row('InventorySize_Flat', 'EItem:LinenBag'),
+    row('InventorySize_Flat', `EItem:${plain}`), row('Synthetic_Affix', 'EItem:LinenBag', 'ETSynthetic:x'),
+    { id: 'TAttribute_Flat', target: 'ETAttribute:Strength', value: 12, source: `EItem:${sword}` },
+  ], { authored: by });
+  ok('affixTargets splits each kind: the rows the data authors with no target, and the open rest - a row on another target kind always open',
+    JSON.stringify(split) === JSON.stringify({
+      '(no target)': { rows: 3, ids: { InventorySize_Flat: 3 }, open: { rows: 1, ids: { InventorySize_Flat: 1 } }, authored: { rows: 2, ids: { InventorySize_Flat: 2 } } },
+      ETSynthetic: { rows: 1, ids: { Synthetic_Affix: 1 }, open: { rows: 1, ids: { Synthetic_Affix: 1 } }, authored: { rows: 0, ids: {} } },
+    }), JSON.stringify(split));
+
+  // The command, on a snapshot with two bag rows the data explains and one row it does not.
+  const { bootFacts } = await import('../src/capture.mjs');
+  const { dirname } = await import('node:path');
+  const boot = bootFacts(dirname(requireBoot()));
+  const slotIds = ['Slot_Weapon1', 'Slot_Head', 'Slot_Chest', 'Slot_Hands', 'Slot_Legs', 'Slot_Feet'];
+  const gear = slotIds.map((slot) => engine.cat.candidates(slot, { aptitude: 'Fighter', charLevel: 25 })[0]).filter(Boolean);
+  ok('premise: gear, and its chest piece does not list InventorySize_Flat', gear.length === 6
+    && !(data.byId('item').get(gear[2].item.id)?.affixes ?? []).some((e) => e.ref === 'InventorySize_Flat'));
+  const t0 = Math.max(Date.now(), boot.mtimeMs + 60_000);
+  const dir = mkdtempSync(join(tmpdir(), 'bench-verify-affix-authored-'));
+  const log = join(dir, 'authored.csv');
+  writeFileSync(log, [
+    'ts_ms,event,source,target,skill_id,amount,crit,stacks,max_stacks,extra',
+    `${t0},session,,,bench-probe,10,,,,probe=v10;boot_bytes=${boot.bytes};boot_mtime_ms=${Math.floor(boot.mtimeMs / 1000) * 1000}`,
+    `${t0 + 500},snap,Tester,,,,,,,level=25;key=k1`,
+    ...gear.map((g) => `${t0 + 500},snap_gear,Tester,,${g.item.id},,,,,upgrade=0;rarity=${g.rarity};level=25`),
+    `${t0 + 500},snap_affix,Tester,ETAttribute:Strength,TAttribute_Flat,12,,,,uid=1;src=EItem:${gear[1].item.id}`,
+    `${t0 + 500},snap_affix,Tester,,InventorySize_Flat,8,,,,uid=2;src=EItem:LinenBag`,
+    `${t0 + 500},snap_affix,Tester,,InventorySize_Flat,8,,,,uid=3;src=EItem:LinenBag`,
+    `${t0 + 500},snap_affix,Tester,,InventorySize_Flat,8,,,,uid=4;src=EItem:${gear[2].item.id}`,
+    '',
+  ].join('\n'));
+  const out = join(dir, 'ledger.json');
+  const r = spawnSync(process.execPath, [fileURLToPath(new URL('../bin/bench.mjs', import.meta.url)), 'verify', '--character', 'Tester', '--class', 'Warrior', '--capture', log, '--snapshot', '1', '--json', out],
+    { encoding: 'utf8', env: { ...process.env, NO_COLOR: '1' }, timeout: 180_000 });
+  const j = (() => { try { return JSON.parse(readFileSync(out, 'utf8')); } catch { return null; } })();
+  ok('--json: the two bag rows authored, the third open, in the sheet\'s otherTargets', r.status === 0
+    && JSON.stringify(j?.sheet?.otherTargets) === JSON.stringify({
+      '(no target)': { rows: 3, ids: { InventorySize_Flat: 3 }, open: { rows: 1, ids: { InventorySize_Flat: 1 } }, authored: { rows: 2, ids: { InventorySize_Flat: 2 } } },
+    }), `${r.status} ${JSON.stringify(j?.sheet?.otherTargets)} ${r.stderr.slice(-300)}`);
+  const gap = 'the snapshot carries affix rows on targets that are not attributes, which no check here reads and the game\'s data does not explain: (no target) (1: InventorySize_Flat 1) - nothing in them reached the sheet or the pieces';
+  ok('...the gap counts the open row alone', (j?.gaps ?? []).includes(gap) && (j?.gaps ?? []).filter((g) => /affix rows on targets/.test(g)).length === 1, JSON.stringify(j?.gaps));
+  ok('...the text warns of the open row, and names the two as the data authors them', /^ {2}1 affix row on a target that is not an attribute, in no sum here: \(no target\) 1 \(InventorySize_Flat\)$/m.test(r.stdout)
+    && /^ {2}2 affix rows the game's data authors with no target, in no sum: InventorySize_Flat 2 - neither the affix nor the item or skill that applied it names one$/m.test(r.stdout),
+    r.stdout.split('\n').filter((l) => /affix row/.test(l)).join(' | '));
+  // (The JSON says which gaps are in the hits, as the text's own sentence does.)
+  ok('...--json lists that gap in gapsInHits, the affix rows the game applied, and no gap of what the dump cannot see',
+    JSON.stringify(j?.gapsInHits) === JSON.stringify((j?.gaps ?? []).filter((g) => g === gap || /a piece applied is of a kind the affix sheet does not call flat/.test(g)))
+      && (j?.gapsInHits ?? []).includes(gap) && !(j?.gapsInHits ?? []).some((g) => /recorded no|not captured|not read|rank/.test(g)),
+    JSON.stringify([j?.gapsInHits, j?.gaps]));
+  // Printed under its own consequence: PER-HIT, after the MISSING sentence of the other gaps (if any).
+  const lines = r.stdout.split('\n');
+  const at = lines.indexOf(`  - ${gap}`);
+  const missing = lines.findIndex((l) => /Damage from any of these arrives as MISSING/.test(l));
+  // (This snapshot has no fight under it: the sentence says it holds no hit -
+  // the next group holds the one a window with a fight prints.)
+  ok('...and the gap is printed under its own sentence - on this window with no fight, that it holds no hit, and that under a fight it moves PER-HIT, not MISSING - never under the MISSING one',
+    j?.noFight === true && at > 0 && /^ {2}An affix row no check here reads was applied by the game all the same\. This$/.test(lines[at + 1] ?? '')
+      && /^ {2}window holds no hit, so nothing here moved with it; under a fight, one that$/.test(lines[at + 2] ?? '')
+      && /^ {2}bears on damage is in the hits and moves PER-HIT, not MISSING\.$/.test(lines[at + 3] ?? '')
+      && (missing === -1 || missing < at), lines.slice(Math.max(0, at - 4), at + 5).join(' | '));
+  rmSync(dir, { recursive: true, force: true });
+} catch (e) { crashed(e); } })();
+
+// --- the consequence of an unread affix row, by whether the window has hits ----------
+// The gaps an affix row no check reads were printed under "one that bears on
+// damage is in the window's hits and moves PER-HIT ... a window OFF while one
+// stands may be that affix" - on a snapshot with no fight under it as well,
+// which holds no hit and has no window to be OFF. And the same sentence said
+// "no check here reads" of a piece's ratio row which the SHEET check summed as
+// flat (the group after the SHEET one holds that sum).
+group('verify: an unread affix row\'s consequence is said of the window\'s hits only where it has some - a snapshot with no fight says it holds none');
+if (on) await (async () => { try {
+  const { bootFacts } = await import('../src/capture.mjs');
+  const { dirname } = await import('node:path');
+  const boot = bootFacts(dirname(requireBoot()));
+  const engine = createEngine({ quiet: true });
+  const slotIds = ['Slot_Weapon1', 'Slot_Head', 'Slot_Chest', 'Slot_Hands', 'Slot_Legs', 'Slot_Feet'];
+  const gear = slotIds.map((slot) => engine.cat.candidates(slot, { aptitude: 'Fighter', charLevel: 25 })[0]).filter(Boolean);
+  ok('premise: gear', gear.length === 6);
+  const t0 = Math.max(Date.now(), boot.mtimeMs + 60_000);
+  const dir = mkdtempSync(join(tmpdir(), 'bench-verify-affix-consequence-'));
+  // One row on a target kind no build has written (invented), so the gap stands.
+  const head = [
+    'ts_ms,event,source,target,skill_id,amount,crit,stacks,max_stacks,extra',
+    `${t0},session,,,bench-probe,10,,,,probe=v10;boot_bytes=${boot.bytes};boot_mtime_ms=${Math.floor(boot.mtimeMs / 1000) * 1000}`,
+    `${t0 + 500},snap,Tester,,,,,,,level=25;key=k1`,
+    ...gear.map((g) => `${t0 + 500},snap_gear,Tester,,${g.item.id},,,,,upgrade=0;rarity=${g.rarity};level=25`),
+    `${t0 + 500},snap_affix,Tester,ETAttribute:Strength,TAttribute_Flat,12,,,,uid=1;src=EItem:${gear[1].item.id}`,
+    `${t0 + 500},snap_affix,Tester,ETSynthetic:Thing,Synthetic_Affix,250,,,,uid=2;src=EItem:${gear[1].item.id}`,
+  ];
+  const fight = [1, 2, 3, 4, 5, 6].map((i) => `${t0 + 1000 * i},inflict,Tester,Dummy#3,Not_A_Model_Skill,${90 + i},0,,,affinity=Physical;hits=1;tlvl=1`);
+  const gapRe = /^ {2}- the snapshot carries affix rows on targets that are not attributes, which no check here reads/;
+  for (const [name, rows] of [['no fight', []], ['a fight', fight]]) {
+    const log = join(dir, `${name.replace(' ', '-')}.csv`);
+    writeFileSync(log, [...head, ...rows, ''].join('\n'));
+    const out = join(dir, `${name.replace(' ', '-')}.json`);
+    const r = spawnSync(process.execPath, [fileURLToPath(new URL('../bin/bench.mjs', import.meta.url)), 'verify', '--character', 'Tester', '--class', 'Warrior', '--capture', log,
+      '--snapshot', '1', ...(rows.length ? ['--target', 'Dummy'] : []), '--json', out], { encoding: 'utf8', env: { ...process.env, NO_COLOR: '1' }, timeout: 180_000 });
+    const j = (() => { try { return JSON.parse(readFileSync(out, 'utf8')); } catch { return null; } })();
+    const lines = r.stdout.split('\n');
+    const at = lines.findIndex((l) => gapRe.test(l));
+    const said = lines.slice(at + 1, at + 4).join('\n');
+    ok(`${name}: the window ${rows.length ? 'has' : 'has no'} fight, and the gap stands in gapsInHits`, r.status === 0 && j?.noFight === !rows.length && at > 0
+      && (j?.gapsInHits ?? []).length === 1, `${r.status} ${JSON.stringify([j?.noFight, j?.gapsInHits])} ${r.stderr.slice(-300)}`);
+    if (rows.length) {
+      ok('...under a fight: the row is in the window\'s hits, moves PER-HIT, and a window OFF beside it may be that affix',
+        said === '  An affix row no check here reads was applied by the game all the same: one\n'
+          + '  that bears on damage is in the window\'s hits and moves PER-HIT, not MISSING,\n'
+          + '  so a window OFF while one stands may be that affix rather than the formula.', said);
+    } else {
+      ok('...with no fight: the window holds no hit, nothing moved with the row, and it is not said to be in the window\'s hits',
+        said === '  An affix row no check here reads was applied by the game all the same. This\n'
+          + '  window holds no hit, so nothing here moved with it; under a fight, one that\n'
+          + '  bears on damage is in the hits and moves PER-HIT, not MISSING.'
+          && !/window's hits|a window OFF while one stands/.test(said), said);
+    }
+  }
+  rmSync(dir, { recursive: true, force: true });
+} catch (e) { crashed(e); } })();
+
+// --- the pieces check, held to what the game logged ----------------------------------
+// The no-fight group above builds what it expects with the same catalog calls the check
+// makes, so a wrong item level would pass both. These rows are the 2026-10-13
+// Rogue's own, copied from its capture as the probe wrote them: every Rare
+// piece at level 25 logged item level 260, and the level-17 Uncommon necklace
+// 170 - numbers the game wrote, which the check must reproduce, not recompute.
+group('verify: the pieces check reproduces the item levels the game logged - rows copied from the 2026-10-13 capture');
+if (on) await (async () => { try {
+  const { bootFacts } = await import('../src/capture.mjs');
+  const { dirname } = await import('node:path');
+  const boot = bootFacts(dirname(requireBoot()));
+  ok('premise: this install gives Rare the item-level bonus the recording build did (10), and Uncommon none - the rows below were logged under those',
+    cdb.byId('rarity').get('Rare')?.props?.iLevelBonus === 10 && (cdb.byId('rarity').get('Uncommon')?.props?.iLevelBonus ?? 0) === 0);
+  // As the probe wrote them on 2026-10-13 (skill_id, then extra), under another name.
+  const logged = [
+    ['Daggers_Demondash', 'upgrade=3;level=25;rarity=Epic;ilevel=300'],
+    ['Daggers_DuplicatePoison', 'upgrade=4;level=25;rarity=Legendary;ilevel=320'],
+    ['Head_RManfish_Ass', 'upgrade=0;level=25;rarity=Rare;ilevel=260'],
+    ['Necklace_Z2_Ap', 'upgrade=0;level=17;rarity=Uncommon;ilevel=170'],
+    ['Shoulders_RKobold_Ass', 'upgrade=0;level=25;rarity=Rare;ilevel=260'],
+    ['Chest_RDemon_Ass', 'upgrade=0;level=25;rarity=Rare;ilevel=260'],
+    ['Back_RKobold_Ass', 'upgrade=0;level=25;rarity=Rare;ilevel=260'],
+    ['Hands_RManfish_Ass', 'upgrade=0;level=25;rarity=Rare;ilevel=260'],
+    ['Waist_RKobold_Ass', 'upgrade=0;level=25;rarity=Rare;ilevel=260'],
+    ['Legs_RBee_Ass', 'upgrade=0;level=25;rarity=Rare;ilevel=260'],
+    ['Feet_RCrimson_Ass', 'upgrade=0;level=25;rarity=Rare;ilevel=260'],
+    ['Trinket_Demon', 'upgrade=0;level=25;rarity=Rare;ilevel=260'],
+  ];
+  const t0 = Math.max(Date.now(), boot.mtimeMs + 60_000);
+  const dir = mkdtempSync(join(tmpdir(), 'bench-verify-logged-'));
+  const log = join(dir, 'logged.csv');
+  writeFileSync(log, [
+    'ts_ms,event,source,target,skill_id,amount,crit,stacks,max_stacks,extra',
+    `${t0},session,,,bench-probe,10,,,,probe=v10;boot_bytes=${boot.bytes};boot_mtime_ms=${Math.floor(boot.mtimeMs / 1000) * 1000}`,
+    `${t0 + 500},snap,Tester,,,,,,,level=25;key=k1`,
+    ...logged.map(([id, extra]) => `${t0 + 500},snap_gear,Tester,,${id},,,,,${extra}`),
+    '',
+  ].join('\n'));
+  const BENCH = fileURLToPath(new URL('../bin/bench.mjs', import.meta.url));
+  const r = spawnSync(process.execPath, [BENCH, 'verify', '--character', 'Tester', '--class', 'Rogue', '--capture', log, '--snapshot', '1', '--json'],
+    { encoding: 'utf8', env: { ...process.env, NO_COLOR: '1' }, timeout: 180_000 });
+  let j = null;
+  try { j = JSON.parse(r.stdout); } catch { j = null; }
+  const piece = (id) => j?.pieces?.find((p) => p.item === id);
+  const rare = logged.filter(([, x]) => /rarity=Rare/.test(x)).map(([id]) => id);
+  ok('every Rare piece logged at level 25 and item level 260: the check gives 260 and agrees', r.status === 0 && rare.length === 9
+    && rare.every((id) => piece(id)?.logged?.ilevel === 260 && piece(id).model.iLevel === 260 && piece(id).iLevelAgrees === true),
+    `${r.status} ${JSON.stringify(rare.map((id) => [id, piece(id)?.model?.iLevel, piece(id)?.iLevelAgrees]))} ${r.stderr.slice(-300)}`);
+  ok('...and the necklace logged at level 17 and item level 170: 170 at that level', piece('Necklace_Z2_Ap')?.logged?.level === 17
+    && piece('Necklace_Z2_Ap').model.iLevel === 170 && piece('Necklace_Z2_Ap').iLevelAgrees === true, JSON.stringify(piece('Necklace_Z2_Ap')));
+  // The two upgraded daggers. The game records a piece at its level x 10 + its
+  // rarity's iLevelBonus and nothing else (Gear.updateInf@10119 ops 2-12,
+  // $HItem.getBaseILevel@21155): no star, Flawless or socket. So the model's
+  // record is 250 + this install's Epic or Legendary bonus, and what the game
+  // logged differs from it by exactly what the patch moved: the recording
+  // build's bonus less this one's. The recording build's are Epic 50 and
+  // Legendary 70 - the accepted fingerprint's rarity rows, which hash the same
+  // as custody build 25632706's.
+  const bonus = (r) => cdb.byId('rarity').get(r)?.props?.iLevelBonus ?? 0;
+  const recording = { Epic: 50, Legendary: 70 };
+  for (const [id, rarity] of [['Daggers_Demondash', 'Epic'], ['Daggers_DuplicatePoison', 'Legendary']]) {
+    const p = piece(id);
+    ok(`${id}, ${rarity} at upgrade ${p?.logged?.upgrade}: the record is 250 + this install's ${rarity} bonus (${bonus(rarity)}), with no star and no socket in it`,
+      p?.model?.iLevel === 250 + bonus(rarity) && p.logged.upgrade > 0, JSON.stringify(p));
+    ok(`...and logged minus the model is the recording build's ${rarity} bonus less this install's (${recording[rarity]} - ${bonus(rarity)}): the patch's, and nothing else`,
+      p?.logged?.ilevel - p?.model?.iLevel === recording[rarity] - bonus(rarity), JSON.stringify(p));
+  }
+  // The 2026-10-13 Priest's spear, as the probe wrote it: Rare, upgrade 3,
+  // logged at 260 - which the stars would have made 290.
+  const priest = join(dir, 'priest.csv');
+  writeFileSync(priest, [
+    'ts_ms,event,source,target,skill_id,amount,crit,stacks,max_stacks,extra',
+    `${t0},session,,,bench-probe,10,,,,probe=v10;boot_bytes=${boot.bytes};boot_mtime_ms=${Math.floor(boot.mtimeMs / 1000) * 1000}`,
+    `${t0 + 500},snap,Tester,,,,,,,level=25;key=k1`,
+    ...[
+      ['Spear_Eruption', 'upgrade=3;level=25;rarity=Rare;ilevel=260'],
+      ['Head_RCrimson_Cle', 'upgrade=0;level=25;rarity=Rare;ilevel=260'],
+      ['Chest_RManfish_Cle', 'upgrade=0;level=25;rarity=Rare;ilevel=260'],
+      ['Hands_RBee_Cle', 'upgrade=0;level=25;rarity=Rare;ilevel=260'],
+      ['Legs_RCrimson_Cle', 'upgrade=0;level=25;rarity=Rare;ilevel=260'],
+      ['Feet_RBee_Cle', 'upgrade=0;level=25;rarity=Rare;ilevel=260'],
+    ].map(([id, extra]) => `${t0 + 500},snap_gear,Tester,,${id},,,,,${extra}`),
+    '',
+  ].join('\n'));
+  const rp = spawnSync(process.execPath, [BENCH, 'verify', '--character', 'Tester', '--class', 'Priest', '--capture', priest, '--snapshot', '1', '--json'],
+    { encoding: 'utf8', env: { ...process.env, NO_COLOR: '1' }, timeout: 180_000 });
+  let jp = null;
+  try { jp = JSON.parse(rp.stdout); } catch { jp = null; }
+  const spear = jp?.pieces?.find((x) => x.item === 'Spear_Eruption');
+  ok('Spear_Eruption, Rare at upgrade 3 and logged at 260: the check gives 260 and agrees - the stars are in the bake\'s item level, not the record',
+    rp.status === 0 && spear?.logged?.upgrade === 3 && spear.model.iLevel === 260 && spear.iLevelAgrees === true && spear.model.bakeILevel > 260,
+    `${rp.status} ${JSON.stringify(spear)} ${rp.stderr.slice(-300)}`);
+  rmSync(dir, { recursive: true, force: true });
+} catch (e) { crashed(e); } })();
+
+// --- the rank a weapon skill was priced at -------------------------------------------
+// A script that opens `if (rank >= 3)` is invisible below it, and a weapon skill
+// the character holds no rank for is rank 1 (Progress.getWeaponSkillRank@9384
+// answers 1 for a skill it has no entry for). No snapshot row, dump or combat
+// log records a rank, so verify priced every weapon skill at the default 3 -
+// 6 to 39% of the model's dps on the 2026-10-13 characters - and said nothing:
+// the snapshot's gaps named conduits and consumables, never the rank.
+group('verify: the rank a weapon skill is priced at, and where it came from, is said - and a source that records none names the gap');
+if (on) await (async () => { try {
+  const { bootFacts } = await import('../src/capture.mjs');
+  const { dirname } = await import('node:path');
+  const game = dirname(requireBoot());
+  const boot = bootFacts(game);
+  const engine = createEngine({ quiet: true });
+  const max = engine.ctx.consts.weaponSkillMaxRank;
+  // The gap, in both readers, worded by the rank that applies.
+  const snapOf = (gear) => ({ actor: 'Tester', ts: 1, level: 25, gear, talents: [], arsenals: [], attrs: {}, hattrs: {}, sheet: {}, affixes: [], sockets: [], errors: [] });
+  const g0 = engine.cat.candidates('Slot_Weapon1', { aptitude: 'Fighter', charLevel: 25 })[0];
+  const fromDefault = fromSnapshot(cat, snapOf([{ kind: g0.item.id, level: 25, upgrade: 0, rarity: g0.rarity }]), { unit: 'Warrior', rank: { value: max, from: 'default' } });
+  const fromFlag = fromSnapshot(cat, snapOf([{ kind: g0.item.id, level: 25, upgrade: 0, rarity: g0.rarity }]), { unit: 'Warrior', rank: { value: 1, from: 'flag' } });
+  ok('a snapshot names the rank as in no row this bench reads, with the default that applies, or the --rank typed',
+    fromDefault.gaps.includes(`no weapon-skill rank is in a field this bench reads - the bench's default rank (${max}) applies`)
+      && fromFlag.gaps.includes('no weapon-skill rank is in a field this bench reads - --rank 1 applies'), JSON.stringify([fromDefault.gaps, fromFlag.gaps]));
+  const { toLoadout } = await import('../src/inventory.mjs');
+  const dumped = toLoadout(cat, { character: 'Tester', inventory: { equipped: [{ kind: g0.item.id, level: 25, upgrade: 0, rarity: -1 }] }, jobs: null },
+    { unit: 'Warrior', level: 25, rank: { value: max, from: 'default' } });
+  ok('...and so does a modkit dump', dumped.gaps.includes(`weapon-skill ranks are not recorded - the bench's default rank (${max}) applies`), JSON.stringify(dumped.gaps));
+
+  // The command.
+  const slotIds = ['Slot_Weapon1', 'Slot_Head', 'Slot_Chest', 'Slot_Hands', 'Slot_Legs', 'Slot_Feet'];
+  const gear = slotIds.map((slot) => engine.cat.candidates(slot, { aptitude: 'Fighter', charLevel: 25 })[0]).filter(Boolean);
+  const t0 = Math.max(Date.now(), boot.mtimeMs + 60_000);
+  const dir = mkdtempSync(join(tmpdir(), 'bench-verify-rank-'));
+  const log = join(dir, 'rank.csv');
+  writeFileSync(log, [
+    'ts_ms,event,source,target,skill_id,amount,crit,stacks,max_stacks,extra',
+    `${t0},session,,,bench-probe,10,,,,probe=v10;boot_bytes=${boot.bytes};boot_mtime_ms=${Math.floor(boot.mtimeMs / 1000) * 1000}`,
+    `${t0 + 500},snap,Tester,,,,,,,level=25;key=k1`,
+    ...gear.map((g) => `${t0 + 500},snap_gear,Tester,,${g.item.id},,,,,upgrade=0;rarity=${g.rarity};level=25`),
+    ...[1, 2, 3, 4].map((i) => `${t0 + 1000 * i},inflict,Tester,Dummy#3,Not_A_Model_Skill,${90 + i},0,,,affinity=Physical;hits=1;tlvl=1`),
+    '',
+  ].join('\n'));
+  const BENCH = fileURLToPath(new URL('../bin/bench.mjs', import.meta.url));
+  const run = (...a) => spawnSync(process.execPath, [BENCH, 'verify', ...a], { encoding: 'utf8', env: { ...process.env, NO_COLOR: '1' }, timeout: 180_000 });
+  const asJson = (r) => { try { return JSON.parse(r.stdout); } catch { return null; } };
+  const plain = run('--character', 'Tester', '--class', 'Warrior', '--capture', log, '--target', 'Dummy');
+  const plainJ = asJson(run('--character', 'Tester', '--class', 'Warrior', '--capture', log, '--target', 'Dummy', '--json'));
+  ok('the ledger says the rank priced, of how many, and that it is the default because the snapshot holds no rank row the bench reads',
+    plain.status === 0 && new RegExp(`^rank: the \\d+ weapon skills? this build holds (is|are) priced at rank ${max} of ${max}, the bench's default - the snapshot holds no rank in a field this bench reads, and`, 'm').test(plain.stdout)
+      && plainJ?.rank?.value === max && plainJ.rank.from === 'default' && plainJ.rank.held.length > 0 && JSON.stringify(plainJ.rank.unread) === '[]'
+      && plainJ.gaps.includes(`no weapon-skill rank is in a field this bench reads - the bench's default rank (${max}) applies`), `${plain.status} ${JSON.stringify(plainJ?.rank)}`);
+  const typed = asJson(run('--character', 'Tester', '--class', 'Warrior', '--capture', log, '--target', 'Dummy', '--rank', '1', '--json'));
+  ok('...a typed --rank is said as typed', typed?.rank?.value === 1 && typed.rank.from === 'flag' && typed.gaps.includes('no weapon-skill rank is in a field this bench reads - --rank 1 applies'),
+    JSON.stringify(typed?.rank));
+  const ex = (n) => fileURLToPath(new URL(`../docs/examples/${n}`, import.meta.url));
+  const sheetRun = run('--capture', ex('combat-log.jsonl'), '--import', ex('sheet-warrior.json'), '--target', 'Dummy');
+  ok('...and a sheet that records the ranks is said to', sheetRun.status === 0 && /^rank: .* priced at rank \d of \d, as .*sheet-warrior\.json records it$/m.test(sheetRun.stdout),
+    sheetRun.stdout.split('\n').filter((l) => /^rank:/.test(l)).join(' | ') || sheetRun.stderr.slice(-300));
+  rmSync(dir, { recursive: true, force: true });
+} catch (e) { crashed(e); } })();
+
+// The ledger said "a weapon not yet mastered (one just bought starts at rank 1)".
+// The game keeps a rank per SKILL id - Progress.getWeaponSkillRank reads
+// this.weaponSkills.map by the skill's id and answers 1 only where it has no
+// entry, and its caller Progress.getSkillRank raises it to a reputation's rank
+// (the sentence credited that raise to getWeaponSkillRank) - so a bought copy of a
+// weapon whose skills the character has ranked keeps those ranks. A planner
+// taking the sentence at its word priced such a copy at --rank 1, too low.
+group('verify: the rank sentence says a rank is kept per skill - rank 1 only for a skill the character holds no rank for - and not that a bought weapon starts at rank 1');
+if (on) await (async () => { try {
+  const { bootFacts } = await import('../src/capture.mjs');
+  const { dirname } = await import('node:path');
+  const boot = bootFacts(dirname(requireBoot()));
+  const engine = createEngine({ quiet: true });
+  const slotIds = ['Slot_Weapon1', 'Slot_Head', 'Slot_Chest', 'Slot_Hands', 'Slot_Legs', 'Slot_Feet'];
+  const gear = slotIds.map((slot) => engine.cat.candidates(slot, { aptitude: 'Fighter', charLevel: 25 })[0]).filter(Boolean);
+  const t0 = Math.max(Date.now(), boot.mtimeMs + 60_000);
+  const dir = mkdtempSync(join(tmpdir(), 'bench-verify-rank-said-'));
+  const log = join(dir, 'rank.csv');
+  writeFileSync(log, [
+    'ts_ms,event,source,target,skill_id,amount,crit,stacks,max_stacks,extra',
+    `${t0},session,,,bench-probe,10,,,,probe=v10;boot_bytes=${boot.bytes};boot_mtime_ms=${Math.floor(boot.mtimeMs / 1000) * 1000}`,
+    `${t0 + 500},snap,Tester,,,,,,,level=25;key=k1`,
+    ...gear.map((g) => `${t0 + 500},snap_gear,Tester,,${g.item.id},,,,,upgrade=0;rarity=${g.rarity};level=25`),
+    ...[1, 2, 3, 4].map((i) => `${t0 + 1000 * i},inflict,Tester,Dummy#3,Not_A_Model_Skill,${90 + i},0,,,affinity=Physical;hits=1;tlvl=1`),
+    '',
+  ].join('\n'));
+  const r = spawnSync(process.execPath, [fileURLToPath(new URL('../bin/bench.mjs', import.meta.url)), 'verify', '--character', 'Tester', '--class', 'Warrior', '--capture', log, '--target', 'Dummy'],
+    { encoding: 'utf8', env: { ...process.env, NO_COLOR: '1' }, timeout: 180_000 });
+  const said = r.stdout.split('\n').find((l) => /^rank: /.test(l)) ?? '';
+  ok('the default rank\'s sentence: a skill with no rank entry is rank 1, the function that answers it and the caller that raises it to a reputation\'s rank each named, ranks kept per skill so a bought copy keeps them',
+    r.status === 0 && /a weapon skill this character holds no rank for is rank 1 \(Progress\.getWeaponSkillRank answers 1 for a skill with no entry, and Progress\.getSkillRank raises it to a reputation's rank\)/.test(said)
+      && /ranks are kept per skill, so a bought copy of a weapon keeps the ranks its skills already hold; --rank <n> prices another$/.test(said), said || r.stderr.slice(-300));
+  ok('...and the reputation\'s raise is not credited to getWeaponSkillRank, which reads the weapon-skill map alone', said !== '' && !/getWeaponSkillRank(?:(?!Progress\.getSkillRank)[^)])*reputation/.test(said), said);
+  ok('...and it no longer says a bought weapon starts at rank 1', said !== '' && !/just bought|bought one starts|starts at rank 1/.test(said), said);
+  rmSync(dir, { recursive: true, force: true });
+} catch (e) { crashed(e); } })();
+
+// --- a snapshot shape nobody has seen -----------------------------------------------------
+// The snapshot reader dropped a row kind it had no case for (`default: break;`)
+// and mapped only the gear keys it knew, so a probe rebuilt for the patch with
+// rank rows in the very shape proposed for them (snap_wrank, rank in `stacks`)
+// was read without a word - and verify said "the snapshot records no rank" and
+// priced rank 3 beside three rows saying rank 1. A bought piece's merchant,
+// price and currency keys vanished the same way.
+group('verify: a snapshot that carries rows or gear keys this bench does not read names them, and never says it records no rank beside them');
+if (on) await (async () => { try {
+  const { bootFacts, snapshots: snapsOf } = await import('../src/capture.mjs');
+  const { heldRankable } = await import('../src/charsheet.mjs');
+  const { dirname } = await import('node:path');
+  const boot = bootFacts(dirname(requireBoot()));
+  const engine = createEngine({ quiet: true });
+  const slotIds = ['Slot_Weapon1', 'Slot_Head', 'Slot_Chest', 'Slot_Hands', 'Slot_Legs', 'Slot_Feet'];
+  const gear = slotIds.map((slot) => engine.cat.candidates(slot, { aptitude: 'Fighter', charLevel: 25 })[0]).filter(Boolean);
+  const l = emptyLoadout(engine.cat, 'Warrior', 25);
+  l.gear.Slot_Weapon1 = { item: gear[0].item.id, rarity: gear[0].rarity, stars: 0, level: 25 };
+  const held = heldRankable(engine, l).map((h) => h.skill);
+  ok('premise: the weapon holds skills a rank decides', held.length > 0, String(held.length));
+  const t0 = Math.max(Date.now(), boot.mtimeMs + 60_000);
+  const dir = mkdtempSync(join(tmpdir(), 'bench-verify-unread-'));
+  // `gearExtra` rides every snap_gear row; `rows` are written in the burst.
+  const write = (name, { probe = 11, gearExtra = '', rows = [] } = {}) => {
+    const log = join(dir, `${name}.csv`);
+    writeFileSync(log, [
+      'ts_ms,event,source,target,skill_id,amount,crit,stacks,max_stacks,extra',
+      `${t0},session,,,bench-probe,${probe},,,,probe=v${probe};boot_bytes=${boot.bytes};boot_mtime_ms=${Math.floor(boot.mtimeMs / 1000) * 1000}`,
+      `${t0 + 500},snap,Tester,,,,,,,level=25;key=k1`,
+      ...gear.map((g) => `${t0 + 500},snap_gear,Tester,,${g.item.id},,,,,upgrade=0;rarity=${g.rarity};level=25${gearExtra}`),
+      ...rows.map((r) => `${t0 + 500},${r}`),
+      ...[1, 2, 3, 4, 5, 6].map((i) => `${t0 + 1000 * i},inflict,Tester,Dummy#3,Not_A_Model_Skill,${90 + i},0,,,affinity=Physical;hits=1;tlvl=1`),
+      '',
+    ].join('\n'));
+    return log;
+  };
+  const wrankRows = [...held.map((id) => `snap_wrank,Tester,,${id},,,1,,`), 'snap_wallet,Tester,,Gold,1234,,,,'];
+  const wrank = write('wrank', { rows: wrankRows });
+  const newkeys = write('newkeys', { rows: wrankRows, gearExtra: ';source=merchant;price=1500;currency=Gold' });
+  const v10 = write('v10', { probe: 10 });
+  // (The second status is an invented id: a real row's name here is a citation
+  // the patch-day pipeline reads, and routes as model work when the row goes.)
+  const buffs = write('buffs', { probe: 10, rows: ['snap_buff,Tester,,Enchant_Devote_Status,,,4,,dur=18.13;src=Tester', 'snap_buff,Tester,,Some_Status,,,1,,dur=0;src=World#-1'] });
+  const acceptedSkills = JSON.parse(readFileSync(fileURLToPath(new URL('../model/fingerprint.json', import.meta.url)), 'utf8')).sheets?.skill ?? {};
+  ok('premise: the statuses those rows name cite no row a patch can take away unnoticed - one this install holds, one no data holds (not this install\'s, not the accepted build\'s)',
+    cdb.byId('skill').has('Enchant_Devote_Status') && !cdb.byId('skill').has('Some_Status') && !('Some_Status' in acceptedSkills) && Object.keys(acceptedSkills).length > 0);
+
+  const s1 = (await snapsOf(newkeys, { source: 'Tester' })).snapshots[0];
+  ok('the reader counts each row kind it has no case for, and each gear key it does not map, on the snapshot',
+    JSON.stringify(s1.unread) === JSON.stringify({ snap_wrank: held.length, snap_wallet: 1 })
+      && JSON.stringify(s1.unreadGearKeys) === JSON.stringify({ source: gear.length, price: gear.length, currency: gear.length }), JSON.stringify([s1.unread, s1.unreadGearKeys]));
+  const s0 = (await snapsOf(v10, { source: 'Tester' })).snapshots[0];
+  ok('...and a snapshot of the shapes it reads carries neither key - the object it always was', !('unread' in s0) && !('unreadGearKeys' in s0) && !('buffs' in s0), Object.keys(s0).join(','));
+  const sb = (await snapsOf(buffs, { source: 'Tester' })).snapshots[0];
+  ok('snap_buff is read: each status standing, its stacks, its seconds left and who put it there', JSON.stringify(sb.buffs) === JSON.stringify([
+    { id: 'Enchant_Devote_Status', stacks: 4, dur: 18.13, src: 'Tester' }, { id: 'Some_Status', stacks: 1, dur: 0, src: 'World#-1' }]) && !('unread' in sb), JSON.stringify(sb.buffs));
+
+  const BENCH = fileURLToPath(new URL('../bin/bench.mjs', import.meta.url));
+  const run = (log, ...a) => spawnSync(process.execPath, [BENCH, 'verify', '--character', 'Tester', '--class', 'Warrior', '--capture', log, '--target', 'Dummy', ...a],
+    { encoding: 'utf8', env: { ...process.env, NO_COLOR: '1' }, timeout: 180_000 });
+  const asJson = (r) => { try { return JSON.parse(r.stdout); } catch { return null; } };
+  const kinds = `snap_wrank (${held.length}), snap_wallet (1)`;
+  const wj = asJson(run(wrank, '--json'));
+  ok('verify names the kinds and their counts in the gaps and in --json snapshotUnread', wj?.gaps?.includes(`the snapshot carries rows this bench does not read: ${kinds} - a newer probe's; nothing in them reached the build`)
+    && JSON.stringify(wj.snapshotUnread) === JSON.stringify({ kinds: { snap_wrank: held.length, snap_wallet: 1 }, gearKeys: {} }), JSON.stringify([wj?.gaps, wj?.snapshotUnread]));
+  ok('...the rank it priced says it is the default beside rows it did not read, which may hold one, and --json names them',
+    wj?.rank?.from === 'default' && JSON.stringify(wj.rank.unread) === '["snap_wrank","snap_wallet"]'
+      && wj.gaps.includes(`no weapon-skill rank is in a field this bench reads - the bench's default rank (${engine.ctx.consts.weaponSkillMaxRank}) applies - the snapshot carries what it does not read (snap_wrank ${held.length}, snap_wallet 1), which may hold one`),
+    JSON.stringify([wj?.rank, wj?.gaps]));
+  const wt = run(wrank);
+  const rankLine = wt.stdout.split('\n').find((x) => /^rank:/.test(x)) ?? '';
+  ok('...and the printed rank line never says "records no rank": it names snap_wrank as read as no evidence', wt.status === 0 && !/records no rank/.test(wt.stdout)
+    && /holds no rank in a field this bench reads; it carries what this bench does not read \(snap_wrank \d+, snap_wallet 1\), and none of it was read as evidence/.test(rankLine), rankLine || wt.stderr.slice(-300));
+  const nj = asJson(run(newkeys, '--json'));
+  ok('a bought piece\'s merchant, price and currency keys are named, with the rows carrying each', nj?.gaps?.includes(`the snapshot's gear rows carry keys this bench does not read: source (${gear.length}), price (${gear.length}), currency (${gear.length})`)
+    && JSON.stringify(nj.snapshotUnread.gearKeys) === JSON.stringify({ source: gear.length, price: gear.length, currency: gear.length }), JSON.stringify(nj?.gaps));
+  const vj = asJson(run(v10, '--json'));
+  const vt = run(v10);
+  ok('a v10-shaped snapshot: no unread kind, snapshotUnread null, and the plain "no rank in a field this bench reads"', vj?.snapshotUnread === null && JSON.stringify(vj.rank.unread) === '[]'
+    && !vj.gaps.some((g) => /does not read/.test(g)) && /the snapshot holds no rank in a field this bench reads, and a weapon/.test(vt.stdout) && !/carries what/.test(vt.stdout),
+    JSON.stringify([vj?.snapshotUnread, vj?.gaps]));
+  const bj = asJson(run(buffs, '--json'));
+  ok('the statuses a snapshot names are said as not read, not as "not captured"', bj?.gaps?.includes('consumables and persistent buffs are not read - the snapshot names 2 statuses standing when it was written (Enchant_Devote_Status, Some_Status), and none of them reached the build')
+    && vj.gaps.includes('consumables and persistent buffs are still not captured'), JSON.stringify(bj?.gaps));
+  const listed = spawnSync(process.execPath, [BENCH, 'verify', '--character', 'Tester', '--capture', newkeys, '--snapshots'], { encoding: 'utf8', env: { ...process.env, NO_COLOR: '1' }, timeout: 180_000 });
+  const listedJ = asJson(spawnSync(process.execPath, [BENCH, 'verify', '--character', 'Tester', '--capture', newkeys, '--snapshots', '--json'], { encoding: 'utf8', env: { ...process.env, NO_COLOR: '1' }, timeout: 180_000 }));
+  ok('--snapshots marks a snapshot that carries what this bench does not read, in the text and in --json',
+    /carries what this bench does not read: snap_wrank \(\d+\), snap_wallet \(1\), snap_gear source/.test(listed.stdout) && listedJ?.[0]?.unread?.kinds?.snap_wallet === 1
+      && listedJ[0].unread.gearKeys.price === gear.length, listed.stdout.slice(-600));
+  rmSync(dir, { recursive: true, force: true });
+} catch (e) { crashed(e); } })();
+
+// --- a field a newer probe adds to a row this bench reads ---------------------------------
+// Only snap_gear's keys were counted. Every other kind read its known fields and
+// dropped the rest: a probe that writes each slotted weapon skill's rank on
+// snap_wskill - `rank=1`, or 1 in `stacks`, the audit's first proposal - had
+// rank 3 priced beside it, with nothing in the gaps, snapshotUnread or
+// rank.unread. The rank moves the model 6 to 39% of dps.
+group('verify: a key or a column a newer probe adds to a row this bench reads is named - a rank on snap_wskill, as a key or in stacks - and a snapshot shaped as the real captures names nothing');
+if (on) await (async () => { try {
+  const { bootFacts, snapshots: snapsOf } = await import('../src/capture.mjs');
+  const { heldRankable } = await import('../src/charsheet.mjs');
+  const { dirname } = await import('node:path');
+  const boot = bootFacts(dirname(requireBoot()));
+  const engine = createEngine({ quiet: true });
+  const slotIds = ['Slot_Weapon1', 'Slot_Head', 'Slot_Chest', 'Slot_Hands', 'Slot_Legs', 'Slot_Feet'];
+  const gear = slotIds.map((slot) => engine.cat.candidates(slot, { aptitude: 'Fighter', charLevel: 25 })[0]).filter(Boolean);
+  const l = emptyLoadout(engine.cat, 'Warrior', 25);
+  l.gear.Slot_Weapon1 = { item: gear[0].item.id, rarity: gear[0].rarity, stars: 0, level: 25 };
+  const held = heldRankable(engine, l).map((h) => h.skill);
+  const n = held.length;
+  ok('premise: the weapon holds skills a rank decides', n > 0, String(n));
+  const t0 = Math.max(Date.now(), boot.mtimeMs + 60_000);
+  const dir = mkdtempSync(join(tmpdir(), 'bench-verify-fields-'));
+  const write = (name, rows, probe = 11) => {
+    const log = join(dir, `${name}.csv`);
+    writeFileSync(log, [
+      'ts_ms,event,source,target,skill_id,amount,crit,stacks,max_stacks,extra',
+      `${t0},session,,,bench-probe,${probe},,,,probe=v${probe};boot_bytes=${boot.bytes};boot_mtime_ms=${Math.floor(boot.mtimeMs / 1000) * 1000}`,
+      `${t0 + 500},snap,Tester,,,,,,,level=25;key=k1`,
+      ...gear.map((g) => `${t0 + 500},snap_gear,Tester,,${g.item.id},,,,,upgrade=0;rarity=${g.rarity};level=25;ilevel=250`),
+      ...rows.map((r) => `${t0 + 500},${r}`),
+      ...[1, 2, 3, 4, 5, 6].map((i) => `${t0 + 1000 * i},inflict,Tester,Dummy#3,Not_A_Model_Skill,${90 + i},0,,,affinity=Physical;hits=1;tlvl=1`),
+      '',
+    ].join('\n'));
+    return log;
+  };
+  // The rank as a key on the row, and in the row's stacks column.
+  const asKey = write('rank-key', held.map((id) => `snap_wskill,Tester,,${id},,,,,host=${gear[0].item.id};rank=1`));
+  const inStacks = write('rank-stacks', held.map((id) => `snap_wskill,Tester,,${id},,,1,,host=${gear[0].item.id}`));
+  // Every kind as the real captures write it (2026-10-13), and the probe's own
+  // markers: nothing in it is a field this bench does not read.
+  const real = write('real', [
+    'snap_err,Tester,,slots,,,,,no_slots_field', 'snap_err,Tester,,conduit,,,,,mage=n',
+    'snap_rune,Tester,,none,,,,,count=0', 'snap_rune,Tester,,Warrior_Charge_M1,,,,,host=spec',
+    'snap_conduit,Tester,,Mage_Conduit_Projectile,,,0,,', 'snap_conduit,Tester,,Mage_Conduit_Power,,,1,,',
+    `snap_socket,Tester,,FormulaWeaponDevote,,,0,,host=${gear[0].item.id}`,
+    `snap_affix,Tester,ETAttribute:Strength,TAttribute_Flat,4,,,,uid=178785;src=EItem:${gear[0].item.id}`,
+    'snap_buff,Tester,,Enchant_Devote_Status,,,4,,dur=18.13;src=Tester',
+    'snap_talent,Tester,,Warrior_Talent_SeasonedSoldier,,,1,,',
+    `snap_wskill,Tester,,${held[0]},,,,,host=${gear[0].item.id}`, `snap_arsenal,Tester,,${gear[0].item.id},,,,,`,
+    'snap_sheet,Tester,,63,1105,,,,', 'snap_attr,Tester,,strength,0,,,,', 'snap_hattr,Tester,,rage,19,,,,',
+  ], 10);
+  const sk = (await snapsOf(asKey, { source: 'Tester' })).snapshots[0];
+  const ss = (await snapsOf(inStacks, { source: 'Tester' })).snapshots[0];
+  const sr = (await snapsOf(real, { source: 'Tester' })).snapshots[0];
+  ok('the reader counts a key a known kind does not read, and a column it does not read, per kind - not as an unread kind',
+    JSON.stringify(sk.unreadKeys) === JSON.stringify({ snap_wskill: { rank: n } }) && !('unreadColumns' in sk) && !('unread' in sk)
+      && JSON.stringify(ss.unreadColumns) === JSON.stringify({ snap_wskill: { stacks: n } }) && !('unreadKeys' in ss) && !('unread' in ss),
+    JSON.stringify([sk.unreadKeys, sk.unreadColumns, ss.unreadKeys, ss.unreadColumns]));
+  ok('...and the real captures\' shapes carry none: snap_err\'s reason, snap_rune\'s none marker with count=0, conduit slots, socket hosts, affix rows, buffs, talents',
+    !('unreadKeys' in sr) && !('unreadColumns' in sr) && !('unread' in sr) && !('unreadGearKeys' in sr) && sr.errors.length === 2 && (sr.conduits ?? []).length === 2,
+    JSON.stringify([sr.unreadKeys, sr.unreadColumns, sr.unread]));
+
+  const BENCH = fileURLToPath(new URL('../bin/bench.mjs', import.meta.url));
+  const run = (log, out, ...a) => spawnSync(process.execPath, [BENCH, 'verify', '--character', 'Tester', '--class', 'Warrior', '--capture', log, '--target', 'Dummy', '--json', out, ...a],
+    { encoding: 'utf8', env: { ...process.env, NO_COLOR: '1' }, timeout: 180_000 });
+  const readJson = (p) => { try { return JSON.parse(readFileSync(p, 'utf8')); } catch { return null; } };
+  const max = engine.ctx.consts.weaponSkillMaxRank;
+  for (const [what, log, field] of [['as a key', asKey, 'rank'], ['in stacks', inStacks, 'stacks']]) {
+    const out = join(dir, `${field}.json`);
+    const t = run(log, out);
+    const j = readJson(out);
+    const rankLine = t.stdout.split('\n').find((x) => /^rank:/.test(x)) ?? '';
+    ok(`a rank on snap_wskill ${what}: named in the gaps, with the rows carrying it`, t.status === 0
+      && j?.gaps?.includes(`the snapshot's rows carry fields this bench does not read: snap_wskill ${field} (${n})`), `${t.status} ${JSON.stringify(j?.gaps)} ${t.stderr.slice(-300)}`);
+    ok(`...beside the rank that applies, which it may hold - in the gap, in rank.unread and in snapshotUnread.fields`,
+      j?.gaps?.includes(`no weapon-skill rank is in a field this bench reads - the bench's default rank (${max}) applies - the snapshot carries what it does not read (snap_wskill ${field} ${n}), which may hold one`)
+        && JSON.stringify(j.rank.unread) === JSON.stringify([`snap_wskill ${field}`])
+        && JSON.stringify(j.snapshotUnread) === JSON.stringify({ kinds: {}, gearKeys: {}, fields: { snap_wskill: { [field]: n } } }), JSON.stringify([j?.rank, j?.snapshotUnread]));
+    ok('...and the printed rank line names it as read as no evidence', new RegExp(`it carries what this bench does not read \\(snap_wskill ${field} ${n}\\), and none of it was read as evidence`).test(rankLine),
+      rankLine);
+  }
+  const listOut = join(dir, 'list.json');
+  const listed = spawnSync(process.execPath, [BENCH, 'verify', '--character', 'Tester', '--capture', asKey, '--snapshots', '--json', listOut], { encoding: 'utf8', env: { ...process.env, NO_COLOR: '1' }, timeout: 180_000 });
+  const lj = readJson(listOut);
+  ok('--snapshots names it, in the text and in --json', new RegExp(`carries what this bench does not read: snap_wskill rank \\(${n}\\)`).test(listed.stdout)
+    && lj?.[0]?.unread?.fields?.snap_wskill?.rank === n, listed.stdout.slice(-400));
+  const realOut = join(dir, 'real.json');
+  const rt = run(real, realOut);
+  const rj = readJson(realOut);
+  ok('a snapshot shaped as the real captures: snapshotUnread null, rank.unread empty, no gap of fields not read, and the plain rank line', rt.status === 0
+    && rj?.snapshotUnread === null && JSON.stringify(rj.rank.unread) === '[]' && !rj.gaps.some((g) => /does not read/.test(g))
+    && /the snapshot holds no rank in a field this bench reads, and a weapon/.test(rt.stdout) && !/carries what/.test(rt.stdout), `${rt.status} ${JSON.stringify([rj?.snapshotUnread, rj?.gaps])} ${rt.stderr.slice(-300)}`);
+  rmSync(dir, { recursive: true, force: true });
+} catch (e) { crashed(e); } })();
+
+// --- the rank gap says the rank that applies, whatever gave it --------------------------
+// The gap told 'flag' apart from everything else: a rank a --build file gave was
+// called "the bench's default rank (2)" (the default is 3), and an imported
+// sheet's own gap still said the default applied beside the line saying --rank
+// did.
+group('verify: the rank gap names the rank that applies and what gave it - a typed --rank, a --build file, an imported sheet, or the default');
+if (on) await (async () => { try {
+  const { rankGap } = await import('../src/inventory.mjs');
+  const { toLoadout } = await import('../src/inventory.mjs');
+  const engine = createEngine({ quiet: true });
+  const max = engine.ctx.consts.weaponSkillMaxRank;
+  ok('each source in its own words', rankGap({ value: 1, from: 'flag' }) === 'weapon-skill ranks are not recorded - --rank 1 applies'
+    && rankGap({ value: 2, from: 'build' }) === 'weapon-skill ranks are not recorded - the --build file\'s rank (2) applies'
+    && rankGap({ value: 2, from: 'sheet' }) === 'weapon-skill ranks are not recorded - the imported sheet\'s rank (2) applies'
+    && rankGap({ value: max, from: 'default' }) === `weapon-skill ranks are not recorded - the bench's default rank (${max}) applies`);
+  const g0 = engine.cat.candidates('Slot_Weapon1', { aptitude: 'Fighter', charLevel: 25 })[0];
+  const snap = { actor: 'Tester', ts: 1, level: 25, gear: [{ kind: g0.item.id, level: 25, upgrade: 0, rarity: g0.rarity }], talents: [], arsenals: [], attrs: {}, hattrs: {}, sheet: {}, affixes: [], sockets: [], errors: [] };
+  const fromBuild = fromSnapshot(cat, snap, { unit: 'Warrior', rank: { value: 2, from: 'build' } });
+  const dumped = toLoadout(cat, { character: 'Tester', inventory: { equipped: [{ kind: g0.item.id, level: 25, upgrade: 0, rarity: -1 }] }, jobs: null },
+    { unit: 'Warrior', level: 25, rank: { value: 2, from: 'build' } });
+  ok('a --build file\'s rank is the --build file\'s in a snapshot\'s gaps and a dump\'s, and never "the bench\'s default"',
+    fromBuild.gaps.includes('no weapon-skill rank is in a field this bench reads - the --build file\'s rank (2) applies')
+      && dumped.gaps.includes('weapon-skill ranks are not recorded - the --build file\'s rank (2) applies')
+      && ![...fromBuild.gaps, ...dumped.gaps].some((g) => /default rank/.test(g)), JSON.stringify([fromBuild.gaps, dumped.gaps]));
+  const BENCH = fileURLToPath(new URL('../bin/bench.mjs', import.meta.url));
+  const run = (...a) => spawnSync(process.execPath, [BENCH, ...a], { encoding: 'utf8', env: { ...process.env, NO_COLOR: '1' }, timeout: 180_000 });
+  const asJson = (r) => { try { return JSON.parse(r.stdout); } catch { return null; } };
+  const ex = (n) => fileURLToPath(new URL(`../docs/examples/${n}`, import.meta.url));
+  const typed = run('verify', '--capture', ex('combat-log.jsonl'), '--import', ex('sheet-minimal.json'), '--target', 'Dummy', '--rank', '1');
+  const typedJ = asJson(run('verify', '--capture', ex('combat-log.jsonl'), '--import', ex('sheet-minimal.json'), '--target', 'Dummy', '--rank', '1', '--json'));
+  ok('an imported sheet that records no rank, with --rank 1: its own gap says --rank 1 applies, in the import\'s report and in the ledger\'s gaps',
+    typed.status === 0 && /^ {2}Gap: weapon-skill ranks are not recorded - --rank 1 applies\.$/m.test(typed.stdout) && /^rank: .* priced at rank 1 of \d \(--rank\)$/m.test(typed.stdout)
+      && typedJ?.gaps?.includes('weapon-skill ranks are not recorded - --rank 1 applies') && !typedJ.gaps.some((g) => /default rank/.test(g)) && !/default rank/.test(typed.stdout),
+    `${typed.status} ${JSON.stringify(typedJ?.gaps)}`);
+  const plain = asJson(run('verify', '--capture', ex('combat-log.jsonl'), '--import', ex('sheet-minimal.json'), '--target', 'Dummy', '--json'));
+  ok('...and without --rank it still says the default applies', plain?.gaps?.includes(`weapon-skill ranks are not recorded - the bench's default rank (${max}) applies`), JSON.stringify(plain?.gaps));
 } catch (e) { crashed(e); } })();
 
 // --- a window that is several stretches of play -------------------------------------
@@ -50235,7 +55206,7 @@ if (on) await (async () => { try {
 // Pickup it always may (ops 24-27), on Hit or ProjectileHit it may unless its
 // canRepeat is false (ops 11-23), and on any other event only when its
 // canRepeat is true (ops 4-10). Each play lays props.status.stacks, or 1
-// (fn@50895 ops 35-41, the closure SkillStep.applyStatus@6172 makes to call
+// (fn@48453 on build 26297974 and fn@48494 on build 26954612, ops 35-41, the closure SkillStep.applyStatus@6172 makes to call
 // addStatus). Whether the step's event comes in the press at all is another
 // rule, and the row answers it for two events only: Hit comes on every hit
 // (BaseSkill.onHit@6410 op 100), and ProjectileHit, in a row with a
@@ -51515,9 +56486,9 @@ if (on) await (async () => { try {
     }
   }
   // Every timed status that carries Cooldown Reduction is in the audit's count,
-  // by the name the game shows (skills.mjs skillNameOf: a name written as a
+  // by the name the game shows (cdb.mjs skillName: a name written as a
   // template is filled).
-  const { skillNameOf } = await import('../src/skills.mjs');
+  const { skillName } = await import('../src/cdb.mjs');
   const entry = eng.audit.find((a) => /Cooldown Reduction is read when a cooldown STARTS/.test(a.what));
   const carriers = eng.cdb.lines('skill').filter((s) => s.props?.status != null && s.duration > 0
     && (s.affixes ?? []).some((a) => a.target?.attribute === 'CooldownReduction' && a.val > 0));
@@ -51525,7 +56496,7 @@ if (on) await (async () => { try {
     entry?.severity === 'verified' && /onTriggerCD@\d+/.test(entry.why) && /update@\d+/.test(entry.why) && /getCooldown@\d+/.test(entry.why)
     && /13\.03 s/.test(entry.why) && /18\.99, 19\.68 and 19\.26 s/.test(entry.why)
     && entry.why.includes(`${carriers.length} timed status rows of the sheet carry Cooldown Reduction`)
-    && carriers.every((s) => entry.why.includes(skillNameOf(eng.cdb.byId('skill'), s.id) ?? s.id)), (entry?.why ?? '').slice(-400));
+    && carriers.every((s) => entry.why.includes(skillName(eng.cdb, s.id))), (entry?.why ?? '').slice(-400));
   ok('...and says what is assumed of a press\'s own status', /ASSUMED: a press's OWN status is not up when its own cooldown starts/.test(entry?.why ?? ''));
 } catch (e) { crashed(e); } })();
 
@@ -51852,11 +56823,11 @@ if (on) await (async () => { try {
   ok('a row of the sheet plays a step for a skill different from the last one that played it', shaped.length >= 1, shaped.map((x) => x.s.id).join(', '));
   const read = eng.cdb.lines('skill').filter((s) => plan.lastFiredOf(s.id));
   ok('the reader finds those rows and no other', read.length === shaped.length && shaped.every((x) => read.includes(x.s)), read.map((s) => s.id).join(', '));
-  // The name the game shows (skills.mjs skillNameOf: a name written as a
+  // The name the game shows (cdb.mjs skillName: a name written as a
   // template is filled), the one the audit prints.
-  const { skillNameOf } = await import('../src/skills.mjs');
+  const { skillName } = await import('../src/cdb.mjs');
   for (const { s, step, firstHit } of shaped) {
-    const name = skillNameOf(eng.cdb.byId('skill'), s.id) ?? s.id;
+    const name = skillName(eng.cdb, s.id);
     const m = plan.lastFiredOf(s.id);
     // Which skills the guard admits is in the helper the guard calls.
     const helper = /function\s+(\w+)\s*\(\s*\w+\s*\)\s*\{[^}]*return[^;]*\bis(?:WeaponSkill|FinalAttack)\b[^;]*;/.exec(strip(s.script));
@@ -53727,9 +58698,9 @@ if (on) await (async () => { try {
   ok('the audit names that second writer, and does not say that no function writes the counter back',
     cut > 0 && /takes one off just before it calls onHit/.test(why.slice(0, cut)) && /Projectile\.hx:\d+/.test(why.slice(0, cut))
       && /nothing starts it over/.test(why.slice(0, cut)) && !/no function sets a context's counter back/.test(why));
-  ok('the audit cites both reads at the findexes of this build', cut > 0
-    && why.slice(0, cut).includes(`$DamageResult.__constructor__@${findexOf('st.skill.$DamageResult.__constructor__')}`)
-    && why.slice(0, cut).includes(`BaseSkill.onHit@${findexOf('st.skill.BaseSkill.onHit')}`));
+  ok('the audit cites both reads by name (the number a hint), and both are functions of this build', cut > 0
+    && /\$DamageResult\.__constructor__@\d+/.test(why.slice(0, cut)) && findexOf('st.skill.$DamageResult.__constructor__') != null
+    && /BaseSkill\.onHit@\d+/.test(why.slice(0, cut)) && findexOf('st.skill.BaseSkill.onHit') != null);
   ok('...holds "one bolt on a context of its own" as read and measured, on eight presses',
     /READ AND MEASURED/.test(why.slice(0, cut)) && /eight Demonic Discharge presses/.test(why.slice(0, cut)));
   ok('...and "the last one shot, because the cast stopped" as inferred, with what would read it',
@@ -55305,6 +60276,63 @@ if (on) await (async () => { try {
   ok('src/submission-public.mjs imports nothing and calls nothing over the network', !/^\s*import\b/m.test(text) && !/\brequire\(|\bfetch\(|\bprocess\./.test(text));
 } catch (e) { crashed(e); } })();
 
+// --- one zip writer --------------------------------------------------------------
+// The release download (tools/release.mjs) and a fight's bundle (src/submit.mjs)
+// each carried a ZIP writer and a CRC-32 table of their own, and the PNG writer
+// a third table. They are src/lib/zip.mjs now; what each caller relies on is
+// held here: what an extractor reads back (the names, the bytes, the CRC, a
+// UNIX mode), one time for every entry - UTC for a bundle a receipt holds to
+// its SHA-256, local for a download - and the same bytes from the same input.
+group('one zip writer: the download and a fight\'s bundle are written by src/lib/zip.mjs, read back by the bundle\'s own reader, dated as asked, and the same bytes twice');
+if (on) await (async () => { try {
+  const zipLib = await import('../src/lib/zip.mjs');
+  const roots = ['src', 'bin', 'tools', 'ui'].map((d) => fileURLToPath(new URL(`../${d}/`, import.meta.url)));
+  // A table is built where the polynomial is XORed in (a comment may name it).
+  const tables = drift.sourceFiles(roots).filter((p) => /0xedb88320\s*\^/i.test(readFileSync(p, 'utf8'))).map((p) => p.replace(/\\/g, '/').replace(/^.*?\/(src|bin|tools|ui)\//, '$1/'));
+  ok('one CRC-32 table in the tree the bench runs from: src/lib/zip.mjs\'s', tables.join() === 'src/lib/zip.mjs', tables.join(', '));
+  const callers = ['src/submit.mjs', 'tools/release.mjs', 'ui/lib/png.mjs'].filter((p) => !/from '(\.\.?\/)+(src\/)?lib\/zip\.mjs'/.test(readFileSync(fileURLToPath(new URL(`../${p}`, import.meta.url)), 'utf8')));
+  ok('...which the bundle, the download and the PNG writer all import', callers.length === 0, callers.join(', '));
+  ok('...and the pak reader is the engine\'s alone: the UI\'s copy is gone', !existsSync(fileURLToPath(new URL('../ui/lib/pak.mjs', import.meta.url))));
+
+  const at = Date.UTC(2026, 10, 24, 22, 30, 4);
+  const text = '{"line":"the same text, often"}\n'.repeat(40);
+  const noise = submitHash('sha512').update('incompressible').digest();
+  const entries = [{ name: 'dir/run.sh', data: '#!/bin/sh\necho hi\n', mode: 0o100755 }, { name: 'text.json', data: text }, { name: 'noise.bin', data: noise }, { name: 'évènement.txt', data: new Uint8Array([104, 105]) }];
+  const zip = zipLib.zipBytes(entries, { date: at });
+  const dir = subpub.readZipDirectory(zip);
+  // (That reader takes a name byte by byte - a bundle's names are fixed and
+  // ASCII - so the UTF-8 one is read back by readZip below.)
+  ok('the bundle\'s own directory reader takes it: every entry, in order, with its size', dir.map((d) => `${d.name}:${d.size}`).join()
+    === `dir/run.sh:18,text.json:${text.length},noise.bin:64,${Buffer.from('évènement.txt').toString('latin1')}:2`, JSON.stringify(dir));
+  const central = submitCentral(zip);
+  const back = submitLib.readZip(zip);
+  ok('...and each entry inflates to its bytes under its name, UTF-8 included, its CRC-32 the one zip, gzip and PNG share',
+    back.map((e) => e.name).join() === entries.map((e) => e.name).join() && back.every((e, i) => e.data.equals(zipLib.toBytes(entries[i].data)))
+    && central.every((c, i) => c.crc === zipLib.crc32(zipLib.toBytes(entries[i].data)) && (typeof submitZlib.crc32 !== 'function' || c.crc === submitZlib.crc32(back[i].data)))
+    && zipLib.crc32(Buffer.from('123456789')) === 0xcbf43926, JSON.stringify(central));
+  ok('a text entry is deflated, and bytes deflate cannot shrink are stored', central[1].method === 8 && central[2].method === 0 && central.every((c) => (c.flags & 0x800) !== 0));
+  // The made-by and the external attributes, which is what an extractor
+  // restores a mode from.
+  const madeBy = [], external = [];
+  { let p = zip.readUInt32LE(zip.length - 22 + 16); for (let i = 0; i < entries.length; i++) { madeBy.push(zip.readUInt16LE(p + 4)); external.push(zip.readUInt32LE(p + 38)); p += 46 + zip.readUInt16LE(p + 28); } }
+  ok('an entry with a mode is made by UNIX and carries it; one without is made by MS-DOS with none', madeBy[0] === 0x031e && external[0] === ((0o100755 << 16) >>> 0)
+    && madeBy.slice(1).every((m) => m === 20) && external.slice(1).every((x) => x === 0), JSON.stringify({ madeBy, external }));
+  const stamp = (d, local) => ({ time: ((local ? d.getHours() : d.getUTCHours()) << 11) | ((local ? d.getMinutes() : d.getUTCMinutes()) << 5) | ((local ? d.getSeconds() : d.getUTCSeconds()) >> 1),
+    day: (((local ? d.getFullYear() : d.getUTCFullYear()) - 1980) << 9) | (((local ? d.getMonth() : d.getUTCMonth()) + 1) << 5) | (local ? d.getDate() : d.getUTCDate()) });
+  const utc = stamp(new Date(at), false), here = stamp(new Date(at), true);
+  const localZip = submitCentral(zipLib.zipBytes(entries, { date: at, local: true }));
+  ok('every entry carries the one time given: its UTC fields by default, this machine\'s with local', central.every((c) => c.time === utc.time && c.day === utc.day)
+    && localZip.every((c) => c.time === here.time && c.day === here.day), JSON.stringify({ utc, here, got: [central[0], localZip[0]] }));
+  ok('...clamped to what MS-DOS time can hold', JSON.stringify(zipLib.dosStamp(0)) === JSON.stringify({ time: 0, day: (0 << 9) | (1 << 5) | 1 })
+    && zipLib.dosStamp(Date.UTC(2300, 0, 1)).day === ((127 << 9) | (12 << 5) | 31));
+  ok('the same entries, time and level make the same bytes; another time, other bytes', zipLib.zipBytes(entries, { date: at }).equals(zip)
+    && zipLib.zipBytes(entries, { date: at, level: 9 }).equals(zipLib.zipBytes(entries, { date: at, level: 9 })) && !zipLib.zipBytes(entries, { date: at + 2000 }).equals(zip));
+  const refused = (list) => { try { zipLib.zipBytes(list, { date: at }); return null; } catch (e) { return e instanceof zipLib.ZipError ? e : String(e); } };
+  ok('a name twice, a path that climbs out or starts at the root, a backslash, no bytes and no entry are refused as ZipErrors, none of them a size',
+    [[{ name: 'a', data: 'x' }, { name: 'a', data: 'y' }], [{ name: '../a', data: 'x' }], [{ name: '/a', data: 'x' }], [{ name: 'a\\b', data: 'x' }], [{ name: 'a', data: 7 }], []]
+      .map(refused).every((e) => e instanceof zipLib.ZipError && e.tooBig === false));
+} catch (e) { crashed(e); } })();
+
 // --- character sheet import (src/charsheet.mjs) ------------------------------
 // Key order means nothing in a loadout, so two are compared by canonical text.
 function sheetCanon(v) { return JSON.stringify(v, (k, x) => (x && typeof x === 'object' && !Array.isArray(x) ? Object.fromEntries(Object.keys(x).sort().map((key) => [key, x[key]])) : x)); }
@@ -56377,7 +61405,8 @@ if (on) await (async () => { try {
   const shown = (list, kind, ...keys) => list.find((e) => e.kind === kind && e.anyOf.map(evidenceKey).join() === keys.join()) ?? null;
   const says = (v) => JSON.stringify(v);
 
-  // The worked example of the design (.scratch/import-upload-2026-10/COMPLETENESS-DESIGN.md, section D).
+  // The design's worked example: the first Priest summary (evidenceSummary
+  // above), read the way src/evidence.mjs's head comment says a summary is.
   const L = read(evidenceSummary());
   const ev = fightEvidence(engine, L, { cls: 'Priest' });
   ok('the summary is read by the bench\'s own reader: Wink\'s summary alone, a cleric, a party of four',
@@ -58098,8 +63127,10 @@ if (on) await (async () => { try {
   const typed = asJson(verify('--capture', heroic, '--import', sheet, '--price-as', boss, '--json'));
   ok('...and a typed --price-as wins', typed?.target?.pricedAs === boss && typed.combatLog?.pricedByLog === false);
   const unknown = asJson(verify('--capture', file('unknown.jsonl', onBoss(-1)), '--import', sheet, '--json'));
-  ok('a log that does not say the difficulty is noted and priced as before', unknown?.combatLog?.pricedByLog === false
-    && /does not say which difficulty/.test(unknown.combatLog.note ?? '') && unknown.target.pricedAs === null);
+  // (With no --target its rows name the unit - every one of them is on the
+  // boss - and the model stands on that unit, not on the engine's default.)
+  ok('a log that does not say the difficulty is noted, and priced on the unit its rows land on', unknown?.combatLog?.pricedByLog === false
+    && /does not say which difficulty/.test(unknown.combatLog.note ?? '') && unknown.target.pricedAs === boss && unknown.target.inferred === true);
   // A mode typed on --target is a typed pricing, as --price-as is: the log
   // does not decide over it, and where the two disagree the line says so.
   const vetPath = join(dir, 'veteran.jsonl');
@@ -58120,11 +63151,18 @@ if (on) await (async () => { try {
   ok('a log with no encounter, all on the Dummy, gets no line about the difficulty', noEnc?.combatLog?.difficulty === null && noEnc.combatLog.note === null,
     JSON.stringify(noEnc?.combatLog));
 
-  // verify --json <anything> prints its ledger to stdout, so the import's
-  // report goes to stderr then too (it broke the JSON with a value given).
-  const valued = verify('--capture', LOG, '--import', sheet, '--json', join(dir, 'unused.json'));
-  ok('verify --json <value> keeps stdout the ledger alone, the import\'s report on stderr', asJson(valued)?.build?.from === 'import'
-    && /--import .*warrior\.json/.test(valued.stderr) && !/Read as/.test(valued.stdout), valued.stdout.slice(0, 120));
+  // verify --json <file> writes its ledger to that file and prints the text
+  // one, the import's report above it; a bare --json prints the ledger alone,
+  // and the import's report goes to stderr then (it broke the JSON there).
+  const valuedOut = join(dir, 'valued.json');
+  const valued = verify('--capture', LOG, '--import', sheet, '--json', valuedOut);
+  let valuedJson = null;
+  try { valuedJson = JSON.parse(readFileSync(valuedOut, 'utf8')); } catch { valuedJson = null; }
+  ok('verify --json <file> writes the ledger to the file, and prints the import\'s report above the text ledger', valuedJson?.build?.from === 'import'
+    && /Read as/.test(valued.stdout) && /^coverage /m.test(valued.stdout), valued.stdout.slice(0, 120));
+  const bareLedger = verify('--capture', LOG, '--import', sheet, '--json');
+  ok('...and a bare --json keeps stdout the ledger alone, the import\'s report on stderr', asJson(bareLedger)?.build?.from === 'import'
+    && /--import .*warrior\.json/.test(bareLedger.stderr) && !/Read as/.test(bareLedger.stdout), bareLedger.stdout.slice(0, 120));
 
   // The character the log names, against the build: another class is
   // refused (a Rogue sheet against the Warrior log gave a ledger at exit 0),

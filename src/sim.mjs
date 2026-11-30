@@ -129,6 +129,14 @@ const readyAllows = (b, ready) => {
 // `splitOf` withholds a tally that does not add up to its line rather than
 // hand over half of one.
 //
+// Beside each half's sums the tally keeps that half's per-hit EXTREMES over
+// the fight (`ncLo`/`ncHi`, `cLo`/`cHi`) and the crit chance's (`pLo`/`pHi`):
+// a line's mean is a mix of every state it was booked in - a buff up or down,
+// a stack count, an armed press - and only where the fight booked it at one
+// value is that value "the hit" a log can be held to exactly (verify.mjs
+// judgeLines). A half's extremes are kept only while it has weight: the
+// ordinary one while 1 - p is above 0, the critical one while p is.
+//
 // Returns the critical events it booked, in expectation: the fight's own
 // `splitAdd` (in runOne) is this plus what a critical hit of the owner's
 // raises while a use rider's cooldown runs.
@@ -138,13 +146,51 @@ function splitTally(s, out, weight = 1, scale = 1, events = null) {
   const n = (events ?? out.hits ?? 0) * weight;
   const cr = out.critRoll;
   const expected = cr ? cr.fixed + cr.base * (1 + cr.p * (cr.cd - 1)) : 0;
-  if (!cr || !(cr.p > 0) || !(expected > 0)) { sp.ncDamage += dmg; sp.ncHits += n; return 0; }
+  if (!cr || !(cr.p > 0) || !(expected > 0)) {
+    sp.ncDamage += dmg; sp.ncHits += n;
+    if (n > 0) { splitExtreme(sp, 'nc', dmg / n); splitExtreme(sp, 'p', 0); }
+    return 0;
+  }
   const k = dmg / expected;
   sp.ncDamage += (1 - cr.p) * (cr.fixed + cr.base) * k;
   sp.ncHits += (1 - cr.p) * n;
   sp.cDamage += cr.p * (cr.fixed + cr.base * cr.cd) * k;
   sp.cHits += cr.p * n;
+  if (n > 0) {
+    if (cr.p < 1) splitExtreme(sp, 'nc', ((cr.fixed + cr.base) * k) / n);
+    splitExtreme(sp, 'c', ((cr.fixed + cr.base * cr.cd) * k) / n);
+    splitExtreme(sp, 'p', cr.p);
+  }
   return cr.p * n;
+}
+function splitExtreme(sp, half, v) {
+  if (!Number.isFinite(v)) return;
+  if (sp[`${half}Lo`] == null || v < sp[`${half}Lo`]) sp[`${half}Lo`] = v;
+  if (sp[`${half}Hi`] == null || v > sp[`${half}Hi`]) sp[`${half}Hi`] = v;
+}
+// Two tallies of one line folded into one (`into` is changed): the sums add,
+// and each half's extremes are the wider of the two - kept only where every
+// side that booked hits of that half kept its own, since a tally from before
+// the extremes were kept has none, and half a range is not a range. The crit
+// chance's are kept where both sides booked any hit.
+export function foldSplit(into, from) {
+  const had = { nc: into.ncHits > 1e-9, c: into.cHits > 1e-9 };
+  const has = { nc: from.ncHits > 1e-9, c: from.cHits > 1e-9 };
+  had.p = had.nc || had.c;
+  has.p = has.nc || has.c;
+  for (const h of ['nc', 'c', 'p']) {
+    const lo = `${h}Lo`, hi = `${h}Hi`;
+    if (!has[h]) continue;
+    if (had[h] && into[lo] != null && from[lo] != null) {
+      into[lo] = Math.min(into[lo], from[lo]); into[hi] = Math.max(into[hi], from[hi]);
+    } else if (!had[h] && from[lo] != null) {
+      into[lo] = from[lo]; into[hi] = from[hi];
+    } else {
+      delete into[lo]; delete into[hi];
+    }
+  }
+  for (const k of ['ncDamage', 'ncHits', 'cDamage', 'cHits']) into[k] += from[k];
+  return into;
 }
 // The tally as a line carries it - only from the deterministic fight (a
 // rolled cast is one outcome of the die, not its two halves), and only when
@@ -1627,7 +1673,7 @@ function runFight(spec) {
   // every ACTIVE press - `ctx.isSkill` in onSkillProc, the weapon, class and
   // signature skills (BaseSkillAccess.get_isSkill@5193). `status-apply` is
   // every status the build lands on the foe: the hook is onInflictStatusEval
-  // and its one dispatch site is ent.GameObject.addStacks@4637 ops 23-77,
+  // and its one dispatch site is ent.GameObject.addStacks@4637 ops 23-77 (build 25959898),
   // which run it on every skill and status of the status's INSTIGATOR, on
   // every application - a fresh one, a stack gained, a re-application at the
   // cap alike (the cap is ops 130-144, after the hooks).
@@ -3849,8 +3895,8 @@ function runFight(spec) {
     // AN AURA LAID ONLY ON A STATE THAT ALREADY STANDS (engine.mjs: a
     // companion its script plays in onReceiveStatusEval behind
     // hasStatus(the state) - Divine Aura). That hook takes the application's
-    // context before the stacks land (script.skills.Priest_Talent_DivineAura.
-    // onReceiveStatusEval@40571 takes an st.StatusApplyContext, and
+    // context before the stacks land (on build 26954612
+    // script.skills.Priest_Talent_DivineAura.onReceiveStatusEval@40571 takes an st.StatusApplyContext, and
     // Mokshi_ChrysalisStatus.onReceiveStatusEval@41006 refuses one by writing
     // its stackAmount to 0), as the attempt hook does (THE GATE CONVERTS,
     // below): so hasStatus holds only when the state stood before. A fresh
@@ -4326,7 +4372,8 @@ function runFight(spec) {
     // ...and so are the statuses the fight keeps in a REGISTER OF THEIR OWN
     // rather than through `put` or `setUp`: the doses a cast lays toward a
     // gated status (`gates`: each is an addStatus on the target, and a
-    // re-dose goes through GameObject.addStacks@4637, which raises the hook a
+    // re-dose goes through GameObject.addStacks@4637 (build 25959898; a server-only
+    // stub on 26954612), which raises the hook a
     // status-application rider is written in), the mark a weapon skill
     // leaves for the next finisher (`comboMark`), the stacks a detonating
     // mark collects (`detoState`). None of them is raised as a status landed.
@@ -4346,7 +4393,7 @@ function runFight(spec) {
     const eventCount = { 'status-apply': 0, 'cc-apply': 0, knockback: 0, 'weapon-skill-hit': 0, 'knock-no-force': 0 };
     // A STACKING DEBUFF AN EVENT APPLIES. One more stack per application up to
     // the cap, the whole status gone at once when its duration runs out with
-    // no new application (GameObject.addStacks@4637: ops 130-144 clamp the count, ops
+    // no new application (GameObject.addStacks@4637 on build 25959898: ops 130-144 clamp the count, ops
     // 153-156 refresh the window on every positive application; nothing
     // decrements a stack on a timer). The fight holds it as ONE object per
     // stack count, so the pricing cache keys on how many are up.
@@ -4977,15 +5024,15 @@ function runFight(spec) {
     // A WEAPON SUB-SKILL'S USE, as the Mage's class passive sees it. A recast
     // is started like any press - client.UnitController.tryUseSkill@13211 op
     // 37 sends the useSkill RPC (GameObject.useSkill@4736), whose body
-    // (useSkill__impl@4652 op 28) runs Hero.doUseSkill@7817 -> GameObject
-    // .doUseSkill@4651, and op 18 there starts the skill (Skill.start@9625),
-    // which reaches tryConsumeCharge@9631 (op 2, or onStartStep@9630 op 10
+    // (GameObject.useSkill__impl@4652 op 28) runs Hero.doUseSkill@7817 ->
+    // GameObject.doUseSkill@4651, and op 18 there starts the skill (Skill.start@9625),
+    // which reaches tryConsumeCharge@9631 (op 2, or Skill.onStartStep@9630 op 10
     // for a skill with an execution step) - no skill-type gate on the way.
     // MEASURED 2026-10-13: the probe's press row is that client funnel, and
     // Void Fangs' recast came through it 14 times; on two other Mages' rows
     // (22 recasts) the pool fell by 5 a recast, never more, and the one that
-    // found Chaincast armed took it and paid nothing. So Mage_SparkMaster
-    // .onPreSkillProc@45397 runs for it, and its test is isWeaponSkill
+    // found Chaincast armed took it and paid nothing. So
+    // Mage_SparkMaster.onPreSkillProc@45397 runs for it, and its test is isWeaponSkill
     // (type 7 OR 8): the use spends an armed chain - free, the volleys, the
     // crit register armed - or else pays its own Spark, through the same
     // gauge test as any spend. Chaincast's reset hands back the context's own
@@ -5050,7 +5097,7 @@ function runFight(spec) {
       }
     };
     // The APPLICATION clock, for status-named onInflictStatusEval riders:
-    // GameObject.addStacks@4637 is the hook's only dispatch site, so the
+    // GameObject.addStacks@4637 (build 25959898) is the hook's only dispatch site, so the
     // rider fires once per application or stack-gain of the status it names
     // and never on a tick. The accepted build's Virulent Magic showed it:
     // 71k captured procs within 5ms of Lethal Poison applications. The tick
@@ -5546,7 +5593,7 @@ function runFight(spec) {
         // the guess matched nearly every dot in the game, including ones
         // applied on every swing, and took the answer to 44,000 dps.
         if (st) {
-          // One more stack, up to the cap. Read from `GameObject.addStacks@4637`: the
+          // One more stack, up to the cap. Read from `GameObject.addStacks@4637` (build 25959898): the
           // count carried forward is the current one, EXCEPT under
           // `DurationBased`, where it is `ceil(stacks x durationProgress)` -
           // sampled at the moment of application and never continuously, which
@@ -5854,7 +5901,7 @@ function runFight(spec) {
             // dosed adds nothing to the count (each dose row caps at one
             // stack) - and nothing to whatever banks on doses either. The
             // bank listens on onInflictStatus, and that hook has ONE raise
-            // site on this build: GameObject.onApplyStatus@4602 ops 15-19,
+            // site on build 25959898 (a server-only stub on 26954612): GameObject.onApplyStatus@4602 ops 15-19,
             // called by Status.start@15819 op 3, called by
             // Status.postInit@15818 op 15 - once per Status object that
             // starts. Re-dosing a held category starts none: the dose is
@@ -8966,10 +9013,11 @@ function runFight(spec) {
       };
       prior.hits += fires * ((g.out?.hits ?? 0) || 1);
       // Two riders on one line: the decomposition is theirs together or not
-      // at all.
+      // at all - the sums added, each half's per-hit extremes the wider of
+      // the two (foldSplit).
       {
         const mine = splitOf(g, (e.damage ?? 0) / rolls, fightsRolled).split;
-        if (prior.split && mine) for (const k of Object.keys(mine)) prior.split[k] += mine[k];
+        if (prior.split && mine) foldSplit(prior.split, mine);
         else delete prior.split;
       }
       if (g.rule.why && !String(prior.why ?? '').includes(g.rule.why)) prior.why = [prior.why, g.rule.why].filter(Boolean).join('; ');

@@ -53,7 +53,8 @@
 // amounts as the row authors them and the reason the reader stopped.
 // ---------------------------------------------------------------------------
 
-import { skillNameOf, overrideTargetOf } from './skills.mjs';
+import { overrideTargetOf } from './skills.mjs';
+import { skillName, skillNameOf } from './cdb.mjs';
 
 // Comments out, whitespace kept, so nothing switched off is read.
 const blank = (s) => s.replace(/[^\n]/g, ' ');
@@ -311,14 +312,35 @@ export function sitesOf(text) {
   return sites;
 }
 
+// Which slot of the bar a props.status.skillOverride entry takes, said and
+// never "undefined". Build 25959898 named it in `slot` (an input row,
+// "SignatureSkill"); build 26790459 replaced that column with `target` - a
+// skill type (`type.ref`, an index into skill.type, the column's structRef)
+// or a skill (`skill`) - and `flags`. The same rows that named SignatureSkill
+// there name type 17, SignatureSkill, here. A type comes with an `index`,
+// which st.skill.Status.applySkillOverride@16729 ops 62-75 hand with the type
+// to a lookup on the owner (a virtual call this reader has not followed), so
+// what it counts is not said: a non-zero one is printed as the index it is.
+// No row on build 26790459 authors one.
+export function skillOverrideSlot(cdb, ov) {
+  const label = (id) => (skillNameOf(cdb, id).resolved ? `${skillName(cdb, id)} (${id})` : id);
+  if (typeof ov?.slot === 'string' && ov.slot) return `the ${ov.slot} slot`;
+  const t = ov?.target;
+  const typeName = Number.isInteger(t?.type?.ref) ? cdb.enumName('skill', 'type', t.type.ref) : null;
+  if (typeName) return `the ${typeName} slot${t.type.index ? ` (index ${t.type.index} of that type)` : ''}`;
+  if (typeof t?.skill === 'string') return `the slot that holds ${label(t.skill)}`;
+  return 'a slot of the bar this reader cannot name (its skillOverride names it in a shape not read here)';
+}
+
 export function buildInfusionPlan(cdb, cat, combat, plan) {
   const skills = cdb.byId('skill');
   const natures = cdb.enumValues('skill', 'nature');
   const isStatusRow = (id) => natures[skills.get(id)?.nature ?? -1] === 'Status';
   if (!natures.includes('Status')) throw new Error('skill.nature has no Status case - the game changed shape');
-  // The name the game shows (skills.mjs skillNameOf), null where it leaves none.
-  const nameOf = (id) => skillNameOf(skills, id);
+  // The name the game prints (cdb.mjs `skillName`), null where it names none.
+  const nameOf = (id) => (skillNameOf(cdb, id).resolved ? skillName(cdb, id) : null);
   const label = (id) => (nameOf(id) ? `${nameOf(id)} (${id})` : id);
+  const slotOf = (ov) => skillOverrideSlot(cdb, ov);
   const NO_RUNES = new Set();
   // How a step comes to run - its `on` column, by name. A Code or Trigger step
   // waits for a script (`playStep(Steps.X)`); every other runs on an event of
@@ -400,7 +422,7 @@ export function buildInfusionPlan(cdb, cat, combat, plan) {
   // raises it (sim.mjs `foeEvent` / `applyDots`).
   //
   //   onInflictStatusEval(s)   `s.target.isEnemy(owner)`      status-apply
-  //       ent.GameObject.addStacks@4637 ops 23-77 run the hook on every skill
+  //       ent.GameObject.addStacks@4637 ops 23-77 (build 25959898) run the hook on every skill
   //       and status of the status's instigator, on EVERY application - before
   //       the cap (ops 130-144), so a re-application at full stacks counts.
   //       `s.status.kind != Skill.X` leaves X's own applications out;
@@ -1045,7 +1067,7 @@ export function buildInfusionPlan(cdb, cat, combat, plan) {
     //    skill - its own object, with its own cooldown, cost and
     //    checkEnabled, and not the skill the slot held:
     //    client.UnitController.updateSkillInput@13207 ops 29-36 swap `sk` for
-    //    ent.Hero.getSkillOverride@7980 (first status whose
+    //    ent.Hero.getSkillOverride@7980 on build 25959898 (first status whose
     //    Status.getSkillOverride@15847 names the slot -> the hero's own skill
     //    of that id), and ops 54-71 check and request THAT one by kind.
     //
@@ -1457,7 +1479,8 @@ export function buildInfusionPlan(cdb, cat, combat, plan) {
     const why = parts.length ? parts.join('; ') : null;
 
     const res = {
-      id, name: row?.texts?.name ?? id, rank, title: capTitle(rank),
+      // Named by the client's rule (src/cdb.mjs), as every row this prints.
+      id, name: skillName(cdb, id), rank, title: capTitle(rank),
       affixes, buffs, unpriced, hooks, why, fight,
       // In the number beyond the stat rows, each in a few words: `priced` as
       // {kind, id, text} the way `unpriced` is, `labels` the texts alone, and

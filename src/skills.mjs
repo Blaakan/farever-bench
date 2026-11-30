@@ -37,6 +37,9 @@
 // coverage report rather than guessed at.
 // ---------------------------------------------------------------------------
 
+import { fillDesc } from './text.mjs';
+import { skillName, skillNameOf, skillNameOrNull } from './cdb.mjs';
+
 const FILLER_TYPES = new Set(['Attack', 'Attack2', 'Attack3', 'Attack4', 'AttackCombo']);
 const COMBO_TYPES = new Set(['AttackCombo']);
 
@@ -1735,7 +1738,7 @@ export const liveScript = (src) => {
 /**
  * THE ROW A CAST RUNS, WITH THE SKILL IT STARTS. A `CastSkill` step starts
  * another skill row: SkillStep.doApply@48499 case 5 (ops 13-111, server side
- * only) hands `props.targetSkill` to BaseSkill.startSkill@12063 on the step's
+ * only) hands `props.targetSkill` to BaseSkill.startSkill@12063 (a stub here) on the step's
  * own skill, at the target it aimed or at its position. Deceiver Trick is
  * that shape from build 26954612: its press is an animation, a CastSkill step
  * naming Halos_Demon_Skill2_Area (`on: Start`, delay 0.2) and an effect, and
@@ -1746,7 +1749,7 @@ export const liveScript = (src) => {
  *     if (rank >= 3) { resetCooldown(Skill.Halos_Demon_Skill1); } }
  *   function onAreaEntered(a, u) { playStep(Steps.Leash, u); }
  *
- * (script.skills.Halos_Demon_Skill2_Area.onAreaExited@39762 ops 0-14), its
+ * (script.skills.Halos_Demon_Skill2_Area.onAreaExited@39762 ops 0-14, build 26954612), its
  * `Damage` step `on: Code`, 1.5 x Intellect + 1.5 x Faith Magic carrying a
  * Stun for `dur2`, a var of that row. On 26297974 the host carried the same
  * script and step itself. Read off the host alone, the stun, the damage and
@@ -1837,7 +1840,7 @@ export function castSkillFollowsOf(cdb) {
 // expression out stopped matching it. Every zero-argument function whose whole
 // body is one `return <expr>;` is put back in place of its calls. Takes text
 // already stripped of comments (liveScript) and of whitespace.
-export function inlineReturnHelpers(text) {
+function inlineReturnHelpers(text) {
   let out = text;
   for (const [, name, expr] of text.matchAll(/function(\w+)\(\)\{return([^;{}]+);\}/g)) {
     out = out.replace(new RegExp(`(?<![\\w.])${name}\\(\\)`, 'g'), expr);
@@ -2391,99 +2394,10 @@ function blockAround(body, index) {
   return body.slice(start, end);
 }
 
-// WHICH ROW A `ref<N>_` TOKEN READS. The client picks texts.refs by N: ref,
-// ref2, ref3, ref4 (fn@23369 ops 80-95, inside $HText.makeSkillText@23252),
-// N read by parseIdx fn@23370 as Std.parseInt(N) - 1, and as the first when
-// it does not parse - so `::ref_name::` and `::ref1_damage%::` both read
-// texts.refs.ref, `::ref2_name::` texts.refs.ref2. Any other N names no row,
-// and the token stays as it was (ops 104-105). Read on build 26790459.
-const REF_KEYS = ['ref', 'ref2', 'ref3', 'ref4'];
-export function refKeyOf(digits) {
-  const n = Number.parseInt(digits, 10);
-  return REF_KEYS[Number.isFinite(n) ? n - 1 : 0] ?? null;
-}
-
-/**
- * The NAME a skill row is shown by - a status, a rune's host, a talent, a
- * counter - or null where the rule leaves nothing a reader can use.
- *
- * The client's rule is $HText.skill@23247, its Name case (ops 19-72, read on
- * build 26790459): the row's texts.name, filled against the row by
- * $HText.makeSkillText@23252; else the RAW texts.name of the row its
- * texts.refs.ref names (ops 37-53); else that of the row's automatic
- * reference ($HSkill.getSkillRef@21258, ops 54-62); else "#" and the id
- * (ops 63-71). The automatic reference is a table the client's data cache
- * builds ($DataCache.initSkills@21115, with its closure fn@21319): a row's
- * own first reference - texts.refs.ref, ref2 or ref3 where ref names a row
- * (ops 125-151), else the status a step of it applies (ops 152-180) - or,
- * with none, the first row that references it so (ops 213-243). So a row
- * whose texts.refs.ref names a row has that row as its automatic reference
- * too, and ops 54-62 read the same name again: the rule never goes past one
- * ref, and neither does this - a row with no name reads the name the row its
- * texts.refs.ref names WRITES, not that row's own ref. The token a name is
- * written with is `::ref<N>_name::`
- * (string 26076, `::(-?)(ref([\d]*)_)?([a-zA-Z]+)([\d]*)(%?)(#?)::`): the row
- * refKeyOf picks, whose `name` is a link to it (displayVar fn@23375 ops
- * 141-151, "[" id "]") that the link pass prints as that row's own name.
- * On build 26790459 151 of the 1,491 skill rows are named that way (and 4
- * `::sourceItemName::`, the item in hand): Chaos Bolts' rank-3 buff is
- * `::ref_name::` with texts.refs.ref Staff_SummonDemon_Combo, where build
- * 25632706 gave it no name at all.
- *
- * Where the game itself would print something no reader can use, this says
- * null instead, and the caller says what it says of an unnamed row (most, the
- * id): a token it cannot fill (no such row, a cycle, `::sourceItemName::`
- * with no item in hand), and no name anywhere. The automatic reference is
- * not built here, so a row with no name and no texts.refs.ref is null - and
- * so is a name that links a row with neither: 19 statuses on 26790459 are
- * named `::ref_name::` linking a row with no name (Priest_PenanceStatus to
- * Priest_Penance), and for 18 of them that row's automatic reference is the
- * status itself, whose name is the template again; the 19th,
- * Staff_Magefrost_Skill2_Debuff, would read "Frozen Orb". Three departures
- * more, each said here so none is silent:
- *  - a referenced row's name that is itself a template is filled against
- *    that row, where the client would print it raw;
- *  - a token that is not a name - a value, `::val1::`, `::ref_damage%::` - is
- *    not filled: makeSkillText maps EVERY token through fn@23369, which
- *    displays a value at the context's rank through displayVar fn@23375, or
- *    at every rank where the context carries a maxRank (ops 130-134 choose,
- *    135-264 build the ranks, 265-267 the one), and this reads no context.
- *    Such a name is null (the caller's id), not a guess at the game's
- *    number. On build 26790459 no name holds one (the suite counts them);
- *  - a name written as '' is no name here, and the rule goes on (the row
- *    texts.refs.ref names, or null). The client tests the name for null
- *    alone ($HText.skill op 24), so in game it shows nothing - a label that
- *    names nothing is no use to a reader. Three rows on 26790459:
- *    Scepter_Storm_Skill2_Debuff, Cleodora_SparkAfllux_Start and _End.
- */
-export function skillNameOf(skills, id, seen = new Set()) {
-  if (typeof id !== 'string' || seen.has(id) || seen.size > 8) return null;
-  const row = skills?.get(id);
-  if (!row) return null;
-  const next = new Set(seen).add(id);
-  const own = writtenNameOf(skills, row, next);
-  if (own !== undefined) return own;
-  const ref = row.texts?.refs?.ref;
-  const to = typeof ref === 'string' && !next.has(ref) ? skills.get(ref) : null;
-  return to ? writtenNameOf(skills, to, new Set(next).add(ref)) ?? null : null;
-}
-
-// The name a row writes, filled against it: undefined where it writes none
-// (or ''), null where what it writes cannot be filled. A `::ref<N>_name::`
-// is the linked row's whole name (skillNameOf), as the link pass prints it.
-function writtenNameOf(skills, row, seen) {
-  const own = row.texts?.name;
-  if (typeof own !== 'string' || !own.trim()) return undefined;
-  if (!own.includes('::')) return own;
-  let unfilled = false;
-  const out = own.replace(/::(-?)(ref(\d*)_)?([a-zA-Z]+)(\d*)(%?)(#?)::/g, (whole, neg, isRef, digits, key, idx) => {
-    const to = isRef && key === 'name' && !idx ? row.texts?.refs?.[refKeyOf(digits)] : null;
-    const name = to ? skillNameOf(skills, to, seen) : null;
-    if (name == null) unfilled = true;
-    return name ?? whole;
-  });
-  return unfilled || out.includes('::') ? null : out;
-}
+// A SKILL'S NAME is read by the one reader of the client's rule, cdb.mjs
+// `skillName` / `skillNameOrNull` ($HText.skill@23247, filled as
+// $HText.makeSkillText@23252 fills it, its `ref<N>_` tokens read by
+// `refIndex`): every sentence and label below names a row through it.
 
 /**
  * WHERE A SKILL OVERRIDE PUTS ITS SKILL (a status's
@@ -2498,7 +2412,7 @@ function writtenNameOf(skills, row, seen) {
  * column, never assumed: skill@type) and `index` among the slots of that
  * type - which st.skill.Status.getSkillTypeOverride@16749 matches against the
  * type and the index asked (ops 35-58); or its `skill`, the skill whose slot
- * it takes wherever that sits, which getSkillOverride@16750 matches (ops
+ * it takes wherever that sits, which Status.getSkillOverride@16750 matches (ops
  * 31-34). Read on build 26790459.
  *
  * Returns { type, index, skill } - `type` the skill type's name, `index` 0
@@ -2520,51 +2434,6 @@ export function overrideTargetOf(cdb, ov) {
   }
   if (!type && !skill) return null;
   return { type, index: type && Number.isInteger(t?.type?.index) ? t.type.index : 0, skill };
-}
-
-/**
- * Fill a `texts.desc` template from the numbers beside it.
- *
- * A description is written as `"::name:: generates ::var1:: [ComboPoint]."` and
- * the values are right there in the row's own `vars` - printing the raw
- * template at a reader is asking them to go and look the numbers up themselves.
- * A `%` suffix means "as a percentage", which is how every ratio in the sheet
- * is written. A `ref<N>_` token reads the row texts.refs names by the client's
- * own index (refKeyOf: `::ref1_damage%::` is texts.refs.ref's), and a name is
- * the name that row is shown by (skillNameOf). A name token is never left
- * raw: where skillNameOf gives no name, `::name::` is the row's own id and
- * `::ref<N>_name::` the id of the row it links (a token whose N links no row
- * stays as it was). Any other token that resolves to nothing is left exactly
- * as it was rather than blanked - as the client leaves it - so a placeholder
- * this cannot fill stays visible as one.
- */
-function fillTemplate(desc, vars, skill, skills = null) {
-  const fmt = (v, pct) => (pct ? `${+(v * 100).toFixed(2)}%` : String(+v.toFixed(3)));
-  return String(desc).replace(/\s+/g, ' ').trim()
-    .replace(/::ref(\d*)_([A-Za-z0-9_]+)(%?)::/g, (whole, digits, key, pct) => {
-      // `texts.refs` points at ANOTHER skill row, and `::ref2_dur1::` means
-      // "dur1, from that row". Following it as a mechanical link would be
-      // wrong - the same status is referenced by thirteen different Rogue
-      // talents that modify it rather than each granting it - but following it
-      // for DISPLAY is exactly what the column is for.
-      const targetId = skill?.texts?.refs?.[refKeyOf(digits)];
-      const target = skills?.get(targetId);
-      if (!target) return whole;
-      if (key === 'name') return skillNameOf(skills, targetId) ?? targetId;
-      if (key === 'duration') return typeof target.duration === 'number' ? fmt(target.duration, pct) : whole;
-      const v = target.vars?.[key];
-      return typeof v === 'number' ? fmt(v, pct) : whole;
-    })
-    .replace(/::([A-Za-z0-9_]+)(%?)::/g, (whole, key, pct) => {
-      if (key === 'name') {
-        const own = skill?.texts?.name;
-        return (skills && skill?.id ? skillNameOf(skills, skill.id) : typeof own === 'string' && !own.includes('::') ? own : null)
-          ?? skill?.id ?? whole;
-      }
-      const v = vars?.[key] ?? skill?.vars?.[key];
-      if (typeof v !== 'number') return whole;
-      return fmt(v, pct);
-    });
 }
 
 /**
@@ -2677,6 +2546,11 @@ export function buildSkillPlan(cdb, ctx, cat, combat, { classSkillSlots = CLASS_
   // Each row as its cast runs it: with the row a CastSkill step starts
   // (`castSkillView`).
   const skills = castSkillView(cdb);
+  // A skill row's name is the client's text rule's (cdb.mjs skillName), never
+  // its raw texts.name: since build 26790459 that can be a template. Every
+  // name read below goes into a sentence or a label. `nameOr` is the rule's
+  // name where it finds one, and `fallback` where the row names nothing.
+  const nameOr = (id, fallback) => skillNameOrNull(cdb, id) ?? fallback;
   const T = cdb.enumValues('skill', 'type');
   const stepOnNames = cdb.enumValues('skill@steps', 'on');
   const stepTypeNames = cdb.enumValues('skill@steps', 'type');
@@ -2813,7 +2687,7 @@ export function buildSkillPlan(cdb, ctx, cat, combat, { classSkillSlots = CLASS_
    *
    * WHICH rank is the caller's business, because the game has three: a weapon
    * row takes the weapon-skill rank, a status takes its instigator skill's
-   * (Status.get_rank@15802 ops 0-5), and a talent takes its points.
+   * (Status.get_rank@15802 ops 0-5, build 25959898), and a talent takes its points.
    */
   const varsOf = (id, rank = 1, runes = null) => combat.profile(id, rank, runes)?.vars
     ?? skills.get(id)?.vars ?? {};
@@ -3376,10 +3250,11 @@ export function buildSkillPlan(cdb, ctx, cat, combat, { classSkillSlots = CLASS_
   // node by node, every number out of the rows at the node's points, and the
   // fight holds the status as a window (sim.mjs `selfWin`). The compiled
   // twins agree with the text on every script read here
-  // (script.skills.Warrior_Talent_*@40209-40259).
+  // (script.skills.Warrior_Talent_*@40209-40259 on build 26954612).
   //
   // WHAT PUTS IT UP, one shape a node:
-  //   uses      Enrage.onSkillProc@40209: a use of a class skill
+  //   uses      Warrior_Talent_Enrage.onSkillProc@40209 (build 26954612): a use
+  //             of a class skill
   //             (BaseSkill.isClassSkill@12082: type 9) or of a weapon skill
   //             (BaseSkill.isWeaponSkill@12085: types 7 and 8) in combat adds
   //             one to a counter status (ops 22-47: getStatusCount, setStatus)
@@ -3388,9 +3263,9 @@ export function buildSkillPlan(cdb, ctx, cat, combat, { classSkillSlots = CLASS_
   //             again at every use - MEASURED 2026-11-27 (Emsai, 47
   //             completions): each refresh row reads `dur` = the time since it
   //             went up + 5 - so it lapses that long after the last use.
-  //   use-of    Rapid Assault.onSkillProc@40259: the named skill's first use
+  //   use-of    Warrior_Talent_Rapid_Assault.onSkillProc@40259: the named skill's first use
   //             in combat, and vars.chance of every later one.
-  //   pool-full Infinite Rage.onUpdate@40233: the pool at its cap in combat,
+  //   pool-full Warrior_Talent_Infinite_Rage.onUpdate@40233: the pool at its cap in combat,
   //             while no cooldown status stands; the cooldown is that row's
   //             duration, and the cap the attribute it names.
   // An add of the window in any other spelling, or on a hook the fight does
@@ -3398,9 +3273,10 @@ export function buildSkillPlan(cdb, ctx, cat, combat, { classSkillSlots = CLASS_
   // up.
   //
   // WHAT STRETCHES IT: `extendStatusDuration(owner, <it>, vars.x)`, on a
-  // finisher's use (onSkillProc isFinalAttack@12078) or on a named status
+  // finisher's use (onSkillProc BaseSkill.isFinalAttack@12078) or on a named status
   // being received (onReceiveStatus `s.kind == ...`), either through one
-  // function of the script's own (Unstoppable Momentum.doProc@40231).
+  // function of the script's own (Warrior_Talent_Unstoppable_Momentum.doProc@40231,
+  // build 26954612).
   // SkillScript.extendStatusDuration@38935 hands it to
   // Status.extendDuration@12251, a server-only stub on this client: how far a
   // stretch can go is NOT READ, and the fight takes it uncapped, held to the
@@ -3413,24 +3289,26 @@ export function buildSkillPlan(cdb, ctx, cat, combat, { classSkillSlots = CLASS_
   //                while this window stands as well as while the chain's arm
   //                does (Flurry of Fury).
   //   gains        Rage paid while it stands: on a weapon skill's first hit
-  //                (Fueled by Anger.onInflictHit@40241 - its script names the
+  //                (Warrior_Talent_Fueled_By_Anger.onInflictHit@40241 on build
+  //                26954612 - its script names the
   //                status bare, `hasStatus(owner, Warrior_Talent_Enrage_Status)`,
   //                and the compiled twin loads the same string constant,
-  //                global@17343, that every `Skill.` spelling of it does), or
-  //                on a named status received, at a roll (Flurry of Fury
-  //                .onReceiveStatus@40215).
+  //                global 17343, that every `Skill.` spelling of it does), or
+  //                on a named status received, at a roll (Flurry of Fury,
+  //                Warrior_Talent_Flurry_Of_Fury.onReceiveStatus@40215).
   //   proc         a step played on every damage instance of a base attack
   //                (BaseSkill.isBaseAttack@12077: types 0-4, the finisher in)
   //                while it stands, at vars.chance plus the chance of a
-  //                companion status where one stands (Slam.onInflictDamage
-  //                @40211 ops 27-46: `getStatus(owner, M)` then `chance +=
+  //                companion status where one stands
+  //                (Warrior_Talent_Slam.onInflictDamage@40211 ops 27-46:
+  //                `getStatus(owner, M)` then `chance +=
   //                M.vars.chance`), each play adding a stack of a counter;
   //                and the named skill's use, with the counter at its cap,
-  //                consumes it and starts a skill of its own (Slam
-  //                .onSkillProc@40212: hasStatusMaxStacked, tryConsumeStatus,
+  //                consumes it and starts a skill of its own (Slam,
+  //                Warrior_Talent_Slam.onSkillProc@40212: hasStatusMaxStacked, tryConsumeStatus,
   //                startSkill).
   //   companions   a status held while it stands and the main hand is of an
-  //                item type (Two-handed Master.onRegUpdate@40225: `isType(
+  //                item type (Warrior_Talent_Two_Handed_Master.onRegUpdate@40225: `isType(
   //                ItemType.THWeapon) && hasStatus(...)` -> setStatus), whose
   //                vars the proc reads and whose onInflictDamageEval writes
   //                the proc's own hits (`skillId == Skill.<the proc's row>`)
@@ -3447,7 +3325,7 @@ export function buildSkillPlan(cdb, ctx, cat, combat, { classSkillSlots = CLASS_
   const compactScript = (id) => liveScript(skills.get(id)?.script ?? '').replace(/\s+/g, '');
   // A status row's own life, in seconds, or null.
   const lifeOf = (id) => (Number(skills.get(id)?.duration) > 0 ? Number(skills.get(id).duration) : null);
-  const nameOfRow = (id) => skillNameOf(skills, id) ?? id;
+  const nameOfRow = (id) => skillName(cdb, id);
   // The function a position of a compact script sits in.
   const compactHookAt = (c, i) => [...c.slice(0, i).matchAll(/function(\w+)\(/g)].pop()?.[1] ?? '';
   // The body of one function of a compact script, by name.
@@ -3496,7 +3374,7 @@ export function buildSkillPlan(cdb, ctx, cat, combat, { classSkillSlots = CLASS_
    *                                 CopyCDIn | CopyCDOut; onAfterSkillProc: a
    *                                 use of Skill1_B stop()s it; 10 s
    *
-   * Status.applySkillOverride@12262 copies the charges across: on entry the
+   * Status.applySkillOverride@12262 (build 26954612) copies the charges across: on entry the
    * sub-skill takes the parent's (CopyCDIn, ops 39-46 and 86-90), on exit the
    * parent takes the sub-skill's (CopyCDOut, ops 47-54 and 92-95). So the
    * slot is ONE cooldown pressed Skill1, Skill1_B, Skill1 ... - the sub-skill
@@ -3540,16 +3418,16 @@ export function buildSkillPlan(cdb, ctx, cat, combat, { classSkillSlots = CLASS_
    *   onAreaStart(area) { ...; if (rank >= 3) bounceInArea(area,
    *     Skill.Katana_Hasaki_Skill2, vars.speed, owner, 40, () -> { area.resetLife(); }); }
    *
-   * SkillScript.bounceInArea@39036 waits on a closure (@39035) every frame
+   * SkillScript.bounceInArea@39036 waits on a closure (fn@39035; build 26954612) every frame
    * of the tornado's life: it holds the nearest of the owner's areas of the
-   * named skill (getNearestOwnArea@39054 - no distance in it), once the
+   * named skill (getNearestOwnArea@39054, build 26954612 - no distance in it), once the
    * tornado stands within the held centre's range, and the centre it first
-   * holds is the tornado's own position, which set_posx@12335 moves in place
+   * holds is the tornado's own position, which Entity.set_posx@12335 moves in place
    * - so it takes a ground that stands at its spawn or comes up while it
-   * lives. Each frame it moves `speed` along its heading (moveTowards@38703);
+   * lives. Each frame it moves `speed` along its heading (ScriptBase.moveTowards@38703);
    * on reaching the ground's edge (SkillArea.getRange@48313: the step's range,
    * no AutoScale on this row) it reflects the heading off the edge, sets it
-   * back inside and calls the closure: resetLife@48304 restarts its life AND
+   * back inside and calls the closure: resetLife@48304 (build 26954612) restarts its life AND
    * clears its lastHitTime map, so the area's 5 s wait on a target starts over
    * at every bounce. It lives while the ground does, then flies on for what
    * is left of its own life. Each pass over the target after a bounce is a
@@ -3609,7 +3487,7 @@ export function buildSkillPlan(cdb, ctx, cat, combat, { classSkillSlots = CLASS_
    * tick (ops 158-174): so a bolt the moment the status goes up, the next 2.1 s
    * later, then every 2 s. A stack put on a standing status refreshes its life
    * and leaves the loop's clock alone; playStep(Loop) starts it over, a bolt
-   * now. isDash@12092 is the row's IsMovement flag (flags & 16). The bolt is
+   * now. BaseSkill.isDash@12092 is the row's IsMovement flag (flags & 16). The bolt is
    * priced at the hero's state when it strikes, times the stacks standing
    * ($HSkill.getStackFactor: ScaleWithStacks). MEASURED 2026-11-28 (Emsai):
    * the bolts read 10, 19, 28, 37, 47 a stack apart at a 9.25 base (ceil),
@@ -3999,7 +3877,8 @@ export function buildSkillPlan(cdb, ctx, cat, combat, { classSkillSlots = CLASS_
     && (a.conds?.maxRank == null || pts <= a.conds.maxRank);
   /**
    * REGISTERS A TALENT ARMS OFF A NAMED CAST. Havoc Reaper and Unbroken Streak
-   * are the shape (onSkillProc@40235 and @40217):
+   * are the shape on build 26954612 (Warrior_Talent_Havoc_Reaper.onSkillProc@40235
+   * and Warrior_Talent_Unbroken_Streak.onSkillProc@40217):
    *
    *   function onSkillProc(ctx) {
    *     if (ctx.skillId == Skill.Warrior_Rage_Strike && isInCombat())
@@ -4008,8 +3887,8 @@ export function buildSkillPlan(cdb, ctx, cat, combat, { classSkillSlots = CLASS_
    *
    * and the register's own script is the one-use shape `riderShape` reads
    * (`ctx.isWeaponSkill -> ctx.dmgMult += vars.damage * stacks; stop()`,
-   * Havoc_Reaper_Status.onSkillProc@40237), or the same on the finisher
-   * (`ctx.isFinalCombo`, Unbroken_Streak_Status.onSkillProc@40219 - op 3
+   * Warrior_Talent_Havoc_Reaper_Status.onSkillProc@40237 on build 26954612), or the same on the finisher
+   * (`ctx.isFinalCombo`, Warrior_Talent_Unbroken_Streak_Status.onSkillProc@40219, build 26954612 - op 3
    * BaseSkill.isFinalAttack@12078). `stacks` is the register's own count: one
    * an arm to its row's maxStacks, put back to its life by every arm (the
    * capture's rows: Unbroken Streak climbs 1, 2, 3 on Rage Strikes; Havoc
@@ -4092,7 +3971,7 @@ export function buildSkillPlan(cdb, ctx, cat, combat, { classSkillSlots = CLASS_
   }
   /**
    * COOLDOWN HANDED BACK EVERY SO MANY POINTS SPENT. Combat Focus
-   * (onOwnerConsumeResource@40239, build 26954612):
+   * (Warrior_Talent_Combat_Focus.onOwnerConsumeResource@40239, build 26954612):
    *
    *   var accum = 0.;
    *   function onOwnerConsumeResource(k, amount) {
@@ -4290,7 +4169,7 @@ export function buildSkillPlan(cdb, ctx, cat, combat, { classSkillSlots = CLASS_
     if (!rootInfo) return null;
     const { root, unit } = rootInfo;
     const unitRow = cdb.byId('unit').get(unit);
-    const nameOf = (id) => skills.get(id)?.texts?.name ?? id;
+    const nameOf = (id) => skillName(cdb, id);
     const nodes = new Map();
     const said = (id, read, label, why = null) => { if (!nodes.has(id)) nodes.set(id, { read, label, why }); };
     const aliasesOf = (body) => {
@@ -4542,7 +4421,7 @@ export function buildSkillPlan(cdb, ctx, cat, combat, { classSkillSlots = CLASS_
         said(tid, 'priced', `${+(vars[heal[1]] * 100).toFixed(2)}% of what your ${golem.name} deals healed back`);
       }
       if (!nodes.has(tid) && (bySkill || byGolem)) {
-        const what = [...(read.all ?? [])].map((x) => skillNameOf(skills, x) ?? x).join(', ');
+        const what = [...(read.all ?? [])].map((x) => skillName(cdb, x)).join(', ');
         said(tid, 'named', null, `puts ${what || 'a status'} on what your ${golem.name} hits, which moves no number this fight prices - the foe here neither moves nor strikes`);
       }
     }
@@ -4550,15 +4429,15 @@ export function buildSkillPlan(cdb, ctx, cat, combat, { classSkillSlots = CLASS_
     // spent, then every conduit fires free with a dmgMult. Its script is
     // read; the two bodies it rests on are server-side on build 26954612,
     // and the fight takes them as older builds ship them (the audit):
-    // SkillScript.consumeStatus@38972 hands off to GameObject.consumeStatus
-    // @12662, a stub here (ops 4-6 throw), whose body on build 24452851
-    // (@4564 ops 22-72) raised onStatusConsumed on every skill and status of
+    // SkillScript.consumeStatus@38972 hands off to
+    // GameObject.consumeStatus@12662, a stub here (ops 4-6 throw), whose body on build 24452851
+    // (GameObject.consumeStatus@4564 ops 22-72) raised onStatusConsumed on every skill and status of
     // the consumer - your hero, for a talent's script (getSource@38909 ops
     // 24-33); and MageComponent.triggerConduits@21171, a stub here, is the
     // part of triggerAllConduits that on build 25632706 (@30760 ops 55-131)
     // played each conduit's onStartConduit and then raised onConduitTriggers
     // once on every skill and status script of the hero. getAllConduits(true)
-    // is read: every slotted conduit, its trigger test skipped (@21169 ops
+    // is read: every slotted conduit, its trigger test skipped (MageComponent.getAllConduits@21169 ops
     // 8-17, fn@21167 ops 1-2).
     for (const tid of held) {
       if (nodes.has(tid)) continue;
@@ -4618,7 +4497,7 @@ export function buildSkillPlan(cdb, ctx, cat, combat, { classSkillSlots = CLASS_
     // The names the fight's lines say, resolved here where the sheet is.
     golem.names = Object.fromEntries([root, ...held, attack.id, ...casts.map((c) => c.id), golem.feed?.status, golem.charge?.status,
       golem.overload?.status, golem.burn?.mark, golem.burn?.dot.status, ...golem.debuffs.map((x) => x.d.status)]
-      .filter(Boolean).map((id) => [id, skillNameOf(skills, id) ?? nameOf(id)]));
+      .filter(Boolean).map((id) => [id, skillNameOrNull(cdb, id) ?? nameOf(id)]));
     said(root, 'priced', `your ${golem.name} for the whole fight, casting ${attack.name} every ${attack.castTime}s `
       + `(${scalingText(attack.plain)}), off your own sheet`);
     return golem;
@@ -4657,7 +4536,7 @@ export function buildSkillPlan(cdb, ctx, cat, combat, { classSkillSlots = CLASS_
    *   hit.dmgMult += stacksConsumed * vars.damage;            // ops 50-63
    *   if (rank >= 3 && stacksConsumed >= vars.var2) hit.critChance = 1;  // ops 64-81
    *
-   * with `hadProc` written by its onProc (Staff_Magefrost_Skill1.onProc@39991: ops 0-11 `hadProc =
+   * with `hadProc` written by its onProc (Staff_Magefrost_Skill1.onProc@39991 on build 26954612: ops 0-11 `hadProc =
    * hasStatus(owner, Proc)`, ops 12-24 remove it when it stood). The count
    * is the target's stacks of one status that the caster laid
    * (SkillScript.getStatusCount@38981 op 10 hands the owner to
@@ -4721,11 +4600,11 @@ export function buildSkillPlan(cdb, ctx, cat, combat, { classSkillSlots = CLASS_
         const counts = Math.round(v[m[5]]);
         if (!skills.get(reg)?.props?.status || !(counts > 0)) return null;
         const life = Number(skills.get(reg).duration);
-        register = { status: reg, name: skillNameOf(skills, reg) ?? reg, counts, life: life > 0 ? life : Infinity };
+        register = { status: reg, name: skillName(cdb, reg), counts, life: life > 0 ? life : Infinity };
       }
       return {
-        spender: spenderId, name: skillNameOf(skills, spenderId) ?? spenderId,
-        status, statusName: skillNameOf(skills, status) ?? status,
+        spender: spenderId, name: skillName(cdb, spenderId),
+        status, statusName: skillName(cdb, status),
         // The status takes its instigator's rank (Status.get_rank) - the
         // weapon's, whose passive lays it - and its cap with it.
         cap: maxStacksOf(status, rank),
@@ -4741,7 +4620,7 @@ export function buildSkillPlan(cdb, ctx, cat, combat, { classSkillSlots = CLASS_
   /**
    * WHAT LAYS THAT STATUS ON THE TARGET, read off a row the build holds.
    * Freezing Cold (Winterwaker's passive) is the row
-   * (Staff_Magefrost_Passive.onInflictDamage@39999):
+   * (Staff_Magefrost_Passive.onInflictDamage@39999, build 26954612):
    *
    *   if (dmg.isWeaponSkill && dmg.skillId != Skill.<spender>) {   // ops 0-9
    *     addStatus(dmg.target, Skill.<Stacks>);                      // op 15
@@ -5412,7 +5291,7 @@ export function buildSkillPlan(cdb, ctx, cat, combat, { classSkillSlots = CLASS_
         if (!(typeof chance === 'number' && chance > 0 && chance <= 1)) continue;
         // How long the window runs: the status row's duration at the rank it
         // was APPLIED at. A status takes its instigator skill's rank
-        // (Status.get_rank@15802 ops 0-5) and props.rankOverride restates
+        // (Status.get_rank@15802 ops 0-5, build 25959898) and props.rankOverride restates
         // `duration` like any other prop (updateSkillInf@21787 ops 189-203:
         // `inf.duration = props.duration`) - Swarmstrike Accord is 8s, 12 at
         // rank 3. `profile()` has folded it.
@@ -6076,7 +5955,7 @@ export function buildSkillPlan(cdb, ctx, cat, combat, { classSkillSlots = CLASS_
               ? 'every equipped conduit fires together when the Spark gauge crosses its threshold, '
                 + 'and this fight spends Spark without simulating the gauge - so the amount is exact '
                 + 'and the rate is a fight-model gap, not a data one'
-              : `${skills.get(extra.grantedBy)?.texts?.name ?? extra.grantedBy} grants it, and its `
+              : `${skillName(cdb, extra.grantedBy)} grants it, and its `
                 + 'trigger is the conduit gauge this fight does not simulate',
           });
           return;
@@ -6245,9 +6124,9 @@ export function buildSkillPlan(cdb, ctx, cat, combat, { classSkillSlots = CLASS_
             // The parent link IS in the data (props.subskills); what is not is
             // the counter that arms it - for the ultimates that bank a stack
             // per damage event, see `stackProcsOf`, which reads exactly that.
-              ? `${skills.get(extra.parent)?.texts?.name ?? extra.parent} unlocks it, and that is a passive - `
-                + 'nothing in the data says how many hits arm it'
-              : 'declares damage but no trigger rate can be derived from the data')
+            ? `${skillName(cdb, extra.parent)} unlocks it, and that is a passive - `
+              + 'nothing in the data says how many hits arm it'
+            : 'declares damage but no trigger rate can be derived from the data')
             + keepAlwaysOn(),
         });
         return;
@@ -6407,7 +6286,14 @@ export function buildSkillPlan(cdb, ctx, cat, combat, { classSkillSlots = CLASS_
         id: m.id,
         name: m.text?.name ?? m.id,
         slotted: !!runes?.has(m.id),
-        desc: fillTemplate(m.text?.desc ?? "", m.vars ?? {}, s, skills),
+        // The rune's own sentence, filled as the game fills it (src/text.mjs,
+        // the port the UI serves rune text with): `::ref1_damage%::` is the
+        // `ref` column's damage var, a [link] its name. A computed value
+        // (`::dmg::`) has no character to be priced against here and reads "?".
+        desc: fillDesc(cdb, m.text?.desc ?? '', {
+          own: { ...(m.props ?? {}), ...(s?.vars ?? {}), ...(m.vars ?? {}) },
+          skillRow: s, rank: 1, runes: new Set([m.id]),
+        }).replace(/\s+/g, ' ').trim(),
       }));
       const runeDesc = runePromises.length
         ? (runePromises.find((r) => r.slotted) ?? runePromises[0]).desc : '';
@@ -6417,9 +6303,12 @@ export function buildSkillPlan(cdb, ctx, cat, combat, { classSkillSlots = CLASS_
       // "gated by a pool nothing in this build declares readable income for" -
       // about a Rogue, whose Combo Point income is read three screens earlier
       // and is what gives the Finisher its cost. Shadowstep and Death Mark both
-      // came out that way, and the printed reason was simply false.
-      const runePools = runePromises.flatMap((r) =>
-        [...String(r.desc).matchAll(/\[(Rage|Spark|ComboPoint)\]/gi)].map((m) => m[1]));
+      // came out that way, and the printed reason was simply false. The pool
+      // is read off the rune's AUTHORED text, where it is a link: the sentence
+      // above is filled, and filling turns `[Rage]` into "Rage" - matched on
+      // that, no rune ever named a pool and none was filed as one.
+      const runePools = unreadRunes.flatMap((m) =>
+        [...String(m.text?.desc ?? '').matchAll(/\[(Rage|Spark|ComboPoint)\]/gi)].map((x) => x[1]));
       const runeFeedsResource = runePools.some((p) => !tracked.has(p));
 
       // Utility only when nothing - including the rune you actually slotted -
@@ -6497,7 +6386,7 @@ export function buildSkillPlan(cdb, ctx, cat, combat, { classSkillSlots = CLASS_
       for (const id2 of statusIdsOf(id, { runes, rank, talents })) {
         const sp = combat.profile(id2, rank, runes);
         if (sp && !sp.periodic && sp.effects.some((e) => ['Damage', 'Heal', 'Shield'].includes(e.kind)
-          && (e.baseVal || e.scaling.length))) oneShot.push(skills.get(id2)?.texts?.name ?? id2);
+          && (e.baseVal || e.scaling.length))) oneShot.push(skillName(cdb, id2));
       }
 
       let why;
@@ -6595,7 +6484,7 @@ export function buildSkillPlan(cdb, ctx, cat, combat, { classSkillSlots = CLASS_
     // a base-attack roll, the other is a stack counter its own skill consumes -
     // so what this buys is not damage but honesty: they are now NAMED in the
     // coverage report instead of being absent from it.
-    const prof0 = (id) => skills.get(id)?.texts?.name ?? id;
+    const prof0 = (id) => skillName(cdb, id);
     for (const id of [...seen]) {
       const s = skills.get(id);
       for (const row of s?.props?.rankPassives ?? []) {
@@ -6628,7 +6517,7 @@ export function buildSkillPlan(cdb, ctx, cat, combat, { classSkillSlots = CLASS_
     for (const [id, nodeRank] of Object.entries(loadout.talents ?? {})) {
       const tst = statusesOf(id, { runes, rank: nodeRank, talents, talentRanks });
       noteDots(id, tst, { source: 'talent' });
-      const nodeName = skills.get(id)?.texts?.name ?? id;
+      const nodeName = skillName(cdb, id);
       // A node whose status only weakens what the TARGET deals is read and is
       // worth nothing here for a reason a player can check - so it is named,
       // not left blank beside a point they spent.
@@ -6676,7 +6565,7 @@ export function buildSkillPlan(cdb, ctx, cat, combat, { classSkillSlots = CLASS_
         const m = /(\w+)\.fromSkill\.(?:isBasicAttack|isBaseAttack)\s*\(\s*\)[\s\S]*?\1\.status\.kind\s*==\s*(?:Skill\.)?(\w+)[\s\S]*?checkProba\s*\(\s*vars\.(\w+)\s*\)[\s\S]*?playStepIndexOnSkill\s*\(/.exec(hb);
         const chance = m ? combat.profile(id, nodeRank, runes)?.vars?.[m[3]] : null;
         if (m && skills.has(m[2]) && typeof chance === 'number') {
-          const sn = skills.get(m[2]).texts?.name ?? m[2];
+          const sn = skillName(cdb, m[2]);
           const held = REPLAY_ROWS[id] ?? null;
           unmodelled.push({
             id, name: nodeName, source: 'talent', kind: held ? 'off in this build' : 'conditional',
@@ -6749,11 +6638,11 @@ export function buildSkillPlan(cdb, ctx, cat, combat, { classSkillSlots = CLASS_
           opensOn, duration: sp.duration,
           ...(sp.swingPlay.consumesWhole && !kept ? { charges: 1 } : {}),
           said: (opensOn.allyHit ? 'worn only after a hit of one of your skills lands on you (the one ally of a fight with no party)'
-            : `worn only after ${skills.get(fromStatus)?.texts?.name ?? fromStatus} deals damage`)
+            : `worn only after ${skillName(cdb, fromStatus)} deals damage`)
             + `, for ${sp.duration}s`
             + (sp.swingPlay.consumesWhole
-              ? (kept ? ` - and not spent, because ${skills.get(sp.swingPlay.keptBy)?.texts?.name ?? sp.swingPlay.keptBy} is held`
-                : ` - and spent by the first swing that plays it${sp.swingPlay.keptBy ? ` (${skills.get(sp.swingPlay.keptBy)?.texts?.name ?? sp.swingPlay.keptBy} would keep it)` : ''}`)
+              ? (kept ? ` - and not spent, because ${skillName(cdb, sp.swingPlay.keptBy)} is held`
+                : ` - and spent by the first swing that plays it${sp.swingPlay.keptBy ? ` (${skillName(cdb, sp.swingPlay.keptBy)} would keep it)` : ''}`)
               : ''),
         });
       }
@@ -6846,7 +6735,7 @@ export function buildSkillPlan(cdb, ctx, cat, combat, { classSkillSlots = CLASS_
               area: { shape: 'Circle', range: sc.range, targetRange: null, maxTargets: sc.count, hitStrategy: null, ignoreMainTarget: false },
             }],
           };
-          const byName = sc.by ? (skills.get(sc.by)?.texts?.name ?? sc.by) : null;
+          const byName = sc.by ? (skillName(cdb, sc.by)) : null;
           triggered.push({
             prof, source: 'talent',
             rule: {
@@ -6855,7 +6744,7 @@ export function buildSkillPlan(cdb, ctx, cat, combat, { classSkillSlots = CLASS_
               accountsFor: [id, ...(sc.by && sc.attack > 0 ? [sc.by] : [])],
               why: `${nodeName}'s ${sc.stepId}: ${Math.round(sc.share * 100)}% of each hit of your combo finisher`
                 + (sc.attack > 0 ? `, and of ${Math.round(sc.attack * 100)}% of your base attacks' (${byName})` : '')
-                + ` while ${skillNameOf(skills, sc.while) ?? sc.while} stands, on the enemy it hit and up to ${sc.count - 1} more within ${sc.range}`
+                + ` while ${skillName(cdb, sc.while)} stands, on the enemy it hit and up to ${sc.count - 1} more within ${sc.range}`
                 + ' - the hit as it landed, the chain priced at rest with what stands on the target',
             },
           });
@@ -6993,7 +6882,7 @@ export function buildSkillPlan(cdb, ctx, cat, combat, { classSkillSlots = CLASS_
         if (hr.kind === 'lay') {
           const d = (statusesOf(tid, { runes, rank: nodeRank, talents, talentRanks }).onTarget ?? []).find((x) => x.status === hr.status);
           if (!d) continue;
-          const lay = { ...d, trigger: { ...d.trigger, on: 'hit-of', chance: hr.chance, per: 'hit', why: `laid by ${d.name}'s script on each hit of ${skillNameOf(skills, hr.on) ?? hr.on}` } };
+          const lay = { ...d, trigger: { ...d.trigger, on: 'hit-of', chance: hr.chance, per: 'hit', why: `laid by ${d.name}'s script on each hit of ${skillName(cdb, hr.on)}` } };
           for (const x of lines) x.rule = { ...x.rule, lays: [...(x.rule.lays ?? []), lay] };
         } else if (hr.kind === 'weapon-cooldown') {
           for (const x of lines) x.rule = { ...x.rule, weaponCooldown: (x.rule.weaponCooldown ?? 0) + hr.seconds };
@@ -7126,11 +7015,11 @@ export function buildSkillPlan(cdb, ctx, cat, combat, { classSkillSlots = CLASS_
               + `and this build can lay ${reach.length ? `only ${reach.length} (${reach.map((c) => c.label).join(', ')})` : 'none'} - `
               + `a dose needs a skill of its kind that lands a hit of its own (${d.gate.categories.map((c) => c.label).join(', ')})`
             : d.on === 'cast-of'
-              ? `${d.fromName} applies it on ${skills.get(d.castOf)?.texts?.name ?? d.castOf}, which this build does not cast`
+              ? `${d.fromName} applies it on ${skillName(cdb, d.castOf)}, which this build does not cast`
               : d.on === 'tick-of'
-                ? `${d.fromName} applies it on the hits of ${skills.get(d.tickOf)?.texts?.name ?? d.tickOf}, `
+                ? `${d.fromName} applies it on the hits of ${skillName(cdb, d.tickOf)}, `
                   + 'which nothing in this build puts up'
-                : `${d.fromName} applies it each time ${skills.get(d.applyOf)?.texts?.name ?? d.applyOf} is applied, `
+                : `${d.fromName} applies it each time ${skillName(cdb, d.applyOf)} is applied, `
                   + 'and nothing in this build applies that',
         });
         continue;
@@ -7172,7 +7061,7 @@ export function buildSkillPlan(cdb, ctx, cat, combat, { classSkillSlots = CLASS_
       const owned = new Map([...seen].map((id) => [id, rank]));
       for (const [tid, pts] of Object.entries(loadout.talents ?? {})) owned.set(tid, pts);
       const hooks = [...owned].flatMap(([hostId, hostRank]) => hitHooksOf(hostId, hostRank, runes)
-        .map((h) => ({ ...h, from: hostId, fromName: skills.get(hostId)?.texts?.name ?? hostId })));
+        .map((h) => ({ ...h, from: hostId, fromName: skillName(cdb, hostId) })));
       const bound = (h, live) => statusHooks.push({ from: h.from, kind: h.kind, status: h.status ?? null, live });
       // The hit a rider names has to exist before the rider is read, and the
       // allocation is not held in tree order: the re-apply hits first.
@@ -7305,7 +7194,7 @@ export function buildSkillPlan(cdb, ctx, cat, combat, { classSkillSlots = CLASS_
           if (targets.length !== 1 || seen.has(targets[0])) continue;
           if (!bare(u.id) || !statuses.every(bare)) continue;
           const x = targets[0];
-          const xn = skills.get(x)?.texts?.name ?? x;
+          const xn = skillName(cdb, x);
           const does = [
             new RegExp(`resetCooldown\\s*\\(\\s*Skill\\.${x}\\b`).test(liveScript(skills.get(u.id).script)) ? `its script resets ${xn}'s cooldown` : null,
             statuses.some((sid) => new RegExp(`skillId\\s*==\\s*Skill\\.${x}\\b[\\s\\S]*?dmgMult\\s*\\+=`).test(liveScript(skills.get(sid)?.script ?? '')))
@@ -7337,8 +7226,8 @@ export function buildSkillPlan(cdb, ctx, cat, combat, { classSkillSlots = CLASS_
         const hosts = reapplyHostsOf(m[1], m[2]);
         if (!hosts.length) continue;
         const host = hosts.find((h) => owned.has(h)) ?? hosts[0];
-        const sn = skills.get(m[1])?.texts?.name ?? m[1];
-        const hn = `the ${skills.get(host)?.texts?.name ?? host}${typeOf(host) === 'Talent' ? ' talent' : ''}`;
+        const sn = skillName(cdb, m[1]);
+        const hn = `the ${skillName(cdb, host)}${typeOf(host) === 'Talent' ? ' talent' : ''}`;
         u.kind = 'off in this build';
         u.why = `${sn}'s ${m[2]} step is a direct hit played each time ${sn} is applied to a target that already `
           + `carries it (${hn}'s onTryAddStatus), and `
@@ -7352,7 +7241,7 @@ export function buildSkillPlan(cdb, ctx, cat, combat, { classSkillSlots = CLASS_
         const ws = triggered[i].rule?.whileStatus;
         if (!ws || liveDots.some((d) => d.status === ws)) continue;
         const [t] = triggered.splice(i, 1);
-        const wn = skills.get(ws)?.texts?.name ?? ws;
+        const wn = skillName(cdb, ws);
         const [, stepId] = /#([A-Za-z0-9_]+)$/.exec(t.prof.id) ?? [];
         unmodelled.push({
           id: t.prof.id, name: t.prof.name, kind: 'off in this build',
@@ -7610,7 +7499,7 @@ export function buildSkillPlan(cdb, ctx, cat, combat, { classSkillSlots = CLASS_
             if (n > 0) {
               trigger.feeds.push({
                 from: fid, amount: n, hook: fn,
-                name: skills.get(fid)?.texts?.name ?? fid,
+                name: skillName(cdb, fid),
               });
             }
           }
@@ -7645,7 +7534,7 @@ export function buildSkillPlan(cdb, ctx, cat, combat, { classSkillSlots = CLASS_
       // Pocket Hive's rank-3 clause says summoning one more extends the ones
       // already out, and it is READ AND REFUSED rather than credited.
       // `extendSummonDuration@6916` scopes to one skill INSTANCE -
-      // `BaseSkill.getSummons@6247` filters `f.summonSourceSkill == this` -
+      // `BaseSkill.getSummons@6247` (build 25959898) filters `f.summonSourceSkill == this` -
       // and `Buzzing` is consumed and removed on every cycle, so each climb
       // builds a brand-new Status. `GM_MassGrab_Passive_Status.onStacksChange@44767` calls the extend at
       // op37, synchronously, after a `playStep` deferred to the next frame:
@@ -7679,7 +7568,8 @@ export function buildSkillPlan(cdb, ctx, cat, combat, { classSkillSlots = CLASS_
         // that pays only while the PET wears a status. Mad Buzz is the shape
         // - `dmg.dmgMult += vars.damage` for a bee carrying the status Brood
         // Leap's area puts on a bee standing in it (the same +50% that sat on
-        // that status as a DamageModifier affix until this build). Where a
+        // that status as a DamageModifier affix on build 24452851, and is no
+        // affix on 25632706). Where a
         // pet stands is a position the fight does not have, so nothing is
         // credited; the spec carries it so the refusal can say exactly what
         // it is refusing and who applies the status.
@@ -7707,7 +7597,7 @@ export function buildSkillPlan(cdb, ctx, cat, combat, { classSkillSlots = CLASS_
             field: m[2], amount, needsStatus: m[1],
             unitName: unitRow?.texts?.name ?? unitId,
             appliers: appliers.map((sid) => ({
-              id: sid, name: skills.get(sid)?.texts?.name ?? sid,
+              id: sid, name: skillName(cdb, sid),
               minRank: reachRank(sid), live: reachRank(sid) != null && rank >= reachRank(sid),
             })),
           }];
@@ -7727,7 +7617,7 @@ export function buildSkillPlan(cdb, ctx, cat, combat, { classSkillSlots = CLASS_
     // word, the build read lower than its tooltip with no reason given.
     const summonRefusedSaid = new Set();
     const summonRefusal = (spec) => {
-      const nm = (sid) => skills.get(sid)?.texts?.name ?? sid;
+      const nm = (sid) => skillName(cdb, sid);
       return {
         kind: 'conditional',
         why: `${nm(spec.from)} feeds ${nm(spec.hostId)}, which summons at its cap, ${spec.refused}, so the summon is not in the number`,
@@ -7882,7 +7772,7 @@ export function buildSkillPlan(cdb, ctx, cat, combat, { classSkillSlots = CLASS_
         const comboFed = self.test(dmgHook) && /isFinalAttack\s*\(\s*\)/.test(dmgHook) && /isFirstHit/.test(dmgHook) ? 1 : 0;
         if (!(timerPeriod > 0) && !comboFed) continue;
         chargeDump = {
-          skill: a.prof.id, status: sp.status, statusName: statusRow.texts?.name ?? sp.status,
+          skill: a.prof.id, status: sp.status, statusName: skillName(cdb, sp.status),
           cap, petFed: false, timerPeriod: timerPeriod > 0 ? timerPeriod : null, comboFed, plus: 1,
           window: Number(statusRow.duration) > 0 ? Number(statusRow.duration) : null,
           // Each petal's spin is played `i * vars.delay` after the press and
@@ -7943,7 +7833,7 @@ export function buildSkillPlan(cdb, ctx, cat, combat, { classSkillSlots = CLASS_
       if (!(window > 0)) continue;
       stackMult = {
         skill: a.prof.id, name: a.prof.name, status: statusId,
-        statusName: statusRow.texts?.name ?? statusId,
+        statusName: skillName(cdb, statusId),
         per, cap, window,
       };
       break;
@@ -7973,7 +7863,7 @@ export function buildSkillPlan(cdb, ctx, cat, combat, { classSkillSlots = CLASS_
     //
     // WHAT a register writes is read off its own script, per shape:
     //   * the AMOUNT is the status row's vars at the rank it is applied at -
-    //     a status takes its instigator skill's rank (Status.get_rank@15802
+    //     a status takes its instigator skill's rank (build 25959898's Status.get_rank@15802
     //     ops 0-5) and `props.rankOverride` restates vars like any other row.
     //     Domination's register is 0.10, and 0.15 from weapon rank 2; reading
     //     the row's bare vars priced it at 0.10 for everyone.
@@ -8057,10 +7947,10 @@ export function buildSkillPlan(cdb, ctx, cat, combat, { classSkillSlots = CLASS_
           const id = alias.get(tok) ?? tok;
           const v = skills.get(id) ? riderShape(skills.get(id)) : null;
           if (!v || unmodelled.some((u) => u.id === id && u.kind === 'rider not read')) continue;
-          const armerName = skills.get(armerId)?.texts?.name ?? armerId;
+          const armerName = skillName(cdb, armerId);
           unmodelled.push({
-            id, name: skills.get(id)?.texts?.name ?? id, source: 'script', kind: 'rider not read',
-            why: `${skills.get(id)?.texts?.name ?? id} (${id}) is a register - the next weapon skill takes +${Math.round(v.amount * 100)}% - `
+            id, name: skillName(cdb, id), source: 'script', kind: 'rider not read',
+            why: `${skillName(cdb, id)} (${id}) is a register - the next weapon skill takes +${Math.round(v.amount * 100)}% - `
               + `and ${armerName}'s script lays it in \`${body.slice(add.index, add.index + add[0].length)}${args.replace(/\s+/g, ' ').trim()})\`, `
               + 'a call this reader does not read as one on you: not armed in this fight, and in no number',
           });
@@ -8152,7 +8042,7 @@ export function buildSkillPlan(cdb, ctx, cat, combat, { classSkillSlots = CLASS_
         // more, and the status's life.
         ...(prof && oneEach && moreRead && Number(row.duration) > 0 ? {
           prof, perArm: 1, perHit: moreChance > 0 ? moreChance : 0, duration: Number(row.duration),
-          armerName: skills.get(armerId)?.texts?.name ?? armerId,
+          armerName: skillName(cdb, armerId),
         } : {}),
       };
     };
@@ -8295,8 +8185,8 @@ export function buildSkillPlan(cdb, ctx, cat, combat, { classSkillSlots = CLASS_
         ? /^if\(rank>=(\d+)&&\w+\.targetUnit\.healthRatio(<=|<)vars\.(\w+)\)\{\w+\.critChance\+=vars\.(\w+);\}$/.exec(m[4]) : null;
       if (m[4].length && !cm) continue;
       comboRider = {
-        from: id, name: row.texts?.name ?? id, status: statusId,
-        statusName: statusRow.texts?.name ?? statusId, amount, window,
+        from: id, name: skillName(cdb, id), status: statusId,
+        statusName: skillName(cdb, statusId), amount, window,
         crit: cm && rank >= Number(cm[1]) && typeof hv[cm[3]] === 'number' && typeof hv[cm[4]] === 'number'
           ? { op: cm[2], threshold: hv[cm[3]], amount: hv[cm[4]] } : null,
       };
@@ -8372,7 +8262,7 @@ export function buildSkillPlan(cdb, ctx, cat, combat, { classSkillSlots = CLASS_
         if (!step?.effects?.some((e) => e.kind === 'Damage' && (e.baseVal || e.scaling.length))) continue;
         const types = (stRow.props?.status?.types ?? []).map((t) => t.type);
         const isCC = types.some((t) => statusTypeFlagsDeep(t).has('CrowdControl'));
-        const stName = stRow.texts?.name ?? stId;
+        const stName = skillName(cdb, stId);
         const reach = statusReachOf(hostId, stId);
         const rp = riderProf(sp, step);
         if (reach?.area) rp.effects = rp.effects.map((e) => ({ ...e, area: reach.area }));
@@ -8485,7 +8375,7 @@ export function buildSkillPlan(cdb, ctx, cat, combat, { classSkillSlots = CLASS_
       if (!cv) continue;
       if (cv.unread) {
         unmodelled.push({
-          id: cv.status, name: skills.get(cv.status)?.texts?.name ?? cv.status, source: a.source ?? null, kind: 'no rate',
+          id: cv.status, name: skillName(cdb, cv.status), source: a.source ?? null, kind: 'no rate',
           why: `${a.prof.name} puts it on you when you catch it, and ${cv.unread} - what it throws is not in the number`,
         });
         continue;
@@ -8544,7 +8434,7 @@ export function buildSkillPlan(cdb, ctx, cat, combat, { classSkillSlots = CLASS_
         // multiplier of the press in sim.mjs - not in this profile.)
         recastUses.push({
           parent: a.prof.id, skill: ru.skill, uses: ru.uses, counter: ru.counter, prof: { ...sp },
-          name: sp.name ?? skills.get(ru.skill)?.texts?.name ?? ru.skill,
+          name: sp.name ?? skillName(cdb, ru.skill),
           // How many of them the fight plays a press: the throws its cast
           // prices - the press's shots where `shots` reads them (set there),
           // else the one a press was priced at before.
@@ -8832,7 +8722,7 @@ export function buildSkillPlan(cdb, ctx, cat, combat, { classSkillSlots = CLASS_
       if (!idleReleasers.has(a.prof.id) || a.needsReady !== true) continue;
       if (unmodelled.some((u) => u.id === a.prof.id && u.kind === 'off in this build')) continue;
       const hung = [...(a.applies?.self ?? []), ...(a.applies?.target ?? [])]
-        .map((b) => skills.get(b.status)?.texts?.name ?? b.name ?? b.status);
+        .map((b) => nameOr(b.status, b.name ?? b.status));
       unmodelled.push({
         id: a.prof.id, name: a.prof.name, kind: 'off in this build',
         why: `${a.prof.name} is never pressed in this build: the game refuses the press while no prayer is ready `
@@ -8843,7 +8733,7 @@ export function buildSkillPlan(cdb, ctx, cat, combat, { classSkillSlots = CLASS_
     const activeIds = new Set(active.map((a) => a.prof.id).filter((id) => !idleReleasers.has(id)));
     // `onHitNewTarget` is the host's own landing, once per enemy a cast has
     // not hit yet: BaseSkill.onHit@6233 ops 17-22 push the target onto the
-    // cast's list and call BaseSkill.onHitNewTarget@6232 only when it was not on it.
+    // cast's list and call BaseSkill.onHitNewTarget@6232 (build 25959898) only when it was not on it.
     // One per cast at one target; counted once per cast here.
     //
     // `onSkillProc` is every USE of a skill by the owner (tryConsumeCharge@9631
@@ -8914,7 +8804,7 @@ export function buildSkillPlan(cdb, ctx, cat, combat, { classSkillSlots = CLASS_
     //     Status.getMaxStacks@15831 defaults to 1) and is spent by the use it
     //     boosts, "the cast the proc handed back" and "the cast that takes
     //     the bonus" are the same cast. The status takes its instigator
-    //     skill's rank (Status.get_rank@15802), i.e. the weapon's.
+    //     skill's rank (Status.get_rank@15802 on build 25959898), i.e. the weapon's.
     const instantOf = (targetId, statusId) => {
       if (!statusId || instantStatusOf(targetId) !== statusId) return null;
       const stRow = skills.get(statusId);
@@ -8934,7 +8824,7 @@ export function buildSkillPlan(cdb, ctx, cat, combat, { classSkillSlots = CLASS_
       // then it is refused on those rows and the instant cast stands.
       const held = read ? INSTANT_RIDER_ROWS[statusId] ?? null : null;
       return {
-        status: statusId, name: stRow?.texts?.name ?? statusId,
+        status: statusId, name: skillName(cdb, statusId),
         window: Number(stRow?.duration) > 0 ? Number(stRow.duration) : Infinity,
         consumed: !!rm || ownRemoves,
         rider: held ? null : read,
@@ -8984,7 +8874,7 @@ export function buildSkillPlan(cdb, ctx, cat, combat, { classSkillSlots = CLASS_
           const am = new RegExp('if\\s*\\(\\s*!\\s*hasStatus\\s*\\(\\s*\\w+\\.target\\s*,\\s*(?:Skill\\.)?(\\w+)\\s*\\)\\s*\\)\\s*\\{\\s*'
             + secLocal + '\\s*=\\s*vars\\.(\\w+)\\s*;\\s*\\}').exec(fn);
           if (am && typeof hv[am[2]] === 'number' && skills.has(am[1])) {
-            alt = { absent: am[1], absentName: skills.get(am[1]).texts?.name ?? am[1], seconds: hv[am[2]] };
+            alt = { absent: am[1], absentName: skillName(cdb, am[1]), seconds: hv[am[2]] };
           }
           // Any other write to the local is a value this reader does not have.
           const writes = [...fn.matchAll(new RegExp(`\\b${secLocal}\\s*[-+*/]?=[^=]`, 'g'))].length;
@@ -9062,7 +8952,7 @@ export function buildSkillPlan(cdb, ctx, cat, combat, { classSkillSlots = CLASS_
         // reader does not follow, said below where the site would be priced.
         const helped = inlineGuardHelpers(scope, body);
         scope = helped.text;
-        const targetName = skills.get(targetId)?.texts?.name ?? targetId;
+        const targetName = skillName(cdb, targetId);
         if (!targetCast) {
           // A HELD TALENT HANDING COOLDOWN TO A SKILL THIS FIGHT DOES NOT
           // CAST. Prosecutor is the row: `reduceCooldown(Skill.
@@ -9082,7 +8972,7 @@ export function buildSkillPlan(cdb, ctx, cat, combat, { classSkillSlots = CLASS_
           // this model's, not a fact about the game.
           if (!guardOf(scope, { rank, runes, talents }).fires) continue;   // rank/talent-gated off
           if (unmodelled.some((u) => u.id === hostId && u.cdTarget === targetId)) continue;
-          const hostName = hs.texts?.name ?? hostId;
+          const hostName = skillName(cdb, hostId);
           unmodelled.push({
             id: hostId, name: hostName, kind: 'conditional', cdTarget: targetId,
             why: `${hostName} ${call === 'resetCooldown' ? `resets ${targetName}'s cooldown`
@@ -9154,7 +9044,7 @@ export function buildSkillPlan(cdb, ctx, cat, combat, { classSkillSlots = CLASS_
           cdMutations.push({
             host: hostId, target: targetId, on: 'host', per: 'cast', supply: null, chance: roll.chance, critGated: false,
             kind: 'reset', seconds: 0, alt: null, via: null, instant: null,
-            why: `${hs.texts?.name ?? hostId} resets ${targetName}'s cooldown when it is pressed`
+            why: `${skillName(cdb, hostId)} resets ${targetName}'s cooldown when it is pressed`
               + rollSaid(roll.chance, roll.floor),
           });
           continue;
@@ -9165,7 +9055,7 @@ export function buildSkillPlan(cdb, ctx, cat, combat, { classSkillSlots = CLASS_
           // that hangs off it - has no event. Say what hangs off it: the
           // reset, and what the TARGET's own script does while the status
           // the host applies is up.
-          const hostName = hs.texts?.name ?? hostId;
+          const hostName = skillName(cdb, hostId);
           const tBody = liveScript(skills.get(targetId)?.script ?? '');
           const ov = /if\s*\(\s*hasStatus\s*\(\s*owner\s*,\s*(?:Skill\.)?(\w+)\s*\)\s*\)\s*\{?\s*return\s+([\d.]+)\s*;/
             .exec(hookBody(tBody, 'onCooldownEval'));
@@ -9180,7 +9070,7 @@ export function buildSkillPlan(cdb, ctx, cat, combat, { classSkillSlots = CLASS_
             why: `${hostName} deals nothing itself and is not pressed in this fight, so what it sets off is not `
               + `scored: pressing it resets ${targetName}'s cooldown`
               + (applied
-                ? `, and for the ${stRow.duration}s of ${stRow.texts?.name ?? ov[1]} it applies ${targetName}'s own script `
+                ? `, and for the ${stRow.duration}s of ${skillName(cdb, ov[1])} it applies ${targetName}'s own script `
                   + `answers its cooldown with ${ov[2]}s (onCooldownEval)`
                   + (inc && typeof incN === 'number'
                     ? ` while the status adds ${incN} ${inc[2]} every ${stRow.vars?.[inc[1]]}s` : '')
@@ -9300,7 +9190,7 @@ export function buildSkillPlan(cdb, ctx, cat, combat, { classSkillSlots = CLASS_
               host: hostId, target: targetId, on: 'conduit', per: 'event', supply: null, mark: null,
               chance: roll.chance, critGated: false, kind: call === 'resetCooldown' ? 'reset' : 'reduce', seconds: seconds ?? 0,
               alt: null, via: null, instant: null,
-              why: `${hs.texts?.name ?? hostId} ${call === 'resetCooldown' ? 'resets' : `gives back ${seconds}s of`} `
+              why: `${skillName(cdb, hostId)} ${call === 'resetCooldown' ? 'resets' : `gives back ${seconds}s of`} `
                 + (targetId === hostId ? 'its own cooldown' : `${targetName}'s cooldown`) + ' each time your conduits trigger'
                 + rollSaid(roll.chance, roll.floor),
             });
@@ -9373,7 +9263,7 @@ export function buildSkillPlan(cdb, ctx, cat, combat, { classSkillSlots = CLASS_
           if (layer) {
             if (hostRank < minRank) continue;   // the clause is its rank's: off here
             const mr = skills.get(stId);
-            const mName = mr?.texts?.name ?? stId;
+            const mName = skillName(cdb, stId);
             cdMutations.push({
               host: hostId, target: hostId, on: 'weapon-skill', except: [hostId], per: null,
               supply: [hostId],
@@ -9384,8 +9274,8 @@ export function buildSkillPlan(cdb, ctx, cat, combat, { classSkillSlots = CLASS_
               },
               chance: 1, critGated: false, kind: 'reduce', seconds,
               alt: null, via: null, instant: null,
-              why: `${hs.texts?.name ?? hostId} gives back ${seconds}s of its own cooldown when the ${mName} its hit leaves `
-                + `on the target is consumed by the hit of another weapon skill (${skills.get(layer)?.texts?.name ?? layer} `
+              why: `${skillName(cdb, hostId)} gives back ${seconds}s of its own cooldown when the ${mName} its hit leaves `
+                + `on the target is consumed by the hit of another weapon skill (${skillName(cdb, layer)} `
                 + 'consumes and lays it), once a cast',
             });
             continue;
@@ -9407,7 +9297,7 @@ export function buildSkillPlan(cdb, ctx, cat, combat, { classSkillSlots = CLASS_
           // is missing is a cooldown Shockwave never gets back. A reader
           // checking why Rampage looked low was being pointed at the wrong
           // skill entirely.
-          const hostName = hs.texts?.name ?? hostId;
+          const hostName = skillName(cdb, hostId);
           // What the lead may say about the host's OWN damage is asked of the
           // rotation, not of the cast alone - there are three true answers:
           //   * the fight scores some: its cast, a step played for it on an
@@ -9522,7 +9412,7 @@ export function buildSkillPlan(cdb, ctx, cat, combat, { classSkillSlots = CLASS_
         if (!g.fires) continue;                       // rank/talent-gated off: dead for this build
         if (g.unread && !/^(critical|isCrit)$/.test(g.unread)) {
           unmodelled.push({
-            id: hostId, name: hs.texts?.name ?? hostId, kind: 'conditional',
+            id: hostId, name: skillName(cdb, hostId), kind: 'conditional',
             why: `its script ${call === 'resetCooldown' ? 'resets' : 'shortens'} ${targetName}'s `
               + `cooldown, but only while ${g.unread}() holds - which this reader cannot evaluate`,
           });
@@ -9567,14 +9457,14 @@ export function buildSkillPlan(cdb, ctx, cat, combat, { classSkillSlots = CLASS_
             || triggered.some((t) => t.prof?.id === of && t.rule?.kind === 'per-parent-cast'));
           if (fired) {
             if (countRefused()) continue;
-            const ofName = skills.get(of)?.texts?.name ?? of;
+            const ofName = skillName(cdb, of);
             cdMutations.push({
               host: hostId, target: targetId, on: 'skill-hit', of, per: counted.per, supply: null,
               chance, critGated, kind: call === 'resetCooldown' ? 'reset' : 'reduce', seconds: seconds ?? 0,
               alt, via: null, instant: null,
-              why: `${hs.texts?.name ?? hostId} ${call === 'resetCooldown' ? 'resets' : `gives back ${seconds}s of`} `
+              why: `${skillName(cdb, hostId)} ${call === 'resetCooldown' ? 'resets' : `gives back ${seconds}s of`} `
                 + (targetId === hostId ? 'its own cooldown' : `${targetName}'s cooldown`)
-                + ` on every hit of ${ofName === (hs.texts?.name ?? hostId) ? `${ofName}'s follow-up` : ofName}`
+                + ` on every hit of ${ofName === (skillName(cdb, hostId)) ? `${ofName}'s follow-up` : ofName}`
                 + (critGated ? ' that critically strikes' : '')
                 + rollSaid(chance, roll.floor),
             });
@@ -9599,7 +9489,7 @@ export function buildSkillPlan(cdb, ctx, cat, combat, { classSkillSlots = CLASS_
         // Skill.X` in a plain conjunction, leaves that skill's events out of
         // the roll. Freezing Cold is the row: `dmg.isWeaponSkill &&
         // dmg.skillId != Skill.Staff_Magefrost_Skill1`
-        // (Staff_Magefrost_Passive.onInflictDamage@39999 ops 5-9 leave on the
+        // (Staff_Magefrost_Passive.onInflictDamage@39999 ops 5-9, build 26954612, leave on the
         // skill's kind), so Ice Lance's own hit never hands Ice Lance back -
         // read as every weapon skill, each hit of Ice Lance rolled the reset of itself.
         const except = /\|\|/.test(scope) ? []
@@ -9635,7 +9525,7 @@ export function buildSkillPlan(cdb, ctx, cat, combat, { classSkillSlots = CLASS_
           via: site.via,
           instant,
           ...(needsTargets ? { needsTargets } : {}),
-          why: `${hs.texts?.name ?? hostId} ${call === 'resetCooldown' ? 'resets' : `gives back ${seconds}s of`} `
+          why: `${skillName(cdb, hostId)} ${call === 'resetCooldown' ? 'resets' : `gives back ${seconds}s of`} `
             + (targetId === hostId ? 'its own cooldown' : `${targetName}'s cooldown`)
             // The uses an onSkillProc clause rides are not the host's own
             // landing, so they are said.
@@ -9644,15 +9534,15 @@ export function buildSkillPlan(cdb, ctx, cat, combat, { classSkillSlots = CLASS_
                 : ev.has('combo') ? ' each time you use the combo finisher'
                   : ev.has('attack') ? ' each time you swing' : ' each time you use a weapon skill')
               : '')
-            + (subHit ? ` on every hit of its ${!skills.get(subHit)?.texts?.name || skills.get(subHit).texts.name === hs.texts?.name
-              ? 'recast' : skills.get(subHit).texts.name}` : '')
+            + (subHit ? ` on every hit of its ${!nameOr(subHit, null) || nameOr(subHit, null) === skillName(cdb, hostId)
+              ? 'recast' : nameOr(subHit, null)}` : '')
             + (critGated ? (subHit ? ' that critically strikes' : ' on a critical strike') : '')
             + (magicCrit ? ' when a Magic hit of yours critically strikes' : '')
             + (needsTargets ? ` when the cast hits ${needsTargets.op} ${needsTargets.n} enemies` : '')
             + (except.length
               ? (!ownHit && !subHit && !magicCrit && !ev.has('combo') && !ev.has('attack')
                 ? ' on the hits of your weapon skills other than ' : ' (not on the hits of ')
-                + except.map((x) => skillNameOf(skills, x) ?? x).join(', ')
+                + except.map((x) => skillName(cdb, x)).join(', ')
                 + (!ownHit && !subHit && !magicCrit && !ev.has('combo') && !ev.has('attack') ? '' : ')')
               : '')
             + rollSaid(chance, roll.floor)
@@ -9678,12 +9568,12 @@ export function buildSkillPlan(cdb, ctx, cat, combat, { classSkillSlots = CLASS_
         if (!ownHit && !magicCrit && !site.via && /^onInflict(?:Damage|Hit)$/.test(hook)) {
           const arm = namedSkillArm(scope, body, hostRank);
           if (arm && arm.skill !== hostId && activeIds.has(arm.skill)) {
-            const armName = skills.get(arm.skill)?.texts?.name ?? arm.skill;
+            const armName = skillName(cdb, arm.skill);
             cdMutations.push({
               host: hostId, target: targetId, on: 'skill-hit', of: arm.skill, supply: null,
               chance, critGated, kind: call === 'resetCooldown' ? 'reset' : 'reduce', seconds: seconds ?? 0,
               alt, via: null, instant: null,
-              why: `${hs.texts?.name ?? hostId} ${call === 'resetCooldown' ? 'resets' : `gives back ${seconds}s of`} `
+              why: `${skillName(cdb, hostId)} ${call === 'resetCooldown' ? 'resets' : `gives back ${seconds}s of`} `
                 + (targetId === hostId ? 'its own cooldown' : `${targetName}'s cooldown`)
                 + ` on every hit of ${armName}`
                 + (critGated ? ' that critically strikes' : '')
@@ -9706,7 +9596,7 @@ export function buildSkillPlan(cdb, ctx, cat, combat, { classSkillSlots = CLASS_
       const banked = new Set(spendBanks.map((b) => b.from));
       for (const hostId of new Set([...seen, ...Object.keys(loadout.talents ?? {})])) {
         const hostRank = talentRanks.has(hostId) || typeOf(hostId) === 'Talent' ? (talentRanks.get(hostId) ?? 1) : rank;
-        const hostName = skills.get(hostId)?.texts?.name ?? hostId;
+        const hostName = skillName(cdb, hostId);
         allWeaponSkillCdOf(hostId, hostRank, runes, talents).forEach((site, k) => {
           // A roll the reader cannot evaluate is named, and no time priced -
           // and so is a closure, a gate or a spend it does not read (`said`).
@@ -9766,7 +9656,7 @@ export function buildSkillPlan(cdb, ctx, cat, combat, { classSkillSlots = CLASS_
     for (const a of active) {
       if (!activeIds.has(a.prof.id)) continue;
       const hostId = a.via ?? a.prof.id;
-      const hostName = skills.get(hostId)?.texts?.name ?? hostId;
+      const hostName = skillName(cdb, hostId);
       // A clause of the press the reader does not take, on a press the fight
       // makes for the clauses it does (Alignment's, respelled; or the weapon
       // reset, respelled, beside Alignment's): named, once a host.
@@ -9861,7 +9751,7 @@ export function buildSkillPlan(cdb, ctx, cat, combat, { classSkillSlots = CLASS_
       }
       targetBank = {
         ...sp,
-        feeds: feeds.map((f) => ({ host: f.host, name: skillNameOf(skills, f.host) ?? f.host, except: f.except })),
+        feeds: feeds.map((f) => ({ host: f.host, name: skillName(cdb, f.host), except: f.except })),
         except: [...new Set(feeds.flatMap((f) => f.except))],
         armedBy,
       };
@@ -9899,7 +9789,7 @@ export function buildSkillPlan(cdb, ctx, cat, combat, { classSkillSlots = CLASS_
     // fang and a stack in each turn of a `wait`, and the 2026-10-13 capture
     // has the three shots a press those stacks hand over) around
     // two statements in either order: one X spent, `consumeStatus(<owner>,
-    // X)` with its count of one written or left out (consumeStatus@7108 ops
+    // X)` with its count of one written or left out (SkillScript.consumeStatus@7108 ops
     // 0-1), and one step played, its target and position written or left out
     // (SkillScript.playStep@7059). The owner by any of its names. A spend
     // through the owner's own method, `owner.consumeStatus(X)`, is not that
@@ -10054,8 +9944,8 @@ export function buildSkillPlan(cdb, ctx, cat, combat, { classSkillSlots = CLASS_
       // never the local printed as a game noun.
       const charge = loop.name == null ? null : aliasOf(recLive, loop.name);
       const chargeName = charge == null ? 'charge' : skills.get(charge)?.texts?.name ?? (skills.get(charge) ? charge : `\`${loop.name}\``);
-      const parentName = skills.get(t.rule.parent)?.texts?.name ?? t.rule.parent;
-      const srcName = srcRow?.texts?.name ?? src;
+      const parentName = skillName(cdb, t.rule.parent);
+      const srcName = skillName(cdb, src);
       const held = !!src && active.some((a) => (a.via ?? a.prof.id) === src);
       // (Where the throws are not read, "nothing to throw" is not read either:
       // the line below says what it lacks, this among it.)
@@ -10133,8 +10023,8 @@ export function buildSkillPlan(cdb, ctx, cat, combat, { classSkillSlots = CLASS_
       const comboFed = !fed ? 0 : fed[3] ? Number(varsOf(fin.prof.id, rank, runes)[fed[3]]) : fed[2] ? Number(fed[2]) : 1;
       // What this reader saw ADD the Tide and did not read: the bank is then
       // not built (read whole or not at all), and the line says what it lacks.
-      const tideWord = skills.get(tideId)?.texts?.name ?? tideId;
-      const finWord = fin ? (skills.get(fin.prof.id)?.texts?.name ?? fin.prof.id) : null;
+      const tideWord = skillName(cdb, tideId);
+      const finWord = fin ? (skillName(cdb, fin.prof.id)) : null;
       const unread = [];
       if (tideAdds(srcBody).length !== (timer ? 1 : 0) || (timer && !(every > 0))) {
         unread.push(`${srcName}'s script adds ${tideWord} where this reader does not read it (it reads one combat timer in onRegUpdate)`);
@@ -10147,8 +10037,8 @@ export function buildSkillPlan(cdb, ctx, cat, combat, { classSkillSlots = CLASS_
       const tideCap = tideId ? maxStacksOf(tideId, rank) : NaN;
       if (spawn && spawn[4] === objStep.id && skills.get(tideId) && Number.isFinite(tideCap) && Number.isFinite(most) && most > 0
         && ret && pb.includes(`playStep(Steps.${ret.id}`) && Number(objStep.duration) > 0 && !unread.length && !loop.unread) {
-        const tideName = skills.get(tideId).texts?.name ?? tideId;
-        const finName = fin ? (skills.get(fin.prof.id)?.texts?.name ?? fin.prof.id) : null;
+        const tideName = skillName(cdb, tideId);
+        const finName = fin ? (skillName(cdb, fin.prof.id)) : null;
         // A SPHERE WALKED THROUGH IS NOT THERE TO GATHER ("Walking through a
         // sphere consumes it"). Where X's press is priced at what its Pickup
         // step hands you (the sphere's shield: one a press), the fight walks
@@ -10165,7 +10055,7 @@ export function buildSkillPlan(cdb, ctx, cat, combat, { classSkillSlots = CLASS_
         // THE SPHERES PLAYED WITHOUT A PRESS OF X. X's object step carries a
         // global id (`props.stepGlobal.globalId`: Book_WaterOrb_WaterOrb), and
         // a script's `playGlobalStep(StepGlobal.<id>, ..)` plays it on the
-        // OWNER'S OWN X - SkillScript.playGlobalStep@6839 ops 0-4 look the row
+        // OWNER'S OWN X - SkillScript.playGlobalStep@6839 (build 25959898) ops 0-4 look the row
         // up by that id, ops 34-39 take `getSkill(<row>)` of the caster, op 135
         // plays the step on it - so what it lays is one more of X's objects,
         // there for the parent to gather. (BaseSkill.playStep@6214, which
@@ -10198,7 +10088,7 @@ export function buildSkillPlan(cdb, ctx, cat, combat, { classSkillSlots = CLASS_
             else if (g.fires) {
               sayClause({
                 id: fin.prof.id, name: fin.prof.name, kind: 'rider not read',
-                why: `${skills.get(fin.prof.id)?.texts?.name ?? fin.prof.id} plays one of ${srcName}'s spheres on its own uses (onSkillProc), `
+                why: `${skillName(cdb, fin.prof.id)} plays one of ${srcName}'s spheres on its own uses (onSkillProc), `
                   + (!own ? 'behind a test of which use it is that this reader does not take'
                     : helped.unread ? `only while ${helped.unread} holds - a function of its own this reader does not follow`
                     : g.unread ? `only while ${g.unread}() holds, which this reader cannot evaluate`
@@ -10390,7 +10280,7 @@ export function buildSkillPlan(cdb, ctx, cat, combat, { classSkillSlots = CLASS_
       const s = shots.find((x) => x.parent === ru.parent && x.sub === ru.skill);
       if (s) ru.plays = s.perPress;
       else if (ru.unread || ru.uses > ru.plays) {
-        const pName = skills.get(ru.parent)?.texts?.name ?? ru.parent;
+        const pName = skillName(cdb, ru.parent);
         const at = `${ru.plays} throw${ru.plays === 1 ? '' : 's'}`;
         unmodelled.push({
           id: ru.skill, name: ru.name, source: active.find((a) => a.prof.id === ru.parent)?.source ?? null, kind: 'recast not priced',
@@ -10444,7 +10334,7 @@ export function buildSkillPlan(cdb, ctx, cat, combat, { classSkillSlots = CLASS_
         applies: a.applies,
         recast: {
           of: a.prof.id, parent: a.prof.id, sub: true, uses: sh.perPress, useCooldown: sp.cooldown ?? 0, window: life,
-          why: `${sh.read}: each a press of its own inside the ${life}s ${skills.get(sh.counter)?.texts?.name ?? sh.counter} `
+          why: `${sh.read}: each a press of its own inside the ${life}s ${skillName(cdb, sh.counter)} `
             + `stands, ${+(sp.cooldown ?? 0).toFixed(2)}s apart at the least, in the order the fight chooses`,
         },
       });
@@ -10930,7 +10820,7 @@ export function buildSkillPlan(cdb, ctx, cat, combat, { classSkillSlots = CLASS_
       if (prof.scripted.some((x) => x.viaStartStep === step.stepId)
         && !new RegExp(`\\bplayStep\\s*\\(\\s*Steps\\.${step.stepId}\\b`).test(body)) continue;
       if (spend && step.stepId === spend.once) {
-        const stName = skills.get(spend.status)?.texts?.name ?? spend.status;
+        const stName = skillName(cdb, spend.status);
         riders.push({
           step,
           rule: {
@@ -10941,7 +10831,7 @@ export function buildSkillPlan(cdb, ctx, cat, combat, { classSkillSlots = CLASS_
         continue;
       }
       if (spend && step.stepId === spend.perStack) {
-        const stName = skills.get(spend.status)?.texts?.name ?? spend.status;
+        const stName = skillName(cdb, spend.status);
         const cap = maxStacksOf(spend.status, opts.rank ?? 1);
         refused.push({
           step: step.stepId, kind: 'no rate',
@@ -11115,7 +11005,7 @@ export function buildSkillPlan(cdb, ctx, cat, combat, { classSkillSlots = CLASS_
           if (fan) {
             const alias = (n) => new RegExp(`\\bvar\\s+${n}\\s*=\\s*Skill\\.(\\w+)\\s*;`).exec(body)?.[1] ?? n;
             const stId = skills.get(fan[2]) ? fan[2] : alias(fan[2]);
-            const stName = skills.get(stId)?.texts?.name ?? stId;
+            const stName = skillName(cdb, stId);
             const perStack = new RegExp('\\.dmgMult\\s*\\*?=\\s*' + fan[3] + '\\.stacks\\b').test(blockAround(body, m.index));
             const cap = maxStacksOf(stId, opts.rank ?? 1);
             const keeper = opts.wornAlways?.(stId) ?? null;
@@ -11127,7 +11017,7 @@ export function buildSkillPlan(cdb, ctx, cat, combat, { classSkillSlots = CLASS_
             const layer = opts.laidOnHits?.(stId) ?? null;
             if (!keeper && gate && (skills.get(gate[1]) ? gate[1] : alias(gate[1])) === stId && atEach && !perStack && layer) {
               fanNote = `${label} is played once at each target bearing a ${stName} you laid, and is priced at ONE - `
-                + `the cast is enabled only while one is out (its checkEnabled), ${skills.get(layer)?.texts?.name ?? layer} lays one `
+                + `the cast is enabled only while one is out (its checkEnabled), ${skillName(cdb, layer)} lays one `
                 + `on what each weapon-skill hit strikes, and a target holds one. Each other `
                 + `target bearing one adds a play this fight does not have, so past one target the line is a floor`;
             } else if (!keeper) {
@@ -11139,7 +11029,7 @@ export function buildSkillPlan(cdb, ctx, cat, combat, { classSkillSlots = CLASS_
             const stepRow = (s?.steps ?? []).find((x) => x.id === step.stepId);
             const atWearer = new RegExp('playStep\\s*\\(\\s*Steps\\.' + step.stepId + '\\s*,\\s*null\\s*,').test(body);
             if (keeper) fanNote = `${label} is played once for every ${stName} you have out, and is priced at ONE - the `
-              + `one the weapon's own passive (${skills.get(keeper)?.texts?.name ?? keeper}, ${keeper}) keeps on you for good`
+              + `one the weapon's own passive (${skillName(cdb, keeper)}, ${keeper}) keeps on you for good`
               + (perStack
                 ? (cap === 1 ? `, at the one stack a ${stName} holds` : `, at one stack of the ${cap} it can hold`)
                 : '')
@@ -11264,7 +11154,7 @@ export function buildSkillPlan(cdb, ctx, cat, combat, { classSkillSlots = CLASS_
           cleaned = cleaned.replace(tm[0], ' ');
         }
         if (neverHeld && !whileStatus) {
-          const nn = skills.get(neverHeld)?.texts?.name ?? neverHeld;
+          const nn = skillName(cdb, neverHeld);
           why ??= `${label} is played only while ${nn} is on the target, and this build holds nothing that applies ${nn}`;
           offBuild = true;
           continue;
@@ -11440,7 +11330,7 @@ export function buildSkillPlan(cdb, ctx, cat, combat, { classSkillSlots = CLASS_
           const capped = maxStacked ? `, once ${maxStacked} is fully stacked - assumed held for the whole fight, so the ramp before the cap is credited as if it fired` : '';
           // A STATUS-NAMED onInflictStatusEval rider fires on the status's
           // APPLICATION clock, not its tick clock: the sole dispatch site is
-          // GameObject.addStacks@4637, once per application or stack-gain,
+          // GameObject.addStacks@4637 (build 25959898), once per application or stack-gain,
           // never on the tick path. The capture agrees to the millisecond -
           // 98.8% of 71,578 Virulent Magic procs land within 5ms of a Lethal
           // Poison application row, while ticks hold a fixed 2s cadence
@@ -11518,10 +11408,10 @@ export function buildSkillPlan(cdb, ctx, cat, combat, { classSkillSlots = CLASS_
             // Not a shape the fight gates per event yet; refuse rather than
             // drop the condition.
             rule = null;
-            why ??= `${label} is played only while ${skills.get(whileStatus)?.texts?.name ?? whileStatus} is on the target, `
+            why ??= `${label} is played only while ${skillName(cdb, whileStatus)} is on the target, `
               + 'on an event this reader does not gate on a status';
           } else {
-            const wn = skills.get(whileStatus)?.texts?.name ?? whileStatus;
+            const wn = skillName(cdb, whileStatus);
             rule.whileStatus = whileStatus;
             rule.refreshes = refreshes;
             const saidPerHit = rule.perHit != null;
@@ -11550,7 +11440,7 @@ export function buildSkillPlan(cdb, ctx, cat, combat, { classSkillSlots = CLASS_
         if (rule && !onDotTick && /^onInflict(?:Damage|Hit)$/.test(hook)) {
           const arm = namedSkillArm(scope, body, opts.rank ?? 1);
           if (arm && arm.skill !== skillId && skills.get(arm.skill)) {
-            const armName = skills.get(arm.skill).texts?.name ?? arm.skill;
+            const armName = skillName(cdb, arm.skill);
             alsoSites.push({
               kind: 'per-parent-cast', parent: arm.skill, chance, divisor: 1, critGated, perHit: true,
               why: `${label} is also played on every hit of ${armName}`
@@ -11794,7 +11684,7 @@ export function buildSkillPlan(cdb, ctx, cat, combat, { classSkillSlots = CLASS_
       const ready = hookBody(liveScript(s?.script ?? ''), 'onSkillProc');
       const cond = /if\s*\(([^{]*)\)\s*\{[^}]*\bchargePrayer\s*\(/.exec(ready)?.[1] ?? null;
       const releaser = prayerReleasers[0] ?? null;
-      const releaserName = skills.get(releaser)?.texts?.name ?? releaser;
+      const releaserName = skillName(cdb, releaser);
       let opensOn = null, said = null;
       if (cond && /\bis(?:FinalAttack|FinalCombo)\s*\(/.test(cond)) {
         opensOn = { combo: true };
@@ -11836,7 +11726,7 @@ export function buildSkillPlan(cdb, ctx, cat, combat, { classSkillSlots = CLASS_
       if (parentType !== 'WeaponPassive') {
         return {
           kind: 'per-parent-cast', parent: extra.parent, chance: 1, divisor: 1,
-          why: `props.subskills makes it a follow-up to ${skills.get(extra.parent)?.texts?.name ?? extra.parent}`,
+          why: `props.subskills makes it a follow-up to ${skillName(cdb, extra.parent)}`,
         };
       }
       return null;
@@ -12060,7 +11950,7 @@ export function buildSkillPlan(cdb, ctx, cat, combat, { classSkillSlots = CLASS_
       // stack it counts - Cascade is one, a finisher's Status step, five
       // deep); a status it does not count stays taken as full.
       const cappedNote = capped
-        ? `, once ${skills.get(capped)?.texts?.name ?? capped} is fully stacked - which this build applies itself: `
+        ? `, once ${skillName(cdb, capped)} is fully stacked - which this build applies itself: `
           + 'the fight rolls it only while its own count is at the cap, and where it keeps no count it is assumed to '
           + 'hold for the whole fight, so the ramp before the cap is credited as if it fired'
         : '';
@@ -12226,7 +12116,7 @@ export function buildSkillPlan(cdb, ctx, cat, combat, { classSkillSlots = CLASS_
       // One unique dose per category, held until consumed - or it is not
       // this shape.
       if (maxStacksOf(status, rank) !== 1 || Number(row.duration) > 0) return done(null);
-      categories.push({ on: cat, status, label: row.texts?.name ?? status });
+      categories.push({ on: cat, status, label: skillName(cdb, status) });
     }
     if (!helper || !categories.length) return done(null);
     // The helper: lay the dose it was handed, then run the count.
@@ -12253,9 +12143,9 @@ export function buildSkillPlan(cdb, ctx, cat, combat, { classSkillSlots = CLASS_
     const mk = /enforceStatusCount\s*\(\s*\w+\s*,\s*(?:Skill\.)?(\w+)\s*,/.exec(body);
     const marker = mk ? (skills.has(mk[1]) ? mk[1] : alias.get(mk[1]) ?? null) : null;
     return done({
-      from: skillId, fromName: s.texts?.name ?? skillId,
+      from: skillId, fromName: skillName(cdb, skillId),
       need, categories, applies, marker, checkFn,
-      markerName: marker ? (skills.get(marker)?.texts?.name ?? marker) : null,
+      markerName: marker ? (skillName(cdb, marker)) : null,
     });
   }
 
@@ -12322,7 +12212,7 @@ export function buildSkillPlan(cdb, ctx, cat, combat, { classSkillSlots = CLASS_
   // `rank` is the rank the row answers its own props.rankOverride at: the
   // points in a talent node, the weapon rank for anything else. A status a
   // script applies takes the rank of the skill that applied it
-  // (Status.get_rank@15802 ops 0-5), so the counter and the bank are read at
+  // (Status.get_rank@15802 ops 0-5, build 25959898), so the counter and the bank are read at
   // that same rank.
   const hitHookCache = new Map();
   function hitHooksOf(hostId, rank = 1, runes = null) {
@@ -12337,7 +12227,7 @@ export function buildSkillPlan(cdb, ctx, cat, combat, { classSkillSlots = CLASS_
     const num = (k) => (typeof vars[k] === 'number' && vars[k] > 0 ? vars[k] : null);
     const NAME = '(?:Skill\\.)?(\\w+)';
     const isStatus = (id) => !!skills.get(id)?.props?.status;
-    const name = (id) => skills.get(id)?.texts?.name ?? id;
+    const name = (id) => skillName(cdb, id);
     {
       const m = new RegExp(`if\\s*\\(\\s*\\w+\\.id\\s*==\\s*${NAME}\\s*&&\\s*hasStatus\\s*\\(\\s*(\\w+)\\s*,\\s*(?:Skill\\.)?\\1\\s*\\)\\s*\\)\\s*\\{\\s*`
         + 'var\\s+(\\w+)\\s*=\\s*\\2\\.getStatus\\s*\\(\\s*(?:Skill\\.)?\\1\\s*\\)\\s*;\\s*\\3\\.playStep\\s*\\(\\s*Steps\\.(\\w+)\\s*\\)')
@@ -12398,10 +12288,10 @@ export function buildSkillPlan(cdb, ctx, cat, combat, { classSkillSlots = CLASS_
       if (bm && typeof per === 'number' && per > 0 && Number.isFinite(cap)) {
         out.push({
           kind: 'combo-bank', feedType: m[1], bank: m[2],
-          bankName: skillNameOf(skills, m[2]) ?? skillNameOf(skills, row.id) ?? m[2], per, cap,
+          bankName: skillNameOrNull(cdb, m[2]) ?? skillNameOrNull(cdb, row.id) ?? m[2], per, cap,
           // What the row's own text calls the thing it banks on (its
           // ::ref_name::), for a label - the type itself carries no name.
-          feedName: skills.get(row.texts?.refs?.ref ?? '')?.texts?.name ?? null,
+          feedName: row.texts?.refs?.ref ? skillName(cdb, row.texts.refs.ref) : null,
         });
       }
     }
@@ -12485,7 +12375,7 @@ export function buildSkillPlan(cdb, ctx, cat, combat, { classSkillSlots = CLASS_
    *
    *   Nimble Fingers        onSkillProc(ctx) { if (ctx.skill.isBaseAttack())
    *                         { if (checkProba(vars.chance)) ... } }  - every
-   *                         swing and finisher (isBaseAttack@6153: types 0-4),
+   *                         swing and finisher (BaseSkill.isBaseAttack@6153: types 0-4),
    *                         each a use (tryConsumeCharge@9631 ops 67-121)
    *   Temporal Compression  onOwnerConsumeResource(attr, amount) { if (attr ==
    *                         Attribute.Spark) { var chance = -1 * amount *
@@ -12933,7 +12823,7 @@ export function buildSkillPlan(cdb, ctx, cat, combat, { classSkillSlots = CLASS_
       const roll = rollOf(scope, vars, hookUpTo(body, m.index), body);
       if (roll.unread || !(roll.chance > 0)) continue;
       out.push({
-        call: m[1], target: m[2], targetName: skills.get(m[2])?.texts?.name ?? m[2], seconds,
+        call: m[1], target: m[2], targetName: skillName(cdb, m[2]), seconds,
         events: [...eventsOf(scope)],
         chance: roll.chance, ...(roll.floor ? { floor: roll.floor } : {}),
         critGated: /\bcritical\b|\bisCrit\b/.test(scope),
@@ -13121,7 +13011,7 @@ export function buildSkillPlan(cdb, ctx, cat, combat, { classSkillSlots = CLASS_
       out.push({
         atb, amount, on: ['cast'],
         from: row.id, fromName: rune?.text?.name ?? runeId, rune: runeId,
-        why: `${row.texts?.name ?? row.id}'s own script, at its ConsumeCP step: with ${rune?.text?.name ?? runeId} it pays ${amount} ${atb} back after it consumes the pool`,
+        why: `${skillName(cdb, row.id)}'s own script, at its ConsumeCP step: with ${rune?.text?.name ?? runeId} it pays ${amount} ${atb} back after it consumes the pool`,
       });
     }
     return out;
@@ -13135,7 +13025,7 @@ export function buildSkillPlan(cdb, ctx, cat, combat, { classSkillSlots = CLASS_
   //     return val; }
   //
   // and the Finisher is the one player row of build 25959898 that has it
-  // (Rogue_Sig_Finisher.onCooldownEval@45231 ops 9-13: hasStatus@6884 on the
+  // (Rogue_Sig_Finisher.onCooldownEval@45231 ops 9-13: SkillScript.hasStatus@6884 on the
   // owner, then `ret 1`; op 14 returns what it was handed). What it was handed
   // is the row's cooldown times the owner's Cooldown Reduction modifier
   // (Skill.onTriggerCD@9634 op 0 getEffectiveCooldown@9605 - getBaseCooldown x
@@ -13155,8 +13045,8 @@ export function buildSkillPlan(cdb, ctx, cat, combat, { classSkillSlots = CLASS_
   // its parameter the value). The two spellings ask one thing of a
   // status its wearer put on itself: SkillScript.hasStatus@7110 (build
   // 26790459, ops 1-10) is GameObject.hasStatus@4773(owner, X, <the skill's
-  // owner>), the method is @4773(owner, X, null) (StoneOfPower_Trinket.
-  // onInflictDamage@48326 ops 21-22), and GameObject.getStatus@4775 asks the
+  // owner>), the method is GameObject.hasStatus@4773(owner, X, null)
+  // (StoneOfPower_Trinket.onInflictDamage@48326 ops 21-22), and GameObject.getStatus@4775 asks the
   // instigator only when one is handed (op 29; ops 30-38 compare it) - and
   // this map is read only for a status the press itself puts on its caster
   // (`cooldownWindowOf`). A hook that names a status and is in no shape read
@@ -13193,7 +13083,7 @@ export function buildSkillPlan(cdb, ctx, cat, combat, { classSkillSlots = CLASS_
       if (m) {
         const id = statusOf(m[1]);
         if (!cooldownAnswerMap.has(id)) cooldownAnswerMap.set(id, []);
-        cooldownAnswerMap.get(id).push({ target: row.id, targetName: row.texts?.name ?? row.id, seconds: Number(m[2]) });
+        cooldownAnswerMap.get(id).push({ target: row.id, targetName: skillName(cdb, row.id), seconds: Number(m[2]) });
         continue;
       }
       // Every status the hook names, by `Skill.X` or by the script's own
@@ -13286,7 +13176,7 @@ export function buildSkillPlan(cdb, ctx, cat, combat, { classSkillSlots = CLASS_
       }
       for (const t of cooldownAnswersUnread().get(ap.status) ?? []) {
         if (t === hostId || overrides.some((o) => o.target === t)) continue;
-        unread.push({ hook: 'onCooldownEval', row: t, rowName: skills.get(t)?.texts?.name ?? t });
+        unread.push({ hook: 'onCooldownEval', row: t, rowName: skillName(cdb, t) });
       }
       if (!income && !overrides.length) continue;
       const step = (row.steps ?? []).find((s) => s.props?.status?.ref === ap.status);
@@ -13301,15 +13191,15 @@ export function buildSkillPlan(cdb, ctx, cat, combat, { classSkillSlots = CLASS_
         const cleared = rm && new RegExp(`removeStatus\\s*\\(\\s*owner\\s*,\\s*Skill\\.${rm[4]}\\s*\\)`).test(hookBody(sBody, 'onStop'));
         const per = e2 ? (combat.profile(rm[4], rank, runes)?.vars ?? s2.vars ?? {})[e2[3]] : null;
         if (rm && e2 && e2[2] === rm[2] && cleared && per > 0 && runes?.has(rm[3])) {
-          rampUp = { target: rm[2], rune: rm[3], status: rm[4], name: s2.texts?.name ?? rm[4], per, cap: maxStacksOf(rm[4], rank, talents) };
+          rampUp = { target: rm[2], rune: rm[3], status: rm[4], name: skillName(cdb, rm[4]), per, cap: maxStacksOf(rm[4], rank, talents) };
         }
       }
       const km = /hasMastery\s*\(\s*Mastery\.(\w+)\s*\)\s*\)\s*\{?\s*extendStatusDuration\s*\(\s*owner\s*,\s*Skill\.(\w+)\s*,\s*vars\.(\w+)\s*\)/
         .exec(hookBody(sBody, 'onKill'));
       const runeName = (id) => (row.mastery ?? []).find((m) => m.id === id)?.text?.name ?? id;
       return {
-        host: hostId, hostName: row.texts?.name ?? hostId,
-        status: ap.status, statusName: sRow.texts?.name ?? ap.status,
+        host: hostId, hostName: skillName(cdb, hostId),
+        status: ap.status, statusName: skillName(cdb, ap.status),
         duration, delay, income, overrides, rampUp,
         onKill: km && runes?.has(km[1]) ? { rune: km[1], name: runeName(km[1]), seconds: sVars[km[3]] ?? null } : null,
         ...(unread.length ? { unread } : {}),
@@ -13529,8 +13419,8 @@ export function buildSkillPlan(cdb, ctx, cat, combat, { classSkillSlots = CLASS_
           for (const id of [st.props?.status?.ref, ...(st.effects ?? []).map((e) => e.status)].filter(Boolean)) {
             unmetDeps.push({
               from: skillId, status: id, needs: dead, stepId: st.id,
-              name: skills.get(id)?.texts?.name ?? id,
-              needsName: skills.get(dead)?.texts?.name ?? dead,
+              name: skillName(cdb, id),
+              needsName: skillName(cdb, dead),
             });
           }
           continue;
@@ -13694,8 +13584,8 @@ export function buildSkillPlan(cdb, ctx, cat, combat, { classSkillSlots = CLASS_
         if (deadDep) {
           unmetDeps.push({
             from: skillId, status: resolved, needs: deadDep,
-            name: skillNameOf(skills, resolved) ?? resolved,
-            needsName: skills.get(deadDep)?.texts?.name ?? deadDep,
+            name: skillName(cdb, resolved),
+            needsName: skillName(cdb, deadDep),
           });
           continue;
         }
@@ -13740,7 +13630,8 @@ export function buildSkillPlan(cdb, ctx, cat, combat, { classSkillSlots = CLASS_
         // ...and `<s>.owner` in onShield(s, amount) is YOU. The hook is raised
         // on the scripts of the unit that WEARS the shield:
         // Status.setShield@15840 ops 0-13, on any shield set at or above what it held, hand
-        // the onShield closure (fn@29860) to `this.owner`'s
+        // the onShield closure (Status.setShield's only one: fn@29976 on build 26297974,
+        // fn@12277 on build 26954612) to `this.owner`'s
         // GameObject.onSkillScripts@4624, which walks that unit's own skills
         // (ops 7-31) and statuses (ops 32-62). So a script of yours hears it
         // for a shield set on you, whoever set it, and `s.owner` is you.
@@ -13850,8 +13741,8 @@ export function buildSkillPlan(cdb, ctx, cat, combat, { classSkillSlots = CLASS_
         if (whileApplied && canApply(whileApplied, { talents, runes, own: skillId }) === false) {
           unmetDeps.push({
             from: skillId, status: resolved, needs: whileApplied,
-            name: skillNameOf(skills, resolved) ?? resolved,
-            needsName: skills.get(whileApplied)?.texts?.name ?? whileApplied,
+            name: skillName(cdb, resolved),
+            needsName: skillName(cdb, whileApplied),
           });
           continue;
         }
@@ -13955,7 +13846,7 @@ export function buildSkillPlan(cdb, ctx, cat, combat, { classSkillSlots = CLASS_
           return null;
         })();
         note(resolved, to, whileApplied
-          ? { ...trig, whileApplied, why: `for as long as ${skills.get(whileApplied)?.texts?.name ?? whileApplied} is on an enemy` }
+          ? { ...trig, whileApplied, why: `for as long as ${skillName(cdb, whileApplied)} is on an enemy` }
           : trig, null, magnitudeFromScript,
         { route: 'script', hook: fnAt || null, scope: guard, third: thirdSaid, recipient, swap, ...(partyLoop ? { party: true } : {}) });
       }
@@ -14097,7 +13988,7 @@ export function buildSkillPlan(cdb, ctx, cat, combat, { classSkillSlots = CLASS_
     const self = [], onTarget = [], unreadable = [], dots = [];
     for (const r of refusedByHelper) {
       if (found.has(r.status) || unreadable.some((u) => u.status === r.status)) continue;
-      unreadable.push({ from: skillId, status: r.status, name: skills.get(r.status)?.texts?.name ?? r.status, kind: 'conditional', why: r.why });
+      unreadable.push({ from: skillId, status: r.status, name: skillName(cdb, r.status), kind: 'conditional', why: r.why });
     }
     // What the game itself says these statuses ARE, whatever the model made of
     // them: the ones typed as ticking, and the ones typed as crowd control.
@@ -14108,7 +13999,7 @@ export function buildSkillPlan(cdb, ctx, cat, combat, { classSkillSlots = CLASS_
       const types = (st.props?.status?.types ?? []).map((t) => t.type);
       const isBuff = !types.length || types.includes('Buff');
       const kinds = new Set(types.flatMap((t) => [...statusTypeFlags(t)]));
-      const label = { status: statusId, name: skillNameOf(skills, statusId) ?? statusId, types };
+      const label = { status: statusId, name: skillName(cdb, statusId), types };
       if (kinds.has('DoT') || kinds.has('HoT')) flaggedDot.push(label);
       // A CC label carries its LIFETIME. The status row's own `duration` if it
       // declares one, else the duration the applying step handed it - which is
@@ -14184,7 +14075,7 @@ export function buildSkillPlan(cdb, ctx, cat, combat, { classSkillSlots = CLASS_
               }
               : { kind: 'lands on an ally', why: 'its script hands it to an ally or a summon, not to you or to your target' };
         unreadable.push({
-          from: skillId, status: statusId, name: skillNameOf(skills, statusId) ?? statusId, to, types, recipient: named, ...filed,
+          from: skillId, status: statusId, name: skillName(cdb, statusId), to, types, recipient: named, ...filed,
         });
         continue;
       }
@@ -14221,7 +14112,7 @@ export function buildSkillPlan(cdb, ctx, cat, combat, { classSkillSlots = CLASS_
         // works out from a rank, a local or another status's stacks.
         const third = site?.third;
         unreadable.push({
-          from: skillId, status: statusId, name: skillNameOf(skills, statusId) ?? statusId, to: wearer, types,
+          from: skillId, status: statusId, name: skillName(cdb, statusId), to: wearer, types,
           refusal: third?.is ?? 'amount',
           why: third?.is === 'count'
             ? `its script ${third.call === 'setStatus' ? 'sets its stack count to' : 'applies it with a stack count of'} `
@@ -14237,9 +14128,9 @@ export function buildSkillPlan(cdb, ctx, cat, combat, { classSkillSlots = CLASS_
         && (e.baseVal || e.scaling.length)))) {
         dots.push({
           from: skillId,
-          fromName: skills.get(skillId)?.texts?.name ?? skillId,
+          fromName: skillName(cdb, skillId),
           status: statusId,
-          name: skillNameOf(skills, statusId) ?? statusId,
+          name: skillName(cdb, statusId),
           to: wearer,
           // What the game types this status as - `Bleed`, `Hemorage`, `Burn` -
           // which is what a talent's `isStatusType` guard asks about, so a
@@ -14476,7 +14367,7 @@ export function buildSkillPlan(cdb, ctx, cat, combat, { classSkillSlots = CLASS_
       const entry = {
         from: skillId,
         status: statusId,
-        name: skillNameOf(skills, statusId) ?? statusId,
+        name: skillName(cdb, statusId),
         // At the cap, which the audit has always said - but the cap now comes
         // off `getMaxStacks@15831` rather than off a bare `?? 1`, so a row
         // declaring the uncapped -1 no longer scales its own affix by MINUS ONE.
@@ -14627,7 +14518,7 @@ export function buildSkillPlan(cdb, ctx, cat, combat, { classSkillSlots = CLASS_
       // roll): which of the two a cast hands out is not known, so neither is
       // priced on every cast.
       if (site?.swap?.unread) {
-        const twinName = skills.get(site.swap.to)?.texts?.name ?? site.swap.to;
+        const twinName = skillName(cdb, site.swap.to);
         unreadable.push({
           ...entry, kind: 'conditional',
           why: `its script hands out ${twinName === (st.texts?.name ?? statusId) ? `a twin row of the same name (${site.swap.to})` : twinName} `
@@ -14759,12 +14650,12 @@ export function buildSkillPlan(cdb, ctx, cat, combat, { classSkillSlots = CLASS_
    *     x1.25). An effect that carries both the damage and the status (Luon
    *     Shackles) is taken the same way and is not measured.
    *   * the script's own `onHit` / `onFirstHit`: every hit, the one that
-   *     raised the hook included. READ: st.skill.SkillStep.hitEntity@6061
-   *     op 137 hands BaseSkill.newHit a closure (fn@48280) that runs
+   *     raised the hook included. READ:
+   *     st.skill.SkillStep.hitEntity@6061 op 137 hands BaseSkill.newHit a closure (fn@48280) that runs
    *     `baseSkill.onHit(hit)` at op 10 - st.skill.BaseSkill.onHit@6233
    *     ops 80-91 call the script's onFirstHit and onHit on the server - and
    *     only at op 13 ent.GameObject.receiveHit@4540, where the hit's effects
-   *     and their damage are applied; a projectile's closure fn@34678 hands
+   *     and their damage are applied; a projectile's closure fn@34678 (build 25959898) hands
    *     receiveHit to onHit as the callback it runs at op 101, after the
    *     script. So Iron Cyclone's `onHit(hit) { addStatusDuration(hit.target,
    *     Skill.Stun, vars.dur1) }` has stunned the target before each of its
@@ -14941,7 +14832,7 @@ export function buildSkillPlan(cdb, ctx, cat, combat, { classSkillSlots = CLASS_
       }
       const d = m[3] ? vars[m[3]] : Number(m[4]);
       out.push(timed({
-        status: m[2], name: skills.get(m[2])?.texts?.name ?? m[2], types,
+        status: m[2], name: skillName(cdb, m[2]), types,
         duration: typeof d === 'number' ? d : null, own: ownOf(site),
         unpriced: notRaised(site) ? `it is applied from ${notRaised(site)}` : null,
         step: site.step,
@@ -15216,13 +15107,13 @@ export function buildSkillPlan(cdb, ctx, cat, combat, { classSkillSlots = CLASS_
     else if (/isWeaponSkill/.test(scope)) { on = 'weapon-skill'; why = 'on every weapon skill you press'; }
     else if (castOf) {
       on = 'cast-of'; named = { skill: castOf };
-      why = `on every ${skills.get(castOf)?.texts?.name ?? castOf} you cast`;
+      why = `on every ${skillName(cdb, castOf)} you cast`;
     } else if (tryOf && skills.get(tryOf)?.props?.status) {
       // `onTryAddStatus(s, t) { if (s.id == Skill.X) ... }` rides every
       // application ATTEMPT of status X - the first and every one after it.
       // Whether this fight ever applies X is the caller's question.
       on = 'apply-of'; named = { status: tryOf };
-      why = `each time ${skills.get(tryOf)?.texts?.name ?? tryOf} is applied`;
+      why = `each time ${skillName(cdb, tryOf)} is applied`;
     }
     else if (sigGate && skills.get(sigGate)?.props?.status && /^onInflict(Damage|Hit)$/.test(hook ?? '') && chance < 1) {
       // `dmg.skillId == Skill.X` where X is a STATUS is that status's own
@@ -15240,7 +15131,7 @@ export function buildSkillPlan(cdb, ctx, cat, combat, { classSkillSlots = CLASS_
       // application behind such a test (Melting Faith on Sunlight's hit, Venom
       // Infusion on the Blast) has its own reader and keeps it.
       on = 'tick-of'; named = { tickOf: sigGate };
-      why = `on each hit of ${skills.get(sigGate)?.texts?.name ?? sigGate}`;
+      why = `on each hit of ${skillName(cdb, sigGate)}`;
     }
     else if (/^onInflict(Damage|Hit)$/.test(hook ?? '') && chance < 1) {
       // A ROLL with no predicate rides every damage instance the owner deals.
@@ -15450,7 +15341,7 @@ export function buildSkillPlan(cdb, ctx, cat, combat, { classSkillSlots = CLASS_
     const s = skills.get(skillId);
     const prof = combat.profile(skillId, rank, runes);
     const out = [];
-    const name = s?.texts?.name ?? skillId;
+    const name = skillName(cdb, skillId);
 
     // 1. Authored. A periodic self-effect with no lifetime is income per second.
     const periodic = prof?.periodic?.tick > 0 && !Number.isFinite(prof.periodic.duration)
@@ -15651,7 +15542,7 @@ export function buildSkillPlan(cdb, ctx, cat, combat, { classSkillSlots = CLASS_
         ? new RegExp('\\bvar\\s+' + over + '\\s*=\\s*([^;]+);').exec(scope)?.[1]?.trim() ?? over
         : over;
       const fm = src ? /^(getSummons|getInflictedStatuses)\s*\(\s*(?:Skill\.)?(\w+)\s*\)$/.exec(src) : null;
-      const ofName = fm ? (skills.get(fm[2])?.texts?.name ?? fm[2]) : null;
+      const ofName = fm ? (skillName(cdb, fm[2])) : null;
       out.push({
         row: m[1], hook: hookAt(body, m.index) || null,
         fan: fm ? { kind: fm[1] === 'getSummons' ? 'summon' : 'status', of: fm[2], name: ofName } : null,
@@ -15738,7 +15629,7 @@ export function buildSkillPlan(cdb, ctx, cat, combat, { classSkillSlots = CLASS_
           const first = /\bif\s*\(([^{]*)\)/.exec(String(guard))?.[1] ?? '';
           const cond = first.replace(/\s+/g, ' ').trim().slice(0, 90);
           hit.push({
-            id: skillId, name: s.texts?.name ?? skillId,
+            id: skillId, name: skillName(cdb, skillId),
             field: field === 'cooldown' ? 'cooldownPerTick' : m[1],
             amount, guard: cond || '(none)',
             // WHICH hook the clause sits in, because it decides whose hits
@@ -15792,7 +15683,7 @@ export function buildSkillPlan(cdb, ctx, cat, combat, { classSkillSlots = CLASS_
           // (it refuses the guard too) is not said twice.
           if (hit.some((h) => h.field === m[1] && h.hook === (hookAt(body, m.index) || null))) continue;
           hit.push({
-            id: skillId, name: s.texts?.name ?? skillId, field: m[1],
+            id: skillId, name: skillName(cdb, skillId), field: m[1],
             amount: vn && typeof vars?.[vn] === 'number' ? vars[vn] : rhs,
             guard: first.replace(/\s+/g, ' ').trim().slice(0, 90) || '(none)',
             hook: hookAt(body, m.index) || null,
@@ -15822,7 +15713,7 @@ export function buildSkillPlan(cdb, ctx, cat, combat, { classSkillSlots = CLASS_
           const ofTarget = !!hm && (/target/i.test(hm[1])
             || new RegExp('\\bvar\\s+' + hm[1] + '\\s*=\\s*toUnit\\s*\\(\\s*\\w+\\.target\\s*\\)\\s*;').test(guard));
           hit.push({
-            id: skillId, name: s.texts?.name ?? skillId, field: 'dmgMult', amount, mult: true,
+            id: skillId, name: skillName(cdb, skillId), field: 'dmgMult', amount, mult: true,
             targetHealth: ofTarget && typeof vars?.[hm[3]] === 'number' ? { op: hm[2], threshold: vars[hm[3]] } : null,
             // Whose hits: the row's own when the clause names its own id.
             own: new RegExp('\\b\\w+\\.(?:skill\\.inf\\.id|skillId)\\s*==\\s*Skill\\.' + skillId + '\\b').test(guard),
@@ -15926,13 +15817,13 @@ export function buildSkillPlan(cdb, ctx, cat, combat, { classSkillSlots = CLASS_
           const src = /^sourceSkill\.vars\.([A-Za-z0-9_]+)$/.exec(rhs);
           const appliers = src ? [...(statusAppliers.get(skillId) ?? [])] : [];
           const srcVal = appliers.length === 1 ? varsOf(appliers[0], rank, runes)[src[1]] : null;
-          const name = s.texts?.name ?? skillId;
+          const name = skillName(cdb, skillId);
           hit.push({
             id: skillId, name, field, amount: typeof srcVal === 'number' ? srcVal : rhs, guard: behind || '(none)',
             hook,
             why: `${name} is scored, but one clause of its script is not: \`${field} ${m[2]} ${rhs}\``
               + (typeof srcVal === 'number'
-                ? ` (${srcVal}, a var of ${skills.get(appliers[0])?.texts?.name ?? appliers[0]}, which applies it)` : '')
+                ? ` (${srcVal}, a var of ${skillName(cdb, appliers[0])}, which applies it)` : '')
               + (behind ? ` behind \`${behind}\`` : '')
               + (literal
                 ? ' - a literal the script writes onto the hit, behind a guard no reader here answers'
@@ -15946,7 +15837,7 @@ export function buildSkillPlan(cdb, ctx, cat, combat, { classSkillSlots = CLASS_
       }
     }
     for (const st of startsDamage(skillId, rank, runes)) {
-      const name = s?.texts?.name ?? skillId;
+      const name = skillName(cdb, skillId);
       hit.push({
         id: skillId, name, field: 'startSkill', amount: st.row, guard: `startSkill(${st.row})`,
         fan: st.fan, hook: st.hook,
@@ -15984,7 +15875,7 @@ export function buildSkillPlan(cdb, ctx, cat, combat, { classSkillSlots = CLASS_
         const { scope, statusType = null, targetBleeding } = sc;
         out.push({
           field: 'healShare', scope, statusType, targetBleeding,
-          amount, from: skillId, name: s.texts?.name ?? skillId,
+          amount, from: skillId, name: skillName(cdb, skillId),
         });
       }
       // ...and the same share written for ONE NAMED ROW's hits, with the play
@@ -16022,7 +15913,7 @@ export function buildSkillPlan(cdb, ctx, cat, combat, { classSkillSlots = CLASS_
         if (!onHero) continue;
         out.push({
           field: 'healShare', scope: 'one-skill', skill: m[2], statusType: null, targetBleeding: undefined,
-          amount, from: skillId, name: s.texts?.name ?? skillId, step: m[5],
+          amount, from: skillId, name: skillName(cdb, skillId), step: m[5],
         });
       }
       // Cooldown reduction earned off an EVENT rather than carried as a stat.
@@ -16054,7 +15945,7 @@ export function buildSkillPlan(cdb, ctx, cat, combat, { classSkillSlots = CLASS_
         out.push({
           field: 'cooldownPerTick', scope: sc0.scope, statusType: sc0.statusType ?? null,
           targetBleeding: sc0.targetBleeding,
-          amount: seconds * chance, from: skillId, name: s.texts?.name ?? skillId,
+          amount: seconds * chance, from: skillId, name: skillName(cdb, skillId),
         });
       }
       DMG_FIELD.lastIndex = 0;
@@ -16090,7 +15981,7 @@ export function buildSkillPlan(cdb, ctx, cat, combat, { classSkillSlots = CLASS_
           targetType: sc2.targetType ?? null,
           amount,
           from: skillId,
-          name: s.texts?.name ?? skillId,
+          name: skillName(cdb, skillId),
         });
       }
       // Two more authored guard shapes, at the value the rankOverride restates
@@ -16129,7 +16020,7 @@ export function buildSkillPlan(cdb, ctx, cat, combat, { classSkillSlots = CLASS_
         if (typeof v !== 'number' || v <= 0 || !row || row.props?.status) continue;
         out.push({
           field: 'dmgMult', scope: 'one-skill', skill: m[1], statusType: null,
-          targetBleeding: undefined, amount: v, from: skillId, name: s.texts?.name ?? skillId,
+          targetBleeding: undefined, amount: v, from: skillId, name: skillName(cdb, skillId),
         });
       }
       // ...and the same shape with a COUNT on the right of the var, which this
@@ -16147,8 +16038,8 @@ export function buildSkillPlan(cdb, ctx, cat, combat, { classSkillSlots = CLASS_
         if (typeof v !== 'number' || v <= 0 || !row) continue;
         out.push({
           field: 'dmgMult', scope: 'one-skill-per-count',
-          skill: m[1], skillName: row.texts?.name ?? m[1],
-          amount: v, countExpr: m[3].trim(), from: skillId, name: s.texts?.name ?? skillId,
+          skill: m[1], skillName: skillName(cdb, m[1]),
+          amount: v, countExpr: m[3].trim(), from: skillId, name: skillName(cdb, skillId),
         });
       }
       // A rider behind the TARGET'S HEALTH, on a kind of cast, split by the
@@ -16184,7 +16075,7 @@ export function buildSkillPlan(cdb, ctx, cat, combat, { classSkillSlots = CLASS_
               field: cm[2], scope: preScope,
               affinity: cm[1] === 'isMagic' ? 'Magic' : cm[1] === 'isPhysical' ? 'Physical' : null,
               targetHealth: { op: hm[2], threshold },
-              amount: v, from: skillId, name: s.texts?.name ?? skillId,
+              amount: v, from: skillId, name: skillName(cdb, skillId),
             });
           }
         }
@@ -16201,7 +16092,7 @@ export function buildSkillPlan(cdb, ctx, cat, combat, { classSkillSlots = CLASS_
         if (typeof v === 'number' && v > 0) {
           out.push({
             field: 'dmgMult', scope: 'own-status-tick', statusType: null,
-            targetBleeding: undefined, amount: v, from: skillId, name: s.texts?.name ?? skillId,
+            targetBleeding: undefined, amount: v, from: skillId, name: skillName(cdb, skillId),
           });
         }
       }
@@ -16231,7 +16122,7 @@ export function buildSkillPlan(cdb, ctx, cat, combat, { classSkillSlots = CLASS_
         out.push({
           field: m[1], scope: aff === 'all' ? 'all' : aff.toLowerCase(),
           targetBleeding: false, onTarget: true,
-          amount, from: skillId, name: s.texts?.name ?? skillId,
+          amount, from: skillId, name: skillName(cdb, skillId),
         });
       }
     }
@@ -16317,7 +16208,7 @@ export function buildSkillPlan(cdb, ctx, cat, combat, { classSkillSlots = CLASS_
   // at op 42, both behind op 12's null test of the binding): one use - with
   // nothing between them, and no condition over them but that null test, so
   // neither is gated on the other or on anything this does not read. The spend
-  // takes one stack, written or not (consumeStatus@7108 ops 0-1: a count left
+  // takes one stack, written or not (SkillScript.consumeStatus@7108 ops 0-1: a count left
   // out is 1), on the owner by any of its names (`recastUsesOf` reads the
   // counter off the same spend); the throw fires one of the parent's
   // hovering projectiles (its third argument is fireProjectiles@6423's
@@ -16623,7 +16514,7 @@ export function buildSkillPlan(cdb, ctx, cat, combat, { classSkillSlots = CLASS_
     const links = [];
     const reached = new Set([parentId]);
     for (const h of asked) {
-      const unread = (why) => ({ links: [], unread: `${skillNameOf(skills, h.skill) ?? h.skill}: ${why}` });
+      const unread = (why) => ({ links: [], unread: `${skillName(cdb, h.skill)}: ${why}` });
       if (!skills.get(h.status)?.props?.status) return unread(`the hand-over asks for ${h.status}, which is not a status row`);
       // Who lays it: the one row of the chain whose onProc lays it, plainly.
       const openers = [parentId, ...subs].filter((id) => {
@@ -16938,7 +16829,7 @@ export function buildSkillPlan(cdb, ctx, cat, combat, { classSkillSlots = CLASS_
     const amount = r ? varsOf(sid, rank)[r[3]] : null;
     if (!(typeof amount === 'number' && amount > 0)) return null;
     return {
-      from: hostId, status: sid, name: row.texts?.name ?? sid, duration, on,
+      from: hostId, status: sid, name: skillName(cdb, sid), duration, on,
       affinity: r[2] === 'isMagic' ? 'Magic' : 'Physical', field: 'critChance', amount,
     };
   }
@@ -17030,7 +16921,7 @@ export function buildSkillPlan(cdb, ctx, cat, combat, { classSkillSlots = CLASS_
         continue;
       }
       bank = {
-        status: s.id, name: s.texts?.name ?? s.id, share, duration: Number(s.duration), mark: m[3],
+        status: s.id, name: skillName(cdb, s.id), share, duration: Number(s.duration), mark: m[3],
         perStack: Number(fx[0].baseVal ?? 0), unmodifiable: flagNames(fx[0]).includes('Unmodifiable'),
         proxies: /function\s+onProxyDamage\b/.test(body),
       };
@@ -17285,7 +17176,7 @@ export function buildSkillPlan(cdb, ctx, cat, combat, { classSkillSlots = CLASS_
             .map((fn) => ({ hook: fn, minRank: Number(/\brank\s*>=\s*(\d+)/.exec(hookBody(body, fn))?.[1] ?? 0) }));
           out.push({
             from: id, counter: counterId, cap: cap2, skill: followUp, on: 'timer', period: cap2 * period,
-            fromName: s.texts?.name ?? id, ...armedBy(conv[1]),
+            fromName: skillName(cdb, id), ...armedBy(conv[1]),
             drop: {
               step: timed[2], every: period, lasts: typeof lasts === 'number' ? lasts : null,
               from: rnd?.minRange ?? null, to: rnd?.range ?? null, radius: dropStep?.range ?? null,
@@ -17312,7 +17203,7 @@ export function buildSkillPlan(cdb, ctx, cat, combat, { classSkillSlots = CLASS_
       const follow = (s.props?.subskills ?? []).map((x) => x.skill ?? x.ref).filter(Boolean);
       if (!follow.length) continue;
       const procAlias = new RegExp(`hasStatusMaxStacked\\s*\\(\\s*owner\\s*,\\s*${capped}\\s*\\)\\s*\\)\\s*\\{[^{}]*addStatus\\s*\\(\\s*owner\\s*,\\s*(\\w+)\\s*\\)`).exec(body)?.[1];
-      out.push({ from: id, fromName: s.texts?.name ?? id, counter, cap, skill: follow[0], on: 'physicalHit', ...(procAlias ? armedBy(alias(procAlias)) : {}),
+      out.push({ from: id, fromName: skillName(cdb, id), counter, cap, skill: follow[0], on: 'physicalHit', ...(procAlias ? armedBy(alias(procAlias)) : {}),
         onHit: ultHitStatuses(body, follow[0], rank) });
     }
     return out;
@@ -17353,21 +17244,21 @@ export function buildSkillPlan(cdb, ctx, cat, combat, { classSkillSlots = CLASS_
     if (!row || !ov?.skill) return {};
     const d = Number(row.duration);
     const stopsOnUse = new RegExp(`skillId\\s*==\\s*Skill\\.${ov.skill}\\b[\\s\\S]{0,40}?stop\\s*\\(`).test(hookBody(liveScript(row.script ?? ''), 'onSkillProc'));
-    return { proc: procId, procName: row.texts?.name ?? procId, window: d > 0 ? d : Infinity, ...overrideSlot(ov), stopsOnUse };
+    return { proc: procId, procName: skillName(cdb, procId), window: d > 0 ? d : Infinity, ...overrideSlot(ov), stopsOnUse };
   }
   // THE SLOT AN OVERRIDE TAKES, in the shape each build writes it. On
   // 25959898 `slot` names an `input` row whose id is the skill type pressed
   // there (SignatureSkill). On 26790459 (the first build read that writes
   // it; which build first did is not known) it is `target.type`, {ref, index}:
   // `ref` a structRef into skill@type (read off the column, not assumed), and
-  // st.skill.Status.getSkillTypeOverride@16749 matches it and `index` (ops
+  // st.skill.Status.getSkillTypeOverride@16749 (build 26790459) matches it and `index` (ops
   // 35-58) while ent.GameObject.getActiveSkillByType@4805 presses the
   // override in that slot's stead (ops 6-18). The fight names a slot by its
   // type (`prof.type`), so it reads the first skill of a type; a
   // `target.skill` (one skill swapped wherever it sits,
   // Status.getSkillOverride@16750), a later index, or a name that is no skill
   // type is said (`slotUnread`), never guessed - and so is a swap flag the
-  // fight does not play (CopyCDIn / CopyCDOut: Status.applySkillOverride@16729
+  // fight does not play (CopyCDIn / CopyCDOut: build 26790459's Status.applySkillOverride@16729
   // ops 41-51 test them, ops 89-95 hand the charges across).
   function overrideSlot(ov) {
     const tt = ov.target?.type;
@@ -17525,13 +17416,13 @@ export function buildSkillPlan(cdb, ctx, cat, combat, { classSkillSlots = CLASS_
             .join(', ') + (Number(alsoRow.duration) > 0 ? ` for ${Number(alsoRow.duration)}s` : ''),
         } : null;
         const e = byStatus.get(r.ref) ?? {
-          status: r.ref, name: row.texts?.name ?? r.ref, step: m[2], cap, spender,
+          status: r.ref, name: skillName(cdb, r.ref), step: m[2], cap, spender,
           perStack: pays.some((x) => x.scaleWithStacks), also,
           window: Number(row.duration) > 0 ? Number(row.duration) : Infinity, appliers: [],
           // ...and what a player calls them: the line names its appliers.
           applierNames: [],
         };
-        if (!e.appliers.includes(id)) { e.appliers.push(id); e.applierNames.push(skills.get(id)?.texts?.name ?? id); }
+        if (!e.appliers.includes(id)) { e.appliers.push(id); e.applierNames.push(skillName(cdb, id)); }
         byStatus.set(r.ref, e);
       }
     }
@@ -17614,7 +17505,7 @@ export function buildSkillPlan(cdb, ctx, cat, combat, { classSkillSlots = CLASS_
         }
       }
       out.push({
-        host: id, hostName: row.texts?.name ?? id, bank, bankName: skills.get(bank)?.texts?.name ?? bank, cap,
+        host: id, hostName: row.texts?.name ?? id, bank, bankName: skillName(cdb, bank), cap,
         step: feed[6], fire: fire[2], pillar: pillar && rank >= pillar.minRank ? pillar : null,
         // (A pillar the rank has not reached is still the row's: its step is
         // read, and named as gated where the fight asks.)
@@ -17678,7 +17569,7 @@ export function buildSkillPlan(cdb, ctx, cat, combat, { classSkillSlots = CLASS_
       const dm = ih?.params[0] && new RegExp(`^if\\(rank>=(\\d+)\\)\\{if\\(${ih.params[0]}\\.skillId==${B}\\)\\{addStatus\\(${ih.params[0]}\\.target,(?:Skill\\.)?(\\w+)\\);\\}\\}$`).exec(C(ih.text));
       const dRow = dm ? skills.get(dm[2]) : null;
       const debuff = dRow && rank >= Number(dm[1]) && dRow.duration > 0 && (dRow.affixes ?? []).length
-        ? { status: dm[2], name: skillNameOf(skills, dm[2]) ?? dm[2], cap: maxStacksOf(dm[2], rank), duration: dRow.duration,
+        ? { status: dm[2], name: skillNameOrNull(cdb, dm[2]) ?? dm[2], cap: maxStacksOf(dm[2], rank), duration: dRow.duration,
           affixes: (dRow.affixes ?? []).filter((a) => a.target?.attribute && typeof a.val === 'number'), minRank: Number(dm[1]) }
         : null;
       // ...and a finisher made a certain crit while a charge stands (Circle of
@@ -17692,7 +17583,7 @@ export function buildSkillPlan(cdb, ctx, cat, combat, { classSkillSlots = CLASS_
         const cm = de?.params[0] && new RegExp(`^if\\(rank>=(\\d+)\\)\\{if\\(hasStatus\\(owner,${B}\\)\\)\\{${de.params[0]}\\.critChance=1;\\}\\}$`).exec(C(de.text));
         if (cm && rank >= Number(cm[1])) crits.push(r.id);
       }
-      out.push({ host: id, hostName: skills.get(id)?.texts?.name ?? id, status: m[1], name: skillNameOf(skills, m[1]) ?? m[1], step: s[1], cap,
+      out.push({ host: id, hostName: skillName(cdb, id), status: m[1], name: skillNameOrNull(cdb, m[1]) ?? m[1], step: s[1], cap,
         bonus, debuff, crits });
     }
     return out;
@@ -17756,7 +17647,7 @@ export function buildSkillPlan(cdb, ctx, cat, combat, { classSkillSlots = CLASS_
         const fb = liveScript(skills.get(fid)?.script ?? '');
         if (!fb) continue;
         const fv = varsOf(fid, rank, runes);
-        const name = skills.get(fid)?.texts?.name ?? fid;
+        const name = skillName(cdb, fid);
         // (S by its id, or by the script's own name for it.)
         const said = [`Skill\\.${status}`];
         SKILL_ALIAS.lastIndex = 0;
@@ -17792,8 +17683,8 @@ export function buildSkillPlan(cdb, ctx, cat, combat, { classSkillSlots = CLASS_
         }
       }
       out.push({
-        status, name: row.texts?.name ?? skills.get(id)?.texts?.name ?? status, step: step.id, cap,
-        critExtra: m[3] != null && rank >= Number(m[3]), feeders, host: id, hostName: skills.get(id)?.texts?.name ?? id,
+        status, name: nameOr(status, nameOr(id, status)), step: step.id, cap,
+        critExtra: m[3] != null && rank >= Number(m[3]), feeders, host: id, hostName: skillName(cdb, id),
         ...(misses.length ? { misses } : {}),
       });
     }
@@ -17835,7 +17726,7 @@ export function buildSkillPlan(cdb, ctx, cat, combat, { classSkillSlots = CLASS_
   //     read to the letter at its own points. What is read and not priced
   //     says why on its own line (`named`).
   // addStatus, addStacks and Status.refresh are server-only stubs on this
-  // client (GameObject.addStatus@12659, addStacks@12660, Status.refresh@12255
+  // client (GameObject.addStatus@12659, GameObject.addStacks@12660, Status.refresh@12255
   // each throw), so how a status already up takes another application is
   // not read: the fight puts its life back and adds the stacks, to the
   // row's cap, which is the rule measured on the 2026-10-13 dummy for the
@@ -17853,7 +17744,7 @@ export function buildSkillPlan(cdb, ctx, cat, combat, { classSkillSlots = CLASS_
     ? `. A capture of another Rogue on build 26954612 shows ${nameOf0(status)} landing on the thrower on 40 of 76 throws, and Kinetic `
       + 'Energy\'s buff with it whenever it was not already up - how often it lands in melee is not read, so it is priced at nothing'
     : '');
-  const nameOf0 = (id) => skills.get(id)?.texts?.name ?? id;
+  const nameOf0 = (id) => skillName(cdb, id);
   const objectBankCache = new Map();
   function objectBankOf(ownedIds, { rank = 1, runes = null, points = null } = {}) {
     ownedIds = [...new Set(ownedIds)];
@@ -18446,7 +18337,7 @@ export function buildSkillPlan(cdb, ctx, cat, combat, { classSkillSlots = CLASS_
     const fresh = [...count[5].matchAll(/removeStatus\s*\(\s*owner\s*,\s*((?:Skill\.)?\w+)\s*\)/g)].some((x) => stateNamed(alias, x[1]) === state);
     const row = skills.get(state);
     const within = skills.get(counter)?.duration > 0 ? skills.get(counter).duration : null;
-    const name = skillNameOf(skills, state) ?? state;
+    const name = skillName(cdb, state);
     return {
       from: skillId, status: state, name, stacks: 1,
       duration: row?.duration > 0 ? row.duration : null,
@@ -18477,8 +18368,8 @@ export function buildSkillPlan(cdb, ctx, cat, combat, { classSkillSlots = CLASS_
    *
    * Returns [{ status: A, while: X, how, affixes, evalGated }]. `evalGated`
    * is the second spelling written in the Eval hook behind hasStatus(X): the
-   * order of that hook and the status landing is server-only (addStatus@12659
-   * and addStacks@12660 are stubs here), so it is said.
+   * order of that hook and the status landing is server-only (GameObject.addStatus@12659
+   * and GameObject.addStacks@12660 are stubs here), so it is said.
    */
   function companionsOf(skillId, rank = 1) {
     const s = skills.get(skillId);
@@ -18556,7 +18447,7 @@ export function buildSkillPlan(cdb, ctx, cat, combat, { classSkillSlots = CLASS_
    *     (Skill.resetCooldown@16729: one charge, capped at maxCharges);
    *   owner.doAllSkills(s -> { if (isMainWeaponSkill(s)) resetCooldown(s.kind); })
    *                                             - every skill of the main-hand
-   *     weapon (SkillScript.isMainWeaponSkill@39062 ops 1-7: the skill's item
+   *     weapon (SkillScript.isMainWeaponSkill@39062 ops 1-7 on build 26954612: the skill's item
    *     is the hero's weapon1; GameObject.doAllSkills@12643 walks every skill);
    *   playStep(Steps.S), S a step that lays a status on you (hitFilter with
    *     Self) - that status, at its own row's life (Luon Shield's shield);
@@ -18871,7 +18762,7 @@ export function buildSkillPlan(cdb, ctx, cat, combat, { classSkillSlots = CLASS_
       if (c.masteryExclude && runes?.has(c.masteryExclude)) return false;
       return true;
     };
-    const named = (id) => { const n = skillNameOf(skills, id); return n && n !== id ? `${n} (${id})` : id; };
+    const named = (id) => { const n = skillNameOrNull(cdb, id); return n && n !== id ? `${n} (${id})` : id; };
     const isStatusRow = (id) => combat.profile(id, rank, runes)?.nature === 'Status';
     // A site this build does not switch off (a rank, a rune, a talent).
     const fires = (body, at) => guardOf(gateHelpersOf(enclosingBlock(body.slice(0, at)), body, hookUpTo(body, at)).text,
@@ -19022,7 +18913,7 @@ export function buildSkillPlan(cdb, ctx, cat, combat, { classSkillSlots = CLASS_
     // (A row the build holds by its name; one handed out on the way, by its
     // name and id - a status is often named for the skill that lays it.)
     const hopSaid = (h, i) => {
-      const of = (what) => (i === 0 ? `${skillNameOf(skills, h.from) ?? h.from}'s ${what}` : `the ${what} of ${named(h.from)}`);
+      const of = (what) => (i === 0 ? `${skillName(cdb, h.from)}'s ${what}` : `the ${what} of ${named(h.from)}`);
       if (h.via === 'step') {
         return `${of(h.step)}${h.on ? ` (on ${h.on})` : ''} puts ${named(h.to)} ${whom(h)}`
           + (h.minRank ? `, from rank ${h.minRank}` : '');
@@ -19059,7 +18950,7 @@ export function buildSkillPlan(cdb, ctx, cat, combat, { classSkillSlots = CLASS_
         const ons = [...new Set(dead.map((e) => stepOnNames[skills.get(id)?.steps?.[e.stepAt]?.on ?? -1]).filter(Boolean))];
         if (dead.length) {
           out.push({
-            id, name: skillNameOf(skills, id) ?? id, source: 'script', kind: 'off in this build',
+            id, name: skillName(cdb, id), source: 'script', kind: 'off in this build',
             why: `${hops.map(hopSaid).join(', and ')}. Its ${steps.join(' and ')} step${steps.length > 1 ? 's carry' : ' carries'} `
               + `${[...new Set(dead.map((e) => e.kind.toLowerCase()))].join(' and ')} (${formula(dead)}), and ${steps.length > 1 ? 'they are' : 'it is'} `
               + `\`on: ${ons.join('/')}\` with no script anywhere naming it - nothing plays it, so it is worth nothing`,
@@ -19087,7 +18978,7 @@ export function buildSkillPlan(cdb, ctx, cat, combat, { classSkillSlots = CLASS_
       const shields = pays.every((e) => e.kind === 'Shield');
       const kinds = [...new Set(pays.map((e) => e.kind.toLowerCase()))];
       out.push({
-        id, name: skillNameOf(skills, id) ?? skillNameOf(skills, hops[hops.length - 1].from) ?? id, source: 'script',
+        id, name: skillNameOrNull(cdb, id) ?? skillNameOrNull(cdb, hops[hops.length - 1].from) ?? id, source: 'script',
         kind: shields || struck || blocked ? 'foe is passive' : 'no rate',
         why: shields
           ? `${route}. It is an absorb shield (${formula(pays)}) and no line here prices it: a shield is worth exactly zero `

@@ -45,8 +45,8 @@
 // The windows are the journal's: its blocks of the Rogue's talent steps,
 // those of 25 s and more (two of step 11 were cut short at 21 s and 14 s and
 // re-recorded, seg1b and seg3b). Without the log that holds them, nothing
-// here can be counted: a log the game rotated at a patch is named with
-// --capture.
+// here can be counted: a log a person moved aside is named with --capture.
+// Nothing else moves it - the probe appends to one log across builds.
 // ---------------------------------------------------------------------------
 
 import { spawn } from 'node:child_process';
@@ -152,7 +152,7 @@ export async function count({ game = null, capture = null, rows = [], extra = []
   STEPS.forEach(([label], i) => {
     const j = results[i];
     const r = j.totals.rate;
-    if (!(j.totals.liveDamage > 0)) throw new Error(`${label}: the capture holds no ${CHARACTER} rows on the dummy in its windows - the log they are in was recorded 2026-10-13; name it with --capture if the game has rotated it`);
+    if (!(j.totals.liveDamage > 0)) throw new Error(`${label}: the capture holds no ${CHARACTER} rows on the dummy in its windows - the log they are in was recorded 2026-10-13; name it with --capture if it was moved aside`);
     tot.md += j.totals.modelDamage; tot.ms += r.modelSeconds; tot.ld += j.totals.liveDamage; tot.ls += r.liveSeconds;
     tot.leftHits += j.target?.leftOut?.hits ?? 0; tot.leftDmg += j.target?.leftOut?.total ?? 0;
     for (const row of j.rows) {
