@@ -1929,7 +1929,8 @@ function runFight(spec) {
   // back, Emsei's build of 2026-11-28 released 35 times in 200 s for 3
   // entries of the state, where on her rows 59 of 61 releases on
   // Crabgantua, and 43 of 44 on Cleodora, were of three prayers (the
-  // counter laid or the state entered on each).
+  // counter laid or the state entered on each). (A replay presses it where
+  // the rows did, held or not: see the ready test, `scheduled`.)
   const holdReady = new Map();
   for (const r of stateBuffs?.routes ?? []) {
     const k = r.trigger?.every ? r.trigger?.readyPrayers?.n : null;
@@ -6759,8 +6760,15 @@ function runFight(spec) {
         // Nothing ready to release: the press is refused.
         if (actives[i].releases && !triggers.some((g) => g.on === 'parent' && g.parent === actives[i].prof.id
           && (!g.window || t < g.openUntil))) continue;
-        // ...and one held for the count a state rides waits for it (`holdReady`).
-        if (holdReady.has(i) && new Set(triggers.filter((g) => g.on === 'parent' && g.parent === actives[i].prof.id
+        // ...and one held for the count a state rides waits for it (`holdReady`)
+        // - in a fight that chooses its presses. A recorded press of it
+        // (`scheduled`) is the hand that chose: the game takes it whenever
+        // its own checkEnabled does, with one prayer ready, and the hold is
+        // a policy of the fight's, not the game's. MEASURED on Emsei's
+        // Crabgantua window of 2026-11-28: held, the replay refused 6 of her
+        // 61 Judgments, two of them presses her rows show releasing Life and
+        // Virtue alone; played as pressed, 1.
+        if (holdReady.has(i) && !scheduled?.has(actives[i].prof.id) && new Set(triggers.filter((g) => g.on === 'parent' && g.parent === actives[i].prof.id
           && g.window?.charges && t < g.openUntil).map((g) => g.row)).size < holdReady.get(i)) continue;
         if (t + actives[i].occupancy > fight) continue;
         if (!canPay(actives[i].prof)) continue;

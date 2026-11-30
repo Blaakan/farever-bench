@@ -3034,6 +3034,17 @@ if (on) await (async () => { try {
     `${line(gifted, 'Release')?.casts} releases of ${fired(gifted)} prayers`);
   const stood = (r) => (r.selfBuffs ?? []).find((s) => s.status === 'State')?.casts ?? 0;
   ok('...so the state is entered more often', stood(gifted) > stood(plain), `${stood(plain)} -> ${stood(gifted)} entries`);
+  // ...and a replay presses it where the rows did: the hold is the fight's
+  // own choice of when to press, and a recorded press is the hand's. The
+  // game takes it with one prayer ready (Emsei's rows of 2026-11-28 show two
+  // such Judgments on Crabgantua, releasing Life and Virtue alone).
+  const sc = replaySchedule([{ t: 0, id: 'WS1' }, { t: 1.5, id: 'Release' }], { fight: 6 });
+  const replayed = simulate({
+    rotation: rot(true), cast: () => ({ damage: 1, heal: 0, shield: 0, hits: 1 }), dotOutput: () => ({ damage: 0, heal: 0 }), fight: 6, timedBuffs: [], policy: sc.policy,
+    stateBuffs: { routes: [{ cast: 'Release', buff: state, trigger: { readyPrayers: { op: '>=', n: 3 }, every: { n: 2, within: 30 } } }], gains: [], resets: [], extends: [] },
+  });
+  ok('a recorded press of it is played with fewer than its count ready, not refused', sc.tally.notReady === 0 && line(replayed, 'Release')?.casts === 1
+    && fired(replayed) >= 1 && fired(replayed) < 3, JSON.stringify({ tally: sc.tally, casts: line(replayed, 'Release')?.casts, prayers: fired(replayed) }));
 
   // ...and in the fight the build plays, with the rune slotted.
   const P = (runes) => {
