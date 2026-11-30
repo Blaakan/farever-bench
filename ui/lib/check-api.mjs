@@ -3028,7 +3028,8 @@ try {
     // re-admit, and the proof waits for a build that has one (26954612 does).
     const noneOnInstall = !unreleased.length && !witness.cat.unreleasedItems().some((x) => !x.item.isAugment);
     check(noneOnInstall ? 'optimize: no row is withheld as handed out by nothing, and the catalog\'s reader names none on this install - the includeUnreleased proof needs a build that has one'
-      : 'optimize: this class has a slot with a row nothing hands out', unreleased.length > 0 || noneOnInstall, `${slot}: ${unreleased.join(', ')}`);
+      : 'optimize: this class has a slot with a row nothing hands out', unreleased.length > 0 || noneOnInstall,
+      slot ? `${slot}: ${unreleased.join(', ')}` : 'no slot withholds one');
     if (unreleased.length) {
       const run = await runJob({
         loadout: bare('Mage'),
