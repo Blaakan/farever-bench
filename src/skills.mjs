@@ -10922,7 +10922,8 @@ export function buildSkillPlan(cdb, ctx, cat, combat, { classSkillSlots = CLASS_
             // starts raises its script's onStep (SkillStep.start@48481 op 36
             // calls the skill's onStartStep, proto 76, and
             // BaseSkill.onStartStep@12162 op 4 hands the step to
-            // script.onStep, SkillScript proto 10), so the Area is played
+            // script.onStep, SkillScript proto 10 - proto 11 on build
+            // 26297974), so the Area is played
             // when the cast's own Trigger is - once a cast, on the event
             // its `on` names. MEASURED 2026-11-28 (Emsey): 312 presses of
             // Knives Tempest, 300 Area step rows. Read refused, the press
