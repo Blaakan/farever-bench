@@ -489,7 +489,8 @@ export function createEngine({ game, assume = {}, fight = {}, quiet = false, cla
       // id the fight prices it under. getStepEffectScaling@3850 is handed
       // the skill's source item (getStepEffectVal@3848 ops 64-106), its
       // originItem - the arsenal weapon for the skills it grants and for
-      // the statuses they lay (Status.__constructor__@12233 op 19) - and both
+      // the statuses they lay (Status.__constructor__@12233 op 19; op 27 on
+      // build 26297974) - and both
       // halves are read off it: getStepEffectItemScaling@3854 ops 49-115 the
       // flat over its aptitudes, convertWeaponPowerScaling@3851 ops 6-82 the
       // mean of their attributes, on build 26954612. Priced off the main

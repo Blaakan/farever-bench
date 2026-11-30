@@ -5322,7 +5322,7 @@ export function buildCombat(cdb, ctx, assume = {}) {
   // skill's BaseSkill.getSourceItem@12037, its originItem, which Weapon.applySkills
   // and Item.createSkill set to the item that grants the skill, and a
   // status copies from the skill that laid it: Status.__constructor__@12233
-  // op 19), on build 26954612. The sheet's WeaponPower is this flat for the
+  // op 19), on build 26954612 (op 27 on 26297974). The sheet's WeaponPower is this flat for the
   // main hand; engine.mjs `itemPower` hands an arsenal skill its own.
   //
   // `aptitude.props.flags` has one case today, EquipCondition, and the flat's
