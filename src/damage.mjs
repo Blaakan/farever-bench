@@ -2258,13 +2258,16 @@ export function buildCombat(cdb, ctx, assume = {}) {
       // remain and the last step once - so the loop step fires pulses-1 times
       // and the last exactly once. The last pulse can also carry a rider:
       //   var ctx = playStep(Steps.Last); if (rank >= R) ctx.dmgMult += N
-      // and that += lands on the SkillContext's dmgMult, the SAME scalar
-      // SkillContext.initVars@5241 seeds with its source's (1 + fervor + mastery) - the
-      // orb is worn by the character who applied it, so carrier and
-      // instigator are one unit here and the build change is moot - the
-      // live final/plain ratio across 297 players sits at 1.77-2.0, the
-      // signature of +1 diluting inside that bracket, not a clean x2. The
-      // rider rides `ctxDmgAdd` into castOutput's bracket for that reason.
+      // and that += lands on the SkillContext's dmgMult - the one additive
+      // scalar every hook rider adds to, set to 1 by
+      // st.skill.$BaseSkillContext.__constructor__@48164 (ops 26-27 on build
+      // 26954612) and copied into each hit; SkillContext.initVars@5241 seeds
+      // the separate physical and magic brackets with the source's damage
+      // ratios, not this one (ops 49-52 on build 26297974,
+      // 51-54 on 26954612) - the live final/plain ratio across 297 players
+      // sits at 1.77-2.0, the signature of +1 diluting inside that rider
+      // bracket, not a clean x2. The rider rides `ctxDmgAdd` into
+      // castOutput's rider bracket for that reason.
       const sc = String(s.script ?? '');
       const split = new RegExp(
         'if\\s*\\(\\s*hasStatus\\s*\\(\\s*owner\\s*,\\s*(?:Skill\\.)?' + s.id
