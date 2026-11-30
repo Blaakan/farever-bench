@@ -1410,7 +1410,8 @@ export function buildCombat(cdb, ctx, assume = {}) {
 
   // THE FRAME. Everything above is the game's clock as authored; the hero
   // lives on the client's frames. Every frame the controller polls the input
-  // (GameApp.update@12917 op 85: PlayerController.update ->
+  // (GameApp.update@12917 op 88, op 85 with the debugging switch on:
+  // PlayerController.update ->
   // UnitController.update@13195 -> UnitController.tryResolveSkillRequests@13253 ->
   // Hero.attack@7840 for a held chain, updateSkillInput@13207 for a
   // press) BEFORE the game update
@@ -1449,7 +1450,7 @@ export function buildCombat(cdb, ctx, assume = {}) {
   // Two things put the Skill state where the rows have it. (1) A skill's
   // clock starts at Time.serverNow as it stood before this frame's
   // Time.update (BaseSkill.start@6145 ops 26-29 run from the controller at
-  // GameApp.update@12917 op 85; Time.update@14824 ops 21-24 add the frame's
+  // GameApp.update@12917 op 88; Time.update@14824 ops 21-24 add the frame's
   // real time only at op 139), so its first update already reads a frame
   // elapsed - the one before its start (getElapsedTime@6117 is serverNow
   // minus startTime) - and it ends on the first frame past its duration
@@ -8120,7 +8121,7 @@ export function buildCombat(cdb, ctx, assume = {}) {
            'links, are the frame: the next entry.' },
     { severity: 'assumption', what: 'a Free state of one frame sits before every link and press, and a cast ends on the first frame past its span: 1.5 frames a cast, priced at --fps (default 60)',
       why: 'READ: every frame the controller polls the input BEFORE the game update that ends a running ' +
-           'skill (GameApp.update@12917: op 85 PlayerController.update, which uses a held chain\'s next link ' +
+           'skill (GameApp.update@12917: op 88 PlayerController.update - op 85 with the debugging switch on - which uses a held chain\'s next link ' +
            'through Hero.attack@7840 and a press through UnitController.updateSkillInput@13207; op 155 ' +
            'gameStateUpdate), BaseSkill.update@6206 stops a skill on the frame its elapsed time first EXCEEDS ' +
            'its duration with no step pending (ops 136-143), and a use is refused while the hero is not Free ' +
@@ -8138,7 +8139,7 @@ export function buildCombat(cdb, ctx, assume = {}) {
            'a link runs 1.1 to 3.2 frames past its hold - the Warrior 1.1 to 2.5, the Priest 1.5 to 2.2, the ' +
            'Mage 1.7 to 2.9, the longest being the links that end on a step (below). WHY 1.5, READ: a ' +
            'skill\'s clock starts at the time as it stood before the frame\'s Time.update (BaseSkill.start@6145 ' +
-           'ops 26-29, run from op 85; Time.update@14824 ops 21-24 at op 139), so its first update already ' +
+           'ops 26-29, run from op 88; Time.update@14824 ops 21-24 at op 139), so its first update already ' +
            'reads a frame - and the hero\'s own update runs before its skills\' (State.doUpdate@4260 op 29, ' +
            'then its child states at ops 58-77; GameObject.createSkill@4613 makes the owner the parent), so ' +
            'GameObject.update@4536 ops 9-25 write Free a frame after the skill stopped: the two cancel, and ' +
