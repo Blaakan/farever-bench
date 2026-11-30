@@ -1470,9 +1470,12 @@ if (on) await (async () => { try {
   ok('the jewellery half is its own entry, and not verified while a half of it is inferred', !!jewel && jewel.severity === 'assumption'
     && /INFERRED, not read/.test(jewel.why) && !audit.some((a) => /jewellery is priced at the level its row authors/.test(a.what)));
   const necklace = eng.cat.itemById.get('Necklace_Z2_Mp');
+  // (170, the band's top, where the client holds the cap's body; its row's
+  // 150 where generateWorldLootItem is a server-only stub and the top unread.)
+  const capRead = eng.cat.sources().worldLoot?.cap != null;
   ok('...carrying what the capture logged and what the model prices, the second being the model\'s own figure',
     /level=17;ilevel=170/.test(jewel?.why ?? '') && jewel.why.includes(`Necklace of Clarity at iLevel ${Math.round(eng.cat.effectiveLevel(necklace, { charLevel: L }) * 10)}`)
-      && Math.round(eng.cat.effectiveLevel(necklace, { charLevel: L }) * 10) === 170,
+      && Math.round(eng.cat.effectiveLevel(necklace, { charLevel: L }) * 10) === (capRead ? 170 : necklace.level * 10),
     String(Math.round(eng.cat.effectiveLevel(necklace, { charLevel: L }) * 10)));
   ok('...the rows counted off the sheet, and what would settle it', (jewel?.why ?? '').includes(`${levelled.length} author a level`)
     && /WHAT SETTLES IT/.test(jewel.why) && /logged level=0/.test(jewel.why));
@@ -1525,31 +1528,62 @@ if (on) await (async () => { try {
   const band = eng.cdb.constantFloats('WorldLootLevel');
   ok('the band is the sheet\'s Const.Items.WorldLootLevel, and on this build it is [-2, +1]', JSON.stringify(wl.band) === JSON.stringify(band)
     && band[0] === -2 && band[1] === 1, JSON.stringify(wl.band));
-  ok('the cap is read off generateWorldLootItem by name: 20 (ops 46-50)', wl.cap === 20 && /^ent\.Hero\.generateWorldLootItem@\d+$/.test(wl.capAt ?? ''), JSON.stringify(wl));
+  // THE CAP IS READ WHERE THE CLIENT HOLDS THE BODY. From build 26790459 on
+  // the client keeps generateWorldLootItem only as a server-only stub (a
+  // throw, no return), and nothing else of it to read the cap from. Which of
+  // the two this install is, the test reads off the bytecode itself; where
+  // it is a stub the bench is held to what it prices instead, and to saying
+  // why.
+  const code = readHlb(requireBoot([]));
+  const gen = code.functions.find((f) => code.nameOf(f.findex) === 'ent.Hero.generateWorldLootItem');
+  const stub = !!gen && gen.ops.at(-1)?.op === 'Throw' && !gen.ops.some((o) => o.op === 'Ret');
+  ok('premise: this client holds generateWorldLootItem, as its body or as a server-only stub', !!gen);
   const at = (id, C, e = eng) => e.cat.instanceLevel(e.cat.itemById.get(id), { charLevel: C });
-  // The capture's two necklaces, and the rows beside them.
-  ok('a level-15 world-loot necklace is priced at 17 on a level-25 character - what the capture logged worn',
-    at('Necklace_Z2_Mp', 25) === 17 && at('Necklace_Z2_Ap', 25) === 17, `${at('Necklace_Z2_Mp', 25)} ${at('Necklace_Z2_Ap', 25)}`);
-  ok('...at your level while you are inside its band (16 at 16, 15 at 15)', at('Necklace_Z2_Mp', 16) === 16 && at('Necklace_Z2_Mp', 15) === 15);
-  ok('...and at its row under --drops authored', at('Necklace_Z2_Mp', 25, flat) === 15);
-  ok('the level-6 necklace stops at 8, the old 260 nowhere', at('Necklace_Z1_Cri', 25) === 8);
-  // A row whose band reaches the cap is rolled at every level above it: the
-  // inferred half (the server hands the item the loot level it rolled at).
   const ringlet = cat.itemById.get('Finger_Z2_Cri');
-  ok('a ring authored 20, whose band reaches the cap, is priced at your level (the inferred half)', ringlet?.level === 20 && at('Finger_Z2_Cri', 25) === 25
-    && cat.maxInstanceLevel(ringlet) === Infinity);
-  // Crafted keeps its recipe's level, scaled or not.
-  ok('a crafted necklace keeps its row', at('Necklace_Z2RCraft', 25) === cat.itemById.get('Necklace_Z2RCraft').level);
-  // The band is not a jewellery rule: a world-loot armour row is held to it too,
-  // and a faction or table drop is not.
   const looted = eng.cdb.lines('item').filter((i) => i.level != null && !cat.isCrafted(i.id)
     && (cat.isArmorType(i.type) || cat.isJewelleryType(i.type))
     && (cat.release(i).sources ?? []).length && cat.release(i).sources.every((x) => x.kind === 'world-loot'));
-  const expect = (i, C) => Math.max(i.level, Math.min(C, i.level - band[0] >= wl.cap ? Infinity : i.level - band[0]));
-  ok('premise: world-loot armour and jewellery rows exist on both sides of the cap', looted.some((i) => cat.isArmorType(i.type) && i.level - band[0] < wl.cap)
-    && looted.some((i) => i.level - band[0] >= wl.cap), String(looted.length));
-  ok('every world-loot row is priced at your level up to its band\'s top', looted.every((i) => at(i.id, 25) === expect(i, 25) && at(i.id, 10) === expect(i, 10)),
-    looted.filter((i) => at(i.id, 25) !== expect(i, 25) || at(i.id, 10) !== expect(i, 10)).map((i) => `${i.id}:${at(i.id, 25)}/${expect(i, 25)}`).slice(0, 6).join(' '));
+  if (!stub) {
+    ok('the cap is read off generateWorldLootItem by name: 20 (ops 46-50)', wl.cap === 20 && /^ent\.Hero\.generateWorldLootItem@\d+$/.test(wl.capAt ?? ''), JSON.stringify(wl));
+    // The capture's two necklaces, and the rows beside them.
+    ok('a level-15 world-loot necklace is priced at 17 on a level-25 character - what the capture logged worn',
+      at('Necklace_Z2_Mp', 25) === 17 && at('Necklace_Z2_Ap', 25) === 17, `${at('Necklace_Z2_Mp', 25)} ${at('Necklace_Z2_Ap', 25)}`);
+    ok('...at your level while you are inside its band (16 at 16, 15 at 15)', at('Necklace_Z2_Mp', 16) === 16 && at('Necklace_Z2_Mp', 15) === 15);
+    ok('...and at its row under --drops authored', at('Necklace_Z2_Mp', 25, flat) === 15);
+    ok('the level-6 necklace stops at 8, the old 260 nowhere', at('Necklace_Z1_Cri', 25) === 8);
+    // A row whose band reaches the cap is rolled at every level above it: the
+    // inferred half (the server hands the item the loot level it rolled at).
+    ok('a ring authored 20, whose band reaches the cap, is priced at your level (the inferred half)', ringlet?.level === 20 && at('Finger_Z2_Cri', 25) === 25
+      && cat.maxInstanceLevel(ringlet) === Infinity);
+    // Crafted keeps its recipe's level, scaled or not.
+    ok('a crafted necklace keeps its row', at('Necklace_Z2RCraft', 25) === cat.itemById.get('Necklace_Z2RCraft').level);
+    // The band is not a jewellery rule: a world-loot armour row is held to it too,
+    // and a faction or table drop is not.
+    const expect = (i, C) => Math.max(i.level, Math.min(C, i.level - band[0] >= wl.cap ? Infinity : i.level - band[0]));
+    ok('premise: world-loot armour and jewellery rows exist on both sides of the cap', looted.some((i) => cat.isArmorType(i.type) && i.level - band[0] < wl.cap)
+      && looted.some((i) => i.level - band[0] >= wl.cap), String(looted.length));
+    ok('every world-loot row is priced at your level up to its band\'s top', looted.every((i) => at(i.id, 25) === expect(i, 25) && at(i.id, 10) === expect(i, 10)),
+      looted.filter((i) => at(i.id, 25) !== expect(i, 25) || at(i.id, 10) !== expect(i, 10)).map((i) => `${i.id}:${at(i.id, 25)}/${expect(i, 25)}`).slice(0, 6).join(' '));
+  } else {
+    ok('where generateWorldLootItem is a server-only stub the cap is unread, and the reader says that is why',
+      wl.cap === null && wl.capUnread?.why === 'stub' && wl.capUnread.at === `ent.Hero.generateWorldLootItem@${gen.findex}`, JSON.stringify(wl));
+    // What the bench prices instead: a world-loot jewel at its row, at any
+    // level of yours (the capture of 2026-10-13 logged 17 for the level-15
+    // necklaces, on a build whose client held the body), and the same
+    // under --drops authored.
+    ok('...so a level-15 world-loot necklace is priced at its row, 15, on a level-25 character, and on a level-16 one',
+      at('Necklace_Z2_Mp', 25) === 15 && at('Necklace_Z2_Ap', 25) === 15 && at('Necklace_Z2_Mp', 16) === 15 && at('Necklace_Z2_Mp', 25, flat) === 15,
+      `${at('Necklace_Z2_Mp', 25)} ${at('Necklace_Z2_Ap', 25)} ${at('Necklace_Z2_Mp', 16)}`);
+    ok('...the level-6 necklace at 6, the old 260 nowhere', at('Necklace_Z1_Cri', 25) === 6);
+    ok('...and a ring authored 20 at 20, its top unjudged - never Infinity', ringlet?.level === 20 && at('Finger_Z2_Cri', 25) === 20
+      && cat.maxInstanceLevel(ringlet) === null);
+    ok('a crafted necklace keeps its row', at('Necklace_Z2RCraft', 25) === cat.itemById.get('Necklace_Z2RCraft').level);
+    ok('premise: world-loot armour and jewellery rows exist', looted.some((i) => cat.isArmorType(i.type)) && looted.some((i) => cat.isJewelleryType(i.type)), String(looted.length));
+    const expect = (i, C) => (cat.isJewelleryType(i.type) ? i.level : Math.max(C, i.level));
+    ok('every world-loot jewel is priced at its row and world-loot armour at your level, and no top is priced',
+      looted.every((i) => cat.maxInstanceLevel(i) === null && at(i.id, 25) === expect(i, 25) && at(i.id, 10) === expect(i, 10)),
+      looted.filter((i) => cat.maxInstanceLevel(i) !== null || at(i.id, 25) !== expect(i, 25) || at(i.id, 10) !== expect(i, 10)).map((i) => `${i.id}:${at(i.id, 25)}/${expect(i, 25)}`).slice(0, 6).join(' '));
+  }
   const demon = cat.itemById.get('Waist_RDemon_FigCle');
   ok('...while a faction drop authored level 1 still stands at yours', demon && at('Waist_RDemon_FigCle', 25) === 25 && cat.maxInstanceLevel(demon) === Infinity);
 
@@ -1587,9 +1621,16 @@ if (on) await (async () => { try {
   // The entry prints the band and the cap it priced with, not literals.
   const entry = eng.audit.find((a) => /stands where world loot can make it/.test(a.what));
   const off = (n) => (n === 0 ? 'R' : n > 0 ? `R+${n}` : `R-${-n}`);
-  ok('the audit entry\'s band and cap are the reads', !!entry && entry.what.includes(`at most ${off(-band[0])} below level ${wl.cap}`)
-    && entry.what.includes(`where its band reaches ${wl.cap}`) && entry.why.includes(`made at ${off(-band[1])} to ${off(-band[0])}`)
-    && entry.why.includes(`authored ${wl.cap + band[0]} to ${wl.cap + band[1]}`), entry?.what ?? '');
+  if (!stub) {
+    ok('the audit entry\'s band and cap are the reads', !!entry && entry.what.includes(`at most ${off(-band[0])} below level ${wl.cap}`)
+      && entry.what.includes(`where its band reaches ${wl.cap}`) && entry.why.includes(`made at ${off(-band[1])} to ${off(-band[0])}`)
+      && entry.why.includes(`authored ${wl.cap + band[0]} to ${wl.cap + band[1]}`), entry?.what ?? '');
+  } else {
+    ok('the audit entry says the cap is unread, why - the stub, by name - and what the bench prices instead',
+      !!entry && entry.what.includes(`unread on this build (ent.Hero.generateWorldLootItem@${gen.findex} is a server-only stub on this build - the client keeps no body to read the cap from)`)
+        && entry.what.includes('so the bench prices a world-loot jewel at its row and world-loot armour at your level')
+        && entry.why.includes(`Unread here - ent.Hero.generateWorldLootItem@${gen.findex} is a server-only stub`), entry?.what ?? '');
+  }
   // Nothing calls generateWorldLootItem in the client; the caller is an
   // inference from signatures, and the entry says so.
   ok('...and the caller is said to be inferred from the signatures, not read', /taken for its caller from the signatures alone/.test(entry?.why ?? '')
@@ -24998,7 +25039,10 @@ if (on) await (async () => { try {
   near('...and an authored-level ring keeps its own', iLevel('Finger_Z2RCraft_CriAP'), 160, 1e-9);
   // The one the player caught: authored level 6, offered at 260. World loot
   // makes it within [-2, +1] of a roll's level, so it exists at 8 at most.
-  near('the level-6 necklace prices at 80, the top of its world-loot band, not 260', iLevel('Necklace_Z1_Cri'), 80, 1e-9);
+  // (Where the client holds generateWorldLootItem only as a server-only stub
+  // the band's top is unread, and the bench prices it at its row: 60.)
+  if (cat.sources().worldLoot?.cap != null) near('the level-6 necklace prices at 80, the top of its world-loot band, not 260', iLevel('Necklace_Z1_Cri'), 80, 1e-9);
+  else near('the level-6 necklace prices at 60, its row, where the top of its world-loot band is unread - not 260', iLevel('Necklace_Z1_Cri'), 60, 1e-9);
   // A weapon still scales - authored level 4, generated at the character's.
   near('a weapon still generates at the source level', iLevel('GA_Craft'), 260, 1e-9);
   // Gear with NO authored level has nothing to keep, so it takes yours.

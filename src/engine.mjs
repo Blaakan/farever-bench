@@ -3840,6 +3840,13 @@ export function createEngine({ game, assume = {}, fight = {}, quiet = false, cla
       // The band and the cap as this install states them - every number the
       // sentences print about them is built from these two reads.
       const read = band.length >= 2 && wl.cap != null;
+      // Where it is not, why - the band not in the data, or what the client
+      // holds of the function the cap is read from (sources.mjs capUnread).
+      const unreadWhy = band.length < 2 ? 'Const.Items.WorldLootLevel, the band, is not in the data'
+        : wl.capUnread?.why === 'stub' ? `${wl.capUnread.at} is a server-only stub on this build - the client keeps no body to read the cap from`
+          : wl.capUnread?.why === 'gone' ? 'no function ent.Hero.generateWorldLootItem is on this build to read the cap from'
+            : wl.capUnread?.why === 'shape' ? `${wl.capUnread.at} no longer has the shape the cap is read by`
+              : wl.capUnread?.why === 'bytecode' ? 'the bytecode was not read, and the cap is read from it' : 'the cap is not read';
       const off = (n) => (n === 0 ? 'R' : n > 0 ? `R+${n}` : `R-${-n}`);
       const at25 = (i) => cat.instanceLevel(cat.itemById.get(i.id), { charLevel: ctx.consts.maxLevel });
       // The rows whose band reaches the cap - every roll above the cap picks
@@ -3852,7 +3859,7 @@ export function createEngine({ game, assume = {}, fight = {}, quiet = false, cla
         severity: 'assumption',
         what: read
           ? `a necklace, a ring or a world-loot piece of armour stands where world loot can make it - a row authored R at most ${off(-band[0])} below level ${wl.cap}, at your level where its band reaches ${wl.cap} - read; the two necklaces the capture logged stand at the top of theirs`
-          : 'a necklace, a ring or a world-loot piece of armour stands where world loot can make it - its band or its cap is not read on this build, so a jewel keeps its row and armour rides your level',
+          : `a necklace, a ring or a world-loot piece of armour stands where world loot can make it - unread on this build (${unreadWhy}), so the bench prices a world-loot jewel at its row and world-loot armour at your level`,
         why: 'READ on build 25959898. Every necklace, ring and trinket is built like armour: st.$Item.create@8806 ' +
              'hands the loot\'s `lootLevel` to the Gear constructor (st.item.$Gear.__constructor__@9828 ops 2-4), and ' +
              'st.item.Gear.updateInf@9757 ops 2-12 write that level over the row\'s level and item level - only ' +
@@ -3870,8 +3877,8 @@ export function createEngine({ game, assume = {}, fight = {}, quiet = false, cla
                  `${ctx.consts.maxLevel} the world-loot jewels authored ${byRow.map((x) => x.row).join(', ')} are priced at ` +
                  `${byRow.map((x) => x.at).join(', ')}, Necklace of Clarity at iLevel ${priced}; a world-loot armour row ` +
                  'is held to the same top. '
-               : 'Unread here, so a world-loot jewel is priced at its row and world-loot armour at your level, ' +
-                 'where the bench priced both before the band was read. ') +
+               : `Unread here - ${unreadWhy} - so a world-loot jewel is priced at its row (Necklace of Clarity at iLevel ${priced}) ` +
+                 'and world-loot armour at your level, where the bench priced both before the band was read. ') +
              'MEASURED 2026-10-13: Necklace of Fracture (Necklace_Z2_Ap) and Necklace of Clarity ' +
              '(Necklace_Z2_Mp), both authored 15 and WorldLoot, logged level=17;ilevel=170 - in all 18 of the ' +
              'Rogue\'s snapshots and in the Priest\'s - on level-25 characters: the band\'s top, where the bench ' +

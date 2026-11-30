@@ -307,6 +307,13 @@ export function readCodeLiterals(game, groups) {
         break;
       }
     }
+    // ...and, where it is unread, why - from what the client still holds: no
+    // function of that name; one whose body is a server-only stub (a throw
+    // and no return - from build 26790459 the client keeps no body to read
+    // the cap from); or one that holds a body without that shape.
+    const worldLootCapWhy = worldLootCap ? null
+      : !wl ? 'gone'
+        : wl.ops.at(-1)?.op === 'Throw' && !wl.ops.some((o) => o.op === 'Ret') ? 'stub' : 'shape';
     // WHAT A SHOP IS PAID IN, as the code names it - two reads, each the item
     // ids a function loads by literal, found by the function's NAME (a build
     // that renames it yields nothing, and the reader of it says so):
@@ -348,6 +355,7 @@ export function readCodeLiterals(game, groups) {
     }
     out = {
       read: true, why: null, by, paks: paks.size ? [...paks].sort() : null, worldLootCap,
+      worldLootCapWhy: worldLootCapWhy ? { why: worldLootCapWhy, at: wl ? `ent.Hero.generateWorldLootItem@${wl.findex}` : null } : null,
       serverBranch: readServerBranch(code), shopCurrency, premium,
     };
   } catch (e) {
@@ -1442,7 +1450,11 @@ export function buildSources(cdb, { server = 'live', levelFiles = null, code: co
     minInstanceLevel: (itemId) => release(itemId).floor,
     maxInstanceLevel: (itemId) => release(itemId).ceiling,
     // The world-loot rule as this install states it, for whoever prints it.
-    worldLoot: { band: wlBand, cap: wlCap, capAt: code.worldLootCap?.at ?? null },
+    // (`capUnread`: why the cap is not read, where it is not - the bytecode
+    // unread, or what the client holds of the function: gone, a server-only
+    // stub, a body without the shape.)
+    worldLoot: { band: wlBand, cap: wlCap, capAt: code.worldLootCap?.at ?? null,
+      capUnread: wlCap != null ? null : !code.read ? { why: 'bytecode', at: null } : code.worldLootCapWhy ?? null },
     heroicOf,
     // The units whose drops this reader gates by a Heroic: a heroicLootTable
     // (judgeTable), or a Heroic-only line in a table a unit names through
