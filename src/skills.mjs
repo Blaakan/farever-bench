@@ -16418,7 +16418,8 @@ export function buildSkillPlan(cdb, ctx, cat, combat, { classSkillSlots = CLASS_
       // throws (`throwStep`, the hovering projectile it fires) - the ONE step
       // played anywhere in that loop's body, before the stack or after it, its
       // target and position written or left out (SkillScript.playStep@7059
-      // takes `(step, target, pos, dir)`; a target left out is null). Read
+      // takes `(step, target, pos, dir)` on build 26790459 and `(step, target,
+      // pos)` on 26297974; a target left out is null). Read
       // only between the loop's start and the stack, in one spelling, the
       // stack laid first or `playStep(Steps.X, null)` lost the throw and
       // priced the press at one fang under a reason that was not so; a loop
