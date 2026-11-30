@@ -7851,8 +7851,8 @@ export function buildCombat(cdb, ctx, assume = {}) {
       why: 'Read from getEffectRange@21778 (HSkill.hx:193-202): WeaponAttack_RandomRange (0.1) applies only to ' +
            'Damage effects on skill types Attack..Attack4 - the combo finisher, weapon skills, class ' +
            'skills and status ticks all roll nothing, which is why the finisher read a constant 133 in ' +
-           'game - and the band covers flat plus attribute (getStepEffectItemScaling@21779 adds the ' +
-           'scaling first, then rolls). Deterministic mode keeps the mean; --fights N rolls the swings. ' +
+           'game - and the band covers flat plus attribute ($HSkill.getStepEffectVal@21774 adds the ' +
+           'scaling first, ops 117-118, then rolls, getEffectRange and the draw at 147-166). Deterministic mode keeps the mean; --fights N rolls the swings. ' +
            'Measured again 2026-10-13 on build 25782799: Judgement\'s swings in one fixed buff state, priced ' +
            '112.3, logged every integer from 102 to 124 over 64 hits and nothing outside; its finisher 230 ' +
            'every plain time; the sword\'s finisher moved only with its stacks.' },

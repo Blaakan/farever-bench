@@ -569,8 +569,10 @@ export function createEngine({ game, assume = {}, fight = {}, quiet = false, cla
         }
         return out.size ? out : null;
       })(),
-      // The mix has NO slot gate - getStepEffectItemScaling@21779 checks only
-      // isWeaponBased on the skill type - so the arsenal's weapon skills mix
+      // The mix has NO slot gate - $HSkill.getStepEffectVal@21774 ops 64-106
+      // check only isWeaponBased on the skill type (or its source skill's, or
+      // a GearTrinket item) before handing the scaling the item - so the
+      // arsenal's weapon skills mix
       // exactly like the mainhand's. Class skills (type 9) stay pure
       // attribute, read straight off BaseSkill.isWeaponBased@6164's set.
       // The item-scaling channel follows the granting item's TYPE CHAIN, per
@@ -783,7 +785,7 @@ export function createEngine({ game, assume = {}, fight = {}, quiet = false, cla
     // bare Strength while the finisher it belongs to took the mix, and the
     // suite's own pin of that step (priced with the finisher's id, mix on)
     // contradicted the fight. The channel is decided by the skill ROW's type
-    // (getStepEffectItemScaling@21779 via BaseSkill.isWeaponBased@6164), and the row is
+    // ($HSkill.getStepEffectVal@21774 ops 64-106 via BaseSkill.isWeaponBased@6164), and the row is
     // the host's. The same goes for a rider that lives inside a window a
     // weapon skill opens: it is that weapon's status, and a status with no
     // type of its own is asked through the skill that applied it

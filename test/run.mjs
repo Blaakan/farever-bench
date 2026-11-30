@@ -6939,7 +6939,7 @@ if (on) await (async () => { try {
 // was wrong was older and the retune tripled it: the FIGHT priced that step on
 // bare Strength while the finisher it belongs to took the weapon mix, and the
 // suite's own pin of the step priced it with the mix on. The step is the same
-// row's, so it takes the same channel (getStepEffectItemScaling@21779 asks
+// row's, so it takes the same channel ($HSkill.getStepEffectVal@21774 asks
 // BaseSkill.isWeaponBased@6164 of the SKILL, not of the step).
 group('a script-played step of a weapon skill is priced like the skill');
 if (on) await (async () => { try {
