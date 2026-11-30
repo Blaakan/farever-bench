@@ -668,7 +668,8 @@ function replayCombatLog(path, onRow) {
 // row - the first of its skill on that target from the step to
 // STEP_HIT_TRAIL_MS after it - is used with it. A chain plays its step on the
 // unit it starts from at once and on the others from a wait
-// (SkillScript.chainStep@39038 op 146 against the wait at op 174): those land
+// (SkillScript.chainStep@39038 op 146 against the wait at op 174, build
+// 26954612, the build those rows are of): those land
 // 37-39 ms after their step rows, so only the first row of a chain's burst at
 // one instant is taken this way, and the others' numbers are left to their
 // hit rows as before. So is Sunlight's Damage step, played from onStep when

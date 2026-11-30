@@ -3669,7 +3669,7 @@ export function createEngine({ game, assume = {}, fight = {}, quiet = false, cla
            'Transcendance, Nova of Absolution and Luminous Path hand back every main-hand skill, Judgment and ' +
            'Faithful Winds on its entry (Skill.resetCooldown@16729: one charge); Undying Will adds 0.5s (1s at rank 2) ' +
            'a combo finisher while it stands. Luminescent Cleave\'s chain is played by SkillScript.chainStep@39038, ' +
-           'which plays the step first on the unit it is passed as `from` (ops 143-148) - here the enemy the ' +
+           'which plays the step first on the unit it is passed as `from` (ops 143-148, build 26954612) - here the enemy the ' +
            'finisher hit - so at one target it is an extra hit on that enemy, not nothing. ' +
            'MEASURED, on the status rows of three other players\' Priests in the 2026-11-28 probe capture (their ' +
            'allocations cannot be seen): every one of 42 entries is the count\'s and fresh - the state goes on in the ' +

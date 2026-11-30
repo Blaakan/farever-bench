@@ -558,7 +558,9 @@ export function buildTalentPlan(cdb, ctx, cat, combat, plan) {
     // the wounded before the unhurt, then the nearest (ops 48-133) - cut to the
     // count (ops 136-141), which the hit enemy, wounded and nearest, heads. So
     // a chain passed the hit's own enemy hits it too: at one target it is an
-    // extra hit on it, not nothing. Its amount is a share of the hit its
+    // extra hit on it, not nothing (build 26954612; build 26297974's leaves
+    // `from` in the list, ops 143-145, for its wait to play again, and no
+    // talent there has this shape). Its amount is a share of the hit its
     // script sets (setDynVal) - the shape Castigate's Splash is said for in
     // skills.mjs, a number the fight does not compute - so it is named, not
     // priced. Read only in this shape (the hit's enemy as `from`, the guard a

@@ -18532,7 +18532,10 @@ export function buildSkillPlan(cdb, ctx, cat, combat, { classSkillSlots = CLASS_
    * passed as `from` (op 146, then op 148 takes it out of the list) and on the
    * others from a wait (op 174), the targets cut to `count` (op 140) with the
    * hit enemy at their head: at one target an extra hit on it, at several up
-   * to `count` in all. Read in this shape only; any other spelling is null.
+   * to `count` in all (build 26954612; build 26297974's plays `from` at once,
+   * ops 143-145, and leaves it in the list for the wait at op 167 to play
+   * again - and no script there calls it in this shape). Read in this shape
+   * only; any other spelling is null.
    * Returns { from, stepId, slot, share, while: X, combo: 1, attack, by: Y,
    * byChance, range, count }; `attack` is Y's chance at the rank `held` gives
    * it, 0 where Y is not held.
