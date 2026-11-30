@@ -3759,7 +3759,10 @@ if (on) await (async () => { try {
     const text = fn ? disasm(code, fn.findex) : '';
     ok('GainItem.onStartStep reads the container\'s rarity and writes minRarity and maxRarity',
       /\.rarity\b/.test(text) && /\.minRarity = /.test(text) && /\.maxRarity = /.test(text), fn ? `fn@${fn.findex}` : 'not found');
-    ok('...and the sentence cites that function at its findex on this build', !!fn && said.includes(`st.skill.GainItem.onStartStep@${fn.findex}`));
+    // (By its full name, which names it alone here - the number is a hint:
+    // one set of citations stands on the live build and a preview alike.)
+    ok('...and the sentence cites that function by its full name, which names it alone on this build',
+      !!fn && /\bst\.skill\.GainItem\.onStartStep@\d+/.test(said) && code.functions.filter((f) => code.nameOf(f.findex) === 'st.skill.GainItem.onStartStep').length === 1);
   }
 } catch (e) { crashed(e); } })();
 
@@ -26032,7 +26035,7 @@ if (on) try {
 // The prefab reader used to open three archives it named itself, so the
 // sentence was only ever proven for those three. It opens every .pak in the
 // game directory now, and checks that list against the one the game's own
-// loader opens (fn@22704, Main.hx:208-217).
+// loader opens (fn@22704 on build 25959898, Main.hx:208-217).
 group('every archive of the install is searched');
 if (on) await (async () => { try {
   const eng = createEngine({ quiet: true });
@@ -26310,7 +26313,7 @@ if (on) await (async () => { try {
       moved('short', { sheets: retype(`5:${names.slice(0, 1).join(',')}`) }), new RegExp(`names only ${names[0]}`));
     ok('no reason anywhere speaks of a status by its index', stale.length === 0, stale.slice(0, 4).join(', '));
 
-    // THE DIFFICULTY OF A LOOT LINE. fn@21756 passes a line when
+    // THE DIFFICULTY OF A LOOT LINE. fn@21756 (build 25959898) passes a line when
     // index(min) <= the run's difficulty <= index(max); a Heroic-only line is
     // one whose min is the case NAMED Heroic.
     const tables = cdb.lines('lootTable');
@@ -28293,7 +28296,7 @@ if (on) await (async () => { try {
     at(/pickInfusionBonusStat@/) > 0 && at(read) > at(/pickInfusionBonusStat@/)
       && text.slice(at(read)).split('\n').slice(0, 4).some((l) => /st\.Player\.rollLuck@/.test(l)),
     fn ? `fn@${fn.findex}` : 'not found');
-  ok('...and the audit cites it at its findex on this build', !!fn && line.includes(`ent.Hero.makeLootItem@${fn.findex}`));
+  ok('...and the audit cites it by its name (the number a hint)', !!fn && /\bent\.Hero\.makeLootItem@\d+/.test(line));
 } catch (e) { crashed(e); } })();
 
 // --- infusion: the search ---------------------------------------------------
@@ -34379,7 +34382,8 @@ if (on) await (async () => { try {
   try {
     writeFileSync(join(dir, 'x.mjs'), '// guarded@100\n');
     const table = drift.resolveCitations(A, dir).resolved;                                 // the --accept on A
-    writeFileSync(join(dir, 'x.mjs'), '// guarded@100 computeDamage@101\n// computeDamage@101 again\n');
+    // (The third name on its first line names nothing: the stale citation beside the one never recorded.)
+    writeFileSync(join(dir, 'x.mjs'), '// guarded@100 computeDamage@101 gone@102\n// computeDamage@101 again\n');
     const rep = drift.resolveCitations(B2, dir, { known: table }).report;
     const nr = drift.neverRecordedBodies(drift.unreadCitations(rep), B2);
     ok('one entry per function never recorded: its body on this build, none before, every citation of it',
@@ -36314,21 +36318,32 @@ if (on) await (async () => { try {
   const g = (over, opts) => drift.acceptGate({ report: rep(over), ...opts });
   ok('a clean report is accepted', g([]).ok === true && g([]).stale.length === 0);
   for (const [what, c] of [
-    ['MOVED', { name: 'm', cached: 2, state: 'MOVED', now: 9 }],
     ['MISSING', { name: 'x', cached: 3, state: 'MISSING' }],
     ['SUSPECT', { name: 's', cached: 4, state: 'MOVED', now: 8, suspect: true }],
-    ['a stub whose number is stale', { name: 't', cached: 5, state: 'STUB', stale: true, now: 7, stub: { thrown: '!isServer' } }],
+    ['an AMBIGUOUS bare name placed by its neighbours\' shift', { name: 'r', cached: 7, state: 'MOVED', now: 9, ambiguous: true, qualified: 'a.B.r' }],
     ['a stale anonymous number', { name: 'fn', cached: 6, state: 'ANON', stale: true }],
   ]) {
     const r = g([c]);
     ok(`${what} blocks, and the refusal names the citation and the tool that fixes the free ones`,
       r.ok === false && r.stale.length === 1 && r.reason.includes(`${c.name}@${c.cached}`) && /--reanchor/.test(r.reason), JSON.stringify(r));
   }
-  ok('a stub at its current findex does NOT block: it is recorded with its annotation, or accept could never pass',
-    g([{ name: 't', cached: 5, state: 'STUB', stale: false, stub: { thrown: '!isServer' } }]).ok === true);
-  const deferred = g([{ name: 'm', cached: 2, state: 'MOVED', now: 9 }], { withStale: true });
+  // The number written is a hint: a citation found by its name away from it
+  // (MOVED), a stub wherever it sits, and a read whose line names another
+  // build (ELSEWHERE) block nothing here - what an acceptance holds a
+  // citation to is its name and the body under it (the bodies gate), and a
+  // stub's sentence to what its lines say or an acceptance recorded
+  // (citationFault, which the suite's gate and bench update apply).
+  for (const [what, c] of [
+    ['a number that only moved', { name: 'm', cached: 2, state: 'MOVED', now: 9 }],
+    ['a stub at another findex', { name: 't', cached: 5, state: 'STUB', stale: true, now: 7, stub: { thrown: '!isServer' } }],
+    ['a stub at its current findex', { name: 't', cached: 5, state: 'STUB', stale: false, stub: { thrown: '!isServer' } }],
+    ['a read of another build', { name: 'e', cached: 8, state: 'ELSEWHERE', readOn: ['26297974'] }],
+  ]) {
+    ok(`${what} does NOT block: the number is a hint`, g([c]).ok === true && g([c]).stale.length === 0, JSON.stringify(g([c])));
+  }
+  const deferred = g([{ name: 'x', cached: 3, state: 'MISSING' }], { withStale: true });
   ok('--with-stale-citations is a conscious deferral: accepted, and the list goes into the fingerprint',
-    deferred.ok === true && deferred.stale.length === 1 && deferred.stale[0].key === 'm@2' && deferred.stale[0].now === 9, JSON.stringify(deferred));
+    deferred.ok === true && deferred.stale.length === 1 && deferred.stale[0].key === 'x@3' && deferred.stale[0].state === 'MISSING', JSON.stringify(deferred));
   ok('an unreadable bytecode blocks whatever else is passed',
     g([], { codeError: 'bad opcode', withStale: true }).ok === false && /bad opcode/.test(g([], { codeError: 'bad opcode' }).reason));
   ok('--against blocks: the diff on screen is not against the fingerprint being replaced',
@@ -36346,17 +36361,21 @@ if (on) await (async () => { try {
   // list the fingerprint keeps is read back against today's report. One is
   // still stale, one was rewritten since (its key is gone from the source),
   // one is written the same way and resolves now.
+  // (A deferral recorded before the number became a hint may name a MOVED
+  // citation or a stub: today each reads back as no fault - OK.)
   const fpD = { ...fpA, at: '2026-10-12T00:00:00.000Z', staleCitations: [
-    { key: 'm@2', state: 'MOVED', now: 9 }, { key: 'x@3', state: 'MISSING' }, { key: 't@5', state: 'STUB', now: 7 }] };
-  const today = rep([{ name: 'm', cached: 2, state: 'MOVED', now: 9, at: ['src/x.mjs:4'] }, { name: 't', cached: 5, state: 'STUB', stale: false, stub: { thrown: '!isServer' } }]);
+    { key: 's@2', state: 'SUSPECT', now: 9 }, { key: 'x@3', state: 'MISSING' }, { key: 't@5', state: 'STUB', now: 7 }, { key: 'm@6', state: 'MOVED', now: 9 }] };
+  const today = rep([{ name: 's', cached: 2, state: 'MOVED', now: 9, suspect: true, at: ['src/x.mjs:4'] }, { name: 't', cached: 5, state: 'STUB', stale: false, stub: { thrown: '!isServer' } },
+    { name: 'm', cached: 6, state: 'MOVED', now: 9 }]);
   const def = drift.deferredCitations(fpD, today);
   ok('the citations an --accept deferred are read back with what each is today',
-    def.map((d) => `${d.key}:${d.was}>${d.state}:${d.open}`).join() === 'm@2:MOVED>MOVED:true,x@3:MISSING>GONE:false,t@5:STUB>OK:false' && def[0].at.join() === 'src/x.mjs:4',
+    def.map((d) => `${d.key}:${d.was}>${d.state}:${d.open}`).join() === 's@2:SUSPECT>SUSPECT:true,x@3:MISSING>GONE:false,t@5:STUB>OK:false,m@6:MOVED>OK:false' && def[0].at.join() === 'src/x.mjs:4',
     JSON.stringify(def));
   ok('a fingerprint that deferred nothing has nothing to read back', drift.deferredCitations(fpA, today).length === 0 && drift.deferredCitations(null, today).length === 0);
+  const fpE = { ...fpD, staleCitations: fpD.staleCitations.slice(0, 2) };
   ok('a deferral list naming a citation that is no longer stale is a gap: the next --accept shortens it',
     drift.fingerprintGaps(fpD, fpD, { report: today }).join() === 'staleCitations'
-      && drift.fingerprintGaps(fpD, fpD, { report: rep([{ name: 'm', cached: 2, state: 'MOVED', now: 9 }, { name: 'x', cached: 3, state: 'MISSING' }, { name: 't', cached: 5, state: 'STUB', stale: true, now: 7, stub: { thrown: '!isServer' } }]) }).length === 0,
+      && drift.fingerprintGaps(fpE, fpE, { report: rep([{ name: 's', cached: 2, state: 'MOVED', now: 9, suspect: true }, { name: 'x', cached: 3, state: 'MISSING' }]) }).length === 0,
     drift.fingerprintGaps(fpD, fpD, { report: today }).join());
 
   // And the command is wired to it: --accept --against exits non-zero having
@@ -36497,7 +36516,7 @@ if (on) try {
     ok('a preview Steam has an update queued for is refused even with --preview: the folder is not one build until Steam is done',
       queued.verdict === 'preview' && g(queued, { preview: true }).ok === false && /Steam is not done with the install \(.*26999999/.test(g(queued, { preview: true }).reason),
       g(queued, { preview: true }).reason);
-    const both = drift.acceptGate({ report: [{ name: 'm', cached: 2, state: 'MOVED', now: 9 }], install: p });
+    const both = drift.acceptGate({ report: [{ name: 'm', cached: 2, state: 'MISSING' }], install: p });
     ok('every reason that holds is given at once', both.ok === false && /preview/.test(both.reason) && /m@2/.test(both.reason), both.reason);
     ok('a caller that passes no install is judged on its citations alone, as before', drift.acceptGate({ report: [] }).ok === true && drift.acceptGate({ report: [] }).recorded === undefined);
 
@@ -58080,9 +58099,9 @@ if (on) await (async () => { try {
   ok('the audit names that second writer, and does not say that no function writes the counter back',
     cut > 0 && /takes one off just before it calls onHit/.test(why.slice(0, cut)) && /Projectile\.hx:\d+/.test(why.slice(0, cut))
       && /nothing starts it over/.test(why.slice(0, cut)) && !/no function sets a context's counter back/.test(why));
-  ok('the audit cites both reads at the findexes of this build', cut > 0
-    && why.slice(0, cut).includes(`$DamageResult.__constructor__@${findexOf('st.skill.$DamageResult.__constructor__')}`)
-    && why.slice(0, cut).includes(`BaseSkill.onHit@${findexOf('st.skill.BaseSkill.onHit')}`));
+  ok('the audit cites both reads by name (the number a hint), and both are functions of this build', cut > 0
+    && /\$DamageResult\.__constructor__@\d+/.test(why.slice(0, cut)) && findexOf('st.skill.$DamageResult.__constructor__') != null
+    && /BaseSkill\.onHit@\d+/.test(why.slice(0, cut)) && findexOf('st.skill.BaseSkill.onHit') != null);
   ok('...holds "one bolt on a context of its own" as read and measured, on eight presses',
     /READ AND MEASURED/.test(why.slice(0, cut)) && /eight Demonic Discharge presses/.test(why.slice(0, cut)));
   ok('...and "the last one shot, because the cast stopped" as inferred, with what would read it',

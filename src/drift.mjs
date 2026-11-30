@@ -2108,13 +2108,18 @@ export function resolveCitations(code, roots, { known = null, deferred = null, o
       // The annotation is a fact about the FUNCTION: the client has not
       // carried this body since such a build. Whether the SENTENCE was dealt
       // with is another fact, and it is about the citation as written: an
-      // --accept recorded it, under its own key, as a stub (`recorded`) - or
-      // every line it is written on says which build its read dates from,
-      // another one (`dated`). A citation of a known stub written since, and
-      // saying neither, was dealt with by nobody. Its number is no part of
-      // it: the number is a hint.
+      // --accept recorded it, under its own key, as a stub at the number it
+      // is written with (`recorded`) - or every line it is written on says
+      // which build its read dates from, another one (`dated`), or calls it
+      // server-only (`said`). A citation of a known stub written since, and
+      // saying none of it, was dealt with by nobody - and neither was one an
+      // acceptance took in under a number that was not its function's then
+      // (`acceptedStale`, the deferral --with-stale-citations made): that
+      // dated the stub, nobody reworded the sentence, and no re-anchor gives
+      // it a fresh number.
       const own = known?.[`${entry.name}@${entry.cached}`];
       const ownStub = own && typeof own === 'object' && own.stub ? own : null;
+      const acceptedStale = !!ownStub && ownStub.findex !== entry.cached;
       const dated = elsewhereOf(list);
       // (Or every line it is written on either calls it server-only, or a
       // stub - the sentence reads no body - or dates its read to another
@@ -2122,7 +2127,8 @@ export function resolveCitations(code, roots, { known = null, deferred = null, o
       const said = list.length > 0 && list.every((x) => x.saysStub || (build != null && x.builds?.length && !x.builds.includes(String(build))));
       entry.stub = {
         thrown: thrown.thrown, since: rec?.stub?.since ?? null,
-        recorded: !!ownStub,
+        recorded: !!ownStub && !acceptedStale,
+        ...(acceptedStale ? { acceptedStale: true } : {}),
         ...(dated ? { dated } : {}),
         ...(said ? { said: true } : {}),
       };
@@ -2232,10 +2238,14 @@ export function resolveCitations(code, roots, { known = null, deferred = null, o
       entry.via = anchor ? viaOf(anchor) : 'no anchor - nearest to the cache';
       entry.predicted = predicted;
       entry.off = off;
-      // Not at its number, and no record to say which: the number is
-      // another build's, and the neighbours' shift is a guess (above).
-      entry.suspect = !recorded;
-      if (entry.suspect) entry.via = `${anchor ? `${viaOf(anchor)}, ${off} slot${off === 1 ? '' : 's'} off` : 'no anchor - nearest to the cache'} - a guess: the number is a hint, and ${live.length} functions answer to the name`;
+      // Placed by the neighbours' shift, a pick that sits more than a few
+      // slots off it is SUSPECT (a person qualifies it); one near it is a
+      // placement, and still no fault the number alone settles: a bare name
+      // several functions answer to is AMBIGUOUS until it is qualified
+      // (staleCitations) - which --reanchor writes for it - or the table
+      // recorded the spelling, or on another build the shift would place it
+      // otherwise.
+      entry.suspect = !anchor || off > SUSPECT_SLOTS;
       // Deferred as SUSPECT, and still written the same way: it stays one.
       // Its number is older than the table, so the shift above was measured
       // for other numbers - a candidate that happens to sit near the stale
@@ -2325,28 +2335,24 @@ export function resolveCitations(code, roots, { known = null, deferred = null, o
         entry.twinsWhy = found.why;
         if (predicted != null && predicted !== n) entry.predicted = predicted;
       } else {
-        // Its body is gone from where the record left it. Where the recorded
-        // owner makes exactly one closure now - or exactly one in the same
-        // source file within a few lines of the recorded place - that is the
-        // closure, REWRITTEN: its body CHANGED, a formula owed a re-read like
-        // any named one (`qualified` names it by its owner, for --reread).
+        // Its body is gone from where the record left it. The record alone
+        // picks nothing (below). But where a line it is written on names the
+        // function that made it ("X@N's closure fn@M" - the owner the record
+        // holds) and that function makes exactly one closure now, the line's
+        // own words name it: that closure, REWRITTEN - its body CHANGED, a
+        // formula owed a re-read like any named one (`qualified` names it by
+        // its owner, one closure to one owner, for --reread).
         const now = rec.owner ? ownerClosures(code, rec.owner, rec) : [];
-        const placeOf = (s) => { const m = /^(.*):(\d+)$/.exec(String(s ?? '')); return m ? { file: m[1], line: Number(m[2]) } : null; };
-        const was = placeOf(rec.at);
-        const near = was ? now.filter((c) => { const p = placeOf(c.at); return p && p.file === was.file && Math.abs(p.line - was.line) <= 12; }) : [];
-        // ...or exactly one within a tenth of the recorded length (the
-        // records of build 25959898 hold no place).
-        const close = Number.isInteger(rec.ops) ? now.filter((c) => Math.abs(c.ops - rec.ops) <= Math.max(2, rec.ops * 0.1)) : [];
-        const successor = now.length === 1 ? now[0] : near.length === 1 ? near[0] : close.length === 1 ? close[0] : null;
-        if (successor) {
+        const byLine = rec.owner && now.length === 1 && list.some((s) => (s.beside ?? []).some((b) => ownerFn(b) === rec.owner));
+        if (byLine) {
+          const successor = now[0];
           const there = bodyShape(code, successor.findex);
           Object.assign(entry, {
             state: successor.findex === n ? 'OK' : 'MOVED', ...(successor.findex === n ? {} : { now: successor.findex }), ambiguous: false,
-            body: 'CHANGED', ops: there?.ops ?? successor.ops, opsWas: rec.ops ?? null, qualified: `${rec.owner} closure`,
-            via: now.length === 1 ? `the one closure ${rec.owner} makes, rewritten since the fingerprint recorded it`
-              : near.length === 1 ? `the closure ${rec.owner} makes at ${successor.at}, near the recorded ${rec.at}, rewritten since the fingerprint recorded it`
-                : `the one closure ${rec.owner} makes of about the recorded length (${successor.ops} ops, ${rec.ops} recorded), rewritten since the fingerprint recorded it - a re-read says whether it is the one`,
+            body: 'CHANGED', ops: there?.ops ?? successor.ops, opsWas: rec.ops ?? null, qualified: `${rec.owner} closure`, owner: rec.owner,
+            via: `the one closure ${rec.owner}, the function its line names, makes - rewritten since the fingerprint recorded it`,
           });
+          if (there) resolved[key] = { findex: successor.findex, anon: true, ops: there.ops, shape: there.shape, listing: LISTING_VERSION, ...closureIdentity(code, successor.findex) };
           report.push(entry);
           continue;
         }
@@ -2592,12 +2598,14 @@ function closureNow(code, rec, { at, near }) {
 }
 
 // The citations that could not be placed: a name nothing here answers to
-// (MISSING), a bare name several functions answer to and nothing settles
-// (SUSPECT), and a number with no name nothing ties to a closure (ANON).
-// These are what --accept refuses on: the table would otherwise record a
-// function the source does not name. A number that is not where its function
-// sits here (MOVED) is not one of them - the number is a hint - and neither
-// is a STUB, nor a read of another build (ELSEWHERE).
+// (MISSING), a bare name several functions answer to placed far off its
+// neighbours' shift (SUSPECT) or near it (AMBIGUOUS: placed, but by a guess
+// another build would make otherwise - --reanchor qualifies it), and a
+// number with no name nothing ties to a closure (ANON). These are what
+// --accept refuses on: the table would otherwise record a function the
+// source does not name. A number that is not where its function sits here
+// (MOVED) is not one of them - the number is a hint - and neither is a STUB,
+// nor a read of another build (ELSEWHERE).
 //
 // Each entry also carries what the report could say about where an unplaced
 // citation went - the predicted findex and what it rests on, the name the
@@ -2614,6 +2622,7 @@ export function staleCitations(report) {
     if (c.state === 'ANON' && c.was?.name) where.was = { name: c.was.name, qualified: c.was.qualified ?? null };
     if (c.state === 'MISSING') out.push({ key, state: 'MISSING', in: c.in, ...where });
     else if (c.suspect) out.push({ key, state: 'SUSPECT', now: c.now, in: c.in });
+    else if (c.ambiguous && c.state === 'MOVED') out.push({ key, state: 'AMBIGUOUS', now: c.now, qualified: c.qualified ?? null, in: c.in });
     else if (c.state === 'ANON' && c.stale) out.push({ key, state: 'ANON', in: c.in, ...where });
   }
   return out;
@@ -2632,6 +2641,7 @@ export function staleCitations(report) {
 export function citationFault(c, { code = null, rereads = [], unread = null } = {}) {
   if (c.state === 'MISSING') return 'MISSING';
   if (c.suspect) return 'SUSPECT';
+  if (c.ambiguous && c.state === 'MOVED') return 'AMBIGUOUS';
   if (c.state === 'ANON') return c.stale ? 'ANON' : null;
   if (c.state === 'ELSEWHERE') return null;
   if (c.state === 'STUB') return c.stub?.recorded || c.stub?.dated || c.stub?.said ? null : 'STUB, not dated or annotated';
@@ -2725,8 +2735,8 @@ export function acceptGate({ report = [], codeError = null, against = false, wit
   const stale = staleCitations(report);
   if (stale.length && !withStale) {
     const by = (st) => stale.filter((x) => x.state === st).length;
-    const parts = ['MOVED', 'MISSING', 'SUSPECT', 'STUB', 'ANON'].filter((st) => by(st))
-      .map((st) => `${by(st)} ${st === 'STUB' ? 'STUB with a stale number' : st === 'ANON' ? 'anonymous and stale' : st}`);
+    const parts = ['MISSING', 'SUSPECT', 'AMBIGUOUS', 'ANON'].filter((st) => by(st))
+      .map((st) => `${by(st)} ${st === 'ANON' ? 'anonymous and stale' : st === 'AMBIGUOUS' ? 'AMBIGUOUS (a bare name several functions answer to, placed by the shift its neighbours measured)' : st}`);
     reasons.push(`${stale.length} citation${stale.length > 1 ? 's are' : ' is'} stale (${parts.join(', ')}): ${stale.slice(0, 8).map((x) => x.key).join(', ')}${stale.length > 8 ? ', ...' : ''}. `
       + 'Run `bench update --reanchor` to see what can be rewritten mechanically and what needs a person, '
       + 'or pass --with-stale-citations to accept anyway and have the list recorded in the fingerprint');

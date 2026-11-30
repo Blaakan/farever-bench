@@ -5107,6 +5107,11 @@ const commands = {
       for (const c of suspect) {
         console.log(f.warn(`  SUSPECT  ${c.name}@${c.cached} -> @${c.now} ${c.qualified}: ${c.off ?? '?'} slots off ${c.via}; the alternatives: ${(c.candidates ?? []).filter((x) => !x.endsWith('@' + c.now)).join(', ')} - qualify the citation in ${(c.in ?? []).join(', ')} as Class.method@findex`));
       }
+      // Placed near its neighbours' shift, and still a guess another build
+      // would make otherwise: written qualified, it names one function.
+      for (const c of ambiguous.filter((x) => !x.suspect)) {
+        console.log(f.warn(`  AMBIGUOUS ${c.name}@${c.cached} -> @${c.now} ${c.qualified}: placed by ${c.via}; ${(c.candidates ?? []).length} functions answer to the name - \`bench update --reanchor\` writes it qualified in ${(c.in ?? []).join(', ')}`));
+      }
       for (const c of missing) {
         // "No longer exists" is a claim about the game; say it only when no
         // reading of the spelling finds anything.

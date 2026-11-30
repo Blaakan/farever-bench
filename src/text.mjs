@@ -13,10 +13,10 @@ import { skillName as ruleName, fillLinks, refIndex, refRowOf } from './cdb.mjs'
 // rather than a convention invented here. Every rule below was read out of the
 // shipped bytecode (`node bin/hl.mjs disasm <findex>`) and each function is
 // named by findex so the reading can be repeated. makeSkillText maps ONE regex
-// over the text through the closure fn@22058 (HText.hx:1069), and that
+// over the text through the closure fn@22058 on build 25959898 (HText.hx:1069), and that
 // closure's own locals are the formatters and the resolver cited below -
-// formatTime fn@22060, formatRange fn@22061, formatNumber fn@22062, formatVal
-// fn@22063 and displayVar fn@22064. (Closures have no name the drift scanner
+// formatTime fn@22060, formatRange fn@22061, formatNumber fn@22062 (build 25959898), formatVal
+// fn@22063 and displayVar fn@22064 (build 25959898). (Closures have no name the drift scanner
 // can re-anchor; the HText.hx line is how to find each one again.)
 //
 //   ::(-?)(ref([\d]*)_)?([a-zA-Z]+)([\d]*)(%?)(#?)::     the regex, verbatim
@@ -30,7 +30,7 @@ import { skillName as ruleName, fillLinks, refIndex, refRowOf } from './cdb.mjs'
 //            running instance, and a builder has none, so it is 1 here and
 //            the token prints one stack
 //
-// Resolution order, verbatim from displayVar (fn@22064, HText.hx:1145):
+// Resolution order, verbatim from displayVar (fn@22064 on build 25959898, HText.hx:1145):
 //   1. the WHOLE name (ops 17-178): charges, cooldown, dmgs, dur, duration,
 //      name, sourceItemDesc, stacks;
 //   2. `inf.vars[name+digits]` (ops 179-262), which OVERRIDES step 1 when the
@@ -47,9 +47,9 @@ import { skillName as ruleName, fillLinks, refIndex, refRowOf } from './cdb.mjs'
 // which is how a whetstone writes its own status's sentence), and a status
 // row alone does not say which item applied it.
 //
-// The game degrades an unresolved token to the EMPTY STRING (fn@22064 op 17,
+// The game degrades an unresolved token to the EMPTY STRING (fn@22064 op 17 on build 25959898,
 // a `res` that starts empty) and leaves the whole token in place when a
-// `refN_` names a status the row does not reference (fn@22058 ops 101-102).
+// `refN_` names a status the row does not reference (fn@22058 ops 101-102, build 25959898).
 // Neither is useful in a builder, so a miss comes back as `MISS` and the
 // caller is told which token it was - and the fill NEVER throws, because a
 // template hole is not a server error.
@@ -76,7 +76,7 @@ const prec2 = (v) => String(Math.round(v * 100) / 100);
 // stack and the game prints "2.5%", where a `Math.round` printed "3%".
 const percentValue = (v) => `${prec2(v * 100)}%`;
 
-// formatTime (fn@22060) and formatRange (fn@22061) do not append a unit, they
+// formatTime (fn@22060) and formatRange (fn@22061), read on build 25959898, do not append a unit, they
 // FILL A TEXT ROW: `text.rich_duration_seconds` ("::duration::s") and
 // `text.rich_range_meters` ("::range::m") on this build. Null when the row is
 // gone, and the caller reports that rather than guess the unit.
@@ -94,13 +94,13 @@ export function groupText(cdb, id, entry) {
 }
 
 /**
- * formatVal (fn@22063, HText.hx:1108).
+ * formatVal (fn@22063 on build 25959898, HText.hx:1108).
  *
  * `isRatio` decides what a `%` means. A stored FRACTION scales by 100
  * (`vars.damage: 0.25` -> "25%", through percentValue); a value already in the
  * attribute's own units does not - a flat +5 CritChance affix reads "5%", not
  * "500%". The game makes that call by testing the affix's ref id for the
- * substring "Ratio" (fn@22064 ops 460-470), which is the same flat/ratio split
+ * substring "Ratio" (fn@22064 ops 460-470, build 25959898), which is the same flat/ratio split
  * `upgradeRider` spells out further down this file.
  */
 function formatVal(v, { allowNeg = false, isPercent = false, isRatio = true, valMult = 1 } = {}) {
@@ -124,7 +124,7 @@ export function condsHold(conds, rank, runes) {
 
 /**
  * `::valN::` - the N-th AFFIX the row declares that survives the rank filter
- * (fn@22064 ops 368-472). Pure data: it needs no character and so it resolves
+ * (fn@22064 ops 368-472, build 25959898). Pure data: it needs no character and so it resolves
  * in `/api/bootstrap` exactly as well as it does under a loadout.
  *
  * A MULTIPLIER IS PRINTED AS WHAT IT TAKES OFF. Ops 427-456 read the affix
@@ -185,13 +185,13 @@ function affixText(cdb, row, idx, rank, runes, opts) {
 // `$HText.signedPercent@21882`; the last two print a whole number once the
 // change reaches 1%.) `atb_value` / `s_atb_value` choose between the first two
 // families by the TARGET attribute: one flagged Percent prints as
-// `percent_value` of val x0.01, any other as `value` (the closure fn@22070,
+// `percent_value` of val x0.01, any other as `value` (the closure fn@22070 on build 25959898,
 // HText.hx:1693, ops 30-63 and 64-93). So a flat +2.5 on Critical Chance reads
 // "+2.5% Critical Chance" and a -0.04 ratio on Vitality "-4% Vitality" - not
 // the "+2.5 CritChance" a hand-rolled line gives.
 //
 // `::target::` is the target's id - the first parameter of its ETargetKind
-// (the closure fn@22071, HText.hx:1709, ops 83-89) - which the template's own
+// (the closure fn@22071 on build 25959898, HText.hx:1709, ops 83-89) - which the template's own
 // brackets then make a link. The stack multiplier the function applies (ops
 // 28-32) is the live stack count and is 1 here, as everywhere in this file.
 // An affix row not flagged `implemented` gets the game's own suffix (ops
@@ -312,7 +312,7 @@ export function fillDesc(cdb, desc, {
         const opts = {
           allowNeg: neg === '-',
           // A bare `::chance::` is a percentage: CastleDB marks the column
-          // `display: 1` and the game hardcodes the same name (fn@22064 ops
+          // `display: 1` and the game hardcodes the same name (fn@22064, build 25959898, ops
           // 185-194). All 33 such columns are ratios and exactly two of them are
           // `skill.vars` - `chance` and `threshold` - so "6%" and not "0.06",
           // which is what the game prints off a `vars.chance` of 0.06.
@@ -356,7 +356,7 @@ export function fillDesc(cdb, desc, {
         const v = vars?.[full];
         if (v != null && typeof v !== 'object') {
           // The four named formats displayVar dispatches on the NAME rather
-          // than the whole token (fn@22064 ops 185-261), so `dur1` and
+          // than the whole token (fn@22064 ops 185-261, build 25959898), so `dur1` and
           // `time2` are seconds too: `chance` is percentValue, `dur` and
           // `time` go through formatTime, `range` through formatRange - "to
           // allies within ::range::" is "within 100m", not a bare 100. One row

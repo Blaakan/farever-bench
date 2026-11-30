@@ -66,7 +66,7 @@ import { readHlb } from './lib/hl.mjs';
 //     of build 25782799 (res.light.pak holds the cdb and turns out to hold no
 //     prefab), and whatever a later patch adds;
 //   * the names the GAME'S OWN LOADER opens are taken from the bytecode
-//     (readCodeLiterals().paks - fn@22704, Main.hx:208-217, hands res.pak,
+//     (readCodeLiterals().paks - fn@22704 on build 25959898, Main.hx:208-217, hands res.pak,
 //     res.light.pak, res.map.pak and res.levels.pak to
 //     hxd.fmt.pak.FileSystem.loadPak, after res<N>.pak for as long as one
 //     exists). One of those missing from the directory is a partial install -
@@ -687,7 +687,7 @@ export function buildSources(cdb, { server = 'live', levelFiles = null, code: co
 
   // A loot line's `conditions.difficulty` is {min, max}, each a case of the
   // custom type its column names (`9:ActivityDifficulty`), stored as
-  // [caseIndex]. The line filter fn@21756 (HItem.hx:665-669) passes it when
+  // [caseIndex]. The line filter fn@21756 (build 25959898, HItem.hx:665-669) passes it when
   // the run's difficulty d satisfies index(min) <= d <= index(max), with the
   // index taken by lib._Network.$InstanceDifficulty_Impl_.
   // fromActivityDifficulty@21757 and d = 0 when there is no instance config to

@@ -14546,12 +14546,12 @@ export function buildSkillPlan(cdb, ctx, cat, combat, { classSkillSlots = CLASS_
    *     x1.25). An effect that carries both the damage and the status (Luon
    *     Shackles) is taken the same way and is not measured.
    *   * the script's own `onHit` / `onFirstHit`: every hit, the one that
-   *     raised the hook included. READ: st.skill.SkillStep.hitEntity@6061
-   *     op 137 hands BaseSkill.newHit a closure (fn@48280) that runs
+   *     raised the hook included. READ:
+   *     st.skill.SkillStep.hitEntity@6061 op 137 hands BaseSkill.newHit a closure (fn@48280) that runs
    *     `baseSkill.onHit(hit)` at op 10 - st.skill.BaseSkill.onHit@6233
    *     ops 80-91 call the script's onFirstHit and onHit on the server - and
    *     only at op 13 ent.GameObject.receiveHit@4540, where the hit's effects
-   *     and their damage are applied; a projectile's closure fn@34678 hands
+   *     and their damage are applied; a projectile's closure fn@34678 (build 25959898) hands
    *     receiveHit to onHit as the callback it runs at op 101, after the
    *     script. So Iron Cyclone's `onHit(hit) { addStatusDuration(hit.target,
    *     Skill.Stun, vars.dur1) }` has stunned the target before each of its

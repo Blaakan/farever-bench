@@ -442,7 +442,7 @@ export const NAME_GAP_NOTES = new Set(['cycle', 'source-item']);
 // --- [Term] links -------------------------------------------------------------
 // Every text the game shows goes through `ui.$BaseUI.formatTextToFmt@16101`,
 // which maps LINK_RE below (verbatim, its ops 34-42) through the closure
-// fn@25953 (src/ui/BaseUI.hx:935). That closure tries one sheet after another
+// fn@25953 (build 25959898, src/ui/BaseUI.hx:935). That closure tries one sheet after another
 // with `cdb.IndexId.resolve@16854` and the FIRST HIT WINS, in this order (the
 // op of each `r16 = r17.<sheet>` read):
 //
@@ -603,7 +603,7 @@ export function termName(cdb, term, postfix = '') {
 
 // The game's link pattern, verbatim: an id of at least two characters from
 // [A-Za-z0-9_] that may carry `!` (print unformatted) or `;` (no reference) -
-// both are stripped before the lookup (fn@25953 ops 10-37) - an optional
+// both are stripped before the lookup (fn@25953 ops 10-37, build 25959898) - an optional
 // `-option`, and then ANY LETTERS THAT FOLLOW THE BRACKET. Those letters are
 // part of the match, so they are consumed: a sheet that declines reads them as
 // the form to print ("[Attack]s" is the gameTerm's `plural`, "Attacks"), and

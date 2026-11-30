@@ -1887,7 +1887,7 @@ export function buildCombat(cdb, ctx, assume = {}) {
     // accumulated vars onto the inf first and only then run every step's
     // `duration` (ops 353-355), `range` (356-358), `props.loop.tick`
     // (371-373) and every effect's `duration` (407-409) through evalVar
-    // (fn@21790). Righteous Resolve's heal area loops on `tick: "dur1"`, 3
+    // (fn@21790, build 25959898). Righteous Resolve's heal area loops on `tick: "dur1"`, 3
     // and 2 from rank 2; read against the bare row it ticked every 3 seconds
     // at every rank. (A stun step's `duration: "dur1"` was already resolved
     // at its rank, by the crowd-control reader's own lookup.)
@@ -7368,11 +7368,11 @@ export function buildCombat(cdb, ctx, assume = {}) {
            'step or an effect the cast itself plays covers every hit of the cast: measured on the ' +
            'Status-step shape (Charge), taken the same way and NOT measured where one effect carries both ' +
            'the damage and the status (Luon Shackles). A stun the script adds in its own onHit covers the ' +
-           'hit that raised it too. READ: st.skill.SkillStep.hitEntity@6061 op 137 hands newHit a closure ' +
-           '(fn@48280) that calls ' +
+           'hit that raised it too. READ: st.skill.SkillStep.hitEntity@6061 op 137 hands newHit a closure (fn@48280) ' +
+           'that calls ' +
            'st.skill.BaseSkill.onHit@6233 at op 10 (ops 80-91 run the script\'s onFirstHit, then onHit, on ' +
            'the server) and ent.GameObject.receiveHit@4540, where the hit\'s damage is applied, at op 13; a ' +
-           'projectile\'s closure fn@34678 hands receiveHit to onHit as the callback it runs after the ' +
+           'projectile\'s closure fn@34678 (build 25959898) hands receiveHit to onHit as the callback it runs after the ' +
            'script. So Iron Cyclone\'s four hits each take the rider whole, and behind `hit.stepId == ' +
            'Steps.X` only step X\'s hits do (Blazing Beam\'s Blast, Ram Trap\'s Explode). A control added ' +
            'anywhere else - onDamage, an owner-wide hook - is counted for the fight and not for the later ' +

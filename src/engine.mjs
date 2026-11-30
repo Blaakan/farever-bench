@@ -3808,7 +3808,7 @@ export function createEngine({ game, assume = {}, fight = {}, quiet = false, cla
              'OffhandWeapon in the itemType tree) and an unpinned piece of the eight worn-armour types that is ' +
              'not world loot stand at ' +
              'the higher of their row\'s level and yours: a loot line that carries the item writes the row\'s ' +
-             'level into its MINIMUM, not into the item (the line filter fn@21756 ops 3-15). `--drops authored` ' +
+             'level into its MINIMUM, not into the item (the line filter fn@21756 ops 3-15 on build 25959898). `--drops authored` ' +
              'prices both at their row instead, or at the lowest level a source makes them where every source ' +
              'states one. MEASURED 2026-10-13, snap_gear of four level-25 characters: ' +
              'Night Servant\'s Girdle (Waist_RDemon_FigCle, whose row authors level 1 and iLevel 1) logged ' +
