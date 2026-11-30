@@ -43763,6 +43763,33 @@ if (on) await (async () => { try {
       && src.includes('if (last != null && (awayPressAt.get(press) ?? []).includes(last)) (wfSteps ??= []).push({ t, statuses });'));
 } catch (e) { crashed(e); } })();
 
+// Chaotic Flames goes up on the third Infernal Plunge inside five seconds,
+// its script counting each use in onProc - the ones the replay refuses as
+// not ready among them. On Emsey's PTR Crabgantua window of 2026-11-28 the
+// replay refused 207 of her 2,019 Plunges, and the Flames stood 1,979 s
+// where her rows hold 2,329 s.
+group('verify: a press the replay refuses is a use all the same for a status handed out on the Nth use inside a window');
+if (on) await (async () => { try {
+  const P = (id) => ({ id, name: id, cooldown: 10, occupancy: 0.5, charges: 1, isCombo: false, isFiller: false, type: 'WeaponSkill', costs: [] });
+  const entry = (prof) => ({ prof, source: 't', applies: { self: [], target: [] } });
+  const run = (presses) => {
+    const sc = replaySchedule(presses, { fight: 10 });
+    const r = simulate({
+      rotation: {
+        active: [entry(P('S'))], filler: [], triggered: [], passive: [], unmodelled: [], runes: [], rank: 3,
+        dots: [{ status: 'F', name: 'F', from: 'S', fromName: 'S', to: 'Target', on: 'cast', chance: 1, duration: 6, tick: 1, stacks: 1, scaleByStacks: false,
+          types: ['Debuff'], prof: { id: 'F', effects: [] }, trigger: { on: 'cast', chance: 1, per: 'cast', uses: { count: 3, within: 5 } } }],
+      },
+      cast: () => ({ damage: 1, heal: 0, shield: 0, hits: 1 }), dotOutput: () => ({ damage: 1, heal: 0 }), fight: 10, policy: sc.policy,
+    });
+    return { refused: sc.tally.notReady, ticks: r.lines.find((x) => x.id === 'F')?.hits ?? 0 };
+  };
+  const three = run([{ t: 0, id: 'S' }, { t: 1, id: 'S' }, { t: 2, id: 'S' }]);
+  ok('three presses inside five seconds put it up though the fight refused two of them', three.refused === 2 && three.ticks > 0, JSON.stringify(three));
+  const two = run([{ t: 0, id: 'S' }, { t: 1, id: 'S' }]);
+  ok('...and two do not', two.refused === 1 && two.ticks === 0, JSON.stringify(two));
+} catch (e) { crashed(e); } })();
+
 // The hero's death hands every cooldown back: on Emsey's public Crabgantua
 // windows of 2026-11-29 every gap between two Death Marks or two Urges to
 // Kill shorter than its cooldown spans a death of hers, and the replay

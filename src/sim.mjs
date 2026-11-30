@@ -6922,6 +6922,19 @@ function runFight(spec) {
         if (refusedNow.length && comboRegs.length) {
           for (const r of refusedNow) if (actives[r.i] && ACTIVE_SKILL_TYPES.has(actives[r.i].prof.type)) countActiveUse(t);
         }
+        // ...and so does a status handed out on the Nth use inside a window
+        // (`trigger.uses`: Chaotic Flames, the third Infernal Plunge inside
+        // five seconds - its script counts each in onProc): the press is one
+        // of the N, and on the Nth the status goes up. MEASURED on Emsey's PTR
+        // Crabgantua window of 2026-11-28: of her 2,019 Plunges the replay
+        // refused 207, and its Chaotic Flames went up 341 times for 1,979 s
+        // where the rows hold 400 times for 2,329 s.
+        if (refusedNow.length) {
+          for (const r of refusedNow) {
+            const counted = (onCast.get(actives[r.i]?.prof.id) ?? []).filter((d) => d.trigger?.uses);
+            if (counted.length) put(counted, t);
+          }
+        }
       } else if (ready.length === 1 || (!lookahead && ready.length)) {
         pressed = ready[0];
       } else if (ready.length) {
