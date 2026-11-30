@@ -5036,8 +5036,8 @@ function runFight(spec) {
     // (type 7 OR 8): the use spends an armed chain - free, the volleys, the
     // crit register armed - or else pays its own Spark, through the same
     // gauge test as any spend. Chaincast's reset hands back the context's own
-    // skill (Mage_Talent_Chaincast.onMageChainCast@45437 op 11 waits on a
-    // closure whose ops 1-10 reset `ctx.skill`) - the SUB-SKILL's cooldown,
+    // skill (Mage_Talent_Chaincast.onMageChainCast@45437 op 12 waits on the
+    // closure op 11 makes, whose ops 1-10 reset `ctx.skill`) - the SUB-SKILL's cooldown,
     // not its parent's - so a chain a recast takes buys no cast. Returns the
     // arm it spent, or null.
     const subSkillSpend = (prof, at) => {
