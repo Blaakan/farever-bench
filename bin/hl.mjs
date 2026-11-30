@@ -12,7 +12,7 @@
 // bench's does, and `--game <path>` overrides it.
 // ---------------------------------------------------------------------------
 import { requireBoot } from '../src/lib/game.mjs';
-import { readHlb, disasm, typeName } from '../src/lib/hl.mjs';
+import { readHlb, disasm } from '../src/lib/hl.mjs';
 
 const argv = process.argv.slice(2);
 const cmd = argv[0];
@@ -58,4 +58,3 @@ if (cmd === 'info') {
   for (const [i, s] of rows.slice(0, 200)) console.log(`${i}\t${JSON.stringify(s)}`);
   console.error(`${rows.length} matches`);
 }
-export { typeName };

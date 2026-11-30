@@ -31,8 +31,8 @@
 import { budget, resistForReduction } from './model.mjs';
 
 // The rig. Every stat sits here, and one profile raises one of them.
-export const BASE_VALUE = 50;
-export const PEAK_VALUE = 100;
+const BASE_VALUE = 50;
+const PEAK_VALUE = 100;
 
 /**
  * Which attributes a profile pins.
@@ -43,7 +43,7 @@ export const PEAK_VALUE = 100;
  * Strength and Intellect, MaxHealth off Vitality) and is deliberately left to be
  * computed, because pinning a derived stat as well would let the two disagree.
  */
-export const PINNED = [
+const PINNED = [
   'Strength', 'Dexterity', 'Intellect', 'Faith',
   'Vitality', 'Armor', 'MagicArmor',
   'CritChanceRating', 'ArmorPenetrationRating', 'SpellPenetrationRating', 'FervorRating',
@@ -64,7 +64,7 @@ const PEAKS = [
   ['fervor', 'FervorRating'],
 ];
 
-export const PROFILES = [
+const PROFILES = [
   { id: 'zero', label: 'everything at 0', desc: 'every stat pinned to 0', base: 0 },
   { id: 'mid', label: `everything at ${BASE_VALUE}`, desc: `every stat pinned to ${BASE_VALUE}` },
   ...PEAKS.map(([id, atb]) => ({

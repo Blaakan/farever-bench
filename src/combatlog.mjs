@@ -53,8 +53,8 @@ import {
   DIFFICULTY_NAMES, WINK_NO_BOSS, CLOCKS, OUTCOMES, GAME_VERSION_RE, GAME_ID_RE, difficultyIndex,
 } from './submission-public.mjs';
 
-export const LOG_FORMAT = 'farever-combat-log';
-export const LOG_VERSION = 1;
+const LOG_FORMAT = 'farever-combat-log';
+const LOG_VERSION = 1;
 export const MAX_LOG_BYTES = 64 * 1024 * 1024;
 export const MAX_LOG_EVENTS = 2_000_000;
 

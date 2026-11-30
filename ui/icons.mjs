@@ -41,7 +41,8 @@
 import { createHash } from 'node:crypto';
 import { existsSync, mkdirSync, readFileSync, statSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
-import { openPak } from './lib/pak.mjs';
+// The engine's own pak reader: the exe and the zip both ship src/ beside ui/.
+import { openPak } from '../src/lib/pak.mjs';
 import { parseDds } from './lib/dds.mjs';
 import { decodeBc7 } from './lib/bc7.mjs';
 import { encodePng } from './lib/png.mjs';

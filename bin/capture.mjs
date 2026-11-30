@@ -20,7 +20,7 @@
 import { existsSync } from 'node:fs';
 import { requireGame } from '../src/lib/game.mjs';
 import {
-  streamCapture, aggregate, sessions, archetype, UNATTRIBUTED, resolveCapture, describeMissingCapture, describeSessionBuild,
+  streamCapture, aggregate, sessions, UNATTRIBUTED, resolveCapture, describeMissingCapture, describeSessionBuild,
 } from '../src/capture.mjs';
 
 const argv = process.argv.slice(2);
@@ -141,7 +141,10 @@ if (cmd === 'info') {
   if (asJson) { console.log(JSON.stringify(a.groups.slice(0, top), null, 2)); process.exit(0); }
   console.log(`${a.matched.toLocaleString()} ${a.event} rows, ${a.groups.length.toLocaleString()} distinct sources`);
   console.log('');
-  console.log(`${'SOURCE'.padEnd(24)}${'HITS'.padStart(9)}${'TOTAL'.padStart(12)}${'CRIT'.padStart(8)}${'SKILLS'.padStart(8)}`);
+  // The last column is how many kinds of target each source hit - target
+  // archetypes, the instance dropped (the tally's distinctTargets); `skills
+  // --source <name>` lists its skills.
+  console.log(`${'SOURCE'.padEnd(24)}${'HITS'.padStart(9)}${'TOTAL'.padStart(12)}${'CRIT'.padStart(8)}${'TARGETS'.padStart(8)}`);
   for (const g of a.groups.slice(0, top)) {
     console.log(`${g.key.slice(0, 23).padEnd(24)}${String(g.hits).padStart(9)}${String(g.total).padStart(12)}${pct(g.critRate).padStart(8)}${String(g.distinctTargets).padStart(8)}`);
   }
@@ -192,5 +195,3 @@ if (cmd === 'info') {
     );
   }
 }
-
-export { archetype };

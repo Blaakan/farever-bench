@@ -1820,7 +1820,7 @@ export function castSkillFollowsOf(cdb) {
 // expression out stopped matching it. Every zero-argument function whose whole
 // body is one `return <expr>;` is put back in place of its calls. Takes text
 // already stripped of comments (liveScript) and of whitespace.
-export function inlineReturnHelpers(text) {
+function inlineReturnHelpers(text) {
   let out = text;
   for (const [, name, expr] of text.matchAll(/function(\w+)\(\)\{return([^;{}]+);\}/g)) {
     out = out.replace(new RegExp(`(?<![\\w.])${name}\\(\\)`, 'g'), expr);

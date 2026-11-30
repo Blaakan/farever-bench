@@ -36,11 +36,11 @@ import {
 } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { deflateRawSync } from 'node:zlib';
 import { findGame } from '../src/lib/game.mjs';
 import { treeHash, loadSuiteStamp, suiteGate, liveAcceptanceGate, loadAcceptedStamp, loadFingerprint, levelsShaOf, recipeOf } from '../src/drift.mjs';
 import { knownInstallDir, installIdentity, branchVerdict } from '../src/drift.mjs';
 import { loadCdb } from '../src/cdb.mjs';
+import { zipBytes, ZipError } from '../src/lib/zip.mjs';
 
 const ROOT = dirname(dirname(fileURLToPath(import.meta.url)));
 const say = (...a) => console.error(...a);
@@ -418,7 +418,8 @@ function runSuite() {
 // Nothing game-derived is in it - every number and every icon is read at
 // runtime out of the install the user already has.
 //
-// Written with node:zlib rather than shelled out to PowerShell's
+// Written with node:zlib (src/lib/zip.mjs, the writer a fight sent to the
+// project is packed with too) rather than shelled out to PowerShell's
 // Compress-Archive. A windows-latest runner has PowerShell, but a release that
 // can only be built on Windows is a release nobody can cut from a laptop, and
 // filtering a tree for Compress-Archive means staging a copy of it first. This
@@ -461,30 +462,6 @@ const NEVER = /^(node_modules|dist|out|bench-layouts-.*)$/;
 const REPO_URL = 'https://github.com/Blaakan/farever-bench';
 const SHIPPED_SKIP = /^docs\/img(\/|$)/;
 
-const CRC_TABLE = (() => {
-  const t = new Uint32Array(256);
-  for (let i = 0; i < 256; i++) {
-    let c = i;
-    for (let k = 0; k < 8; k++) c = (c & 1) ? (0xEDB88320 ^ (c >>> 1)) : (c >>> 1);
-    t[i] = c >>> 0;
-  }
-  return t;
-})();
-
-function crc32(buf) {
-  let c = 0xFFFFFFFF;
-  for (let i = 0; i < buf.length; i++) c = CRC_TABLE[(c ^ buf[i]) & 0xFF] ^ (c >>> 8);
-  return (c ^ 0xFFFFFFFF) >>> 0;
-}
-
-// MS-DOS packed date and time, which is the only timestamp the base format has.
-function dosStamp(d) {
-  return {
-    time: (d.getHours() << 11) | (d.getMinutes() << 5) | (d.getSeconds() >> 1),
-    date: ((d.getFullYear() - 1980) << 9) | ((d.getMonth() + 1) << 5) | d.getDate(),
-  };
-}
-
 // Relative paths, forward slashes, sorted - so two builds of the same tree
 // produce the same entry order.
 function collect(rel, into) {
@@ -498,74 +475,6 @@ function collect(rel, into) {
     collect(`${rel}/${name}`, into);
   }
   return into;
-}
-
-function zipBytes(entries) {
-  // A member count past 65535 needs zip64, which this writer does not speak.
-  if (entries.length > 0xFFFF) die(`${entries.length} files needs a zip64 writer`);
-  const { time, date } = dosStamp(new Date());
-  const local = [];
-  const central = [];
-  let offset = 0;
-  for (const e of entries) {
-    const name = Buffer.from(e.name, 'utf8');
-    const deflated = deflateRawSync(e.data, { level: 9 });
-    // Deflate is bigger than the input on bytes that are already compressed -
-    // the .ico, mostly. Store those rather than pay for the stream header.
-    const store = deflated.length >= e.data.length;
-    const body = store ? e.data : deflated;
-    const method = store ? 0 : 8;
-    const crc = crc32(e.data);
-
-    const head = Buffer.alloc(30);
-    head.writeUInt32LE(0x04034b50, 0);
-    head.writeUInt16LE(20, 4);              // version needed to extract: 2.0
-    head.writeUInt16LE(0x0800, 6);          // flags: the name is UTF-8
-    head.writeUInt16LE(method, 8);
-    head.writeUInt16LE(time, 10);
-    head.writeUInt16LE(date, 12);
-    head.writeUInt32LE(crc, 14);
-    head.writeUInt32LE(body.length, 18);
-    head.writeUInt32LE(e.data.length, 22);
-    head.writeUInt16LE(name.length, 26);
-    head.writeUInt16LE(0, 28);              // no extra field
-    local.push(head, name, body);
-
-    const dir = Buffer.alloc(46);
-    dir.writeUInt32LE(0x02014b50, 0);
-    // Made by UNIX (0x03), spec 3.0 - which is what makes an extractor read
-    // the mode in the external attributes below, so bench-ui.sh arrives
-    // executable on the platforms that need it to be.
-    dir.writeUInt16LE(0x031E, 4);
-    dir.writeUInt16LE(20, 6);
-    dir.writeUInt16LE(0x0800, 8);
-    dir.writeUInt16LE(method, 10);
-    dir.writeUInt16LE(time, 12);
-    dir.writeUInt16LE(date, 14);
-    dir.writeUInt32LE(crc, 16);
-    dir.writeUInt32LE(body.length, 20);
-    dir.writeUInt32LE(e.data.length, 24);
-    dir.writeUInt16LE(name.length, 28);
-    dir.writeUInt16LE(0, 30);               // extra
-    dir.writeUInt16LE(0, 32);               // comment
-    dir.writeUInt16LE(0, 34);               // disk number
-    dir.writeUInt16LE(0, 36);               // internal attributes
-    dir.writeUInt32LE((e.mode << 16) >>> 0, 38);
-    dir.writeUInt32LE(offset, 42);
-    central.push(dir, name);
-    offset += head.length + name.length + body.length;
-  }
-  const cd = Buffer.concat(central);
-  const end = Buffer.alloc(22);
-  end.writeUInt32LE(0x06054b50, 0);
-  end.writeUInt16LE(0, 4);
-  end.writeUInt16LE(0, 6);
-  end.writeUInt16LE(entries.length, 8);
-  end.writeUInt16LE(entries.length, 10);
-  end.writeUInt32LE(cd.length, 12);
-  end.writeUInt32LE(offset, 16);
-  end.writeUInt16LE(0, 20);                 // no archive comment
-  return Buffer.concat([...local, cd, end]);
 }
 
 // The bundle's markdown, with the screenshots turned back into a pointer. A
@@ -655,7 +564,14 @@ function buildZip(version) {
     };
   });
   const out = join(ROOT, `${root}.zip`);
-  const bytes = zipBytes(entries);
+  // Deflated at level 9, and dated now in this machine's own time - which is
+  // how an extractor shows a file's time back - with each entry's mode, so
+  // bench-ui.sh arrives executable on the platforms that need it to be.
+  let bytes;
+  try { bytes = zipBytes(entries, { local: true, level: 9 }); } catch (e) {
+    if (e instanceof ZipError) die(e.message);
+    throw e;
+  }
   writeFileSync(out, bytes);
   say(`release: ${root}.zip - ${entries.length} files, ${(bytes.length / 1024).toFixed(0)}KB`);
   return out;

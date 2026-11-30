@@ -611,12 +611,12 @@ export function buildEnvelope({ engine, loadout, options = {}, metrics, ev, pinn
     targetLabel: ev.target.name,
     fervorScope: engine.opts.assume.fervorScope,
     // Which sheet a status tick is priced off. The CLI writes it and reads it
-    // back (`ENVELOPE_KEYS`); nothing in the UI sets it, so this is the
+    // back (bin/bench.mjs commonSetup); nothing in the UI sets it, so this is the
     // engine's default - recorded because the numbers below were computed
     // under it and the envelope is field for field the CLI's.
     tickSource: engine.opts.assume.tickSource,
     // The frame rate every cast was priced at (damage.mjs `frameCost`), read
-    // back by --build the same way (`ENVELOPE_KEYS`).
+    // back by --build the same way (commonSetup).
     fps: engine.opts.assume.fps,
     stars: options.stars ?? 'max',
     rank: options.rank ?? 3,

@@ -15,6 +15,13 @@
 //         and .cache/game-path.txt (the install, written from the source's
 //         own answer: --game, else FAREVER_DIR, else the source's
 //         .cache/game-path.txt, else the same search every tool makes). The
+//         source's own user.name and user.email (its local git config, which
+//         a clone does not carry either) are set in the clone's, so the lane
+//         commits under the identity the repository commits under and not
+//         this machine's global one - a private address, where a public
+//         repository's own may be a no-reply one. When the source sets none,
+//         a line says the lane's commits will carry the machine's global
+//         identity; no address is printed. The
 //         clone holds the source's last commit: uncommitted changes in the
 //         source are counted and said, not carried - asked without the
 //         index lock, so the source's .git is never written. Refuses a <dir>
@@ -103,6 +110,23 @@ if (cmd === 'clone') {
   if (r.status !== 0) refuse(`git clone failed:\n${String(r.stderr).trim()}`);
   console.log(`lanes: cloned ${repo} at ${head.stdout.trim().slice(0, 12)} into ${dir} (objects copied, no hard links)`);
   if (dirty) console.log(`  the source has ${dirty} uncommitted path(s): the clone holds its last commit, not those`);
+
+  // The identity the source commits under lives in its local config, which
+  // git clone does not carry: without it the lane's commits take this
+  // machine's global user.name and user.email. Read and set by key, never
+  // printed.
+  const KEYS = ['user.name', 'user.email'];
+  const own = KEYS.map((key) => [key, git(repo, ['config', '--local', '--get', key])]).filter(([, r]) => r.status === 0 && r.stdout.trim());
+  for (const [key, r] of own) {
+    const set = git(dir, ['config', '--local', key, r.stdout.trim()]);
+    if (set.status !== 0) refuse(`git config ${key} in the clone failed: ${String(set.stderr).trim()}`);
+  }
+  const none = KEYS.filter((key) => !own.some(([k]) => k === key));
+  if (!none.length) console.log("  set the source's own user.name and user.email (its local git config) in the clone's: the lane commits as the source does");
+  else {
+    console.log(`  the source's own git config sets no ${none.join(' or ')}: the lane's commits will carry this machine's global `
+      + `${none.length === KEYS.length ? 'identity' : none[0]} unless the lane sets one`);
+  }
 
   mkdirSync(join(dir, '.cache'), { recursive: true });
   const rows = join(repo, '.cache', 'accepted-rows.json.gz');

@@ -28756,6 +28756,443 @@ if (on) await (async () => { try {
   }
 } catch (e) { crashed(e); } })();
 
+// --- a sweep resumes only what this very run computed ---------------------------
+// `bench layouts` writes one file per weapon pair as it finishes, and resumed
+// any file it found there. A pair file written in August on another build, at
+// level 25, was printed on a later build as "Mage 28 ... 545.1" for a pair that
+// build scores 703.1, and resumed rows beside fresh ones inverted the ranking.
+// Every pair file now records the run it was computed under
+// (src/checkpoint.mjs) and resumes only under the same run.
+group('a sweep\'s pair file resumes only under the run it was computed under: the game, the level files, the code, every setting, and at least its restarts');
+if (on) try {
+  const { runRecord, staleReasons, canonical, digest, runKey } = await import('../src/checkpoint.mjs');
+  const ids = { cdbSha: '045f0d27aa', bootSha: 'e9fff3f5bb', levelsSha: 'cc11', code: '7b43323b', tree: 'd60bcbdb' };
+  const settings = { base: { class: 'Mage', level: 28 }, level: 28, goal: 'dps', rarities: new Set(['Rare', 'Epic']), exclude: /^GM_/,
+    assume: { behindFraction: 0.41, fps: 60 }, fight: { seconds: 200, lookahead: 8 } };
+  const want = runRecord({ ...ids, settings, depth: { restarts: 3 } });
+  const keyed = (reasons) => reasons.map((r) => r.key).sort().join(',');
+  // The August files as they are on disk: their hashes, version, level and
+  // restarts, and no record of the run.
+  const august = { version: '0.2.0', cdbSha: 'b7a48efb20f2', bootSha: '90b98741', goal: 'dps', level: 25, restarts: 3,
+    main: 'Staff_Censer', arsenal: 'Book_Start', score: 545.11, build: { class: 'Mage', level: 25 } };
+  const ar = staleReasons(august, want);
+  ok('a pair file that records no run is another run\'s, said with the version and the data it was written on',
+    ar.length === 1 && ar[0].key === 'record' && /records no run/.test(ar[0].said) && /0\.2\.0/.test(ar[0].said) && /b7a48efb/.test(ar[0].said), JSON.stringify(ar));
+  ok('...and so is one whose record is in a form this version does not read', keyed(staleReasons({ run: { ...want, v: 2 } }, want)) === 'record');
+  ok('the same run, read back from its file, resumes', staleReasons(JSON.parse(JSON.stringify({ run: want })), want).length === 0);
+  ok('...the record is the same text however its settings were put together: a Set in any order, keys in any order, a key left undefined',
+    JSON.stringify(runRecord({ ...ids, depth: { restarts: 3 }, settings: { fight: { lookahead: 8, seconds: 200 }, assume: { fps: 60, behindFraction: 0.41, unset: undefined },
+      exclude: /^GM_/, rarities: new Set(['Epic', 'Rare']), goal: 'dps', level: 28, base: { level: 28, class: 'Mage' } } })) === JSON.stringify(want));
+  const moved = (edit) => { const r = JSON.parse(JSON.stringify(want)); edit(r); return keyed(staleReasons({ run: r }, want)); };
+  ok('another data.cdb, hlboot.dat, set of level files or model code is another run, each named',
+    moved((r) => { r.cdbSha = 'x'; }) === 'cdbSha' && moved((r) => { r.bootSha = 'x'; }) === 'bootSha'
+      && moved((r) => { r.levelsSha = null; }) === 'levelsSha' && moved((r) => { r.code = 'x'; }) === 'code' && moved((r) => { delete r.code; }) === 'code');
+  // The code a file is judged by is the model's - src/ and bin/ - and not the
+  // whole tree, which moves with the suite, the tools and the UI too: a sweep
+  // cut short after a commit to test/ alone resumed nothing.
+  ok('...while the whole tree is kept to say which checkout wrote the file, and never compared',
+    moved((r) => { r.tree = 'x'; }) === '' && moved((r) => { delete r.tree; }) === '' && want.tree === 'd60bcbdb');
+  const { modelTreeHash } = await import('../src/rate-record.mjs');
+  const trees = mkdtempSync(join(tmpdir(), 'bench-run-code-'));
+  try {
+    let n = 0;
+    const codeOf = (files) => {
+      const d = join(trees, String(n++));
+      for (const [rel, text] of Object.entries(files)) { mkdirSync(join(d, rel, '..'), { recursive: true }); writeFileSync(join(d, rel), text); }
+      return modelTreeHash(d);
+    };
+    const base = { 'src/engine.mjs': 'export const a = 1;\n', 'bin/bench.mjs': '// the command\n', 'test/run.mjs': '// the suite\n',
+      'tools/smoke.mjs': '// a tool\n', 'ui/server.mjs': '// the UI\n', 'ui/lib/api.mjs': '// the UI\n' };
+    const was = codeOf(base);
+    ok('the model\'s code moves with src/ and bin/, and not with the suite, the tools or the UI',
+      /^[0-9a-f]{16}$/.test(was) && codeOf({ ...base, 'test/run.mjs': '// the suite, a line more\n', 'tools/smoke.mjs': '// another tool\n', 'ui/server.mjs': '//\n', 'ui/lib/api.mjs': '//\n' }) === was
+        && codeOf({ ...base, 'src/engine.mjs': 'export const a = 2;\n' }) !== was && codeOf({ ...base, 'bin/bench.mjs': '// the command, changed\n' }) !== was
+        && codeOf({ ...base, 'src/new.mjs': '// a module added\n' }) !== was);
+  } finally {
+    rmSync(trees, { recursive: true, force: true });
+  }
+  ok('...as is another setting, named by its path - a nested one, a list, one left out, one added',
+    moved((r) => { r.settings.level = 25; }) === 'settings.level' && moved((r) => { r.settings.assume.behindFraction = 1; }) === 'settings.assume.behindFraction'
+      && moved((r) => { r.settings.rarities = ['Epic']; }) === 'settings.rarities' && moved((r) => { delete r.settings.goal; }) === 'settings.goal'
+      && moved((r) => { r.settings.weights = { dps: 1 }; }) === 'settings.weights');
+  ok('a file that searched harder than this run asks resumes; one that searched less, or does not say, is computed again',
+    moved((r) => { r.depth.restarts = 5; }) === '' && moved((r) => { r.depth.restarts = 1; }) === 'depth.restarts' && moved((r) => { delete r.depth.restarts; }) === 'depth.restarts');
+  const said = staleReasons({ run: { ...JSON.parse(JSON.stringify(want)), cdbSha: 'b7a48efb20f2', settings: { ...JSON.parse(JSON.stringify(want.settings)), level: 25 } } }, want)
+    .map((r) => r.said);
+  ok('...and each difference is said, the file\'s side first', said.includes('data.cdb b7a48efb, this run\'s 045f0d27') && said.includes('level 25, this run 28'), JSON.stringify(said));
+  ok('a number JSON cannot hold, and a setting kept as its digest, still compare', canonical(NaN) === 'NaN' && canonical(Infinity) === 'Infinity'
+    && digest({ a: 1, b: [2] }) === digest({ b: [2], a: 1 }) && digest({ a: 1 }) !== digest({ a: 2 }) && /^[0-9a-f]{16}$/.test(digest(null)));
+  // One spelling per value: a Date was spelled {} - every date the same - and
+  // a file computed under one resumed under another. A shape the record has
+  // no spelling for is refused, by path, before anything is computed.
+  const dated = (at) => runRecord({ ...ids, settings: { at }, depth: { restarts: 3 } });
+  ok('a Date is its ISO time, so two dates are two runs', canonical(new Date(0)) === '1970-01-01T00:00:00.000Z'
+    && keyed(staleReasons({ run: dated(new Date(0)) }, dated(new Date(1)))) === 'settings.at' && staleReasons({ run: dated(new Date(5)) }, dated(new Date(5))).length === 0);
+  const refusal = (fn) => { try { fn(); return 'not refused'; } catch (e) { return e instanceof TypeError ? e.message : `${e?.constructor?.name}: ${e?.message}`; } };
+  class Wrapped { constructor(x) { this._x = x; } get x() { return this._x; } }
+  const loop = { a: 1 };
+  loop.self = loop;
+  const refused = {
+    bigint: refusal(() => runRecord({ ...ids, settings: { n: 10n } })),
+    instance: refusal(() => runRecord({ ...ids, settings: { base: { w: new Wrapped(5) } } })),
+    objectKeys: refusal(() => runRecord({ ...ids, settings: { m: new Map([[{ a: 1 }, 'x'], [{ a: 2 }, 'y']]) } })),
+    sameKey: refusal(() => runRecord({ ...ids, settings: { m: new Map([[1, 'a'], ['1', 'b']]) } })),
+    fn: refusal(() => runRecord({ ...ids, settings: { pick() {} } })),
+    symbol: refusal(() => runRecord({ ...ids, settings: { s: Symbol('s') } })),
+    loop: refusal(() => runRecord({ ...ids, settings: { base: loop } })),
+  };
+  ok('a BigInt, a class instance, a Map keyed by objects or by two spellings of one key, a function, a symbol and a value that holds itself are refused, each by its path',
+    /^settings\.n is a bigint/.test(refused.bigint) && /^settings\.base\.w is a Wrapped/.test(refused.instance) && /^settings\.m is a Map with a key that is an object/.test(refused.objectKeys)
+      && /^settings\.m is a Map with two keys spelled "1"/.test(refused.sameKey) && /^settings\.pick is a function/.test(refused.fn) && /^settings\.s is a symbol/.test(refused.symbol)
+      && /^settings\.base\.self holds itself/.test(refused.loop), JSON.stringify(refused));
+  const shared = { k: 1 };
+  ok('...while a Map keyed by text is the object of its keys, and one object met twice (not a loop) is spelled twice',
+    JSON.stringify(canonical(new Map([['b', 1], ['a', new Set([2, 1])]]))) === JSON.stringify(canonical({ a: [1, 2], b: 1 }))
+      && JSON.stringify(canonical({ a: shared, b: [shared] })) === '{"a":{"k":1},"b":[{"k":1}]}');
+  ok('a file whose settings are not an object differs at the top, named so', keyed(staleReasons({ run: { ...JSON.parse(JSON.stringify(want)), settings: 'x' } }, want)) === 'settings'
+    && staleReasons({ run: { ...JSON.parse(JSON.stringify(want)), settings: 'x' } }, want)[0].said.startsWith('settings x, this run '));
+  // The default folder's name. Named by data.cdb alone, a patch that shipped
+  // only level files - build 25959898 opened two Heroics that way - or a
+  // second sweep with another --level wrote into the last one's folder and
+  // over its files.
+  ok('a sweep\'s default folder is named by the run less its code and restarts: other game files, the level files alone too, or another setting is another name',
+    /^[0-9a-f]{8}$/.test(runKey(want)) && ['cdbSha', 'bootSha', 'levelsSha'].every((k) => runKey({ ...want, [k]: 'x' }) !== runKey(want))
+      && runKey({ ...want, settings: { ...want.settings, level: 25 } }) !== runKey(want) && runKey({ ...want, settings: { ...want.settings, fight: { seconds: 20, lookahead: 8 } } }) !== runKey(want));
+  ok('...and newer code or a deeper search the same name, where each file is judged on its own', runKey({ ...want, tree: 'other' }) === runKey(want)
+    && runKey({ ...want, code: 'other' }) === runKey(want)
+    && runKey({ ...want, depth: { restarts: 9 } }) === runKey(want) && runKey(JSON.parse(JSON.stringify(want))) === runKey(want));
+} catch (e) { crashed(e); }
+
+// --- every flag a sweep reads has a place in its record -------------------------
+// The record's settings were a list written by hand, tied to nothing: a flag
+// added to the bench later that moves a pair's number would be left out of it,
+// and a sweep would resume across two values of it without a word. Every flag
+// read on the way to a layouts run is now placed (src/checkpoint.mjs
+// LAYOUTS_FLAGS) - held at a path of the record, or outside it with why - and
+// any flag given that the table does not place goes into the record as typed.
+// The functions read are found by following the run, not listed: a list let a
+// read moved into a helper fall out of the scan. And a flag no layouts run
+// reads, which another command reads only for what it prints (--verbose, a
+// Common flag), is said to be inert, so giving it does not move the folder.
+group('bench layouts places every flag it reads in its run record - held at a path of it, or outside it with why - and keeps any other flag given as typed');
+if (on) try {
+  const { LAYOUTS_FLAGS, flagsBeyond, runRecord, staleReasons, runKey } = await import('../src/checkpoint.mjs');
+  const { FLAGS } = await import('../src/flags.mjs');
+  const src = readFileSync(new URL('../bin/bench.mjs', import.meta.url), 'utf8').replace(/\r\n/g, '\n');
+  // The text of each function a layouts run reads flags in, found by walking
+  // the run from the command: every function declared in the file that the
+  // command hands its `args` to, first or after other arguments -
+  // commonSetup(args), loadBuild(args, ...), a helper(engine, args) - and
+  // every one those hand them to, however deep, so a read moved into a helper
+  // of its own (`talentPointsFlag(args)`) is still read here. Each call is
+  // tried on its own, its parentheses counted: a helper inside another call
+  // (`Number(helper(args) ?? args.flags.x)`) is found, and so is one whose
+  // other arguments nest calls of their own, however deep. applyQuestlog is
+  // the one opened by name: main() runs it before every command. Not opened: a
+  // method (`x.helper(args)`), a function held in a const, and one handed a
+  // copy (`helper({ ...args })`); and a lone parenthesis inside a string or a
+  // pattern is counted as code's. And a read is found as `args.flags.<name>`:
+  // a helper that names what it is handed other than `args` is opened, but its
+  // reads are not seen.
+  const handedArgs = (text) => {
+    const out = [];
+    for (const m of text.matchAll(/(?<![\w$.])([A-Za-z_$][\w$]*)\(/g)) {
+      // The call's own arguments: what stands at its own depth, each call
+      // nested in them blanked.
+      let own = '';
+      for (let p = m.index + m[0].length, depth = 1; p < text.length; p++) {
+        depth += text[p] === '(' ? 1 : text[p] === ')' ? -1 : 0;
+        if (depth === 0) break;
+        own += depth === 1 && text[p] !== ')' ? text[p] : ' ';
+      }
+      if (/(?<![\w$.])args\b/.test(own)) out.push(m[1]);
+    }
+    return out;
+  };
+  const walk = (text) => {
+    const fns = new Map();
+    for (const m of text.matchAll(/\n(?:async )?function ([A-Za-z_$][\w$]*)\(/g)) {
+      const end = text.indexOf('\n}\n', m.index + m[0].length);
+      if (end > 0 && !fns.has(m[1])) fns.set(m[1], text.slice(m.index, end));
+    }
+    const i = text.indexOf('\n  layouts(args) {');
+    const j = i < 0 ? -1 : text.indexOf('\n  },\n', i);
+    const path = { layouts: j < 0 ? '' : text.slice(i, j) };
+    const open = ['layouts', 'applyQuestlog'];
+    for (let k = 0; k < open.length; k++) {
+      path[open[k]] ??= fns.get(open[k]) ?? '';
+      for (const name of handedArgs(path[open[k]])) {
+        if (fns.has(name) && !open.includes(name)) open.push(name);
+      }
+    }
+    return path;
+  };
+  // The reads, by the patterns the flag table's own scan follows.
+  const readsOf = (path) => {
+    const read = new Set();
+    const take = (re) => { for (const t of Object.values(path)) for (const m of t.matchAll(re)) read.add(m[1]); };
+    take(/\bargs\.flags\.([A-Za-z_]\w*)/g);
+    take(/\bargs\.flags\[\s*['"`]([^'"`]+)['"`]\s*\]/g);
+    take(/\bargs\.repeated\??\.([A-Za-z_]\w*)/g);
+    take(/\bargs\.repeated\[\s*['"`]([^'"`]+)['"`]\s*\]/g);
+    take(/\b(?:numFlag|from)\(\s*['"`]([^'"`]+)['"`]/g);
+    take(/\bfilterBy\([^,()]+(?:\([^()]*\))?,\s*['"`]([^'"`]+)['"`]\s*\)/g);
+    for (const t of Object.values(path)) for (const m of t.matchAll(/for \(const \[flag, key\] of (\[\[[^\n]*\]\])\)/g)) for (const n of m[1].matchAll(/\[\s*'([^']+)'\s*,/g)) read.add(n[1]);
+    return read;
+  };
+  const toy = '\n  layouts(args) {\n    const s = commonSetup(args);\n    const wide = widenSearch(s.engine, args);\n'
+    + '    const width = Number(searchWidth(args) ?? args.flags.restarts);\n    const deep = deepen(Math.max(0, Number(String(s.level))), args);\n  },\n'
+    + '\nfunction commonSetup(args) {\n  return pointsFlag(args) + Number(args.flags.level);\n}\n'
+    + '\nfunction pointsFlag(args) {\n  return args.flags[\'talent-points\'];\n}\n'
+    + '\nfunction widenSearch(engine, args) {\n  return args.flags.all ? engine : null;\n}\n'
+    + '\nfunction searchWidth(args) {\n  return args.flags.stars;\n}\n'
+    + '\nfunction deepen(level, args) {\n  return args.flags.rank ? level : 0;\n}\n'
+    + '\nfunction elsewhere(args) {\n  return args.flags.verbose;\n}\n';
+  ok('premise: the walk follows the arguments from the command into a helper of a helper, into one handed them after another argument - one nesting calls three deep included - and into one inside another call, and reads no function the run does not hand them to',
+    [...readsOf(walk(toy))].sort().join() === 'all,level,rank,restarts,stars,talent-points', [...readsOf(walk(toy))].join());
+  const path = walk(src);
+  const opened = ['layouts', 'applyQuestlog', 'commonSetup', 'readBuildFile', 'readImport', 'loadBuild', 'parseWeights', 'engineOptions'];
+  ok('premise: the walk opens each function a layouts run is known to read its flags in, and finds it in bin/bench.mjs',
+    opened.every((k) => (path[k] ?? '').length > 100), Object.entries(path).map(([k, t]) => `${k} ${t.length}`).join(', '));
+  const read = readsOf(path);
+  const known = ['class', 'level', 'build', 'questlog', 'import', 'fight', 'target-health', 'weight', 'drops', 'profile-peak', 'main', 'restarts', 'out'];
+  ok('premise: the scan finds flags a layouts run is known to read', known.every((n) => read.has(n)), known.filter((n) => !read.has(n)).join(', '));
+  const unplaced = [...read].filter((n) => !Object.hasOwn(LAYOUTS_FLAGS, n)).sort();
+  ok('every flag read on the way to a layouts run is placed in LAYOUTS_FLAGS (src/checkpoint.mjs) - a new one fails here until it is held at a path or said to be outside',
+    unplaced.length === 0, unplaced.join(', '));
+  const names = Object.keys(LAYOUTS_FLAGS);
+  const kinds = (e) => ['held', 'outside', 'inert'].filter((k) => e[k] !== undefined);
+  const malformed = names.filter((n) => {
+    const e = LAYOUTS_FLAGS[n];
+    const [k, more] = kinds(e);
+    return !(Object.hasOwn(FLAGS, n) && !FLAGS[n].alias) || !k || more !== undefined
+      || (k === 'held' ? !(typeof e.held === 'string' && /^(settings|depth)\.[\w.]+$/.test(e.held)) : !(typeof e[k] === 'string' && e[k].length > 15));
+  });
+  ok('...and every entry is a flag of the table, either held at a path of the record\'s settings or depth, or outside it with a reason, or inert with a reason',
+    malformed.length === 0, malformed.join(', '));
+  // An entry held or outside that nothing on the way reads is a flag gone, or
+  // a read moved into a function this scan does not open - either way the
+  // check above has lost its reach.
+  const unread = names.filter((n) => LAYOUTS_FLAGS[n].inert === undefined && !read.has(n));
+  ok('...and every entry held or outside is read on the way, so the scan still reaches every function that reads one', unread.length === 0, unread.join(', '));
+  // An inert entry is one no layouts run reads: read on the way, it could
+  // move a pair's number, and it is held - or outside, with why.
+  const inertRead = names.filter((n) => LAYOUTS_FLAGS[n].inert !== undefined && read.has(n));
+  ok('...and no inert entry - one another command reads for what it prints, how it exits or where it serves - is read on the way', inertRead.length === 0, inertRead.join(', '));
+  // Any other flag given: kept as typed.
+  const given = { flags: { class: 'mage', level: '28', top: '5', 'new-flag': 'A', verbose: true }, repeated: { pin: ['chest=X', 'neck=Y'], weight: ['dps=1'] } };
+  ok('a flag the table does not place - one added to the bench later - is kept as typed, a repeated one as its list in order, and a placed one is not, nor an inert one (--verbose)',
+    JSON.stringify(flagsBeyond(given, LAYOUTS_FLAGS)) === JSON.stringify({ top: '5', 'new-flag': 'A', pin: ['chest=X', 'neck=Y'] }),
+    JSON.stringify(flagsBeyond(given, LAYOUTS_FLAGS)));
+  const ids = { cdbSha: '045f0d27aa', bootSha: 'e9fff3f5bb', levelsSha: 'cc11', tree: 'd60bcbdb' };
+  const typed = (v) => runRecord({ ...ids, settings: { level: 28, flags: flagsBeyond({ flags: { 'new-flag': v } }, LAYOUTS_FLAGS) }, depth: { restarts: 3 } });
+  ok('...so two values of it are two runs, in two folders, and one value the same run', staleReasons({ run: typed('A') }, typed('B')).map((r) => r.key).join() === 'settings.flags.new-flag'
+    && runKey(typed('A')) !== runKey(typed('B')) && staleReasons({ run: typed('A') }, typed('A')).length === 0);
+  // --verbose is a Common flag of the help: added when a sweep is resumed, it
+  // sent the sweep to a new folder to compute every pair again.
+  const given2 = (flags) => runRecord({ ...ids, settings: { level: 28, flags: flagsBeyond({ flags }, LAYOUTS_FLAGS) }, depth: { restarts: 1 } });
+  ok('...while --verbose, --all, --check, --open, --port and --host keep the run and its folder - and --top, which another command searches by, does not',
+    ['verbose', 'all', 'check', 'open', 'port', 'host'].every((n) => LAYOUTS_FLAGS[n]?.inert !== undefined
+      && runKey(given2({ class: 'Warrior', [n]: n === 'port' ? '8080' : true })) === runKey(given2({ class: 'Warrior' }))
+      && staleReasons({ run: given2({ class: 'Warrior' }) }, given2({ class: 'Warrior', [n]: true })).length === 0)
+    && runKey(given2({ class: 'Warrior', top: '5' })) !== runKey(given2({ class: 'Warrior' })));
+} catch (e) { crashed(e); }
+
+// The command itself, on a cheap pair this install offers: an August-shaped
+// file seeded in --out is computed again and written over under this run's
+// record; that answer, put where the default folder is, resumes, beside the
+// file of a "previous build" that differs in its level files only, which is
+// left alone in a folder of its own; a file that searched harder than asked
+// resumes too; another run's file of a pair this run cannot compute is said
+// to be left, not written over; a file cut short is not called another
+// run's; a folder the ranking cannot be written in stops the sweep before it
+// starts; and a pair whose file cannot be written is ranked, marked and said.
+// Two sweeps compute: one pair at 20 s, two at 5 s.
+group('bench layouts: a pair file that cannot stand for this run\'s answer is computed again and written over - another run\'s only where its record says so - or, when its pair cannot be computed, left and said so; one that cannot be written is ranked, marked and said, exit 1; this run\'s resumes; and the default folder is named by the run, so another build\'s is never written over');
+if (on) try {
+  const { statSync } = await import('node:fs');
+  const dir = mkdtempSync(join(tmpdir(), 'bench-layouts-'));
+  const bench = (...args) => spawnSync(process.execPath, [fileURLToPath(new URL('../bin/bench.mjs', import.meta.url)), ...args],
+    { cwd: dir, encoding: 'utf8', env: { ...process.env, NO_COLOR: '1' }, timeout: 600_000 });
+  const lines = (r, re) => r.stdout.split('\n').filter((l) => re.test(l)).join(' | ');
+  try {
+    const { runKey, LAYOUTS_FLAGS } = await import('../src/checkpoint.mjs');
+    const { modelTreeHash } = await import('../src/rate-record.mjs');
+    const repoRoot = fileURLToPath(new URL('..', import.meta.url));
+    // The pair is read from the install, as the sweep reads it: a weapon id
+    // written here turns this group red on the patch that renames or gates
+    // it, for no fault of a resume. Two-handed weapons with a kit of their
+    // own are the cheap pair: one slow weapon swings, and no offhand is
+    // searched beside it (a pair of dual swords and an axe took twice as
+    // long). Where the install offers none, any other pair does.
+    const warrior = cat.classes.find((c) => c.unit === 'Warrior');
+    const offered = (slot) => (warrior ? cat.candidates(slot, { aptitude: warrior.aptitude, charLevel: K.maxLevel, rarityRoll: true }) : []).map((c) => c.item);
+    const kit = (it) => (it.skills ?? []).length > 1;
+    const pick = (list, not) => list.find((it) => it.id !== not && cat.handednessOf(it) === 'THWeapon' && kit(it))
+      ?? list.find((it) => it.id !== not && !cat.allowsOffhand(it) && kit(it)) ?? list.find((it) => it.id !== not);
+    const mains = offered('Slot_Weapon1');
+    const W1 = pick(mains)?.id;
+    const W2 = pick(offered('Slot_Weapon2'), W1)?.id;
+    if (!W1 || !W2) throw new Error(`this install offers a Warrior at level ${K.maxLevel} no (mainhand, arsenal) pair to sweep: ${mains.length} mainhands`);
+    const only = (id) => `^${id.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}$`;
+    // --top is bench weapons' flag: layouts does not read it, the table does
+    // not place it, and given here it stands for a flag added to the bench
+    // later, which the record must keep as typed.
+    const sweep = ['layouts', '--class', 'Warrior', '--main', only(W1), '--arsenal', only(W2), '--restarts', '1', '--lookahead', '0', '--fight', '20', '--show', '0',
+      '--top', '5'];
+    const pair = `${W1}__${W2}.json`;
+    const readJson = (p) => (existsSync(p) ? JSON.parse(readFileSync(p, 'utf8')) : null);
+    mkdirSync(join(dir, 'out'));
+    writeFileSync(join(dir, 'out', pair), JSON.stringify({ version: '0.2.0', cdbSha: 'b7a48efb20f2', bootSha: '90b98741', goal: 'dps', level: 25, restarts: 3,
+      main: W1, arsenal: W2, score: 545.11, metrics: { dps: 545.11 }, build: { class: 'Warrior', level: 25, gear: {}, talents: {} } }));
+    const first = bench(...sweep, '--out', 'out');
+    const env1 = readJson(join(dir, 'out', pair));
+    const index1 = readJson(join(dir, 'out', 'index.json'));
+    ok('a sweep says before it starts that a file in its folder cannot stand for its answer - computed under another run - and why',
+      first.status === 0 && /1 pair file in out\/ cannot stand for this run's answer, and will be computed again:/.test(first.stdout)
+        && /computed under another run: it records no run it was computed under - written by bench 0\.2\.0 on cdb b7a48efb/.test(first.stdout),
+      `exit ${first.status} (${pair}): ${lines(first, /another run|records no run/)} ${first.stderr.slice(-400)}`);
+    ok('...computes it again instead of resuming it, and says so under the table', /1 of 1 pairs legal, 1 computed again over another run's file/.test(first.stdout)
+      && !/resumed from/.test(first.stdout), lines(first, /pairs legal/));
+    ok('...and writes over it: this run\'s number, under this run\'s record - the install\'s data, the model\'s code, the settings typed, the restarts searched',
+      env1?.score > 0 && env1.score !== 545.11 && env1.run?.v === 1 && env1.run.cdbSha === cdb.meta.cdbSha && env1.run.bootSha === cdb.meta.bootSha
+        && /^[0-9a-f]{64}$/.test(env1.run.levelsSha ?? '') && env1.run.code === modelTreeHash(repoRoot) && /^[0-9a-f]{16}$/.test(env1.run.tree ?? '')
+        && env1.run.depth?.restarts === 1
+        && env1.run.settings?.fight?.seconds === 20 && env1.run.settings.fight.lookahead === 0 && env1.run.settings.base?.class === 'Warrior'
+        && env1.run.settings.goal === 'dps', JSON.stringify(env1?.run ?? null).slice(0, 600));
+    // Where the table says each flag is held, the record holds something -
+    // null included - and the one flag it does not place is there as typed.
+    const has = (obj, p) => {
+      let o = obj;
+      for (const k of p.split('.')) {
+        if (o === null || typeof o !== 'object' || !Object.hasOwn(o, k)) return false;
+        o = o[k];
+      }
+      return true;
+    };
+    const missing = Object.entries(LAYOUTS_FLAGS).filter(([, w]) => w.held && !has(env1?.run, w.held)).map(([n, w]) => `--${n} at ${w.held}`);
+    ok('every path LAYOUTS_FLAGS holds a flag at is in the record the sweep wrote', !!env1?.run && missing.length === 0, missing.join(', '));
+    ok('...and a flag it does not place, given to the sweep, is in it as typed - the flags it places are not', !Object.hasOwn(LAYOUTS_FLAGS, 'top')
+      && JSON.stringify(env1?.run?.settings?.flags) === JSON.stringify({ top: '5' }), JSON.stringify(env1?.run?.settings?.flags));
+    ok('...and the index ranks it under the same record', !!index1?.run && JSON.stringify(index1.run) === JSON.stringify(env1?.run)
+      && index1.pairs?.[0]?.score === env1.score && index1.pairs[0].restarts === 1, JSON.stringify(index1?.pairs?.[0] ?? null).slice(0, 300));
+
+    // The default folder. This run's answer is put where its name says; a
+    // "previous build" - the same data.cdb, other level files, a score of its
+    // own - sits in the folder its run is named by, and in the one a name by
+    // data.cdb alone gave both.
+    const home = `bench-layouts-Warrior-dps-${runKey(env1?.run)}`;
+    const before = { ...env1, score: 999.9, run: { ...env1?.run, levelsSha: '1'.repeat(64) } };
+    const elsewhere = [`bench-layouts-Warrior-dps-${runKey(before.run)}`, `bench-layouts-Warrior-dps-${cdb.meta.cdbSha.slice(0, 8)}`];
+    for (const d of [home, ...elsewhere]) mkdirSync(join(dir, d));
+    writeFileSync(join(dir, home, pair), JSON.stringify(env1, null, 2));
+    for (const d of elsewhere) writeFileSync(join(dir, d, pair), JSON.stringify(before, null, 2));
+    const second = bench(...sweep);
+    ok('with no --out the sweep goes to bench-layouts-<class>-<goal>-<run>/, <run> named by its record less code and restarts, and resumes this run\'s file there',
+      second.status === 0 && second.stdout.includes(`reports land in ${home}/ (named by this run's game files and settings`)
+        && /1 of 1 pairs resume from .*, computed under this same run/.test(second.stdout) && /1 of 1 pairs legal, 1 resumed from/.test(second.stdout)
+        && !/computed again/.test(second.stdout), `exit ${second.status}: ${lines(second, /land in|resume|again/)}`);
+    ok('...while the previous build\'s file - same data.cdb, other level files - is left as it was, in a folder of its own and in the one data.cdb alone named',
+      elsewhere.every((d) => readFileSync(join(dir, d, pair), 'utf8') === JSON.stringify(before, null, 2) && !existsSync(join(dir, d, 'index.json')))
+        && readdirSync(dir).filter((n) => n.startsWith('bench-layouts-')).sort().join() === [home, ...elsewhere].sort().join(),
+      readdirSync(dir).join(', '));
+    // Written on another checkout of the same model code - the suite or a
+    // tool changed since - and searched harder than asked.
+    writeFileSync(join(dir, home, pair), JSON.stringify({ ...env1, run: { ...env1.run, tree: '0'.repeat(16), depth: { restarts: 4 } } }));
+    const third = bench(...sweep);
+    const index3 = readJson(join(dir, home, 'index.json'));
+    ok('a file that searched with more restarts than asked resumes - written on another tree of the same model code too - and the index says how many it searched with',
+      third.status === 0 && /1 resumed from/.test(third.stdout) && index3?.pairs?.[0]?.restarts === 4 && index3.pairs[0].score === env1.score,
+      `${lines(third, /resume|again/)} ${JSON.stringify(index3?.pairs?.[0] ?? null).slice(0, 200)}`);
+
+    // A pair this run cannot compute writes nothing, so another run's file of
+    // it is not "written over": it was announced so and stayed as it was. A
+    // base whose stat profile this install does not have makes the search
+    // throw at once, on the same pair.
+    const august = JSON.stringify({ version: '0.2.0', cdbSha: 'b7a48efb20f2', main: W1, arsenal: W2,
+      score: 545.11, build: { class: 'Warrior', level: 25, gear: {} } });
+    mkdirSync(join(dir, 'left'));
+    writeFileSync(join(dir, 'left', pair), august);
+    writeFileSync(join(dir, 'no-such-profile.json'), JSON.stringify({ class: 'Warrior', level: 28, profile: 'NoSuchProfile' }));
+    const fourth = bench('layouts', '--build', 'no-such-profile.json', '--main', only(W1), '--arsenal', only(W2), '--restarts', '1', '--lookahead', '0',
+      '--fight', '20', '--show', '0', '--out', 'left');
+    const pairRe = pair.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+    ok('another run\'s file of a pair this run cannot compute is announced as one that will be computed again, then listed after the sweep as left as it was, with why',
+      fourth.status === 0 && /1 pair file in left\/ cannot stand for this run's answer, and will be computed again:/.test(fourth.stdout)
+        && /computed under another run: it records no run/.test(fourth.stdout)
+        && /0 of 1 pairs legal, /.test(fourth.stdout) && /1 pair file in left\/ is left as it was: its pair could not be computed on this run/.test(fourth.stdout)
+        && new RegExp(`${pairRe} - unknown profile "NoSuchProfile"`).test(fourth.stdout) && !/written over|computed again over/.test(fourth.stdout),
+      `exit ${fourth.status}: ${lines(fourth, new RegExp(`another run|legal|left as|${pairRe}`))} ${fourth.stderr.slice(-300)}`);
+    ok('...and it is: the file is byte for byte the one that was there', readFileSync(join(dir, 'left', pair), 'utf8') === august);
+
+    // A file cut short - what a crash or a Ctrl+C while it was written
+    // leaves - holds no answer for its pair, and says nothing of whose run
+    // it was: it is not called another run's. (The same throwing base, so
+    // nothing is computed.)
+    const cut = readFileSync(join(dir, home, pair), 'utf8').slice(0, 300);
+    mkdirSync(join(dir, 'cut'));
+    writeFileSync(join(dir, 'cut', pair), cut);
+    const fifth = bench('layouts', '--build', 'no-such-profile.json', '--main', only(W1), '--arsenal', only(W2), '--restarts', '1', '--lookahead', '0',
+      '--fight', '20', '--show', '0', '--out', 'cut');
+    ok('a pair file cut short is announced as one that cannot stand for this run\'s answer because it does not read as JSON - not as another run\'s',
+      fifth.status === 0 && /1 pair file in cut\/ cannot stand for this run's answer, and will be computed again:/.test(fifth.stdout)
+        && /^ +1  it does not read as JSON$/m.test(fifth.stdout) && !/computed under another run|over another run's file/.test(fifth.stdout)
+        && readFileSync(join(dir, 'cut', pair), 'utf8') === cut,
+      `exit ${fifth.status}: ${lines(fifth, /stand for|read as JSON|another run's|under another run|legal/)} ${fifth.stderr.slice(-300)}`);
+
+    // A folder the sweep cannot write its ranking in stops it before any
+    // pair is computed, with a sentence - not hours later.
+    mkdirSync(join(dir, 'nowrite', 'index.json'), { recursive: true });
+    const sixth = bench(...sweep, '--out', 'nowrite');
+    ok('a sweep whose index.json cannot be written stops before it computes anything, saying which file and why, exit 1',
+      sixth.status === 1 && /index\.json cannot be written \(EISDIR\) - a sweep writes its ranking there as it goes/.test(sixth.stderr)
+        && !existsSync(join(dir, 'nowrite', pair)) && !/pairs legal/.test(sixth.stdout), `exit ${sixth.status}: ${sixth.stderr.slice(-300)}`);
+
+    // Two pairs in one sweep, each over a file that holds no answer for it.
+    // One file is cut short: computed again and written, and counted as such
+    // - not as another run's. Where the other's file goes a folder stands,
+    // so its file cannot be written (EISDIR on every system, an
+    // administrator's too - a read-only file, a full disk or a scanner
+    // holding the file fail the same write): that pair is computed and
+    // ranked all the same, marked not saved in index.json, given whole by
+    // --json from memory, listed with why, and the run exits 1. Before, the
+    // write failed inside the search's catch, and the pair dropped out of the
+    // ranking as one its class cannot hold, with exit 0.
+    const W3 = pick(offered('Slot_Weapon2').filter((it) => it.id !== W2), W1)?.id;
+    if (!W3) throw new Error(`this install offers a Warrior a single arsenal beside ${W1}`);
+    const [heldPair, cutPair] = [pair, `${W1}__${W3}.json`];
+    mkdirSync(join(dir, 'held', heldPair), { recursive: true });
+    writeFileSync(join(dir, 'held', cutPair), readFileSync(join(dir, home, pair), 'utf8').slice(0, 300));
+    const held = bench('layouts', '--class', 'Warrior', '--main', only(W1), '--arsenal', `^(?:${only(W2).slice(1, -1)}|${only(W3).slice(1, -1)})$`,
+      '--restarts', '1', '--lookahead', '0', '--fight', '5', '--show', '0', '--out', 'held', '--json', 'held.json');
+    const heldIndex = readJson(join(dir, 'held', 'index.json'));
+    const heldJson = readJson(join(dir, 'held.json'));
+    const heldRe = heldPair.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+    ok('premise: the sweep took both pairs, and said before it started that neither file stands for its answer - one cannot be read, one is cut short - and that neither is another run\'s',
+      /2 pair files in held\/ cannot stand for this run's answer, and will be computed again:/.test(held.stdout)
+        && /^ +1  it cannot be read \(EISDIR\)$/m.test(held.stdout) && /^ +1  it does not read as JSON$/m.test(held.stdout)
+        && !/computed under another run/.test(held.stdout), `exit ${held.status}: ${lines(held, /stand for|read|another run|legal/)} ${held.stderr.slice(-300)}`);
+    ok('a pair whose file cannot be written is ranked all the same and said, as it happens and after the sweep, with why - and the run exits 1',
+      held.status === 1 && /2 of 2 pairs legal/.test(held.stdout) && new RegExp(`${heldRe} could not be written \\(EISDIR\\) - the pair is ranked all the same`).test(held.stdout)
+        && /1 pair file in held\/ could not be written: its pair is ranked above, and marked not saved in index\.json/.test(held.stdout)
+        && new RegExp(`^ +${heldRe} - EISDIR$`, 'm').test(held.stdout) && /every layout but the 1 not saved is in held\//.test(held.stdout),
+      `exit ${held.status}: ${lines(held, /written|legal|saved/)} ${held.stderr.slice(-300)}`);
+    const unsaved = heldIndex?.pairs?.find((r) => r.arsenal === W2);
+    const saved = heldIndex?.pairs?.find((r) => r.arsenal === W3);
+    ok('...marked so in index.json - no file, saved false, a score - and given whole in --json, from memory',
+      heldIndex?.pairs?.length === 2 && unsaved?.saved === false && unsaved.file === null && unsaved.score > 0 && saved?.saved === undefined
+        && typeof saved?.file === 'string' && saved.file.endsWith(cutPair)
+        && heldJson?.pairs?.length === 2 && heldJson.pairs.some((p) => p.main === W1 && p.arsenal === W2 && p.score === unsaved.score && !!p.build && p.run?.code === env1.run.code),
+      JSON.stringify(heldIndex?.pairs ?? null).slice(0, 400));
+    ok('...while the pair over a file cut short is written, and counted as computed again over a file that held no answer for its pair - not another run\'s',
+      /1 computed again over a file that held no answer for its pair/.test(held.stdout) && !/over another run's file/.test(held.stdout)
+        && readJson(join(dir, 'held', cutPair))?.arsenal === W3 && statSync(join(dir, 'held', heldPair)).isDirectory(),
+      lines(held, /pairs legal/));
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+} catch (e) { crashed(e); }
+
 // --- a cooldown whose payload is a timed buff is a CAST ---------------------
 // `passive` is the bucket for things that are simply true. A skill you press
 // does not belong in it, however little damage it does: the fight never casts a
@@ -29313,6 +29750,85 @@ if (on) try {
     && /^--note is read by `bench submit` and `bench update` only, and `bench verify` would ignore it/m.test(v.stderr), v.stderr.trim());
   const s = bench('sheet', '--class', 'Mage', '--send');
   ok('...and a flag bench submit alone reads still names it alone', s.status !== 0 && /^--send is read by `bench submit` only, and `bench sheet` would ignore it/m.test(s.stderr), s.stderr.trim());
+} catch (e) { crashed(e); }
+
+// --- the help: each flag once in its section, and no reference to nothing ------
+// `bench --help` defined --talent-points twice in Common flags, with two
+// defaults ("the full allowance" and "the full 16"), and sent the reader to
+// "see )" for how a rarity cap is derived. The table check above passed both:
+// every name it printed was a flag. A section defines each flag once, and a
+// cross-reference names something.
+group('the help defines each flag once in a section, and every cross-reference in it names something');
+if (on) try {
+  const help = spawnSync(process.execPath, [fileURLToPath(new URL('../bin/bench.mjs', import.meta.url)), '--help'],
+    { encoding: 'utf8', env: { ...process.env, NO_COLOR: '1' }, timeout: 120_000 }).stdout.replace(/\r\n/g, '\n');
+  const flat = (text) => text.replace(/\n[ \t]+/g, ' ');
+  // A section opens at a line in column 0. A DEFINITION is a line that opens,
+  // two spaces in, with the flag(s) it defines followed by two spaces or more
+  // (its description), by the end of the line, or by a placeholder - one in
+  // brackets or one in capitals: `--talent-points <n>`, `--class, --level`,
+  // `--zip [<file>]`, `--rank N`, `--level=<n>`. A flag shown in use
+  // (`--pin chest=Chest_...`, `--no-augment weapon1`) is an example.
+  const DEFINITION = /^ {2}(-{1,2}[A-Za-z][\w-]*(?:=\S*)?(?:, *-{1,2}[A-Za-z][\w-]*(?:=\S*)?)*)(?= {2,}|$| +(?:<|\[|[A-Z][A-Z0-9_]*(?!\w)))/;
+  const definedTwice = (text) => {
+    const twice = [];
+    let section = '', seen = new Map();
+    for (const line of text.split('\n')) {
+      if (/^\S/.test(line)) { section = line; seen = new Map(); continue; }
+      const m = DEFINITION.exec(line);
+      if (!m) continue;
+      for (const name of m[1].split(/, */).map((x) => x.split('=')[0]).filter((x) => x.startsWith('--'))) {
+        if (seen.has(name)) twice.push(`${section}: ${name} - "${seen.get(name)}" and "${line.trim()}"`);
+        else seen.set(name, line.trim());
+      }
+    }
+    return twice;
+  };
+  // Read across the wrapped lines: a "see" that names nothing - a closing
+  // bracket after it (`see )`, `(see: )`), or a dash's "- see" that ends its
+  // clause (`derived - see.`) - a "see bench" that has lost its command
+  // (`see bench )`, or a code span holding bench alone), an empty pair of
+  // brackets, or an empty code span. "what you see." and "(see: bench rarity)" are prose,
+  // not gaps.
+  const emptyRefs = (text) => {
+    const one = flat(text);
+    return [...one.matchAll(/\bsee\s*:?\s*[)\]]|(?:^|\s)-\s*see\s*(?::\s*)?(?:[.,;)\]]|$)|\bsee\s*:?\s*`?bench`?\s*(?:[)\].,;:]|$)|\(\s*\)|\[\s*\]|``/gm)]
+      .map((m) => one.slice(Math.max(0, m.index - 50), m.index + m[0].length + 2));
+  };
+  // The command each "see bench" names, '' where it names none.
+  const seeBenchOf = (text) => [...flat(text).matchAll(/\bsee\s*:?\s*`?bench\b`?(?:\s*([a-z][a-z-]*))?/g)].map((m) => m[1] ?? '');
+  // Premise: the checks find what they are for, in a help that has it, and
+  // nothing in one that has none.
+  const bad = 'Common flags\n  --a <n>     one\n  --a <n>     two\n  --pin x=1   an example\n  --pin y=2   another\n  --b         a cap (default: derived - see )\n'
+    + '  --rank <n>  a rank\n  --rank N    the same flag again, its placeholder in capitals\n  --level=<n>   three\n  --level=<n>   four\n'
+    + '  --no-augment weapon1   an example\n  --no-augment weapon2   another\n';
+  ok('premise: a flag defined twice in a section is found, whatever its placeholder is written as, and a flag shown in use twice is not',
+    definedTwice(bad).map((t) => /: (--[\w-]+) - /.exec(t)?.[1]).join() === '--a,--rank,--level', JSON.stringify(definedTwice(bad)));
+  const prose = 'Common flags\n  --c         what you see.\n  --d         a cap (see: bench rarity)\n  --e         derived - see bench rarity, or\n'
+    + '              derived - see.\n';
+  ok('premise: a "see" that names nothing is found - before a closing bracket, or a dash\'s that ends its clause - and "what you see.", "(see: bench rarity)" and "- see bench rarity" are not',
+    emptyRefs(bad).length === 1 && /see \)/.test(emptyRefs(bad)[0]) && emptyRefs(prose).length === 1 && /derived - see\./.test(emptyRefs(prose)[0]),
+    JSON.stringify([emptyRefs(bad), emptyRefs(prose)]));
+  const noName = 'Common flags\n  --f         a cap (default: derived per slot - see bench )\n  --g         a list (see `bench`)\n'
+    + '  --h         a rank (see `bench rarity`, or see: bench rarity)\nCommands\n  bench rarity  the rarities\n';
+  ok('premise: a "see bench" that names no command is found - before a bracket, or with its code span closed on bench alone - and "see `bench rarity`" and "see: bench rarity" are not',
+    emptyRefs(noName).length === 2 && /see bench \)/.test(emptyRefs(noName)[0]) && /see `bench`\)/.test(emptyRefs(noName)[1])
+      && JSON.stringify(seeBenchOf(noName)) === JSON.stringify(['', '', 'rarity', 'rarity']), JSON.stringify([emptyRefs(noName), seeBenchOf(noName)]));
+  const twice = definedTwice(help);
+  ok('no section of the help defines a flag twice', twice.length === 0, twice.join(' | '));
+  ok('...while a section of its own may restate one with what it means there (--game, --json)',
+    (help.match(/^ {2}--game <path>/gm) ?? []).length >= 2 && (help.match(/^ {2}--json </gm) ?? []).length >= 2);
+  const gaps = emptyRefs(help);
+  ok('no cross-reference in the help is empty', gaps.length === 0, gaps.join(' | '));
+  const commands = new Set([...help.matchAll(/^ {2}bench ([a-z]+) /gm)].map((m) => m[1]));
+  const seeBench = seeBenchOf(help);
+  ok('every "see bench" names a command the help lists', seeBench.length > 0 && seeBench.every((c) => commands.has(c)),
+    `${seeBench.map((c) => c || '(none)').join(', ')} - of ${[...commands].join(', ')}`);
+  ok('--talent-points is defined once, and its default is no frozen number', (help.match(/^ {2}--talent-points /gm) ?? []).length === 1
+    && !/^ {2}--talent-points [^\n]*\d+\)/m.test(help));
+  const one = flat(help);
+  ok('--game says what is read without it: FAREVER_DIR, then the install remembered in .cache/game-path.txt',
+    /--game <path>\s+the Farever install/.test(one) && one.includes('FAREVER_DIR') && one.indexOf('FAREVER_DIR') < one.indexOf('.cache/game-path.txt'));
 } catch (e) { crashed(e); }
 
 // --- the patch-day smoke gate ------------------------------------------------------
@@ -34001,6 +34517,291 @@ if (on) try {
   }
 } catch (e) { crashed(e); }
 
+// --- a pointer in the tree leads to something in the tree -------------------------
+// A pointer a clone cannot follow is a broken one. Committed docs and a test
+// cited scripts and a design note kept in the git-ignored scratch folder -
+// there on one machine, in no clone and no download - docs/MODEL.md linked to
+// a heading since renamed, and ui/API.md named a script by its path on one
+// machine's drive. Held here, over everything the repository holds: every
+// relative link of every Markdown document leads to a file git tracks and,
+// with an #anchor, to a heading that file has; no committed file names a path
+// in the scratch folder (whose name is put together below, so that this file
+// does not hold it whole); and no committed file - a document, the code, a
+// header of a vendored file - names a path on one machine: a drive path other
+// than a Steam library's or Windows' Program Files, the kinds its reader has
+// too, or a user's home folder in any of the spellings listed below.
+//
+// What is known wrong today is named in KNOWN, file by file, until its
+// document is fixed; a path that is a sample, not a pointer, in SAMPLES. An
+// entry of either that no longer applies fails the check, so neither list can
+// outlive its reason.
+group('a link in the docs leads to a file git tracks and a heading it has, and no committed file points into the ignored scratch folder or names a path on one machine\'s drive');
+if (on) try {
+  const root = fileURLToPath(new URL('..', import.meta.url));
+  const git = spawnSync('git', ['ls-files'], { cwd: root, encoding: 'utf8' });
+  const tracked = git.status === 0 ? new Set(git.stdout.split('\n').filter(Boolean)) : null;
+  const isTracked = (rel) => (tracked ? tracked.has(rel) || [...tracked].some((f) => f.startsWith(`${rel}/`)) : existsSync(join(root, rel)));
+  // Every file the checks read: what git tracks or, with no git, what the
+  // folders hold less what the bench and its tools write there.
+  const walked = [];
+  const walk = (rel) => {
+    for (const e of readdirSync(join(root, rel || '.'), { withFileTypes: true })) {
+      const at = rel ? `${rel}/${e.name}` : e.name;
+      if (!e.isDirectory()) { walked.push(at); continue; }
+      if (!['node_modules', 'dist', 'out'].includes(e.name) && !/^bench-/.test(e.name) && (!e.name.startsWith('.') || e.name === '.github')) walk(at);
+    }
+  };
+  if (!tracked) walk('');
+  const files = (tracked ? [...tracked] : walked).filter((f) => existsSync(join(root, f))).sort();
+  // The documents held to it: every Markdown file the repository holds -
+  // README.md, CHANGELOG.md, docs/*.md and ui/*.md, all shipped in the
+  // download - found, not listed, so a new one is held from its first commit.
+  const DOCS = files.filter((f) => f.endsWith('.md'));
+  const KNOWN = [
+    // The heading it links to is now "What the capture settled (2026-10-13)".
+    { check: 'link', file: 'docs/MODEL.md', names: '#what-the-capture-says-so-far-2026-10-13' },
+    // Two August scripts kept only in the scratch folder of one machine.
+    { check: 'scratch', file: 'docs/ROADMAP.md', names: '_meterbuild.mjs' },
+    { check: 'scratch', file: 'docs/ROADMAP.md', names: '_bakefit.mjs' },
+    // The instrumentation mod, named by its folder on one machine's drive.
+    { check: 'drive', file: 'docs/GROUND-TRUTH.md', names: 'farever-hlx' },
+  ];
+  const used = new Set();
+  const excused = (check, file, text) => {
+    const k = KNOWN.find((x) => x.check === check && x.file === file && text.includes(x.names));
+    if (k) used.add(k);
+    return !!k;
+  };
+  // A heading's anchor as GitHub makes it: lower case, punctuation dropped,
+  // spaces to hyphens, a repeat numbered.
+  const anchorsOf = (text) => {
+    const out = new Set();
+    const seen = new Map();
+    let fence = false;
+    for (const line of text.split(/\r?\n/)) {
+      if (/^\s*```/.test(line)) { fence = !fence; continue; }
+      const h = fence ? null : /^#{1,6}\s+(.*?)\s*#*\s*$/.exec(line);
+      if (!h) continue;
+      const s = h[1].trim().toLowerCase().replace(/<[^>]+>/g, '').replace(/[^\p{L}\p{N}\s_-]/gu, '').replace(/\s/g, '-');
+      const n = seen.get(s) ?? 0;
+      seen.set(s, n + 1);
+      out.add(n ? `${s}-${n}` : s);
+    }
+    return out;
+  };
+  // Every relative link outside code (a fence or a `span`) that leads nowhere.
+  const linkProblems = (rel, text, { follows, anchorsAt }) => {
+    const bad = [];
+    let fence = false;
+    text.split(/\r?\n/).forEach((line, i) => {
+      if (/^\s*```/.test(line)) { fence = !fence; return; }
+      if (fence) return;
+      for (const m of line.replace(/`[^`]*`/g, '').matchAll(/\]\(([^)\s]+)(?:\s+"[^"]*")?\)/g)) {
+        if (/^[a-z][a-z0-9+.-]*:/i.test(m[1])) continue;
+        const [path, anchor] = m[1].split('#');
+        const to = path ? join(rel, '..', decodeURIComponent(path)).replace(/\\/g, '/') : rel;
+        if (path && !follows(to)) { bad.push(`${rel}:${i + 1} ${m[1]} - no such file is tracked`); continue; }
+        if (anchor && to.endsWith('.md') && !anchorsAt(to).has(anchor)) bad.push(`${rel}:${i + 1} ${m[1]} - no such heading`);
+      }
+    });
+    return bad;
+  };
+  // Premise: what is checked is found where it is wrong.
+  const fake = { 'a.md': '# What the capture settled (2026-10-13)\n\n## Two\n## Two\n', 'b.md': '[ok](a.md#what-the-capture-settled-2026-10-13) [ok](a.md#two-1) [ok](#here)\n# Here\n'
+    + '[gone](a.md#what-the-capture-says-so-far-2026-10-13) [gone](notes/x.mjs) `[code](not/a/link)` [web](https://example.invalid/x)\n' };
+  const fakeBad = linkProblems('b.md', fake['b.md'], { follows: (p) => p in fake, anchorsAt: (p) => anchorsOf(fake[p] ?? '') });
+  ok('premise: a renamed heading and a file no clone holds are found; a heading repeated, an anchor of the file itself, code and a web address are not',
+    fakeBad.length === 2 && /says-so-far.*no such heading/.test(fakeBad[0]) && /notes\/x\.mjs.*no such file/.test(fakeBad[1]), JSON.stringify(fakeBad));
+  const inDocs = ['README.md', 'CHANGELOG.md', ...['docs', 'ui'].flatMap((d) => readdirSync(join(root, d)).filter((f) => f.endsWith('.md')).map((f) => `${d}/${f}`))];
+  ok('premise: the documents held to it are every Markdown file there is - README, CHANGELOG, docs/ and ui/', DOCS.length >= inDocs.length && inDocs.every((f) => DOCS.includes(f)),
+    inDocs.filter((f) => !DOCS.includes(f)).join(', '));
+  const texts = new Map();
+  const textOf = (rel) => { if (!texts.has(rel)) texts.set(rel, existsSync(join(root, rel)) ? readFileSync(join(root, rel), 'utf8') : ''); return texts.get(rel); };
+  const bad = DOCS.flatMap((rel) => linkProblems(rel, textOf(rel), { follows: isTracked, anchorsAt: (p) => anchorsOf(textOf(p)) }))
+    .filter((p) => !excused('link', p.slice(0, p.indexOf(':')), p));
+  ok(`every relative link of the ${DOCS.length} documents leads to a tracked file, and every anchor to a heading it has`, bad.length === 0, bad.join(' | '));
+  // Every committed text file: code, tests, the UI, the documents, the model's
+  // records, the workflows and a file with no extension (LICENSE) - every
+  // tracked file but one holding a NUL byte (an image). .gitignore names the
+  // scratch folder to keep it out, the one mention it may have.
+  const TEXTS = files.filter((rel) => !textOf(rel).includes('\0'));
+  const scratch = ['.scr', 'atch/'].join('');
+  const pointers = [];
+  for (const rel of TEXTS) {
+    if (rel === '.gitignore') continue;
+    textOf(rel).split(/\r?\n/).forEach((line, i) => { if (line.includes(scratch) && !excused('scratch', rel, line)) pointers.push(`${rel}:${i + 1}`); });
+  }
+  ok('premise: the scans read the documents, the code, the workflows and a file with no extension, and no image',
+    TEXTS.includes('README.md') && TEXTS.includes('bin/bench.mjs') && TEXTS.some((f) => f.startsWith('.github/')) && TEXTS.includes('LICENSE')
+      && files.some((f) => f.endsWith('.png')) && !TEXTS.some((f) => f.endsWith('.png')));
+  ok('no committed file points into the git-ignored scratch folder', pointers.length === 0, pointers.join(', '));
+  // A path in a committed file is one its reader has too only when it is a
+  // Steam library's (it goes through steamapps) outside a user's folder, or in
+  // Windows' own Program Files, where Steam installs by default. Any other
+  // drive path that names a folder - a checkout, a kept copy of the game, a
+  // user's folder - and a user's home, with or without a path after the name:
+  // on Linux or macOS (/home/<name>, /Users/<name>), as a shell on Windows
+  // spells a drive (/c/users/<name>, /mnt/c/Users/<name>, Cygwin's
+  // /cygdrive/c/Users/<name>), and a Windows user's folder however it is
+  // written - \Users\<name>\ after its drive or with none, behind another
+  // folder (..\Users\<name> or ../Users/<name>), a Steam library in it
+  // included - each in any
+  // case, as Windows and macOS read a path, is one machine's, and ships in the
+  // download as a pointer nobody else can follow: the header of a vendored
+  // file named one. A drive with nothing named after it ("E:\\…" in a sample)
+  // points nowhere, and a placeholder (/home/<you>/) names nobody. A drive
+  // path runs to a quote, a backtick, the line's end or the next drive path on
+  // the line, so a path written beside a Steam library's, after Program Files
+  // or after a sample is read, and excused or found, on its own.
+  const onOneMachine = (text) => [
+    ...[...text.matchAll(/(?<![A-Za-z0-9])[A-Za-z]:[\\/]+\w(?:(?!(?<![A-Za-z0-9])[A-Za-z]:[\\/])[^`"'\n])*/g)].map((m) => m[0])
+      .filter((p) => !/steamapps/i.test(p) && !/^[A-Za-z]:[\\/]+Program Files\b/i.test(p)),
+    ...[...text.matchAll(/(?<![\w~$-]|(?<![.])\.)(?:(?:\/mnt|\/cygdrive)?\/[a-z]\/users|\/home|\/users)\/[^\s\\/`"'<>()[\]{}*]+(?:\/[^`"'\s]*)?/gi)].map((m) => m[0]),
+    ...[...text.matchAll(/(?<![\w$\\])\\+users\\+[^\s\\/`"'<>()[\]{}*]+(?:\\[^`"'\s]*)?/gi)].map((m) => m[0]),
+  ];
+  const premiseFound = onOneMachine('see `D:\\work\\x\\y.mjs` and "E:\\SteamLibrary\\steamapps\\common\\Farever", "game": "E:\\\\…", C:/Program Files (x86)/Steam, /home/<you>/.steam,'
+    + ' `/home/someone/game/captures`, `/c/Users/someone/x.mjs`, https://example.invalid/home/a/b or https://example.invalid/a:b,'
+    + ' `cd /home/someone`, {"dir": "/Users/someone"}, `/c/users/someone/x.mjs`, `\\Users\\someone\\AppData\\Local\\x`, `C:\\Program Files (x86)\\..\\Users\\someone\\x`,'
+    + ' `/mnt/D/USERS/someone/x.mjs`, `\\USERS\\someone\\x`, https://example.invalid/USERS/a/b,'
+    + ' `C:\\Users\\someone\\SteamLibrary\\steamapps\\common\\Farever`, `/cygdrive/c/Users/someone/x.mjs`, `../../Users/someone/x`, `C:/Program Files (x86)/../Users/someone/x`');
+  ok('premise: a drive path to a checkout and a user\'s home folder - with nothing after the name, in a shell\'s spelling or Cygwin\'s, in any case, with no drive, behind .., or holding a Steam library - are found, and a Steam library\'s path, Program Files, an elided path, a placeholder and a web address are not',
+    JSON.stringify(premiseFound) === JSON.stringify(['D:\\work\\x\\y.mjs', '/home/someone/game/captures', '/c/Users/someone/x.mjs', '/home/someone', '/Users/someone', '/c/users/someone/x.mjs',
+      '/mnt/D/USERS/someone/x.mjs', '/cygdrive/c/Users/someone/x.mjs', '/Users/someone/x', '/Users/someone/x', '\\Users\\someone\\AppData\\Local\\x', '\\Users\\someone\\x', '\\USERS\\someone\\x',
+      '\\Users\\someone\\SteamLibrary\\steamapps\\common\\Farever']),
+    JSON.stringify(premiseFound));
+  // A path that is a sample, not a pointer - a test's fixture, a made-up
+  // folder a comment explains with - named file by file by the made-up start
+  // of the paths it stands for, up to a separator: a path is excused only when
+  // it starts there, so a real one that holds a sample's text further on (the
+  // stack line of a real tree named B ends as a fixture's does) is still
+  // found. Each start is put together from two parts, so this list does not
+  // hold it whole and cannot excuse itself.
+  const at = (...parts) => parts.join('');
+  const SAMPLES = [
+    // suite-diff's fixtures: the stack line of a run in each of two made-up trees.
+    { file: 'test/run.mjs', at: at('D:', '/B/test/run.mjs') },
+    { file: 'test/run.mjs', at: at('D:', '/T/test/run.mjs') },
+    // This check's own premise: a checkout, and a user's home spelt each way it finds.
+    { file: 'test/run.mjs', at: at('D:', '\\\\work\\\\x\\\\y.mjs') },
+    { file: 'test/run.mjs', at: at('/home', '/someone') },
+    { file: 'test/run.mjs', at: at('/Users', '/someone') },
+    { file: 'test/run.mjs', at: at('/c/Users', '/someone') },
+    { file: 'test/run.mjs', at: at('/c/users', '/someone') },
+    { file: 'test/run.mjs', at: at('/mnt/D/USERS', '/someone') },
+    { file: 'test/run.mjs', at: at('/cygdrive/c/Users', '/someone') },
+    { file: 'test/run.mjs', at: at('\\\\Users', '\\\\someone') },
+    { file: 'test/run.mjs', at: at('\\\\USERS', '\\\\someone') },
+    // The accented folder a Steam root came back garbled from (the reader's comment).
+    { file: 'src/lib/game.mjs', at: at('C:', '\\Jeux') },
+  ];
+  const sampleOf = (file, p) => SAMPLES.find((x) => x.file === file && p.startsWith(x.at) && /^(?:[\\/:]|$)/.test(p.slice(x.at.length)));
+  const realStack = ['    at file:///C:/', 'Users/other/AppData/Local/Temp/w5', '/B/test/run.mjs:19300:5'].join('');
+  const fixture = ['    at file:///D:', '/B/test/run.mjs:19300:5'].join('');
+  ok('premise: a sample excuses a path that starts with its made-up root, up to a separator, and no other - the stack line of a real tree named B, user\'s folder and all, is found',
+    onOneMachine(fixture).length === 1 && onOneMachine(fixture).every((p) => sampleOf('test/run.mjs', p))
+      && onOneMachine(realStack).length === 2 && onOneMachine(realStack).every((p) => !sampleOf('test/run.mjs', p))
+      && !sampleOf('test/run.mjs', at('/home', '/someone2/x')) && !sampleOf('src/lib/game.mjs', at('/home', '/someone')),
+    JSON.stringify([...onOneMachine(fixture), ...onOneMachine(realStack)].map((p) => [p, !!sampleOf('test/run.mjs', p)])));
+  // A kept copy's path on the line of a Steam library's, before it or after
+  // it, after Program Files or after a sample's stack frame: each is found.
+  const kept = at('D:', '/work/kept-copy');
+  const beside = [
+    `E:/SteamLibrary/steamapps/common/Farever beside ${kept}`,
+    `${kept} beside E:\\SteamLibrary\\steamapps\\common\\Farever`,
+    `C:/Program Files (x86)/Steam and ${kept}`,
+    `${fixture} then at file:///${kept}:7:1`,
+  ].map((line) => onOneMachine(line).filter((p) => !sampleOf('test/run.mjs', p)));
+  ok('premise: a drive path ends where the next one on its line starts, so a path beside a Steam library\'s, after Program Files or after a sample is found',
+    JSON.stringify(beside) === JSON.stringify([[kept], [`${kept} beside `], [kept], [`${kept}:7:1`]]), JSON.stringify(beside));
+  const sampled = new Set();
+  const isSample = (file, p) => {
+    const s = sampleOf(file, p);
+    if (s) sampled.add(s);
+    return !!s;
+  };
+  const drives = [];
+  for (const rel of TEXTS) {
+    textOf(rel).split(/\r?\n/).forEach((line, i) => { for (const p of onOneMachine(line)) if (!excused('drive', rel, p) && !isSample(rel, p)) drives.push(`${rel}:${i + 1} ${p}`); });
+  }
+  ok('no committed file names a path on one machine - a drive path other than a Steam library\'s or Program Files, or a user\'s home folder', drives.length === 0, drives.join(' | '));
+  const gone = KNOWN.filter((k) => !used.has(k)).map((k) => `${k.file} ${k.names} (${k.check})`);
+  ok('...and every known fault named in KNOWN is still there - one fixed is to be dropped from the list', gone.length === 0, gone.join(', '));
+  const unsampled = SAMPLES.filter((s) => !sampled.has(s)).map((s) => `${s.file} ${s.at}`);
+  ok('...and every sample named in SAMPLES is still there - one gone is to be dropped from the list', unsampled.length === 0, unsampled.join(', '));
+} catch (e) { crashed(e); }
+
+// --- an import names what its module exports ----------------------------------------
+// Exports nothing outside their own module read were made private. A name one
+// module stops exporting while another file still imports it fails only when
+// that file is loaded - a tool, a UI check script or a module no group of a
+// filtered run reaches. Held here without loading anything, over every
+// tracked script: each name imported by a relative path, by `import {...}`,
+// a default import or `const {...} = await import(...)`, is exported by the
+// module it names.
+group('every name a file imports from another module of the tree is one that module exports');
+if (on) try {
+  const root = fileURLToPath(new URL('..', import.meta.url));
+  const exportsOf = (src) => {
+    const out = new Set();
+    for (const m of src.matchAll(/^export\s+(?:async\s+)?function\s*\*?\s*([A-Za-z_$][\w$]*)/gm)) out.add(m[1]);
+    for (const m of src.matchAll(/^export\s+(?:const|let|var|class)\s+([A-Za-z_$][\w$]*)/gm)) out.add(m[1]);
+    for (const m of src.matchAll(/^export\s*\{([^}]*)\}/gm)) {
+      for (const n of m[1].split(',')) { const k = n.trim().split(/\s+as\s+/).pop(); if (k) out.add(k); }
+    }
+    if (/^export\s+default\b/m.test(src)) out.add('default');
+    return out;
+  };
+  // files: Map of a path (forward slashes, from the root) to its text.
+  const importProblems = (files) => {
+    const problems = [];
+    let checked = 0;
+    for (const [f, src] of files) {
+      const refs = [];
+      for (const m of src.matchAll(/\bimport\s*\{([^}]*)\}\s*from\s*['"](\.{1,2}\/[^'"]+)['"]/g)) refs.push([m[1], m[2], m.index]);
+      for (const m of src.matchAll(/\b(?:const|let)\s*\{([^}]*)\}\s*=\s*await\s+import\(\s*['"](\.{1,2}\/[^'"]+)['"]\s*\)/g)) refs.push([m[1], m[2], m.index]);
+      for (const m of src.matchAll(/\bimport\s+[A-Za-z_$][\w$]*\s+from\s*['"](\.{1,2}\/[^'"]+)['"]/g)) refs.push(['default', m[1], m.index]);
+      for (const [list, spec, at] of refs) {
+        const target = join(f, '..', spec).split('\\').join('/');
+        const line = src.slice(0, at).split('\n').length;
+        if (!files.has(target)) { problems.push(`${f}:${line} imports ${spec} - no such module is tracked`); continue; }
+        const exported = exportsOf(files.get(target));
+        for (const n of list.split(',').map((x) => x.trim().split(/\s*:\s*|\s+as\s+/)[0].trim()).filter(Boolean)) {
+          checked++;
+          if (!exported.has(n)) problems.push(`${f}:${line} imports ${n} from ${spec} - not exported there`);
+        }
+      }
+    }
+    return { checked, problems };
+  };
+  // The stand-in modules' text is put together so that this file, which the
+  // scan reads too, holds no import statement of theirs.
+  const IMPORT = ['im', 'port'].join('');
+  const fake = importProblems(new Map([
+    ['lib/a.mjs', 'export function one() {}\nexport const two = 2;\nconst three = 3;\nexport { three as four };\nexport default 5;\n'],
+    ['b.mjs', `${IMPORT} {\n  one, two as deux,\n} from './lib/a.mjs';\n${IMPORT} five from './lib/a.mjs';\nconst { four } = await ${IMPORT}('./lib/a.mjs');\n`
+      + `${IMPORT} { three } from './lib/a.mjs';\n${IMPORT} { x } from './lib/gone.mjs';\n${IMPORT} { readFileSync } from 'node:fs';\n`],
+  ]));
+  ok('premise: a name its module does not export, and a module that is not there, are found; an alias, a default, a re-export under another name and a package are not',
+    fake.checked === 5 && fake.problems.join(' | ') === 'b.mjs:6 imports three from ./lib/a.mjs - not exported there | b.mjs:7 imports ./lib/gone.mjs - no such module is tracked',
+    JSON.stringify(fake));
+  const git = spawnSync('git', ['ls-files'], { cwd: root, encoding: 'utf8' });
+  const listed = git.status === 0 ? git.stdout.split('\n') : [];
+  if (!listed.length) {
+    const walk = (rel) => {
+      for (const e of readdirSync(join(root, rel), { withFileTypes: true })) {
+        const at = `${rel}/${e.name}`;
+        if (e.isDirectory()) { if (!['node_modules', 'dist', 'out'].includes(e.name) && !e.name.startsWith('.')) walk(at); } else listed.push(at);
+      }
+    };
+    for (const d of ['src', 'bin', 'tools', 'test', 'ui']) walk(d);
+  }
+  const scripts = new Map(listed.filter((f) => /\.(mjs|js)$/.test(f) && existsSync(join(root, f))).map((f) => [f, readFileSync(join(root, f), 'utf8')]));
+  const real = importProblems(scripts);
+  ok('premise: the scan reads the tree\'s imports - the bench\'s, the suite\'s and the UI\'s', real.checked > 300 && scripts.has('bin/bench.mjs') && scripts.has('ui/web/app.js'),
+    `${real.checked} names in ${scripts.size} files`);
+  ok(`every name a tracked script imports by a relative path is exported by its module (${real.checked} names)`, real.problems.length === 0, real.problems.join(' | '));
+} catch (e) { crashed(e); }
+
 // --- drift: re-anchoring -----------------------------------------------------
 group('drift: re-anchoring rewrites what moved and nothing else');
 if (on) await (async () => { try {
@@ -34945,7 +35746,7 @@ if (on) try {
       && /1 of them provisional/.test(drift.acceptedLines(drift.acceptedStampOf(fpA, pre), null)[0][1]), JSON.stringify(pre.items['unit-changed:U']));
   const text = verifyJson();
   ok('...and an in-game item settles on its own line met against the bar: the figures it was judged on are kept, and the file by its size and sha256 - never its name or its content',
-    settle('unit-changed:U', { evidence: { file: 'C:/somewhere/verify-Someone.json', text } }) === null
+    settle('unit-changed:U', { evidence: { file: join('somewhere', 'verify-Someone.json'), text } }) === null
       && log.items['unit-changed:U'].settled.evidence.sha256.length === 64 && log.items['unit-changed:U'].settled.evidence.bytes === Buffer.byteLength(text)
       && JSON.stringify(log.items['unit-changed:U'].settled.evidence.judged) === JSON.stringify({ lines: [{ id: 'U', hits: 40, liveMean: 100, modelMean: 100.4, verdict: 'met', delta: 0.004, ci: [-0.003, 0.009] }], band: BAR })
       && !JSON.stringify(log.items['unit-changed:U']).includes('somewhere') && !JSON.stringify(log.items['unit-changed:U']).includes('Someone'), JSON.stringify(log.items['unit-changed:U'].settled));
@@ -40461,6 +41262,94 @@ if (on) await (async () => { try {
   }
 } catch (e) { crashed(e); } })();
 
+// --- ui/API.md's meta.accepted is the object acceptedBuild returns ---------------
+// ui/API.md is the UI's contract, and its bootstrap sample spells out
+// `meta.accepted`, which ui/api.mjs hands on as acceptedBuild returns it. A
+// field the function gains left the sample behind without a word; and the
+// sentence above it said `bench update` compares the level files, where it can
+// only once an acceptance has recorded them in the fingerprint and says n/a
+// for them until then. The sample's fields are held to the function's, and the
+// sentence to what `bench update` prints, run as a command.
+group('ui/API.md\'s meta.accepted sample names every field acceptedBuild returns, and says when bench update compares the level files');
+if (on) try {
+  const { cpSync } = await import('node:fs');
+  const repoRoot = fileURLToPath(new URL('..', import.meta.url));
+  const api = readFileSync(join(repoRoot, 'ui', 'API.md'), 'utf8').replace(/\r\n/g, '\n');
+  const server = readFileSync(join(repoRoot, 'ui', 'api.mjs'), 'utf8').replace(/\r\n/g, '\n');
+  // The sample's own fields: the keys at the top level of the object after
+  // `"accepted": null |`, read with its braces counted, so a field holding an
+  // object - written out, or elided as {…} - is one field and the keys inside
+  // it are not; a brace or a key in a string or a // comment does not count.
+  const sampleKeys = (text) => {
+    const at = /"accepted":\s*null\s*\|\s*\{/.exec(text);
+    const keys = [];
+    let depth = 0;
+    for (let i = at ? at.index + at[0].length - 1 : text.length; i < text.length; i++) {
+      const c = text[i];
+      if (c === '/' && text[i + 1] === '/') {
+        i = text.indexOf('\n', i);
+        if (i < 0) break;
+      } else if (c === '"') {
+        let j = i + 1;
+        while (j < text.length && text[j] !== '"') j += text[j] === '\\' ? 2 : 1;
+        if (depth === 1 && /^\s*:/.test(text.slice(j + 1, j + 64))) keys.push(text.slice(i + 1, j));
+        i = j;
+      } else if (c === '{') depth++;
+      else if (c === '}' && --depth === 0) break;
+    }
+    return keys.sort();
+  };
+  const nested = '"accepted": null | { "at": "<ISO time>", // when; {at} is "not": a key\n'
+    + '  "steam": null | { "verdict": "live", "live": 26297974 },\n  "owed": null | {…}, "same": false },\n"notice": null';
+  ok('premise: the sample\'s fields are read at its top level - a field holding an object, written out or elided as {…}, is one field, and a key inside it or in a comment is not',
+    JSON.stringify(sampleKeys(nested)) === JSON.stringify(['at', 'owed', 'same', 'steam']), JSON.stringify(sampleKeys(nested)));
+  const sample = sampleKeys(api);
+  const tmp = mkdtempSync(join(tmpdir(), 'bench-api-accepted-'));
+  drift.syncAcceptedStamp(tmp, { at: '2026-10-17T00:00:00.000Z', cdbSha: 'aaa', bootSha: 'bbb' });
+  const got = acceptedBuild(tmp, { cdbSha: 'aaa', bootSha: 'bbb' });
+  rmSync(tmp, { recursive: true, force: true });
+  const fields = Object.keys(got ?? {}).sort();
+  ok('premise: the sample is found, acceptedBuild answers for a copy holding a stamp, and the server puts its answer into meta as it is',
+    sample.length > 0 && fields.length > 0 && /\n\s*const accepted = acceptedBuild\(/.test(server) && /\n\s+accepted,\n/.test(server),
+    `${JSON.stringify(sample)} / ${JSON.stringify(got)}`);
+  ok('the sample names every field acceptedBuild returns, and no other - a field added to it is added to the sample, with when it is null',
+    JSON.stringify(sample) === JSON.stringify(fields),
+    `missing from the sample: ${fields.filter((k) => !sample.includes(k)).join(', ') || 'none'}; in the sample, not returned: ${sample.filter((k) => !fields.includes(k)).join(', ') || 'none'}`);
+  // What bench update prints of the level files, run on a sandbox holding src/,
+  // bin/ and the committed fingerprint under a data.cdb hash no install has,
+  // so there is drift to report: once with no record of the level files, once
+  // with this install's.
+  const parent = mkdtempSync(join(tmpdir(), 'bench-api-levels-'));
+  let none;
+  let recorded;
+  try {
+    const dir = join(parent, 'repo');
+    for (const d of ['src', 'bin', 'package.json']) cpSync(join(repoRoot, d), join(dir, d), { recursive: true });
+    mkdirSync(join(dir, 'model'), { recursive: true });
+    const { prefabs: _levels, ...stored } = JSON.parse(readFileSync(join(repoRoot, 'model', 'fingerprint.json'), 'utf8'));
+    const update = (fp) => {
+      writeFileSync(join(dir, 'model', 'fingerprint.json'), JSON.stringify({ ...fp, cdbSha: '0'.repeat(64) }, null, 1) + '\n');
+      const r = spawnSync(process.execPath, [join(dir, 'bin', 'bench.mjs'), 'update', '--game', cdb.meta.game],
+        { cwd: dir, encoding: 'utf8', maxBuffer: 1 << 26, env: { ...process.env, NO_COLOR: '1' } });
+      return { status: r.status, err: String(r.stderr).slice(0, 300), levels: String(r.stdout).split('\n').filter((l) => /^DRIFT since|^\s+levels\s/.test(l)).join('\n') };
+    };
+    none = update(stored);
+    recorded = update({ ...stored, prefabs: buildFingerprint(cdb).prefabs });
+  } finally {
+    rmSync(parent, { recursive: true, force: true });
+  }
+  const flat = api.replace(/\s+/g, ' ');
+  ok('...and the sentence on the level files says bench update compares them once an acceptance has recorded them, and n/a until then - as bench update prints: n/a, recorded on --accept, with no record; compared with one',
+    /`bench update` compares them once an acceptance has recorded them[^.]*n\/a/.test(flat)
+      // (On a sandbox whose data.cdb is another build than the stored one,
+      // bench update says what that leaves out, and that the next --accept
+      // records this build's; on the same build, that --accept records them.)
+      && /^DRIFT since .*level files n\/a\b/m.test(none.levels)
+      && /^\s+levels\s+the level files are not in the stored fingerprint(?: - recorded on --accept, diffed from then on|, and this install is another build .* the next --accept records this build's)/m.test(none.levels)
+      && /^DRIFT since .*level files same\b/m.test(recorded.levels),
+    `${(/`bench update` compares them[^.]*\./.exec(flat) ?? ['(no such sentence)'])[0]}\nno record (exit ${none.status}):\n${none.levels}\n${none.err}\nthis install's (exit ${recorded.status}):\n${recorded.levels}\n${recorded.err}`);
+} catch (e) { crashed(e); }
+
 // --- release: what a bump writes into the changelog ----------------------------
 // A patch|minor|major bump inserted its section above the first `## `
 // heading - the hand-written `## [Unreleased]` one - and stranded that
@@ -42372,6 +43261,69 @@ if (on) try {
   }
 } catch (e) { crashed(e); }
 
+// git clone does not carry its source's local config, and the identity a
+// repository commits under lives there: lanes cloned from a repository whose
+// own config sets a public no-reply address committed under the machine's
+// global identity instead. clone now sets the source's own user.name and
+// user.email in the lane, and says when the source sets none - printing no
+// address either way. The machine's global config is stood in for, so the
+// check is the same on any machine and never reads the real one.
+group('tools/lanes.mjs: clone sets the source\'s own user.name and user.email in the lane, and says when the source sets none, printing no address');
+if (on) try {
+  const dir = mkdtempSync(join(tmpdir(), 'bench-lanes-ident-'));
+  try {
+    const machine = join(dir, 'machine.gitconfig');
+    writeFileSync(machine, '[user]\n\tname = Stand-in\n\temail = stand-in@example.invalid\n');
+    const isolated = { GIT_CONFIG_GLOBAL: machine, GIT_CONFIG_NOSYSTEM: '1' };
+    const env = { ...process.env, ...isolated };
+    const git = (cwd, ...args) => spawnSync('git', ['-c', 'core.autocrlf=false', '-c', 'commit.gpgsign=false', ...args], { cwd, encoding: 'utf8', env });
+    const local = (repo, key) => {
+      const r = spawnSync('git', ['-C', repo, 'config', '--local', '--get', key], { encoding: 'utf8', env });
+      return r.status === 0 ? r.stdout.trim() : null;
+    };
+    const source = (name, ident) => {
+      const d = join(dir, name);
+      mkdirSync(d);
+      writeFileSync(join(d, 'a.mjs'), 'export const a = 1;\n');
+      git(d, 'init', '-q');
+      for (const [key, value] of Object.entries(ident)) git(d, 'config', key, value);
+      git(d, 'add', '-A');
+      git(d, 'commit', '-q', '-m', 'base');
+      return d;
+    };
+    const pub = source('pub', { 'user.name': 'Pub', 'user.email': 'pub@example.invalid' });
+    const bare = source('bare', {});
+    const half = source('half', { 'user.email': 'pub@example.invalid' });
+    ok('premise: git runs, reads the stand-in global config, and one source sets Pub <pub@example.invalid> in its own config, one none, one the address alone',
+      git(dir, '--version').status === 0
+        && spawnSync('git', ['config', '--global', '--get', 'user.email'], { encoding: 'utf8', env }).stdout.trim() === 'stand-in@example.invalid'
+        && local(pub, 'user.name') === 'Pub' && local(pub, 'user.email') === 'pub@example.invalid'
+        && local(bare, 'user.name') === null && local(bare, 'user.email') === null && local(half, 'user.name') === null);
+    const runs = {};
+    for (const name of ['pub', 'bare', 'half']) runs[name] = toolRun('lanes.mjs', ['clone', join(dir, name), join(dir, `lane-${name}`)], { ...isolated, FAREVER_DIR: '' });
+    const lane = (name) => join(dir, `lane-${name}`);
+    ok('a source that sets an identity in its own config gives a lane that sets the same identity in its own',
+      runs.pub.status === 0 && local(lane('pub'), 'user.name') === 'Pub' && local(lane('pub'), 'user.email') === 'pub@example.invalid',
+      `${runs.pub.status}: ${runs.pub.stdout} ${runs.pub.stderr}`);
+    git(lane('pub'), 'commit', '-q', '--allow-empty', '-m', 'lane work');
+    const by = git(lane('pub'), 'log', '-1', '--format=%an <%ae> | %cn <%ce>').stdout.trim();
+    ok('...so a commit made in the lane carries it, as author and committer, and not the machine\'s', by === 'Pub <pub@example.invalid> | Pub <pub@example.invalid>', by);
+    ok('a source that sets none gives a lane that sets none, and the clone says the lane\'s commits will carry this machine\'s global identity',
+      runs.bare.status === 0 && local(lane('bare'), 'user.name') === null && local(lane('bare'), 'user.email') === null
+        && /the source's own git config sets no user\.name or user\.email: the lane's commits will carry this machine's global identity/.test(runs.bare.stdout),
+      `${runs.bare.status}: ${runs.bare.stdout} ${runs.bare.stderr}`);
+    ok('...and one that sets the address alone gives a lane with that address, and says the name will be the machine\'s',
+      runs.half.status === 0 && local(lane('half'), 'user.email') === 'pub@example.invalid' && local(lane('half'), 'user.name') === null
+        && /sets no user\.name: the lane's commits will carry this machine's global user\.name/.test(runs.half.stdout),
+      `${runs.half.status}: ${runs.half.stdout} ${runs.half.stderr}`);
+    ok('...and no clone prints an address or a name, the machine\'s or the source\'s',
+      Object.values(runs).every((r) => !/@example\.invalid|Stand-in|\bPub\b/.test(r.stdout + r.stderr)),
+      Object.values(runs).map((r) => r.stdout + r.stderr).join(' | '));
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+} catch (e) { crashed(e); }
+
 // What a review of the lanes found: during an unresolved merge markers said
 // each marker line once per index stage, and never read a new file a merge
 // wrote before `git add`; clone took a folder inside a work tree that does
@@ -44169,6 +45121,37 @@ if (on) await (async () => { try {
   ok('a capture that writes no hit rows (a probe before v13) names no pass', !rowless.got.some((x) => x.endsWith(':bounce')), rowless.got.join(' '));
   rmSync(dir, { recursive: true, force: true });
 } catch (e) { crashed(e); } })();
+
+// `capture.mjs sources` printed each source's count of distinct TARGETS under
+// a header that read SKILLS: a player with ten skills read as 1. The header
+// says what the column counts, on a log where the two counts differ.
+group('capture.mjs sources: the column after CRIT counts the kinds of target each source hit, and says so');
+if (on) try {
+  const dir = mkdtempSync(join(tmpdir(), 'bench-capture-sources-'));
+  try {
+    const path = join(dir, 'sources.csv');
+    writeFileSync(path, [
+      'ts_ms,event,source,target,skill_id,amount,crit,stacks,max_stacks,extra',
+      // Three skills on one kind of target (two instances of it)...
+      '1000,inflict,Alpha,Dummy#1,Skill_A,10,0,,,',
+      '1100,inflict,Alpha,Dummy#2,Skill_B,10,0,,,',
+      '1200,inflict,Alpha,Dummy#1,Skill_C,10,1,,,',
+      // ...and one skill on two kinds.
+      '1300,inflict,Beta,Ratsar#7,Skill_D,5,0,,,',
+      '1400,inflict,Beta,Dummy#1,Skill_D,5,0,,,',
+      '',
+    ].join('\n'));
+    const run = (...a) => spawnSync(process.execPath, [fileURLToPath(new URL('../bin/capture.mjs', import.meta.url)), ...a], { encoding: 'utf8', env: { ...process.env, NO_COLOR: '1' } });
+    const text = run('sources', '--file', path);
+    const rows = Object.fromEntries(text.stdout.split('\n').filter((l) => /^(Alpha|Beta)\b/.test(l)).map((l) => { const c = l.trim().split(/\s+/); return [c[0], c.at(-1)]; }));
+    ok('the header names the column TARGETS, not SKILLS', text.status === 0 && /^SOURCE\s+HITS\s+TOTAL\s+CRIT\s+TARGETS$/m.test(text.stdout) && !/SKILLS/.test(text.stdout), text.stdout + text.stderr);
+    ok('...and it counts kinds of target: two instances of the Dummy are one, a Ratsar beside it two - whatever the skills', rows.Alpha === '1' && rows.Beta === '2', JSON.stringify(rows));
+    const json = JSON.parse(run('sources', '--file', path, '--json').stdout || '[]');
+    ok('--json gives the same count under its own name', json.find((g) => g.key === 'Alpha')?.distinctTargets === 1 && json.find((g) => g.key === 'Beta')?.distinctTargets === 2, JSON.stringify(json.map((g) => [g.key, g.distinctTargets])));
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+} catch (e) { crashed(e); }
 
 // --- which log, and which build ---------------------------------------------
 // A log is evidence about the build it was recorded on, and only that one.
@@ -54813,6 +55796,63 @@ if (on) await (async () => { try {
   ok('src/submission-public.mjs imports nothing and calls nothing over the network', !/^\s*import\b/m.test(text) && !/\brequire\(|\bfetch\(|\bprocess\./.test(text));
 } catch (e) { crashed(e); } })();
 
+// --- one zip writer --------------------------------------------------------------
+// The release download (tools/release.mjs) and a fight's bundle (src/submit.mjs)
+// each carried a ZIP writer and a CRC-32 table of their own, and the PNG writer
+// a third table. They are src/lib/zip.mjs now; what each caller relies on is
+// held here: what an extractor reads back (the names, the bytes, the CRC, a
+// UNIX mode), one time for every entry - UTC for a bundle a receipt holds to
+// its SHA-256, local for a download - and the same bytes from the same input.
+group('one zip writer: the download and a fight\'s bundle are written by src/lib/zip.mjs, read back by the bundle\'s own reader, dated as asked, and the same bytes twice');
+if (on) try {
+  const zipLib = await import('../src/lib/zip.mjs');
+  const roots = ['src', 'bin', 'tools', 'ui'].map((d) => fileURLToPath(new URL(`../${d}/`, import.meta.url)));
+  // A table is built where the polynomial is XORed in (a comment may name it).
+  const tables = drift.sourceFiles(roots).filter((p) => /0xedb88320\s*\^/i.test(readFileSync(p, 'utf8'))).map((p) => p.replace(/\\/g, '/').replace(/^.*?\/(src|bin|tools|ui)\//, '$1/'));
+  ok('one CRC-32 table in the tree the bench runs from: src/lib/zip.mjs\'s', tables.join() === 'src/lib/zip.mjs', tables.join(', '));
+  const callers = ['src/submit.mjs', 'tools/release.mjs', 'ui/lib/png.mjs'].filter((p) => !/from '(\.\.?\/)+(src\/)?lib\/zip\.mjs'/.test(readFileSync(fileURLToPath(new URL(`../${p}`, import.meta.url)), 'utf8')));
+  ok('...which the bundle, the download and the PNG writer all import', callers.length === 0, callers.join(', '));
+  ok('...and the pak reader is the engine\'s alone: the UI\'s copy is gone', !existsSync(fileURLToPath(new URL('../ui/lib/pak.mjs', import.meta.url))));
+
+  const at = Date.UTC(2026, 10, 24, 22, 30, 4);
+  const text = '{"line":"the same text, often"}\n'.repeat(40);
+  const noise = submitHash('sha512').update('incompressible').digest();
+  const entries = [{ name: 'dir/run.sh', data: '#!/bin/sh\necho hi\n', mode: 0o100755 }, { name: 'text.json', data: text }, { name: 'noise.bin', data: noise }, { name: 'évènement.txt', data: new Uint8Array([104, 105]) }];
+  const zip = zipLib.zipBytes(entries, { date: at });
+  const dir = subpub.readZipDirectory(zip);
+  // (That reader takes a name byte by byte - a bundle's names are fixed and
+  // ASCII - so the UTF-8 one is read back by readZip below.)
+  ok('the bundle\'s own directory reader takes it: every entry, in order, with its size', dir.map((d) => `${d.name}:${d.size}`).join()
+    === `dir/run.sh:18,text.json:${text.length},noise.bin:64,${Buffer.from('évènement.txt').toString('latin1')}:2`, JSON.stringify(dir));
+  const central = submitCentral(zip);
+  const back = submitLib.readZip(zip);
+  ok('...and each entry inflates to its bytes under its name, UTF-8 included, its CRC-32 the one zip, gzip and PNG share',
+    back.map((e) => e.name).join() === entries.map((e) => e.name).join() && back.every((e, i) => e.data.equals(zipLib.toBytes(entries[i].data)))
+    && central.every((c, i) => c.crc === zipLib.crc32(zipLib.toBytes(entries[i].data)) && (typeof submitZlib.crc32 !== 'function' || c.crc === submitZlib.crc32(back[i].data)))
+    && zipLib.crc32(Buffer.from('123456789')) === 0xcbf43926, JSON.stringify(central));
+  ok('a text entry is deflated, and bytes deflate cannot shrink are stored', central[1].method === 8 && central[2].method === 0 && central.every((c) => (c.flags & 0x800) !== 0));
+  // The made-by and the external attributes, which is what an extractor
+  // restores a mode from.
+  const madeBy = [], external = [];
+  { let p = zip.readUInt32LE(zip.length - 22 + 16); for (let i = 0; i < entries.length; i++) { madeBy.push(zip.readUInt16LE(p + 4)); external.push(zip.readUInt32LE(p + 38)); p += 46 + zip.readUInt16LE(p + 28); } }
+  ok('an entry with a mode is made by UNIX and carries it; one without is made by MS-DOS with none', madeBy[0] === 0x031e && external[0] === ((0o100755 << 16) >>> 0)
+    && madeBy.slice(1).every((m) => m === 20) && external.slice(1).every((x) => x === 0), JSON.stringify({ madeBy, external }));
+  const stamp = (d, local) => ({ time: ((local ? d.getHours() : d.getUTCHours()) << 11) | ((local ? d.getMinutes() : d.getUTCMinutes()) << 5) | ((local ? d.getSeconds() : d.getUTCSeconds()) >> 1),
+    day: (((local ? d.getFullYear() : d.getUTCFullYear()) - 1980) << 9) | (((local ? d.getMonth() : d.getUTCMonth()) + 1) << 5) | (local ? d.getDate() : d.getUTCDate()) });
+  const utc = stamp(new Date(at), false), here = stamp(new Date(at), true);
+  const localZip = submitCentral(zipLib.zipBytes(entries, { date: at, local: true }));
+  ok('every entry carries the one time given: its UTC fields by default, this machine\'s with local', central.every((c) => c.time === utc.time && c.day === utc.day)
+    && localZip.every((c) => c.time === here.time && c.day === here.day), JSON.stringify({ utc, here, got: [central[0], localZip[0]] }));
+  ok('...clamped to what MS-DOS time can hold', JSON.stringify(zipLib.dosStamp(0)) === JSON.stringify({ time: 0, day: (0 << 9) | (1 << 5) | 1 })
+    && zipLib.dosStamp(Date.UTC(2300, 0, 1)).day === ((127 << 9) | (12 << 5) | 31));
+  ok('the same entries, time and level make the same bytes; another time, other bytes', zipLib.zipBytes(entries, { date: at }).equals(zip)
+    && zipLib.zipBytes(entries, { date: at, level: 9 }).equals(zipLib.zipBytes(entries, { date: at, level: 9 })) && !zipLib.zipBytes(entries, { date: at + 2000 }).equals(zip));
+  const refused = (list) => { try { zipLib.zipBytes(list, { date: at }); return null; } catch (e) { return e instanceof zipLib.ZipError ? e : String(e); } };
+  ok('a name twice, a path that climbs out or starts at the root, a backslash, no bytes and no entry are refused as ZipErrors, none of them a size',
+    [[{ name: 'a', data: 'x' }, { name: 'a', data: 'y' }], [{ name: '../a', data: 'x' }], [{ name: '/a', data: 'x' }], [{ name: 'a\\b', data: 'x' }], [{ name: 'a', data: 7 }], []]
+      .map(refused).every((e) => e instanceof zipLib.ZipError && e.tooBig === false));
+} catch (e) { crashed(e); }
+
 // --- character sheet import (src/charsheet.mjs) ------------------------------
 // Key order means nothing in a loadout, so two are compared by canonical text.
 function sheetCanon(v) { return JSON.stringify(v, (k, x) => (x && typeof x === 'object' && !Array.isArray(x) ? Object.fromEntries(Object.keys(x).sort().map((key) => [key, x[key]])) : x)); }
@@ -55885,7 +56925,8 @@ if (on) await (async () => { try {
   const shown = (list, kind, ...keys) => list.find((e) => e.kind === kind && e.anyOf.map(evidenceKey).join() === keys.join()) ?? null;
   const says = (v) => JSON.stringify(v);
 
-  // The worked example of the design (.scratch/import-upload-2026-10/COMPLETENESS-DESIGN.md, section D).
+  // The design's worked example: the first Priest summary (evidenceSummary
+  // above), read the way src/evidence.mjs's head comment says a summary is.
   const L = read(evidenceSummary());
   const ev = fightEvidence(engine, L, { cls: 'Priest' });
   ok('the summary is read by the bench\'s own reader: Wink\'s summary alone, a cleric, a party of four',

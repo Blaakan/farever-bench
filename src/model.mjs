@@ -118,7 +118,7 @@ export function damageReduction({
 // evaluated only after every attribute it scales from. The sheet order
 // happens to already be valid, but relying on that is how a patch breaks you
 // silently, so the order is computed.
-export function buildAttributeTable(cdb) {
+function buildAttributeTable(cdb) {
   const rows = cdb.lines('attribute');
   const flagNames = cdb.enumValues('attribute', 'flags');
   const byId = new Map();
@@ -194,7 +194,7 @@ export function buildAttributeTable(cdb) {
  * nothing here scores - so this changes no number. It stops the day one is
  * authored from being a silent factor-of-two.
  */
-export function buildAffixRules(cdb) {
+function buildAffixRules(cdb) {
   const stacking = new Map();
   for (const a of cdb.lines('affix')) {
     stacking.set(a.id, a.stack ? cdb.custom('AffixStacking', a.stack) : null);

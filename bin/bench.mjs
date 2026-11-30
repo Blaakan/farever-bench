@@ -77,7 +77,7 @@ import {
   acceptedBuild, acceptedStampPath, loadAcceptedStamp, syncAcceptedStamp,
   acceptedRowsPath, saveAcceptedRows, loadAcceptedRows,
   deferredCitations, rowLines, fingerprintAgainst,
-  levelsOfRecord,
+  levelsOfRecord, treeHash,
   installLevelsSha, alignHashes, rowListing, talentTreesAdded,
   explainChanged, describeBodyDiff, saveAcceptedBodies, loadAcceptedBodies, bodyListing, listingDiff,
   LISTING_VERSION, acceptedBodyOf, recordedBody, describeCallees, fnTarget, uncomparedSchema,
@@ -91,6 +91,12 @@ import {
   recordAcceptance, owedItems, owedCounts, settleItem, voidItem, requiredStd, captureBlocked, acceptedRowsArchive, premiseUnknownLine, premiseUncheckedLine, writeAcceptance,
   rereadListing, reviewRereads, incompleteAcceptance,
 } from '../src/drift.mjs';
+// What a `bench layouts` pair file was computed under, and whether it may
+// stand in for computing the pair again.
+import { runRecord, staleReasons, digest, runKey, flagsBeyond, LAYOUTS_FLAGS } from '../src/checkpoint.mjs';
+// The model's code - src/ and bin/ - as one hash: the code a pair file is
+// judged by (the whole tree is only recorded).
+import { modelTreeHash } from '../src/rate-record.mjs';
 import { fileURLToPath } from 'node:url';
 import * as f from '../src/format.mjs';
 import { FLAGS, REPEATABLE, nearestFlags } from '../src/flags.mjs';
@@ -102,7 +108,7 @@ import { FLAGS, REPEATABLE, nearestFlags } from '../src/flags.mjs';
 // resources/bench (ui/package.json extraResources). Read by charsheet.mjs
 // benchVersion, the one reader a sheet's exporterVersion and a submission's
 // manifest are written from too, so the version a bundle names is this one.
-export const VERSION = benchVersion();
+const VERSION = benchVersion();
 
 // --- argument parsing ------------------------------------------------------
 
@@ -791,8 +797,8 @@ const ROW_STEP_MS = 100;
 // its own output.
 //
 // Everything the envelope recorded becomes a DEFAULT, so re-reading a file
-// reproduces the run it came from, and any flag you pass still wins.
-export const ENVELOPE_KEYS = ['goal', 'weights', 'target', 'fervorScope', 'tickSource', 'stars', 'rank', 'level', 'mix', 'fps'];
+// reproduces the run it came from, and any flag you pass still wins: each
+// setting is read back where commonSetup reads its flag.
 
 function readBuildFile(args) {
   if (args.flags.import != null) return readImport(args);
@@ -1553,7 +1559,7 @@ function commonSetup(args) {
   };
   const said = (apl) => `${apl.entries.length} line${apl.entries.length === 1 ? '' : 's'}, walked top to bottom and the first that is ready pressed; `
     + 'a skill with no line is never pressed';
-  let policy = null, policyNote = null;
+  let policy = null, policyNote = null, policyApl = null;
   if (typeof args.flags['rotation-file'] === 'string') {
     let raw;
     try { raw = JSON.parse(readFileSync(args.flags['rotation-file'], 'utf8')); } catch (e) {
@@ -1564,6 +1570,7 @@ function commonSetup(args) {
       die(`${args.flags['rotation-file']}: not a rotation - expected the file bench rotation --json writes, {entries:[{skill,...}]} or ["Skill_A", ...]`);
     }
     policy = makePolicy(apl);
+    policyApl = apl;
     policyNote = `authored: the rotation in ${args.flags['rotation-file']} - ${said(apl)}`;
   }
   // THE ROTATION SAVED WITH A BUILD. The envelope `bench rotation --json`
@@ -1576,6 +1583,9 @@ function commonSetup(args) {
   const savedApl = !policy && saved?.envelope ? asApl(saved.envelope.rotation ?? null) : null;
   return {
     engine, stars, rarities, goal, targetName, targetLevel, rank, mix, exclude, rarityCap, talentPoints, policy, policyNote,
+    // The authored rotation itself, for a record of what the run played
+    // (bench layouts writes it into every pair file).
+    policyApl,
     savedRotation: savedApl?.entries.length ? { apl: savedApl, path: saved.path, said: said(savedApl) } : null,
     saved, fight, numFlag, profile, profileValues,
     // A bare loadout carries its own level, and the foe, the rating->percent
@@ -3257,11 +3267,65 @@ const commands = {
     // sweep is exactly the run long enough to want reading before it ends.
     // Each file is an `optimize --json`-shaped envelope, so `--build` reads
     // any one of them back directly; `index.json` is rewritten per pair with
-    // the ranking so far. A pair whose file already exists is SKIPPED, which
-    // is what turns a crash, a Ctrl+C or a bigger --restarts into a resume
+    // the ranking so far. A pair whose file already holds THIS RUN's answer
+    // is SKIPPED, which is what turns a crash or a Ctrl+C into a resume
     // instead of a restart - `--fresh` recomputes everything.
+    //
+    // THIS RUN: every pair file records what it was computed under (`run`,
+    // checkpoint.mjs) - the game's data, bytecode and level files, the
+    // model's code (src/ and bin/: a commit to the suite, the tools or the UI
+    // cannot move a pair's number, and does not stop a resume), every setting
+    // its number depends on, and the restarts it searched with - and is
+    // resumed only when all of that is this run's and it searched at least as
+    // hard. A file of another build, another level, other flags or other
+    // model code is computed again and written over, and the run says so
+    // before it starts; a bigger --restarts computes again the pairs searched
+    // with fewer. A pair this run cannot compute (its search throws) writes
+    // nothing, so its file is left as it was - and is listed after the sweep
+    // as left, not counted as written over. A pair computed whose file cannot
+    // be written (a read-only file, a full disk, a scanner holding it) stays
+    // ranked, marked `saved: false` in index.json, and is said, and the run
+    // exits 1; a folder whose index.json cannot be written stops the sweep
+    // before any pair is computed.
+    //
+    // The default folder is named by the run less its code and
+    // its restarts (checkpoint.mjs runKey): another build - data.cdb,
+    // hlboot.dat, or the level files alone, which is how some patches ship -
+    // or other settings start a sweep of their own beside it instead of
+    // writing over it, while a deeper --restarts or newer code land in the
+    // same folder and are judged there file by file.
+    //
+    // What every pair of this run is computed under. The pair itself - its
+    // two weapons - is the file's name; the rest of what its number depends
+    // on is here: each setting as it resolved, at the path LAYOUTS_FLAGS
+    // (checkpoint.mjs) places its flag at, and under `flags`, as typed, any
+    // flag given that the table does not place - a flag added later is in
+    // the record before anyone remembers to place it.
+    const o = s.engine.opts;
+    const repoRoot = fileURLToPath(new URL('..', import.meta.url));
+    const run = runRecord({
+      cdbSha: s.engine.meta.cdbSha, bootSha: s.engine.meta.bootSha,
+      levelsSha: installLevelsSha(s.engine.cdb),
+      // Compared: the model's code. Recorded only: the whole tree.
+      code: modelTreeHash(repoRoot), tree: treeHash(repoRoot),
+      settings: {
+        // The build the sweep starts from, less what each pair searches.
+        base: { ...base, gear: undefined, augments: undefined, skills: undefined, runes: undefined, talents: undefined },
+        level: s.level, goal: s.goal, weights: s.weights, target: s.targetName, targetLevel: s.targetLevel,
+        rank: s.rank, mix: s.mix, stars: s.stars, rarities: s.rarities, rarityRoll: s.rarityRoll, rarityCap: s.rarityCap,
+        talentPoints: s.talentPoints, exclude: s.exclude, includeAll: !!args.flags['include-all'],
+        rotation: s.policyApl ? { lines: s.policyApl.entries.length, sha: digest(s.policyApl) } : null,
+        assume: o.assume,
+        fight: { seconds: o.fight, count: o.fights, targets: o.targets, targetHealth: o.targetHealth, lookahead: o.lookahead, seed: o.seed },
+        infusions: o.infusions ?? null, infusionStat: o.infusionStat ?? null,
+        classSkills: args.flags['class-skills'] != null && args.flags['class-skills'] !== true ? Number(args.flags['class-skills']) : null,
+        profile: s.profile ?? null, profileValues: s.profileValues ?? {},
+        flags: flagsBeyond(args, LAYOUTS_FLAGS),
+      },
+      depth: { restarts },
+    });
     const outDir = typeof args.flags.out === 'string' ? args.flags.out
-      : `bench-layouts-${base.class}-${s.goal}`;
+      : `bench-layouts-${base.class}-${s.goal}-${runKey(run)}`;
     mkdirSync(outDir, { recursive: true });
 
     console.log(f.header(s.engine, VERSION) + '\n');
@@ -3270,8 +3334,10 @@ const commands = {
     console.log(f.dim(`  ${mains.length} mainhands x ${arsenals.length} arsenals = ${pairs.length} pairs, ` +
       `each a full optimize (${restarts} restart${restarts === 1 ? '' : 's'}) over armour, offhand, ` +
       'augments, arsenal skills, talents and runes'));
-    console.log(f.dim(`  reports land in ${outDir}/ as they finish - index.json is the ranking so far, ` +
-      'each pair file reloads with --build, and an existing file resumes instead of recomputing'));
+    console.log(f.dim(`  reports land in ${outDir}/`
+      + (typeof args.flags.out === 'string' ? '' : ' (named by this run\'s game files and settings, so another build or other settings sweep beside it)')
+      + ' as they finish - index.json is the ranking so far, '
+      + 'each pair file reloads with --build, and a file computed under this same run resumes instead of recomputing'));
 
     const envelopeOf = (m, a, res) => ({
       version: VERSION, cdbSha: s.engine.meta.cdbSha, bootSha: s.engine.meta.bootSha,
@@ -3299,25 +3365,125 @@ const commands = {
         ehp: res.evaluation.survivability.ehp,
       },
       unmodelled: res.evaluation.throughput.unmodelled,
+      // What the pair was computed under: a later run resumes it only when
+      // that is the later run's too (checkpoint.mjs).
+      run,
     });
     // What survives in memory per pair: one summary row. The full evaluation
     // is kept only for the --show best, in a list that never exceeds --show.
     const rows = [];
     const keep = [];
     const fileFor = (m, a) => join(outDir, `${m.id}__${a.id}.json`);
+    // A pair's summary row, from its file's envelope - read back, or just
+    // written - with the restarts its search ran (a resumed file may have
+    // searched harder than this run asks).
+    const rowOf = (m, a, env, file) => ({
+      main: m.item.id, mainName: m.item.name ?? m.item.id,
+      arsenal: a.item.id, arsenalName: a.item.name ?? a.item.id,
+      score: env.score, metrics: env.metrics,
+      offhand: env.build?.gear?.Slot_OffhandWeapon?.item ?? null,
+      arsSkills: env.build?.skills?.Slot_Weapon2 ?? [],
+      talentCount: Object.keys(env.build?.talents ?? {}).length,
+      restarts: env.run?.depth?.restarts ?? null,
+      file,
+    });
+    // Written after every pair; null when it was, else what stopped it. A
+    // write that fails is never let pass in silence (the callers say it).
     const writeIndex = () => {
       rows.sort((x, y) => y.score - x.score);
-      writeFileSync(join(outDir, 'index.json'), JSON.stringify({
-        version: VERSION, cdbSha: s.engine.meta.cdbSha, bootSha: s.engine.meta.bootSha,
-        goal: s.goal, target: s.targetName, targetLabel: target.name,
-        level: s.level, rank: s.rank, restarts,
-        done: rows.length, of: pairs.length,
-        pairs: rows,
-      }, null, 2));
+      try {
+        writeFileSync(join(outDir, 'index.json'), JSON.stringify({
+          version: VERSION, cdbSha: s.engine.meta.cdbSha, bootSha: s.engine.meta.bootSha,
+          goal: s.goal, target: s.targetName, targetLabel: target.name,
+          level: s.level, rank: s.rank, restarts,
+          done: rows.length, of: pairs.length,
+          // What every pair below was computed under; each file carries it too.
+          run,
+          pairs: rows,
+        }, null, 2));
+        return null;
+      } catch (e) {
+        return e?.code ?? String(e?.message ?? e).split('\n')[0];
+      }
     };
+
+    // WHAT IS ON DISK ALREADY, judged before the sweep starts: a file resumes
+    // only when it holds this run's answer for its own pair, and the run says
+    // up front how many resume and why the others are computed again. Only
+    // what a file's own record says (checkpoint.mjs) makes it ANOTHER RUN's;
+    // one that cannot be read, or holds another pair or no score, holds no
+    // answer for its pair whoever wrote it - a run cut short while writing
+    // leaves one - and is said to be that, not another run's.
+    const resumable = new Map();   // file -> its summary row
+    const stale = [];              // [{ file, other, reasons: [{ key, said }] }]
+    if (!args.flags.fresh) {
+      for (const [m, a] of pairs) {
+        const file = fileFor(m.item, a.item);
+        if (!existsSync(file)) continue;
+        let text;
+        try { text = readFileSync(file, 'utf8'); } catch (e) {
+          stale.push({ file, other: false, reasons: [{ key: 'unreadable', said: `it cannot be read (${e?.code ?? String(e?.message ?? e).split('\n')[0]})` }] });
+          continue;
+        }
+        let env;
+        try { env = JSON.parse(text); } catch {
+          stale.push({ file, other: false, reasons: [{ key: 'unreadable', said: 'it does not read as JSON' }] });
+          continue;
+        }
+        const ran = staleReasons(env, run).map((r) => ({ ...r, said: `computed under another run: ${r.said}` }));
+        const reasons = [...ran];
+        if (env?.main !== m.item.id || env?.arsenal !== a.item.id) {
+          reasons.push({ key: 'pair', said: `it holds another pair (${env?.main ?? 'none'} / ${env?.arsenal ?? 'none'})` });
+        }
+        if (typeof env?.score !== 'number' || !env.build) reasons.push({ key: 'score', said: 'it holds no score or no build' });
+        if (reasons.length) stale.push({ file, other: ran.length > 0, reasons });
+        else resumable.set(file, rowOf(m, a, env, file));
+      }
+    }
+    if (resumable.size) {
+      console.log(f.dim(`  ${resumable.size} of ${pairs.length} pairs resume from ${outDir}/, computed under this same run`));
+    }
+    if (stale.length) {
+      const said = new Map();
+      for (const st of stale) for (const r of st.reasons) said.set(r.said, (said.get(r.said) ?? 0) + 1);
+      const lines = [...said.entries()].sort((x, y) => y[1] - x[1]);
+      // "Will be", not "is written over": a pair this run cannot compute
+      // writes nothing, and its file is listed as left after the sweep. And
+      // what the run knows of them all is that none holds its answer: each
+      // line says why, "computed under another run" where the record says so.
+      console.log(f.warn(`  ${stale.length} pair file${stale.length === 1 ? '' : 's'} in ${outDir}/ cannot stand for this run's answer, `
+        + 'and will be computed again:'));
+      for (const [text, n] of lines.slice(0, 8)) console.log(f.warn(`    ${String(n).padStart(4)}  ${text}`));
+      if (lines.length > 8) console.log(f.warn(`          and ${lines.length - 8} other difference${lines.length === 9 ? '' : 's'}`));
+    }
+
+    // The resumed pairs rank from the start, and index.json is written
+    // before any pair is computed: a folder the sweep cannot write in stops
+    // it here, with a sentence, and not after hours of answers it could not
+    // keep.
+    for (const row of resumable.values()) rows.push(row);
+    const cannot = writeIndex();
+    if (cannot) {
+      die(`${join(outDir, 'index.json')} cannot be written (${cannot}) - a sweep writes its ranking there as it goes, and every pair's file `
+        + 'beside it; give --out a folder this run can write in');
+    }
 
     const t0 = Date.now();
     let resumed = 0;
+    // Pairs computed again over a file that was there: another run's, or one
+    // that held no answer for its pair. Counted once the new file is written.
+    let redoneOther = 0, redoneNone = 0;
+    const staleOther = new Set(stale.filter((st) => st.other).map((st) => st.file));
+    const staleFiles = new Set(stale.map((st) => st.file));
+    // The files of pairs this run could not compute: nothing was written over
+    // them, and the run says so at the end rather than counting them redone.
+    const untouched = [];          // [{ file, why }]
+    // The pairs computed whose file could not be written: ranked all the
+    // same, marked `saved: false` in index.json, said as it happens and
+    // after the sweep. Their envelope stays in memory for --json.
+    const notSaved = [];           // [{ file, why }]
+    const unsavedEnv = new Map();  // row -> envelope
+    let indexSaid = false;
     for (let i = 0; i < pairs.length; i++) {
       const [m, a] = pairs[i];
       if (process.stderr.isTTY) {
@@ -3328,27 +3494,16 @@ const commands = {
           `${eta != null ? `  ~${eta}s left` : ''}  ${mb}MB        `);
       }
       const file = fileFor(m.item, a.item);
-      if (!args.flags.fresh && existsSync(file)) {
-        try {
-          const env = JSON.parse(readFileSync(file, 'utf8'));
-          rows.push({
-            main: m.item.id, mainName: m.item.name ?? m.item.id,
-            arsenal: a.item.id, arsenalName: a.item.name ?? a.item.id,
-            score: env.score, metrics: env.metrics,
-            offhand: env.build?.gear?.Slot_OffhandWeapon?.item ?? null,
-            arsSkills: env.build?.skills?.Slot_Weapon2 ?? [],
-            talentCount: Object.keys(env.build?.talents ?? {}).length,
-            file,
-          });
-          resumed++;
-          continue;
-        } catch { /* unreadable checkpoint: recompute it */ }
+      if (resumable.has(file)) {
+        resumed++;
+        continue;
       }
       const loadout = { ...base, gear: {}, augments: {}, skills: {}, runes: {}, talents: {} };
       loadout.gear.Slot_Weapon1 = gearFor(m);
       loadout.gear.Slot_Weapon2 = gearFor(a);
+      let res;
       try {
-        const res = optimize(s.engine, {
+        res = optimize(s.engine, {
       policy: s.policy ?? null,
           loadout, pinnedGear: new Set(['Slot_Weapon1', 'Slot_Weapon2']), pinnedAug: new Set(),
           goal: s.goal, weights: s.weights, target,
@@ -3356,33 +3511,54 @@ const commands = {
           exclude: s.exclude, rarityRoll: s.rarityRoll, rarityCap: s.rarityCap,
           talentPoints: s.talentPoints, allowEmpty: true, restarts,
         });
-        writeFileSync(file, JSON.stringify(envelopeOf(m.item, a.item, res), null, 2));
-        rows.push({
-          main: m.item.id, mainName: m.item.name ?? m.item.id,
-          arsenal: a.item.id, arsenalName: a.item.name ?? a.item.id,
-          score: res.score,
-          metrics: envelopeOf(m.item, a.item, res).metrics,
-          offhand: res.loadout.gear?.Slot_OffhandWeapon?.item ?? null,
-          arsSkills: res.loadout.skills?.Slot_Weapon2 ?? [],
-          talentCount: Object.keys(res.loadout.talents ?? {}).length,
-          file,
-        });
-        // Only the --show best keep their full evaluation in memory.
-        keep.push({ score: res.score, main: m.item, ars: a.item, res });
-        keep.sort((x, y) => y.score - x.score);
-        if (keep.length > Math.max(1, show)) keep.pop();
-        writeIndex();
-      } catch { /* a pair this class cannot legally hold */ }
+      } catch (e) {
+        // A pair this class cannot legally hold. Its search threw, so no file
+        // was written, and one already there stays as it was.
+        if (existsSync(file)) untouched.push({ file, why: String(e?.message ?? e).split('\n')[0] });
+        continue;
+      }
+      // The answer is this run's whether or not its file can be written: a
+      // write that fails - a read-only file, a full disk, a scanner holding
+      // the file - is said, and the pair stays ranked, never dropped as if it
+      // could not be held.
+      const env = envelopeOf(m.item, a.item, res);
+      try {
+        writeFileSync(file, JSON.stringify(env, null, 2));
+        rows.push(rowOf(m, a, env, file));
+        if (staleOther.has(file)) redoneOther++;
+        else if (staleFiles.has(file)) redoneNone++;
+      } catch (e) {
+        const why = e?.code ?? String(e?.message ?? e).split('\n')[0];
+        const row = { ...rowOf(m, a, env, null), saved: false };
+        unsavedEnv.set(row, env);
+        rows.push(row);
+        notSaved.push({ file, why });
+        if (process.stderr.isTTY) process.stderr.write('\r' + ' '.repeat(70) + '\r');
+        console.log(f.warn(`  ${file} could not be written (${why}) - the pair is ranked all the same, marked not saved in index.json`));
+      }
+      // Only the --show best keep their full evaluation in memory.
+      keep.push({ score: res.score, main: m.item, ars: a.item, res });
+      keep.sort((x, y) => y.score - x.score);
+      if (keep.length > Math.max(1, show)) keep.pop();
+      const problem = writeIndex();
+      if (problem && !indexSaid) {
+        indexSaid = true;
+        if (process.stderr.isTTY) process.stderr.write('\r' + ' '.repeat(70) + '\r');
+        console.log(f.warn(`  ${join(outDir, 'index.json')} could not be written (${problem}) - the ranking is kept, and written again after each pair`));
+      }
     }
     if (process.stderr.isTTY) process.stderr.write('\r' + ' '.repeat(70) + '\r');
     rows.sort((x, y) => y.score - x.score);
-    writeIndex();
+    const indexLeft = writeIndex();
     if (typeof args.flags.json === 'string') {
       // The single-file container, assembled from the per-pair files so it
-      // costs no memory during the sweep.
+      // costs no memory during the sweep - and from memory for a pair whose
+      // file could not be written (what is on disk there is not its answer).
       writeFileSync(args.flags.json, JSON.stringify({
         version: VERSION, goal: s.goal, target: s.targetName, level: s.level,
+        run,
         pairs: rows.map((r) => {
+          if (unsavedEnv.has(r)) return unsavedEnv.get(r);
           try { return JSON.parse(readFileSync(r.file, 'utf8')); } catch { return r; }
         }),
       }, null, 2));
@@ -3405,7 +3581,33 @@ const commands = {
     ));
     console.log(f.dim(`  ${rows.length} of ${pairs.length} pairs legal`
       + (resumed ? `, ${resumed} resumed from ${outDir}` : '')
+      + (redoneOther ? `, ${redoneOther} computed again over another run's file${redoneOther === 1 ? '' : 's'}` : '')
+      + (redoneNone ? `, ${redoneNone} computed again over ${redoneNone === 1 ? 'a file that held no answer for its pair' : 'files that held no answer for their pairs'}` : '')
       + `, ${((Date.now() - t0) / 1000).toFixed(1)}s`));
+    // The files nothing was written over: their pair could not be computed on
+    // this run. They stay in the folder, outside index.json, and the next run
+    // finds them again.
+    if (untouched.length) {
+      const n = untouched.length;
+      console.log(f.warn(`  ${n} pair file${n === 1 ? '' : 's'} in ${outDir}/ ${n === 1 ? 'is' : 'are'} left as ${n === 1 ? 'it was' : 'they were'}: `
+        + `${n === 1 ? 'its pair' : 'their pairs'} could not be computed on this run`));
+      for (const u of untouched.slice(0, 8)) console.log(f.warn(`      ${basename(u.file)} - ${u.why}`));
+      if (n > 8) console.log(f.warn(`      and ${n - 8} more`));
+    }
+    // The pairs computed whose file could not be written: in the table above
+    // and in index.json (`saved: false`), and not on disk - so the run exits
+    // 1, after saying which and why.
+    if (notSaved.length) {
+      const n = notSaved.length;
+      console.log(f.warn(`  ${n} pair file${n === 1 ? '' : 's'} in ${outDir}/ could not be written: ${n === 1 ? 'its pair is' : 'their pairs are'} ranked above, `
+        + 'and marked not saved in index.json'));
+      for (const u of notSaved.slice(0, 8)) console.log(f.warn(`      ${basename(u.file)} - ${u.why}`));
+      if (n > 8) console.log(f.warn(`      and ${n - 8} more`));
+    }
+    if (indexLeft) {
+      console.log(f.warn(`  ${join(outDir, 'index.json')} could not be written (${indexLeft}): the table above is this run's ranking, and it is not on disk`));
+    }
+    if (notSaved.length || indexLeft) process.exitCode = 1;
 
     // The full blocks for the best pairs COMPUTED THIS RUN. A resumed pair's
     // report lives in its file; reprinting it exactly means re-running its
@@ -3432,8 +3634,8 @@ const commands = {
       console.log(f.runeBlock(s.engine, k.res.loadout, k.res.evaluation) + '\n');
       console.log(f.throughputBlock(s.engine, k.res.evaluation, { goal: s.goal, authored: s.policyNote ?? null }));
     }
-    console.log('\n' + f.dim(`every layout is in ${outDir}/ - index.json ranks them, and any pair file `
-      + 'loads back with --build'));
+    console.log('\n' + f.dim(`every layout${notSaved.length ? ` but the ${notSaved.length} not saved` : ''} is in ${outDir}/ - `
+      + (indexLeft ? '' : 'index.json ranks them, and ') + 'any pair file loads back with --build'));
     console.log('\n' + f.auditBlock(s.engine));
   },
 
@@ -8289,14 +8491,30 @@ const USAGE = `farever-bench ${VERSION} - a gear bench for Farever
   bench layouts    the best FULL build for every ordered (mainhand, arsenal)
                    pair - armour, offhand, augments, arsenal skills, talents
                    and runes searched per pair. Every report is written to
-                   disk AS IT FINISHES (default bench-layouts-<class>-<goal>/,
-                   --out <dir> moves it): index.json is the live ranking,
-                   each pair file reloads with --build, and re-running skips
-                   pairs already on disk - a crash or Ctrl+C resumes instead
-                   of restarting (--fresh recomputes). --main/--arsenal
+                   disk AS IT FINISHES - by default into
+                   bench-layouts-<class>-<goal>-<run>/, <run> naming what
+                   the run is computed under less its code and restarts:
+                   the game's data, bytecode and level files, and every
+                   setting - so another build, even one that ships only
+                   level files, or other settings sweep beside it and not
+                   over it - and --out <dir> moves it: index.json
+                   is the live ranking, each pair file reloads with --build,
+                   and re-running skips the pairs on disk that were
+                   computed under the same run - the same game data and
+                   level files, model code (src/ and bin/) and settings,
+                   and at least as many restarts - so a crash or Ctrl+C
+                   resumes instead of restarting (--fresh recomputes every
+                   pair). Any other pair file - another run's, or one that
+                   holds no answer for its pair (cut short, another
+                   pair's) - is computed again and written over, and the
+                   run says why before it starts; one whose pair cannot be
+                   computed on this run is left as it was and listed after
+                   the sweep. A pair file that cannot be written is listed
+                   with why, its pair still ranked and marked not saved in
+                   index.json, and the run exits 1. --main/--arsenal
                    narrow the sweep, --restarts <n> trades depth for time
                    (default 3), --show <n> prints the top layouts in full,
-                   --json <file> additionally collates everything into one
+                   --json <file> also collates every pair into one file
   bench rotation   search for the rotation a weapon wants, and the kit with it
   bench update     the patch-day pipeline: diff the install against the
                    committed fingerprint - every sheet row, every script,
@@ -8692,7 +8910,7 @@ Common flags
                           combination a character could not have is refused
   --talent-points <n>     talent points to spend  (default: the full allowance)
   --rarity-cap <r>        highest rarity a roll may reach (default: derived
-                          per slot - see )
+                          per slot - see bench rarity)
   --no-rarity-roll        pin every weapon to the rarity the CDB authors it at
                           (by default a weapon's rarity is treated as rolled at
                           drop, so Epic and Legendary versions are on the
@@ -8817,7 +9035,13 @@ Common flags
                           talents, profiles, rarity, audit, ui, update)
   --json <file.json>      write the result as JSON, and read it back with
                           --build to reproduce the run exactly
-  --game <path>           the Farever install, if it cannot be found
+  --game <path>           the Farever install, if it cannot be found. Without
+                          it the bench reads FAREVER_DIR, then the install it
+                          found last (remembered in .cache/game-path.txt),
+                          then Steam's own library list and the usual paths
+                          - so --game or FAREVER_DIR is how a kept copy of
+                          another build is read instead of the one Steam has
+                          installed
 
 Pinning
   --pin chest=Chest_RManfish_Cle       fix an item
