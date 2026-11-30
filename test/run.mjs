@@ -25146,10 +25146,15 @@ if (on) await (async () => { try {
     // Waist_RBagon_Ass): a shut table holds none.
     const byTable = gone.filter((x) => /loot table/.test(x.why));
     const byMerchant = gone.filter((x) => /merchant is \w+-gated/.test(x.why));
+    // (Build 26297974 withholds nothing: no shut table holds a stat-bearing
+    // row there - the walk here says so - and no gated merchant sells a row
+    // alone. An empty list is held to that walk.)
+    const shutRows = cat.items.filter((it) => it.aptitudes.length && !it.isAugment
+      && tablesOf(it.id).length > 0 && tablesOf(it.id).every(shutTable)).map((it) => it.id);
     ok('every withheld row sits in a shut loot table - one nothing names or a shut Heroic names - or is sold by a gated merchant alone',
-      gone.length > 0 && byTable.length + byMerchant.length === gone.length
+      (gone.length > 0 || shutRows.length === 0) && byTable.length + byMerchant.length === gone.length
         && byTable.every((x) => tablesOf(x.item.id).length > 0 && tablesOf(x.item.id).every(shutTable)),
-      gone.filter((x) => !byMerchant.includes(x) && !tablesOf(x.item.id).every(shutTable)).map((x) => x.item.id).join(', '));
+      gone.filter((x) => !byMerchant.includes(x) && !tablesOf(x.item.id).every(shutTable)).map((x) => x.item.id).join(', ') || `${gone.length} withheld, ${shutRows.length} stat-bearing rows in shut tables`);
     ok('...and the compiled code names none of those tables either',
       byTable.every((x) => tablesOf(x.item.id).every((t) => src.code.namedBy(t).length === 0)));
     ok('every withheld row says why in a sentence', gone.every((x) => /loot table|merchant/.test(x.why)), gone.map((x) => x.why).join(' | '));
@@ -25168,9 +25173,14 @@ if (on) await (async () => { try {
     ok('the default candidates offer none of them', ![...everyCandidate()].some((id) => goneIds.has(id)));
     ok('...and includeUnreleased offers every one of them again',
       [...goneIds].every((id) => everyCandidate({ includeUnreleased: true }).has(id)));
+    // (The run-wide setting offers what the option does - every withheld row
+    // again, and on a build that withholds none, nothing the option would not.)
+    const byOption = everyCandidate({ includeUnreleased: true });
     cat.setIncludeUnreleased(true);
-    ok('...as does the run-wide setting --include-all turns on', [...goneIds].some((id) => everyCandidate().has(id)));
+    const runWide = everyCandidate();
     cat.setIncludeUnreleased(false);
+    ok('...as does the run-wide setting --include-all turns on', [...goneIds].every((id) => runWide.has(id))
+      && runWide.size === byOption.size && [...byOption].every((id) => runWide.has(id)), `${runWide.size} run-wide, ${byOption.size} by the option, ${goneIds.size} withheld`);
 
     // A TABLE NAMED BY CODE ALONE IS NOT DEAD. Two of the game's own are
     // handed out by a function that loads the id as a literal, with no row
@@ -25991,11 +26001,11 @@ if (on) try {
 } catch (e) { crashed(e); }
 
 // --- a SOURCE cell and the copy it prices ------------------------------------------
-// A bought piece is made at its row's level (sources.mjs shopLines, read off
-// ent.Element.getBuyTransaction@7643 - inferred), and a row that also drops is
-// priced at the character's: at 28 the Guild Merchant's "Glory" is a level-4
-// copy beside a level-28 score. So a merchant leads the cell only when its
-// copy is the one priced.
+// A bought piece is made at the level its line states, or else at its row's
+// (sources.mjs shopLines, read off ent.Element.getBuyTransaction@7643), and a
+// row that also drops is priced at the character's: at 28 the Guild
+// Merchant's "Glory" is a level-4 copy beside a level-28 score. So a merchant
+// leads the cell only when its copy is the one priced.
 group('a SOURCE cell names a merchant first only when that merchant\'s copy is the one priced, and otherwise says the level the merchant makes it at');
 if (on) try {
   const bench = (...a) => spawnSync(process.execPath, [fileURLToPath(new URL('../bin/bench.mjs', import.meta.url)), ...a],
@@ -26006,21 +26016,27 @@ if (on) try {
   const cap = eng.ctx.consts.maxLevel;
   const openOffers = (id) => src.offers(id).filter((o) => o.placed && o.gate.open && !o.shadowed);
   // Every stat-bearing row an open merchant sells whose copy is made at
-  // another level than the one the cap prices it at.
-  const elsewhere = cat.items.filter((it) => (it.aptitudes.length || it.isAugment) && !cat.withheld(it) && openOffers(it.id).length
-    && !openOffers(it.id).some((o) => (it.level == null && o.arrives == null) || o.arrives === cat.instanceLevel(it, { charLevel: cap })));
-  ok('premise: an open merchant sells rows priced at the cap at another level than its copy', elsewhere.length > 0, elsewhere.map((it) => it.id).join(', '));
+  // another level than the one a character of level C prices it at.
+  const elsewhereAt = (C) => cat.items.filter((it) => (it.aptitudes.length || it.isAugment) && !cat.withheld(it) && openOffers(it.id).length
+    && !openOffers(it.id).some((o) => (it.level == null && o.arrives == null) || o.arrives === cat.instanceLevel(it, { charLevel: C })));
+  // At the cap - or, where some merchant makes a copy at the cap itself (the
+  // Guild Merchant's lines make the starter and crafted weapons at 20 and at
+  // 25 on build 26297974, whose cap is 25), at the highest level under it
+  // where a row is priced otherwise.
+  const L = [...Array(cap).keys()].map((i) => cap - i).find((C) => elsewhereAt(C).length > 0) ?? cap;
+  const elsewhere = elsewhereAt(L);
+  ok(`premise: an open merchant sells rows priced at another level than its copy, at level ${L} (the cap is ${cap})`, elsewhere.length > 0, elsewhere.map((it) => it.id).join(', '));
   const bad = elsewhere.filter((it) => {
     const o = openOffers(it.id)[0];
-    const t = cat.sourceLabel(it, { charLevel: cap }).text;
+    const t = cat.sourceLabel(it, { charLevel: L }).text;
     return t.startsWith(o.name) || !t.includes(o.arrives != null ? `level ${o.arrives}` : 'no level of its own');
   });
   ok('...each says first where the priced copy comes from, then the merchant and the level its copy is made at', bad.length === 0,
-    bad.map((it) => `${it.id}: ${cat.sourceLabel(it, { charLevel: cap }).text}`).join(' | '));
+    bad.map((it) => `${it.id}: ${cat.sourceLabel(it, { charLevel: L }).text}`).join(' | '));
   // ...and bench items prints that cell.
   const shown = elsewhere.filter((it) => it.slots.includes('Slot_Weapon1'));
   const cls = cat.classes.find((c) => shown.some((it) => it.aptitudes.includes(c.aptitude))) ?? cat.classes[0];
-  const listing = bench('items', '--class', cls.unit, '--slot', 'weapon1', '--level', String(cap));
+  const listing = bench('items', '--class', cls.unit, '--slot', 'weapon1', '--level', String(L));
   const lines = listing.stdout.split('\n');
   const mine = shown.filter((it) => it.aptitudes.includes(cls.aptitude) && lines.some((l) => l.startsWith(`${it.id} `)));
   ok('bench items prints it so: a row the merchant makes at another level does not lead with the merchant', listing.status === 0 && mine.length > 0
@@ -26029,12 +26045,13 @@ if (on) try {
       const o = openOffers(it.id)[0];
       return l.includes(`; ${o.name}`) && l.includes(`makes it at level ${o.arrives}`);
     }), `${cls.unit}: ${mine.map((it) => lines.find((x) => x.startsWith(`${it.id} `))?.replace(/\s+/g, ' ')).join(' | ')}`);
-  // At the level the merchant's copy is made at, it is the one priced.
-  const atRow = elsewhere.find((it) => (it.level ?? 0) > 0 && cat.instanceLevel(it, { charLevel: it.level }) === it.level
-    && openOffers(it.id).some((o) => o.arrives === it.level));
-  ok('at a character level equal to the row\'s, the merchant\'s copy is the one priced and leads the cell', !!atRow
-    && cat.sourceLabel(atRow, { charLevel: atRow.level }).text.startsWith(openOffers(atRow.id).find((o) => o.arrives === atRow.level).name),
-    atRow ? `${atRow.id} at ${atRow.level}: ${cat.sourceLabel(atRow, { charLevel: atRow.level }).text}` : 'none');
+  // At the level the merchant's copy is made at - its row's where the line
+  // states none - it is the one priced.
+  const atCopy = (it) => openOffers(it.id).find((o) => (o.arrives ?? 0) > 0 && cat.instanceLevel(it, { charLevel: o.arrives }) === o.arrives);
+  const atRow = elsewhere.find((it) => !!atCopy(it));
+  ok('at a character level equal to the one the merchant makes its copy at, that copy is the one priced and leads the cell', !!atRow
+    && cat.sourceLabel(atRow, { charLevel: atCopy(atRow).arrives }).text.startsWith(atCopy(atRow).name),
+    atRow ? `${atRow.id} at ${atCopy(atRow).arrives}: ${cat.sourceLabel(atRow, { charLevel: atCopy(atRow).arrives }).text}` : 'none');
   // A row sold by a merchant and by nothing else is priced at the level the
   // merchant makes it at, and names the merchant - a synthetic merchant
   // selling a row with a level that nothing in the install names. Not a
@@ -35151,8 +35168,15 @@ if (on) await (async () => { try {
     mkdirSync(join(dir, 'model'), { recursive: true });
     const code = readHlb(requireBoot([]));
     const first = buildFingerprint(cdb, { code, srcDir: citationRoots(dir) });
-    // A function the table holds a plain body of, cited by its full name.
-    const rec = Object.entries(first.citations ?? {}).find(([k, r]) => r?.qualified && r.shape && !r.stub && !r.anon && k.startsWith(`${r.qualified}@`))?.[1];
+    // A function the table holds a plain body of, cited by its full name -
+    // and whose number plus one no citation of the copy is written at: a
+    // stale spelling of that number landing elsewhere makes the two disagree,
+    // and the re-anchor rightly leaves both to a person (src/text.mjs cites
+    // $HText.signedPercentValue at 21885, one past the function this picked
+    // on build 26297974).
+    const cited = new Set(drift.scanCitationSites(citationRoots(dir)).map((s) => s.cached));
+    const rec = Object.entries(first.citations ?? {}).find(([k, r]) => r?.qualified && r.shape && !r.stub && !r.anon && k.startsWith(`${r.qualified}@`)
+      && !cited.has(r.findex + 1))?.[1];
     const q = rec?.qualified;
     const k0 = `${q}@${rec?.findex}`, wrong = `${q}@${rec?.findex + 1}`;
     writeFileSync(join(dir, 'src', 'zz-moved-citation.mjs'), `// Read from ${wrong} (a sandbox citation at a number it does not have).\n`);
@@ -40016,8 +40040,10 @@ if (on) await (async () => { try {
   // recorded it - with twins next door or without, with an owner or without -
   // or the gate could never be passed. Every eleventh unnamed function is
   // cited, recorded, and resolved against its own record.
+  // (Of the unnamed functions a citation can name: `fn@` takes three digits
+  // or more, and build 26954612 places an unnamed function at findex 37.)
   {
-    const unnamed = code.functions.filter((f) => !code.fnNames.has(f.findex)).filter((_, i) => i % 11 === 0);
+    const unnamed = code.functions.filter((f) => !code.fnNames.has(f.findex) && f.findex >= 100).filter((_, i) => i % 11 === 0);
     const adir = mkdtempSync(join(tmpdir(), 'bench-anon-'));
     writeFileSync(join(adir, 'x.mjs'), unnamed.map((f) => `// fn@${f.findex}`).join('\n') + '\n');
     const once = drift.resolveCitations(code, adir);
@@ -40697,7 +40723,11 @@ if (on) await (async () => { try {
     // Columns the work list makes model items of: none on a cosmetic path.
     const COSMETIC = /(^|[@.])(visuals?|gfx|fxs?|sounds?|anims?|models?|prefabs?|icons?|colou?rs?|texts?|camRumble|bellFx|linkFx)([@.]|$)|^(gameTerm|color|icon|gameBeat|text|faction)([@.]|$)/i;
     const plainCols = (s) => Object.keys(here.schema.sheets[s]).filter((c) => !COSMETIC.test(`${s}.${c}`));
-    const sheet = Object.keys(here.schema.sheets).find((s) => plainCols(s).length >= 25);
+    // ...on a sheet the bench reads (SHEETS, a nested one by its top), where
+    // a column is model work whatever it holds: the first sheet of 25 such
+    // columns is `element@props` on builds 26297974 and 26954612, and the
+    // readers consume none of its columns - 24 notes and one model item.
+    const sheet = Object.keys(here.schema.sheets).find((s) => SHEETS.includes(s.split('@')[0]) && plainCols(s).length >= 25);
     const dropped = plainCols(sheet).slice(0, 25);
     const schema = { ...here.schema, sheets: { ...here.schema.sheets, [sheet]: Object.fromEntries(Object.entries(here.schema.sheets[sheet]).filter(([c]) => !dropped.includes(c))) } };
     const shopKey = Object.keys(now.shops)[0];
@@ -42445,8 +42475,21 @@ if (on) await (async () => { try {
   const text = readers.map((r) => r.text).join('\n');
   const named = [...declared].filter((h) => text.includes(h)).length;
   // (--all: which modules count as readers does not depend on which build the
-  // rows are of, and the live log may hold none of this one's.)
-  const hc = spawnSync(process.execPath, [join(repoRoot, 'tools', 'hook-coverage.mjs'), '--top', '1', '--all', '--game', cdb.meta.game], { encoding: 'utf8', timeout: 300_000 });
+  // rows are of, and the live log may hold none of this one's. And a capture
+  // of this install's own boot, written here, is what it weighs: a kept copy
+  // of a build holds no capture of its own, and the count is over every hook
+  // the scripts declare, whatever the rows.)
+  const { bootFacts } = await import('../src/capture.mjs');
+  const boot = bootFacts(cdb.meta.game);
+  const swing = cdb.lines('skill').find((s) => /_Base_Attack$/.test(s.id))?.id;
+  const capDir = mkdtempSync(join(tmpdir(), 'bench-hook-coverage-'));
+  const capFile = join(capDir, 'bench-probe.csv');
+  const t0 = Date.now() - 3600e3;
+  writeFileSync(capFile, ['ts_ms,event,source,target,skill_id,amount,crit,stacks,max_stacks,extra',
+    `${t0},session,,,bench-probe,10,,,,probe=v10;boot_bytes=${boot?.bytes};boot_mtime_ms=${Math.round(boot?.mtimeMs ?? 0)}`,
+    ...Array.from({ length: 5 }, (_, i) => `${t0 + 1000 * (i + 1)},inflict,Tester,Dummy#1,${swing},10,0,,,affinity=Physical;hits=1`), ''].join('\n'));
+  const hc = spawnSync(process.execPath, [join(repoRoot, 'tools', 'hook-coverage.mjs'), '--top', '1', '--all', '--capture', capFile, '--game', cdb.meta.game], { encoding: 'utf8', timeout: 300_000 });
+  rmSync(capDir, { recursive: true, force: true });
   ok('tools/hook-coverage.mjs judges a hook read against those modules, and names them',
     hc.status === 0 && new RegExp(`named in a script reader:\\s+${named}\\b`).test(hc.stdout) && hc.stdout.includes('src/infusion.mjs'),
     `exit ${hc.status}: ${String(hc.stdout).split('\n').filter((x) => /named|readers/.test(x)).join(' | ')}${hc.stderr}`);

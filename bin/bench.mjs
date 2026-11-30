@@ -10128,6 +10128,8 @@ const ALSO_READ = { note: ['update'] };
 // refused. A command that learns to write one adds itself here.
 const READS_JSON = {
   sheet: 'stdout', rank: 'stdout', audit: 'stdout', talents: 'stdout', verify: 'stdout', import: 'stdout',
+  // (`bench shops --json <file>` is the record --acquisition-from diffs.)
+  shops: 'stdout',
   update: 'default', optimize: 'file', rotation: 'file', layouts: 'file',
 };
 

@@ -324,7 +324,10 @@ export function readCodeLiterals(game, groups) {
     //     the microtransaction offers (st.$ShopBundle.createFromOffer@10681
     //     ops 1-13 price an offer quoted "cur_premium" in item ShopCurrency,
     //     st.Shop.getCurrencyName@10604 names its currency after it, and the
-    //     window buys more of it with money, ui.win.ShopUI.buyHardCurrency@30119)
+    //     window buys more of it with money, ui.win.ShopUI.buyHardCurrency@30119,
+    //     through st.Shop.buyHardCurrency@46040 - which hands the offer to the
+    //     server's askBuyHardCurrency with the client's language, the same
+    //     five ops on the live build that has no getCurrencyName)
     //     - names the PREMIUM currency: one bought with money, which nothing
     //     here may ever count as a budget.
     // What the cash shop SELLS has no data row at all: the server sends its

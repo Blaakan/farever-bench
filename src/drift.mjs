@@ -144,6 +144,11 @@ export const SHEETS = [
   // nothing is withheld and the output says why. The fingerprint records
   // that enum with the level files' gates it decodes (`prefabs`, below).
   'lootTable',
+  // The projectile bases a Projectile step names (damage.mjs prices a step
+  // whose homing projectiles each land on the target - `props.followTime`
+  // and the IgnoreNonTarget flag of its base): a base that changes them
+  // changes a price.
+  'projectile',
 ];
 
 const h = (s) => createHash('sha256').update(s).digest('hex').slice(0, 12);
