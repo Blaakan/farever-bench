@@ -2516,28 +2516,28 @@ export function buildCombat(cdb, ctx, assume = {}) {
   // `DataCache.initUnits@19817` builds a closure (fn@19874; ops 22-29 capture
   // the mode, the cache and the closure itself for the recursion) and runs it
   // over every unit row. That closure iterates EVERY entry of `inherit` (ops
-  // 12-17), not just the first - and most unit rows declare two or three.
+  // 11-16), not just the first - and most unit rows declare two or three.
   // The shape is consistently (archetype, species):
   // Boar_Z2W_2 inherits [W_Base, Boar_Z1W], so following only the first parent
   // finds the world-trash base and never the boar.
   //
-  // Each parent is resolved first (op 51 recurses), then merged field-wise:
+  // Each parent is resolved first (op 50 recurses), then merged field-wise:
   //
   //   a row of the child whose `heroic`
-  //   is set and is not the mode   -> removed before anything merges (ops 85-110)
-  //   no matching attribute        -> deep-copy the parent's row      (ops 155-162)
+  //   is set and is not the mode   -> removed before anything merges (ops 84-109)
+  //   no matching attribute        -> deep-copy the parent's row      (ops 154-161)
   //   the child's row is a MODIFIER-ONLY stub - no value, no
   //   levelScaling, no specScaling - -> drop the stub, take the parent's
   //                                   row, and MULTIPLY the two
-  //                                   multipliers together             (ops 163-204)
+  //                                   multipliers together             (ops 162-203)
   //   otherwise                    -> the child's row stands, except
   //                                   that a null multiplier or
   //                                   levelMultiplier is filled from
-  //                                   the parent                       (ops 205-218)
+  //                                   the parent                       (ops 204-217)
   //   two rows of one attribute
   //   left on the child            -> the game THROWS "Unit <id> has <n>
   //                                   lines for attribute <atb> in its
-  //                                   stats, there can only be one!"   (ops 219-264)
+  //                                   stats, there can only be one!"   (ops 218-263)
   //
   // Because the merge only ever fills what is still null, a child beats its
   // parents and an earlier `inherit` entry beats a later one.
@@ -2551,7 +2551,7 @@ export function buildCombat(cdb, ctx, assume = {}) {
   // would keep every row; no unit that carries a heroic-keyed row is one (a
   // test holds that), so filtering every unit here is the same thing.
   // A MODIFIER-ONLY stub: a stat row that authors no value, no levelScaling
-  // and no specScaling (closure ops 163-172), so all it can carry is a
+  // and no specScaling (closure ops 162-171), so all it can carry is a
   // multiplier for the row it lands on.
   const isModifierOnly = (row) => row.value == null
     && (row.levelScaling ?? []).length === 0
@@ -2565,7 +2565,7 @@ export function buildCombat(cdb, ctx, assume = {}) {
     if (!u) return [];
     const inMode = (rows) => (rows ?? [])
       .filter((s) => s.heroic == null || s.heroic === heroic).map((s) => ({ ...s }));
-    // The game throws on a unit inheriting itself (ops 32-39). Cycles through
+    // The game throws on a unit inheriting itself (ops 31-38). Cycles through
     // a longer path are not checked there and would hang here, so they stop.
     if (seen.has(id)) return inMode(u.stats);
     seen.add(id);
@@ -2573,7 +2573,7 @@ export function buildCombat(cdb, ctx, assume = {}) {
     const out = inMode(u.stats);
     for (const inh of u.inherit ?? []) {
       // A text-only parent contributes names and descriptions, never stats
-      // (ops 52-57 jump past the whole numeric merge).
+      // (ops 51-56 jump past the whole numeric merge).
       if (inh?.textOnly) continue;
       if (!inh?.ref) continue;
       for (const ps of mergedStats(inh.ref, heroic, seen)) {
@@ -2601,7 +2601,7 @@ export function buildCombat(cdb, ctx, assume = {}) {
   }
 
   // A unit's `flags` are merged too: every bit a non-text parent carries is
-  // OR-ed into the child (the same closure, ops 266-289), so a flag is read
+  // OR-ed into the child (the same closure, ops 265-288), so a flag is read
   // off the whole inheritance closure and never off the row alone.
   const flagsCache = new Map();
   function mergedFlags(id, seen = new Set()) {
@@ -2705,7 +2705,7 @@ export function buildCombat(cdb, ctx, assume = {}) {
     return false;
   })();
   // A unit's type is its own; the merge takes a parent's only where the row
-  // has none (fn@19874 ops 58-63), which no row is on this build.
+  // has none (fn@19874 ops 57-62), which no row is on this build.
   const mergedType = (id, seen = new Set()) => {
     const u = units.get(id);
     if (!u || seen.has(id)) return null;
@@ -2774,7 +2774,7 @@ export function buildCombat(cdb, ctx, assume = {}) {
   //
   // The summoner of a skill's summon is whoever carries the skill: a unit row
   // through `skills` - which a row with none takes whole from its first
-  // parent that has some (the unit merge, fn@19874 ops 72-79) - or a hero,
+  // parent that has some (the unit merge, fn@19874 ops 71-78) - or a hero,
   // through a class row or an item. Skills started by other skills
   // (`targetSkill`, a status) are not followed: whose level such a summon
   // takes was not read, and no unit with an armour intent is summoned only
@@ -5565,7 +5565,7 @@ export function buildCombat(cdb, ctx, assume = {}) {
     return { severity: 'assumption', what: 'a heroic target is the unit\'s heroic stat rows at MaxLevel - read from the client, not yet measured in game',
       why: 'Heroic is the third ActivityDifficulty (st.GameLayer.isHeroicMode@7661: difficulty == 2). A unit stat row is ' +
            'three-state - no `heroic` key applies in both modes, false in Normal only, true in Heroic only (the unit merge, ' +
-           'DataCache.initUnits@19817 closure fn@19874 ops 85-110) - and on this build ' +
+           'DataCache.initUnits@19817 closure fn@19874 ops 84-109) - and on this build ' +
            `${tf.heroicTrue} rows on ${tf.heroicUnits.length} units carry true (${tf.heroicUnits.join(', ')}) and ${tf.heroicFalse} carry false. ` +
            'Every foe a spawner makes in Veteran or Heroic is created at MaxLevel whatever its row says ' +
            '(ent.FoeGenerator.spawnUnit@7528 ops 40-76). `--target <unit>@heroic` reads exactly that, and `heroic` is what the ' +
@@ -5846,7 +5846,7 @@ export function buildCombat(cdb, ctx, assume = {}) {
       key: 'unit-armour-one-row',
       measured: [{ ...CAPTURE_2026_08, capture: 'the pre-patch capture\'s per-hit pairs on units with and without a row of their own', quote: 'Held by the pre-patch capture' }],
       why: 'Read from the client: the unit merge keeps a child\'s reduction row and throws if two rows of one attribute survive ' +
-           '(DataCache.initUnits@19817 closure fn@19874 ops 155-264), and ent.Unit.getAtbLevelScaling@4882 builds the pool from the ' +
+           '(DataCache.initUnits@19817 closure fn@19874 ops 154-263), and ent.Unit.getAtbLevelScaling@4882 builds the pool from the ' +
            'single row DataCache.getStatInfo@19835 returns, times its multiplier, rounded. Held by the pre-patch capture: for one ' +
            'hero and one skill, a unit with its own 0.25 or 0.20 row under an inherited 0.30 takes MORE than a plain 0.30 unit at ' +
            'the same logged level in 186 of 201 pairs (median 1.073; one row predicts 1.071, a sum 0.811). Until the 2026-10 build ' +
@@ -5884,7 +5884,7 @@ export function buildCombat(cdb, ctx, assume = {}) {
     dummyAudit(),
     { severity: 'assumption', what: 'crowd-control immunity is read off the unit\'s flags, and on an archetype it is a census',
       why: `ent.Foe.isCCImmune@7071 is the unit flags ${CC_IMMUNE_FLAGS.join(' / ')} and nothing else, and flags merge down the ` +
-           'inheritance chain (fn@19874 ops 266-289), so a target that is a unit carries the game\'s own answer: ' +
+           'inheritance chain (fn@19874 ops 265-288), so a target that is a unit carries the game\'s own answer: ' +
            `${ccOf('boss')}, ${ccOf('dummy')}. An archetype base carries no flag itself - the flag sits on the units built from ` +
            `it - so its immunity is a majority vote of its heirs and an assumption about which one you meant: ${ccOf('elite')}, ` +
            `${ccOf('trash')}. Name the unit to get its own flags. \`none\` and \`reference\` are not units and can always be ` +

@@ -3756,7 +3756,7 @@ export function createEngine({ game, assume = {}, fight = {}, quiet = false, cla
            'every member the status (SparkSurge.start@31987); a hero alone is a group of one (Group.get_isSolo@8456: one ' +
            'player). The out-of-combat fill is SparkSurge_Fill 0. Its key is GroupSkill1. WHY NO DEFAULT NUMBER ' +
            'HOLDS IT: BaseHero lists the skill at level 20, and a unit takes its parent\'s skills only when its own ' +
-           'list is empty ($DataCache.initUnits closure fn@19874 ops 72-79) - all four classes list their own, so ' +
+           'list is empty ($DataCache.initUnits closure fn@19874 ops 71-78) - all four classes list their own, so ' +
            'by this client\'s reading no class hero owns it (the server\'s skill refresh is not in the client: ' +
            'GameObject.refreshSkills@4676 here only resets the state); the HUD hides its gauge from a hero who ' +
            'does not own it (fn@31983 ops 0-35), and the gauge carries the key its input is bound to ' +

@@ -16859,7 +16859,7 @@ export function buildSkillPlan(cdb, ctx, cat, combat, { classSkillSlots = CLASS_
    *               SparkSurge.start@31987 empties every member's and hands each the status.
    *               WHO OWNS IT: BaseHero lists it at level 20, and a unit takes
    *               its parent's skills only when its own list is empty
-   *               ($DataCache.initUnits closure fn@19874 ops 72-79) - every class
+   *               ($DataCache.initUnits closure fn@19874 ops 71-78) - every class
    *               lists its own, so none takes BaseHero's on this client
    *               (`owned`). The server's skill refresh is not in it.
    *   the cube    an item whose use effect is the bank's status (Spark Cube,

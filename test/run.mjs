@@ -3479,7 +3479,7 @@ if (on) await (async () => { try {
   const red = (n) => engine.combat.foe(n, 25).physReduction;
   // ONE ROW. A unit resolves its own armour row when it authors one - a child
   // row REPLACES its parent's, it does not add to it (the unit merge,
-  // DataCache.initUnits@19817 closure ops 155-218, and the throw at 219-264 on
+  // DataCache.initUnits@19817 closure ops 154-217, and the throw at 218-263 on
   // a second row). So every archetype shortcut mitigates exactly what its own
   // row says. Under the closure SUM this file used to pin, each of these but
   // `trash` read 12 to 18 points higher than its row.
@@ -31186,7 +31186,7 @@ if (on) await (async () => { try {
 //                      rebuilt at the STRIKER's level
 //   which rows         the unit merge drops a stat row whose `heroic` is set
 //                      and is not the mode (DataCache.initUnits@19817 closure
-//                      ops 85-110)
+//                      ops 84-109)
 group('a target stands where the game stands it');
 if (on) await (async () => { try {
   const engine = createEngine({ quiet: true });
@@ -31230,7 +31230,7 @@ if (on) await (async () => { try {
   }
   for (const set of summonedBySkill.values()) for (const id of set) summonedAtAll.add(id);
   // A row with no skills of its own takes its first skilled parent's whole
-  // (the unit merge, closure ops 72-79).
+  // (the unit merge, closure ops 71-78).
   const skillsOf = (id, seen = new Set()) => {
     const u = unitRows.get(id);
     if (!u || seen.has(id)) return [];
@@ -31361,7 +31361,7 @@ if (on) await (async () => { try {
         of(false).length === 1 && of(true).length === 1, `${of(false).length} / ${of(true).length}`);
       // Such rows are modifier-only stubs, so each lands as a multiplier on
       // the inherited row, composed with whatever the parents multiply by
-      // (closure ops 163-204). The parent factor is common to both modes: the
+      // (closure ops 162-203). The parent factor is common to both modes: the
       // two differ by exactly the ratio of the two authored rows, and a read
       // that swapped them would return its inverse.
       near('the heroic:true row is the one read in Heroic, the heroic:false row the one read in Normal',
@@ -31505,7 +31505,7 @@ if (on) await (async () => { try {
     names[3] === 'Elite' && names[4] === 'Boss' && names[5] === 'Miniboss', names.slice(0, 8).join(','));
   const mask = 8 | 16 | 32;
   // Flags merge down the inheritance chain - every bit of every non-text
-  // parent is OR-ed into the child (the unit merge, closure ops 266-289) -
+  // parent is OR-ed into the child (the unit merge, closure ops 265-288) -
   // re-derived here from the raw rows, independently of the model.
   const parents = (u) => (u.inherit ?? []).filter((i) => !i.textOnly && i.ref).map((i) => i.ref);
   const merged = (id, seen = new Set()) => {
@@ -33497,9 +33497,9 @@ if (on) await (async () => { try {
   // The declared bases, unchanged by any of this.
   near('W_Base mitigates what its row authors', intent('W_Base').phys, ownRed('W_Base'), 1e-12);
   // A child's own row REPLACES the one it inherits. The unit merge
-  // (DataCache.initUnits@19817, closure ops 155-218) copies a parent's row
+  // (DataCache.initUnits@19817, closure ops 154-217) copies a parent's row
   // only when the child has none for that attribute or carries a
-  // modifier-only stub, and throws if two survive (219-264); the read is of
+  // modifier-only stub, and throws if two survive (218-263); the read is of
   // that single row (DataCache.getStatInfo@19835, an IntMap keyed by
   // attribute). This file pinned the closure SUM here until the 2026-10
   // build - 0.4916 for a unique - which the capture contradicts by sign.
