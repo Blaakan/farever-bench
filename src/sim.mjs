@@ -4620,7 +4620,8 @@ function runFight(spec) {
         const g = gates.find((x) => x.d.status === sid);
         if (g) { convert(g, e.t); continue; }
         const d = dotByStatus.get(sid);
-        if (d && d.to !== 'Self') put([d], e.t);
+        // (Laid: the rows say so, whatever chance its applier rolls.)
+        if (d && d.to !== 'Self') put([{ d, chance: 1, credit: 0, laid: true }], e.t);
       }
       stateDirty = true;
     };
@@ -5331,7 +5332,8 @@ function runFight(spec) {
     // `checkProba(vars.chance * cp)`, read at the Finisher's first hit, 0.02 s
     // before the points are consumed) is rolled at the points THIS cast found.
     const put = (list, at, hits = 1, spent = null) => {
-      const chanceOf = (entry, d) => (d.perPoint
+      // (An application the rows say landed is not rolled again.)
+      const chanceOf = (entry, d) => (entry.laid ? 1 : d.perPoint
         ? Math.min(1, d.perPoint.chance * (spent?.[d.perPoint.atb] ?? 0))
         : entry.chance ?? d.chance ?? 1);
       for (const entry of list) {

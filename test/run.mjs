@@ -43740,6 +43740,29 @@ if (on) await (async () => { try {
     src.includes('awayBag(policy.lastAwayUnit?.() ?? null, t)') && src.includes('awayBag(policy.swingAwayUnit?.(t) ?? null, t)'));
 } catch (e) { crashed(e); } })();
 
+// A talent's step played off a press made at another unit (Acidic
+// Splatter's Area off a Finisher at an add, 20 wide) lays its status on the
+// fought instance where its hit row struck it: 566 of the 682 Finishers
+// Emsey pressed at other units on the PTR session of 2026-11-28 splattered
+// Crabgantua, and its ticks there read -20.7% with none of them laid.
+group('verify: a talent\'s step off a press made away lays its status where its hit row struck the target');
+if (on) await (async () => { try {
+  const P = (id) => ({ id, name: id, cooldown: 10, occupancy: 0.5, charges: 1, isCombo: false, isFiller: false, type: 'WeaponSkill', costs: [] });
+  const entry = (prof) => ({ prof, source: 't', applies: { self: [], target: [] } });
+  // G is rolled at 20% a point at S's cast; the rows say it was laid at 1 s.
+  const rotation = {
+    active: [entry(P('S'))], filler: [], triggered: [], passive: [], unmodelled: [], runes: [], rank: 3,
+    dots: [{ status: 'G', name: 'G', from: 'S', fromName: 'S', to: 'Target', on: 'cast', chance: 1, perPoint: { chance: 0.2, atb: 'ComboPoint' }, duration: 6, tick: 2, stacks: 1, scaleByStacks: false,
+      types: ['Debuff'], prof: { id: 'G', effects: [] } }],
+  };
+  const r = simulate({ rotation, cast: () => ({ damage: 1, heal: 0, shield: 0, hits: 1 }), dotOutput: () => ({ damage: 1, heal: 0 }), fight: 10, policy: () => -1, rowSteps: [{ t: 1, statuses: ['G'] }] });
+  ok('a status the rows say a step laid is laid, whatever chance its applier rolls', (r.lines.find((x) => x.id === 'G')?.hits ?? 0) === 3, JSON.stringify(r.lines.map((x) => [x.id, x.hits])));
+  const src = readFileSync(fileURLToPath(new URL('../bin/bench.mjs', import.meta.url)), 'utf8');
+  ok('a replayed window lays a talent\'s step off a press made away where its hit row struck the instance fought then',
+    src.includes('if (awayPressAt.size && hitStepOf(r.skill)) talentHits.push({ ts: r.ts, skill: r.skill, target: r.target });')
+      && src.includes('if (last != null && (awayPressAt.get(press) ?? []).includes(last)) (wfSteps ??= []).push({ t, statuses });'));
+} catch (e) { crashed(e); } })();
+
 // A dummy window replayed whole swung its chain whenever nothing was
 // pressed: Emsay's 2026-11-28 window swung 214 times with 41 finishers,
 // where she swung 95 times with 19. Its chain is swung where the window's own

@@ -55,7 +55,7 @@ import {
   aggregate, sessions, snapshots, streamCapture, resolveCapture, captureEra, bootFacts,
   describeMissingCapture, describeOtherCaptures, buildDiff, snapshotAt, mechanicEvidence, poolAt, openingState, stretches, parseExtra,
   freeFrame,
-  statusHits, swingStates,
+  statusHits, swingStates, AWAY_STRUCK_MS,
 } from '../src/capture.mjs';
 import {
   compare, eraWarning, modelTarget, parseWindows, chooseSnapshot, INTEGER_STREAM, fillFromEvidence, fillFromPresses, replaySchedule,
@@ -7083,6 +7083,40 @@ const commands = {
           }
           return killSteps.get(key);
         };
+        // ...and A STEP A TALENT PLAYS OFF ANOTHER PRESS'S HIT (`playStep` in
+        // its onInflictHit, behind `hit.skillId == Skill.<press>`: Acidic
+        // Splatter's Area off the Finisher's first hit), where that press was
+        // made away (sim.mjs `awayBag`: the fight lays nothing of it on the
+        // foe) and the step's own hit row struck the instance fought then:
+        // what the step and the steps its hits play lay is laid there.
+        // MEASURED on Emsey's Crabgantua windows: of the Finishers she
+        // pressed at another unit than Crabgantua, 15 of 22 and 7 of 9 on the
+        // public sessions of 2026-11-29 and 566 of 682 on the PTR session of
+        // 2026-11-28 had the splatter's hit on a Crabgantua within a second -
+        // its Area is 20 wide, laid where the Finisher's target stood.
+        const hitSteps = new Map();
+        const hitStepOf = (skill) => {
+          if (!hitSteps.has(skill)) {
+            const row = engine.cdb.byId('skill').get(skill);
+            const script = row?.script ?? '';
+            const body = /function\s+onInflictHit\s*\([^)]*\)\s*\{([\s\S]*?)\n\}/.exec(script)?.[1] ?? '';
+            const press = /\.skillId\s*==\s*Skill\.(\w+)/.exec(body)?.[1] ?? null;
+            const step = /playStep\s*\(\s*Steps\.(\w+)/.exec(body)?.[1] ?? null;
+            const onHit = engine.cdb.enumValues('skill@steps', 'on').indexOf('Hit');
+            const st = press && step ? (row.steps ?? []).find((x) => x.id === step) : null;
+            const statuses = st ? [...new Set([
+              ...(st.effects ?? []).map((e) => e.status),
+              ...(row.steps ?? []).filter((x) => (x.on ?? 0) === onHit).map((x) => x.props?.status?.ref),
+            ].filter(Boolean))] : [];
+            hitSteps.set(skill, statuses.length ? { press, statuses } : null);
+          }
+          return hitSteps.get(skill);
+        };
+        const awayPressAt = new Map();
+        for (const p of wf.presses) if (p.away) (awayPressAt.get(p.id) ?? awayPressAt.set(p.id, []).get(p.id)).push(p.t);
+        const allPressAt = new Map();
+        for (const p of wf.presses) (allPressAt.get(p.id) ?? allPressAt.set(p.id, []).get(p.id)).push(p.t);
+        const talentHits = [];
         const played = [], struck = new Map();
         await streamCapture(capturePath, (r) => {
           if (r.ts < wf.from || r.ts > until || !r.skill) return;
@@ -7094,6 +7128,7 @@ const commands = {
             if (statuses) played.push({ ts: r.ts, skill: r.skill, statuses });
           } else if (r.event === 'hit' && r.target && r.target.split('#')[0] === wantArchetype) {
             (struck.get(r.skill) ?? struck.set(r.skill, []).get(r.skill)).push([r.ts, r.target]);
+            if (awayPressAt.size && hitStepOf(r.skill)) talentHits.push({ ts: r.ts, skill: r.skill, target: r.target });
           }
         });
         const keyAt = (t) => { let k = null; for (const x of wf.swaps) if (x.at <= t + 1e-9) k = x.key; return k; };
@@ -7102,6 +7137,17 @@ const commands = {
           const foe = keyAt(t);
           if ((struck.get(p.skill) ?? []).some(([ts, inst]) => ts >= p.ts && ts <= p.ts + ROW_STEP_MS && inst === foe)) (wfSteps ??= []).push({ t, statuses: p.statuses });
         }
+        // (The press a talent's hit is off: the latest of its skill before
+        // the hit, within AWAY_STRUCK_MS; the step is laid only where that
+        // one was made away.)
+        for (const h of talentHits) {
+          const t = (h.ts - wf.from) / 1000;
+          if (keyAt(t) !== h.target) continue;
+          const { press, statuses } = hitStepOf(h.skill);
+          const last = (allPressAt.get(press) ?? []).filter((x) => x <= t + 1e-9 && t - x <= AWAY_STRUCK_MS / 1000).pop();
+          if (last != null && (awayPressAt.get(press) ?? []).includes(last)) (wfSteps ??= []).push({ t, statuses });
+        }
+        if (wfSteps) wfSteps.sort((a, b) => a.t - b.t);
       }
       // (No stretch of play at all: nothing to price.)
       if (wf) {
