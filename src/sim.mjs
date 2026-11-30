@@ -4578,10 +4578,39 @@ function runFight(spec) {
       if (key === targetKeyOf(st.snap)) return st.out;
       if (st.liveKey !== key) {
         st.liveKey = key;
-        st.liveOut = dotOutput(d, stateOf(st.snap.self, [...foeAt], cc));
+        st.liveOut = lifeCrit(dotOutput(d, stateOf(st.snap.self, [...foeAt], cc)), st.critAt);
       }
       return st.liveOut;
     };
+    // A STATUS'S OWN DIE IS ITS LIFE'S FIRST. The hits a status deals of its
+    // own (not DoT-typed: `ownCrit`) roll the CritChance and take the
+    // CritDamage of the context they are dealt in, and that context is made
+    // once: SkillContext.initVars@48375 (ops 36-45) reads the owner's
+    // CritChance and CritDamage into it, and the context of an area a
+    // status's step lays is made when the area is (SkillArea.initData@48276,
+    // op 41) - once a life, as its spawn hit is (see "ONCE A LIFE"). A
+    // refresh lays no new area, and initVars is not run again outside a
+    // debug helper (BaseSkill.refreshCtx@12017). So a refresh re-prices the
+    // tick's value from what stands then (a DoT's snapshot), but its crit
+    // chance and multiplier stay the ones its life began with (`critAt`).
+    // MEASURED on Emsai's dummy window of 2026-11-28 (snapshot 18): both of
+    // her lives of Bitter Cold began before Battle Shout (+20 CritChance)
+    // went up and were refreshed through it; its 19 ticks under Battle Shout
+    // crit 4 times (21%), its 98 others 18 (18.4%), where the fight rolled
+    // them at 36% and 16%. (The +20% of Berserk, which came with the shout,
+    // does reach them: 59 -> 71, as a DamageModifier read at the hit.)
+    function lifeCrit(out, at) {
+      const cr = out?.critRoll;
+      if (!at || !out.ownCrit || !cr || (cr.p === at.p && cr.cd === at.cd)) return out;
+      const expect = (p, cd) => (cr.fixed ?? 0) + cr.base * (1 + p * (cd - 1));
+      const was = expect(cr.p, cr.cd);
+      if (!(was > 0)) return out;
+      const f = expect(at.p, at.cd) / was;
+      return { ...out, damage: out.damage * f, ...(out.plain != null ? { plain: out.plain * f } : {}), critRoll: { ...cr, p: at.p, cd: at.cd } };
+    }
+    function critOf(out) {
+      return out?.ownCrit && out.critRoll ? { p: out.critRoll.p, cd: out.critRoll.cd } : null;
+    }
     // The hero's side as it stands at `at`, for a pool's tick: what is up on
     // you less what ran out since the fight last looked. (A buff a cast of
     // this same step put up after `at` is in it already - the reach
@@ -5448,6 +5477,10 @@ function runFight(spec) {
           // Status.refresh@15820 is a server-only stub now). Override is the one
           // policy that CAN shorten, because it is a stop-and-recreate.
           st.expires = d.stacking === 'Override' ? expires : Math.max(expires, st.expires);
+          // (Its die stays its life's first: `lifeCrit`. Override's
+          // stop-and-recreate begins a life, and a die, of its own.)
+          if (d.stacking === 'Override') st.critAt = critOf(out);
+          else out = lifeCrit(out, st.critAt);
           st.out = out;
           st.snap = snapNow; st.liveKey = undefined;
           // (Override's stop-and-recreate is a life of its own: ONCE A LIFE.)
@@ -5464,6 +5497,8 @@ function runFight(spec) {
             stacks: 1,
             // The window a DurationBased carry-over is measured against.
             window: expires - at,
+            // ...and the die its own hits roll for the whole life (`lifeCrit`).
+            critAt: critOf(out),
           });
         }
         // A ticking status can carry stat rows as well, and those belong to

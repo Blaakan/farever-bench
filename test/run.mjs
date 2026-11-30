@@ -6905,6 +6905,51 @@ if (on) await (async () => { try {
   near('its hits are a tick and a tenth of a Pulse a second, and one spawn hit a life', ln.hits, ticks * 1.1 + ln.lives, 0.6);
 } catch (e) { crashed(e); } })();
 
+// --- a status's own die is its life's first ---------------------------------------
+// The hits a status deals of its own roll the CritChance and take the
+// CritDamage of the context they are dealt in, read once: SkillContext.initVars
+// @48375 (ops 36-45) when the context is made, which for the area a status's
+// step lays is when the area is (SkillArea.initData@48276 op 41) - once a life.
+// A refresh lays no area. MEASURED on Emsai's dummy window of 2026-11-28
+// (snapshot 18): both lives of Bitter Cold began before Battle Shout (+20
+// CritChance) went up; its 19 ticks under the shout crit 4 times, its 98 others
+// 18, where the fight rolled them at 36% and 16%; its plain tick 59 crit to 92
+// (x1.542-1.571 for the ceilings) against the fight's x1.5654.
+group('a status\'s own hits roll the crit chance and multiplier its life began with, a refresh keeping them');
+if (on) await (async () => { try {
+  const P = (id, cooldown) => ({ id, name: id, cooldown, occupancy: 0.5, charges: 1, isCombo: false, isFiller: false, type: 'WeaponSkill', costs: [] });
+  const cold = { status: 'Cold', name: 'Cold', from: 'Lay', fromName: 'Lay', to: 'Self', on: 'cast', chance: 1, duration: 4, tick: 1, stacks: 1,
+    scaleByStacks: false, types: ['Buff'], prof: { id: 'Cold', effects: [] } };
+  const run = (presses) => {
+    const sc = replaySchedule(presses, { fight: 12 });
+    const r = simulate({
+      rotation: {
+        filler: [], triggered: [], passive: [], unmodelled: [], runes: [], rank: 3, dots: [cold],
+        active: [
+          { prof: P('Lay', 1), source: 't', applies: { self: [], target: [] } },
+          { prof: P('Shout', 100), source: 't', applies: { self: [{ status: 'Shout', duration: 100, stacks: 1, affixes: [] }], target: [] } },
+        ],
+      },
+      cast: () => ({ damage: 0, heal: 0, shield: 0 }), timedBuffs: [{ status: 'Shout' }], fight: 12, policy: sc.policy,
+      // The tick: 10 plain, its own die 10% - 50% while the shout stands - at x1.5.
+      dotOutput: (d, state) => {
+        const p = String(state?.key ?? '').includes('Shout') ? 0.5 : 0.1;
+        const v = 10 * (1 + p * 0.5);
+        return { damage: v, heal: 0, plain: v, riders: 0, ownCrit: true, critRoll: { p, cd: 1.5, hits: 1, base: 10, fixed: 0 } };
+      },
+    });
+    const ln = r.lines.find((x) => x.id === 'Cold');
+    return { rate: ln.split.cHits / (ln.split.cHits + ln.split.ncHits), mean: ln.total.damage / ln.hits, hits: ln.hits };
+  };
+  // Laid at 0, the shout up at 1, refreshed at 3, 6 and 9: one life.
+  const kept = run([{ t: 0, id: 'Lay' }, { t: 1, id: 'Shout' }, { t: 3, id: 'Lay' }, { t: 6, id: 'Lay' }, { t: 9, id: 'Lay' }]);
+  near('a life laid before the shout rolls its first die through every refresh under it', kept.rate, 0.1, 1e-9);
+  near('...and its hits are worth that die', kept.mean, 10.5, 1e-9);
+  // Laid at 0 and let run out at 4; laid again at 6, under the shout: a new life, a new die.
+  const anew = run([{ t: 0, id: 'Lay' }, { t: 1, id: 'Shout' }, { t: 6, id: 'Lay' }, { t: 9, id: 'Lay' }]);
+  ok('a life begun under the shout rolls the shout\'s die', anew.rate > 0.1 + 1e-6 && anew.rate < 0.5 && anew.hits > 6, JSON.stringify(anew));
+} catch (e) { crashed(e); } })();
+
 // --- the base-attack rule, held to a block that was in two states ------------------
 // The audit entry printed the staff as agreement on a block mean: "28.8
 // against 27.5-28.9 over 42", "each in the buff state the block was in". The
