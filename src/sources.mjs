@@ -1571,7 +1571,12 @@ export function judgeReleaseStatus(cdb, sheetName, colName, v) {
 //   2  a template that holds a row is recorded in every level it reaches
 //      through any chain of templates; 1 recorded the one hop up, and a hop
 //      through a template holding no row in the templates' bucket
-export const PREFAB_RECIPE = 2;
+//   3  a level file in JSON text is read into the same tree as HBSON, and an
+//      item a custom-type or a dynamic column names is walked: recipe 2's
+//      code wrote another record of the same build - its levels on builds
+//      25632706 and 26297974, and on 26954612, which ships its level files
+//      as text, a record of none of them that called itself read
+export const PREFAB_RECIPE = 3;
 const STATUS_COLS = ['releaseStatus', 'heroicReleaseStatus'];
 const short = (s) => createHash('sha256').update(s).digest('hex').slice(0, 12);
 

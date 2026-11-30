@@ -42556,7 +42556,10 @@ if (on) await (async () => { try {
   ok('premise: every function the pin holds is found, and the two constants', PINNED.every((n) => fnText(n).length > 40) && consts.split('\n').length === 2
     && HASHED.every((n) => fnIn(driftText, n).length > 40),
     [...PINNED.filter((n) => fnText(n).length <= 40), ...HASHED.filter((n) => fnIn(driftText, n).length <= 40)].join(', ') + ` / ${consts}`);
-  const RECIPE_CODE = { recipe: 2, code: '83fbc4f8b74c' };
+  // (Recipe 3: the code reads level files in JSON text and walks custom-type
+  // and dynamic columns, and recipe 2's code was measured writing another
+  // record of builds 25632706, 26297974 and 26954612 than this one.)
+  const RECIPE_CODE = { recipe: 3, code: '71b921078cf9' };
   ok(`PREFAB_RECIPE ${PREFAB_RECIPE} is the recipe of the code that writes the record and hashes it, as it stands (its text hashes ${hash})`,
     PREFAB_RECIPE === RECIPE_CODE.recipe && hash === RECIPE_CODE.code,
     `the code that writes the level-file record or hashes it changed - ${PINNED.join(', ')} or the constants STATUS_COLS and short in src/sources.mjs, or ${HASHED.join(', ')} in src/drift.mjs: `
