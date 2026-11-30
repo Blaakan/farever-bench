@@ -6997,8 +6997,9 @@ if (on) await (async () => { try {
 // { if (rank>=3 && dmg.critical) extendDuration(vars.time2); }` - "all your
 // critical strikes extend the duration". A status's onInflictDamage hears every
 // damage its owner deals, its own ticks among them. MEASURED on Emsei's
-// Crabgantua window of 2026-11-28: her lives of it ran 9.5 to 16 s against its
-// authored 8, where the fight held each to 8.
+// Crabgantua window of 2026-11-28: her 27 lives of it ran 8.0 to 16.1 s (one
+// 26.1, pressed again while it stood), 11.0 on average, against its authored 8,
+// where the fight held each to 8.
 group('a status that lengthens itself on its owner\'s critical hits stands that much longer: Swirling Embers');
 if (on) await (async () => { try {
   const eng = createEngine({ quiet: true });

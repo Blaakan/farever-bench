@@ -14235,8 +14235,9 @@ export function buildSkillPlan(cdb, ctx, cat, combat, { classSkillSlots = CLASS_
           // ticks among them; Status.extendDuration@12251 is a server-only stub
           // on this client, so how far it can go is not read, and the fight
           // takes it uncapped (sim.mjs `critExtenders`). MEASURED on Emsei's
-          // Crabgantua window of 2026-11-28: her lives of it ran 9.5 to 16 s
-          // against its authored 8.
+          // Crabgantua window of 2026-11-28: her 27 lives of it ran 8.0 to
+          // 16.1 s (one 26.1, pressed again while it stood), 11.0 on average,
+          // against its authored 8; it stood 296 s, where the fight held it 224.
           extendOnCrit: (() => {
             const fn = stateHook(liveScript(st?.script ?? ''), 'onInflictDamage');
             const p = fn?.params[0];
