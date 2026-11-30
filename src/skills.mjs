@@ -1871,7 +1871,9 @@ function inlineReturnHelpers(text) {
 // it fires" without saying WHICH half is not an improvement on the old lie.
 const DEF_HOOK_NAME = /^on(?:ReceiveDamage|ReceiveDamageEval|ReceiveHit|BlockEval)$/;
 const OFF_HOOK_NAME = /^on(?:InflictDamage|InflictDamageEval|InflictHit|SkillProc|FirstHit|StacksChange|Damage|DamageEval|Hit|Cast|UseSkill|Kill)$/;
-function foeGating(script) {
+// Exported for the session planner (src/sessions.mjs): a check on a skill
+// whose every hook is defensive needs a foe that attacks, not the dummy.
+export function foeGating(script) {
   const body = liveScript(script ?? '');
   if (!body) return null;
   const names = [...body.matchAll(/function\s+(on\w+)\s*\(/g)].map((m) => m[1]);

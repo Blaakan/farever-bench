@@ -296,14 +296,20 @@ try {
       JSON.stringify(b.rarities?.map((r) => r.stars)) === '[0,2,3,4,5]',
       JSON.stringify(b.rarities?.map((r) => r.stars)));
     const mage = b.talents?.Mage;
-    check('bootstrap: Mage tree has 22 nodes', mage?.nodes?.length === 22,
+    // Every node of every tree the Mage's unit row authors (unit.talentTrees:
+    // a root and its talents each) - 22 while the class had one tree, 44 on
+    // build 26954612, which gives every class a second.
+    const mageTrees = cdb.byId('unit').get('Mage')?.talentTrees ?? [];
+    const mageNodes = mageTrees.reduce((n, t) => n + (t.root ? 1 : 0) + (t.talents ?? []).filter((x) => x.skill && x.skill !== t.root).length, 0);
+    check(`bootstrap: the Mage's ${mageTrees.length} tree${mageTrees.length === 1 ? '' : 's'} hold every node the unit row authors (${mageNodes})`,
+      mageNodes > 0 && mage?.nodes?.length === mageNodes,
       String(mage?.nodes?.length));
     check('bootstrap: displayCost [0,0,1,3,7]',
       JSON.stringify(mage?.displayCost) === '[0,0,1,3,7]',
       JSON.stringify(mage?.displayCost));
     checkIcons('bootstrap: talent nodes carry icons',
       !!mage?.nodes?.length && mage.nodes.every((n) => n.icon),
-      `${mage?.nodes?.filter((n) => n.icon).length}/22 with icons`);
+      `${mage?.nodes?.filter((n) => n.icon).length}/${mage?.nodes?.length} with icons`);
     check('bootstrap: talent descs fill', mage?.nodes?.every((n) => n.desc?.length > 0)
       && !mage.nodes.some((n) => /::/.test(n.desc)),
       mage?.nodes?.[0]?.desc?.slice(0, 60));
@@ -312,10 +318,15 @@ try {
     check('bootstrap: augments have 8 socket types',
       Object.keys(b.augments ?? {}).length === 8,
       Object.keys(b.augments ?? {}).join(','));
-    check('bootstrap: sigils are class-gated',
-      (b.augments?.AugmentDemonSigil ?? []).every((a) => a.classGate)
-      && b.augments?.AugmentDemonSigil?.length === 12,
-      b.augments?.AugmentDemonSigil?.map((a) => a.classGate).join(','));
+    // Every sigil row the data authors (its type chain reaches
+    // AugmentDemonSigil) - twelve, three a class, until build 26954612
+    // doubled them - each gated to a class.
+    const sigilRows = cdb.lines('item').filter((it) => typeChain(it.type).includes('AugmentDemonSigil')).map((it) => it.id);
+    const sigils = b.augments?.AugmentDemonSigil ?? [];
+    check(`bootstrap: sigils are class-gated - all ${sigilRows.length} the data authors`,
+      sigilRows.length > 0 && sigils.every((a) => a.classGate)
+      && JSON.stringify(sigils.map((a) => a.id).sort()) === JSON.stringify(sigilRows.sort()),
+      sigils.map((a) => a.classGate).join(','));
   }
 
   // --- bootstrap: the build notice, the sigils, the icons it hands out ------
@@ -446,9 +457,19 @@ try {
     check('catalog: Censer maxStars 3/4/5',
       JSON.stringify(censer?.rarities?.map((r) => r.maxStars)) === '[3,4,5]',
       JSON.stringify(censer?.rarities?.map((r) => r.maxStars)));
-    checkIcons('catalog: an item carries acquire text',
-      w1.some((i) => typeof i.acquire === 'string' && i.acquire.length > 0),
-      censer?.acquire?.slice(0, 50) ?? 'none');
+    // `acquire` is the modkit's atlas line (farever-atlas.tsv beside the
+    // game, which the modkit writes and an install without it - a custody
+    // copy - does not have); where there is none, every row says where it
+    // comes from in `source.why`, which a client prints instead.
+    if (existsSync(join(cdb.meta.game, 'farever-atlas.tsv'))) {
+      checkIcons('catalog: an item carries acquire text',
+        w1.some((i) => typeof i.acquire === 'string' && i.acquire.length > 0),
+        censer?.acquire?.slice(0, 50) ?? 'none');
+    } else {
+      check('catalog: with no modkit atlas beside the game, no item carries acquire text, and every one says where it comes from (source.why)',
+        w1.length > 0 && w1.every((i) => i.acquire === null && typeof i.source?.why === 'string' && i.source.why.length > 0),
+        w1.filter((i) => i.acquire !== null || !i.source?.why).map((i) => i.id).join(', ') || 'every row');
+    }
   }
 
   // --- catalog: who may offer a rarity spread, and the order of a list ------
@@ -612,18 +633,22 @@ try {
         }
       }
     }
+    // The stat-bearing rows nothing in this install hands out, by the
+    // catalog's own reader (the witness). Build 26954612 has some; 26297974
+    // hands every one out - there, none can be withheld as unreleased, and
+    // none is asked to be.
+    const gone = new Set(witness.cat.unreleasedItems().filter((x) => !x.item.isAugment).map((x) => x.item.id));
     check(`catalog: no row is both offered and withheld, and every withheld row says why (${offered} offered; ${held.unreleased} withheld as handed out by nothing, ${held.level} as made above the character's level)`,
-      both.length === 0 && silent.length === 0 && held.unreleased > 0 && held.level > 0,
-      [...both, ...silent].slice(0, 3).join(' | '));
+      both.length === 0 && silent.length === 0 && (held.unreleased > 0) === (gone.size > 0) && held.level > 0,
+      [...both, ...silent].slice(0, 3).join(' | ') || `the catalog names ${gone.size} row(s) nothing hands out`);
     check('catalog: a withheld row\'s kind and sentence are the source reader\'s own',
       wrongKind.length === 0, wrongKind.slice(0, 2).join(' | '));
     check('catalog: no row the install hands out to nobody is offered, at any level',
       unreleasedListed.length === 0, unreleasedListed.slice(0, 3).join(' | '));
     // ...and nothing was dropped on the way: what is withheld at the cap as
     // handed out by nothing is exactly the catalog's list of such rows.
-    const gone = new Set(witness.cat.unreleasedItems().filter((x) => !x.item.isAugment).map((x) => x.item.id));
-    check(`catalog: the rows withheld at the level cap are exactly the stat-bearing rows nothing hands out (${gone.size})`,
-      gone.size > 0 && gone.size === heldAtCap.size && [...gone].every((id) => heldAtCap.has(id)),
+    check(`catalog: the rows withheld at the level cap are exactly the stat-bearing rows nothing hands out (${gone.size}${gone.size ? '' : ': this install hands every one out'})`,
+      gone.size === heldAtCap.size && [...gone].every((id) => heldAtCap.has(id)),
       `withheld ${heldAtCap.size}, the catalog names ${gone.size}`);
     check(`catalog: a row with no atlas line still says where it comes from (${sourced} such rows carry the source reader's sentence)`,
       sourced > 0 && noSource.length === 0, noSource.slice(0, 3).join(' | '));
@@ -947,8 +972,11 @@ try {
       for (const t0 = Date.now(); !cond() && Date.now() - t0 < ms;) await new Promise((r) => setTimeout(r, 50));
       return cond();
     };
-    // Running means it has reported an evaluation count.
-    const started = await until(() => seen.some((e) => e.event === 'progress') || terminal(), 30000);
+    // Running means it has reported an evaluation count. Its first comes
+    // after the seed's fight is priced - the mean of 512 timelines now, minutes
+    // on a loaded machine where 30 s once did - so the wait is the jobs' hang
+    // guard (JOB_LIMIT_MS), not a speed test.
+    const started = await until(() => seen.some((e) => e.event === 'progress') || terminal(), JOB_LIMIT_MS);
     for (const [what, body, about] of startRefusals) {
       await refused(`${what} on /api/optimize/start`, '/api/optimize/start', body, about);
     }
@@ -1723,12 +1751,25 @@ try {
       Intellect: 18, Faith: 15, Vitality: 40, CritChanceRating: 39, FervorRating: 39,
     };
     const got = Object.fromEntries((t.affixes ?? []).map((a) => [a.attr, a.value]));
-    check('tooltip: Censer Rare 3* bake exact',
-      JSON.stringify(Object.entries(want).sort()) === JSON.stringify(Object.entries(got).sort()),
+    // The example was read where a two-aptitude piece's primary lines are
+    // halved (HItem.hx L486-487). Where this install's $HItem.computeAtbScaling
+    // scales them by GearStats_BiAptitudesScale instead (build 26954612: 0.75;
+    // codefacts.mjs, the witness's ctx), the Censer's two primaries are that
+    // factor of the same whole line - inside the band the example's rounding
+    // leaves it (a halved h is a whole line in [2h-1, 2h+1)) - and every other
+    // line is the example's.
+    const bi = witness.ctx.consts.biAptitudesScale;
+    const primaries = ['Intellect', 'Faith'];
+    const bakeOk = bi == null
+      ? JSON.stringify(Object.entries(want).sort()) === JSON.stringify(Object.entries(got).sort())
+      : JSON.stringify(Object.keys(want).sort()) === JSON.stringify(Object.keys(got).sort())
+        && Object.entries(want).every(([k, v]) => (primaries.includes(k)
+          ? got[k] >= Math.round((2 * v - 1) * bi) && got[k] <= Math.round((2 * v + 1) * bi) : got[k] === v));
+    check(`tooltip: Censer Rare 3* bake exact${bi == null ? '' : ` (its two primaries by GearStats_BiAptitudesScale ${bi}, not halved)`}`, bakeOk,
       JSON.stringify(got));
     const disp = new Set((t.affixes ?? []).map((a) => a.display));
     check('tooltip: display lines use attribute names',
-      ['+18 Intellect', '+15 Faith', '+40 Vitality', '+39 Critical', '+39 Fervor']
+      [`+${got.Intellect} Intellect`, `+${got.Faith} Faith`, '+40 Vitality', '+39 Critical', '+39 Fervor']
         .every((x) => disp.has(x)),
       [...disp].join(' | '));
     check('tooltip: iLevel 290 / stars 3 of 3',
@@ -2142,9 +2183,16 @@ try {
       fight({ log: { name: 'notes.txt', text: 'hello' } }), 400, /^The combat log was not read: /);
     await refusedSubmit('preview with a note over 2000 characters', 'preview', fight({ note: 'x'.repeat(2001) }), 413,
       /^The note is 2,001 characters; a note may hold at most 2,000\.$/);
+    // A Rogue's weapon no Warrior may wear (the Warrior's catalog at the cap
+    // lists none of it): the first of the Rogue's is one a Warrior wears too
+    // on build 26954612, and a dump of it is then read as the log's class.
     const { data: rogueCat } = await api(`/api/catalog?class=Rogue&level=${MAX_LEVEL}`);
+    const { data: warCat } = await api(`/api/catalog?class=Warrior&level=${MAX_LEVEL}`);
+    const warWeapons = new Set((warCat.slots?.Slot_Weapon1 ?? []).map((w) => w.id));
+    const rogueOnly = rogueCat.slots.Slot_Weapon1.find((w) => !warWeapons.has(w.id));
+    check('submit: premise - a Rogue\'s weapon no Warrior may wear', !!rogueOnly && warWeapons.size > 0, rogueOnly?.id ?? 'none');
     const dump = JSON.stringify({ character: 'Tester', bankSlots: 0, bank: [], bags: [], equipped: [
-      { kind: rogueCat.slots.Slot_Weapon1[0].id, level: MAX_LEVEL, upgrade: 0, rarity: -1, count: 1, class: 'st.item.Weapon',
+      { kind: rogueOnly?.id, level: MAX_LEVEL, upgrade: 0, rarity: -1, count: 1, class: 'st.item.Weapon',
         infusion: null, infusionStat: null, prismatic: false, flawless: false },
     ] });
     // ...with the reader's facts, and the class the fight's log names its
@@ -2168,16 +2216,19 @@ try {
       { kind: 'GA_Craft', level: MAX_LEVEL, upgrade: 0, rarity: -1, count: 1, class: 'st.item.Weapon',
         infusion: null, infusionStat: null, prismatic: false, flawless: false },
     ] });
+    // A dump holds no level: it is read at the cap (`taken as`, MAX_LEVEL),
+    // which the title says - 25 until the cap moved.
     const fromLog = await sub('preview', fight({ sheet: { file: { name: 'farever-inventory-Tester.json', text: warDump } } }));
     check('submit: a modkit dump of the log\'s own character, in a class its weapons fit, is read in the log\'s class, and the report says so',
-      fromLog.status === 200 && /^Data submission: Warrior 25 vs Dummy/.test(fromLog.data.title) && fromLog.data.sendRefused === null
+      fromLog.status === 200 && String(fromLog.data.title).startsWith(`Data submission: Warrior ${MAX_LEVEL} vs Dummy`) && fromLog.data.sendRefused === null
       && (fromLog.data.problems ?? []).some((x) => /^a modkit dump names no class: it is read as a Warrior - the class the fight's log gives the dump's own character/.test(x))
       && fromLog.data.report.some((l) => /^Problem: a modkit dump names no class: it is read as a Warrior/.test(l)),
       `HTTP ${fromLog.status} ${fromLog.data.error ?? JSON.stringify(fromLog.data.problems).slice(0, 200)}`);
     check('submit: ...and it is incomplete: complete false, what it leaves out (its level first), the names and the form\'s title saying so',
       fromLog.data.complete === false && fromLog.data.missing?.[0]?.part === 'sheet.level'
       && fromLog.data.missing.every((x) => typeof x.part === 'string' && typeof x.text === 'string' && named(x.text).length === 0)
-      && /-incomplete\.zip$/.test(fromLog.data.zipName ?? '') && /^Data submission: Warrior 25 vs Dummy, Normal \(incomplete\) \([0-9a-f]{8}\)$/.test(fromLog.data.title ?? ''),
+      && /-incomplete\.zip$/.test(fromLog.data.zipName ?? '') && new RegExp(`^Data submission: Warrior ${MAX_LEVEL} vs Dummy, Normal \\(incomplete\\) \\([0-9a-f]{8}\\)$`).test(fromLog.data.title ?? '')
+      && fromLog.data.missing[0].text === `the character's level: a modkit dump holds none (taken as ${MAX_LEVEL})`,
       JSON.stringify({ missing: fromLog.data.missing, zipName: fromLog.data.zipName, title: fromLog.data.title }).slice(0, 300));
     // ...and one of a class its weapons do not fit, read as the class chosen
     // for it: the log names another, and the class chosen for a dump vouches
@@ -2911,13 +2962,19 @@ try {
       // WITHHELD GEAR. The search lists from the same catalog the picker does:
       // it wears nothing the catalog withholds, and it says which rows it was
       // not offered - the same rows, with the same sentences, /api/catalog
-      // withholds from this class at this level.
-      const { data: cat25 } = await api(`/api/catalog?class=Mage&level=${MAX_LEVEL}`);
+      // withholds from this class at this level - the run's own (the loadout's
+      // 25, which was the cap until build 26954612 raised it: a row that exists
+      // only above 25 is withheld from this search and not from the cap's).
+      const { data: cat25 } = await api(`/api/catalog?class=Mage&level=${loadout.level}`);
       const heldRows = new Map(Object.values(cat25.withheld ?? {}).flat().map((r) => [r.id, r.withheld.why]));
       const wornHeld = Object.values(gear).map((g) => g.item).filter((id) => heldRows.has(id));
       const said = new Map((search?.gear?.withheld ?? []).map((w) => [w.id, w.why]));
+      // Nothing to withhold at all: a run at the cap (no row exists above it)
+      // on an install that hands every stat-bearing row out (26297974; the
+      // witness's reader names none) - then the answer names none either.
+      const nothingToHold = loadout.level >= MAX_LEVEL && !witness.cat.unreleasedItems().some((x) => !x.item.isAugment);
       check(`optimize: the build wears no row the catalog withholds, and the answer names the ${heldRows.size} it was not offered, each with the catalog's sentence`,
-        heldRows.size > 0 && wornHeld.length === 0 && said.size === heldRows.size
+        (heldRows.size > 0 || nothingToHold) && wornHeld.length === 0 && said.size === heldRows.size
         && [...heldRows].every(([id, why]) => said.get(id) === why) && search?.gear?.includeUnreleased === false,
         wornHeld.length ? `worn: ${wornHeld.join(',')}` : `${said.size} named of ${heldRows.size}`);
 
@@ -2999,7 +3056,13 @@ try {
     const [slot, rows] = Object.entries(c.withheld ?? {})
       .find(([, list]) => list.some((r) => r.withheld.kind === 'unreleased')) ?? [];
     const unreleased = (rows ?? []).filter((r) => r.withheld.kind === 'unreleased').map((r) => r.id);
-    check('optimize: this class has a slot with a row nothing hands out', unreleased.length > 0, `${slot}: ${unreleased.join(', ')}`);
+    // An install that hands every stat-bearing row out (26297974: the
+    // witness's reader names none) leaves includeUnreleased nothing to
+    // re-admit, and the proof waits for a build that has one (26954612 does).
+    const noneOnInstall = !unreleased.length && !witness.cat.unreleasedItems().some((x) => !x.item.isAugment);
+    check(noneOnInstall ? 'optimize: no row is withheld as handed out by nothing, and the catalog\'s reader names none on this install - the includeUnreleased proof needs a build that has one'
+      : 'optimize: this class has a slot with a row nothing hands out', unreleased.length > 0 || noneOnInstall,
+      slot ? `${slot}: ${unreleased.join(', ')}` : 'no slot withholds one');
     if (unreleased.length) {
       const run = await runJob({
         loadout: bare('Mage'),

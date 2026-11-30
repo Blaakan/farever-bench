@@ -55,7 +55,7 @@
 import { spawnSync } from 'node:child_process';
 import { existsSync, mkdirSync, readdirSync, readFileSync, rmdirSync, writeFileSync } from 'node:fs';
 import { dirname, join, resolve } from 'node:path';
-import { fileURLToPath } from 'node:url';
+import { fileURLToPath, pathToFileURL } from 'node:url';
 import { findGame, isGameDir } from '../src/lib/game.mjs';
 import { steamState } from '../src/lib/steam.mjs';
 import { gitIgnoresFolder, gitWorkTreeOf, isInside, steamappsAbove } from './lib/files.mjs';
@@ -120,6 +120,19 @@ for (const n of readdirSync(game).filter((x) => /^farever-inventory-.+\.json$/i.
 }
 const hasCapture = existsSync(join(game, 'hlx', 'logs', 'bench-probe.csv'));
 const hasBakes = existsSync(join(game, 'hlx', 'logs', 'bench-probe-bakes.csv'));
+// `bench update --row` diffs a row against the accepted build's own rows,
+// which the machine that ran the last --accept keeps (.cache/, never
+// committed): a tree that holds none for the accepted build - a fresh clone,
+// a lane's worktree - answers with its refusal, and that is the answer due.
+const rowsHeld = await (async () => {
+  try {
+    const d = await import(pathToFileURL(join(opts.repo, 'src', 'drift.mjs')).href);
+    const fp = d.loadFingerprint(opts.repo);
+    return !!(fp && d.loadAcceptedRows(opts.repo, fp.cdbSha));
+  } catch {
+    return false;
+  }
+})();
 
 // --- the runs ---------------------------------------------------------------------------------
 // args is a list, or a function of the run's own folder for the files it writes.
@@ -153,6 +166,10 @@ function plan() {
     R('shops', BENCH, ['shops']),
     R('shops-beta', BENCH, ['shops', '--branch', 'public-test-branch', '--all']),
     R('shops-json', BENCH, (d) => ['shops', '--json', join(d, 'shops.json')], { writes: ['shops.json'] }),
+    // The sessions this build owes in game, planned off the protocols, the
+    // ledger and the install's capture (where it holds one).
+    R('sessions', BENCH, ['sessions'], { timeout: 600 }),
+    R('sessions-json', BENCH, (d) => ['sessions', '--json', join(d, 'sessions.json')], { writes: ['sessions.json'], timeout: 600 }),
     ...CLASSES.map((c) => R(`sheet-${c}`, BENCH, ['sheet', '--class', c])),
     ...['sheet-warrior.json', 'sheet-full.json', 'sheet-minimal.json', 'combat-log.jsonl'].map((n) => R(`import-${n}`, BENCH, ['import', ex(n)])),
     R('import-check-sheet-warrior.json', BENCH, ['import', ex('sheet-warrior.json'), '--check']),
@@ -176,7 +193,8 @@ function plan() {
     R('submit-dry', BENCH, ['submit', '--import', ex('sheet-warrior.json'), '--log', ex('combat-log.jsonl')]),
     R('verify-example', BENCH, ['verify', '--capture', ex('combat-log.jsonl'), '--import', ex('sheet-warrior.json')]),
     R('verify-example-dummy', BENCH, ['verify', '--capture', ex('combat-log.jsonl'), '--import', ex('sheet-warrior.json'), '--target', 'Dummy']),
-    R('verify-nochar', BENCH, ['verify', '--character', 'NoSuchCharacter'], { refuses: /no inventory dump for "NoSuchCharacter"/ }),
+    // With no capture on the install, verify stops at the capture first.
+    R('verify-nochar', BENCH, ['verify', '--character', 'NoSuchCharacter'], { refuses: hasCapture ? /no inventory dump for "NoSuchCharacter"/ : /^no capture at /m }),
     R('cap-noarg', CAPTURE, [], { refuses: /^usage: capture\.mjs/m }),
     R('cap-missing', CAPTURE, ['info', '--file', 'nosuch.csv'], { refuses: /^no capture at nosuch\.csv/m }),
     R('hl-info', HL, ['info']),
@@ -196,7 +214,7 @@ function plan() {
     R('update-json', BENCH, ['update', '--json'], { timeout: 600, writes: ['bench-drift.json'], rawRows: true }),
     R('update-reanchor', BENCH, ['update', '--reanchor'], { timeout: 600 }),
     R('update-reanchor-json', BENCH, ['update', '--reanchor', '--json'], { timeout: 600, writes: ['bench-reanchor.json'], rawRows: true }),
-    R('update-row-unit', BENCH, ['update', '--row', 'unit:Warrior']),
+    R('update-row-unit', BENCH, ['update', '--row', 'unit:Warrior'], rowsHeld ? {} : { refuses: /^--row needs the old rows, and the fingerprint keeps hashes only/m }),
     R('unknown-flag', BENCH, ['classes', '--bogus-flag', '1'], { refuses: /^unknown flag --bogus-flag/m }),
     R('unknown-flag-opt', BENCH, ['sheet', '--class', 'Warrior', '--restart', '1'], { refuses: /^unknown flag --restart - did you mean --restarts\?/m }),
   ];

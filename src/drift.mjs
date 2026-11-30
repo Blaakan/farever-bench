@@ -8411,6 +8411,35 @@ export function premiseAt(path, fp) {
   return v == null ? null : typeof v === 'string' ? v : h(JSON.stringify(v));
 }
 
+// What a fingerprint of this data would hold at a premise path that is the
+// data's alone - a row ['sheets' | 'core' | 'numeric', sheet, id], or a
+// skill's script ['scripts', id] - read off that one row by buildFingerprint's
+// own recipe (sheetHashes, the scripts loop), without hashing the whole data:
+// what `bench sessions` holds a protocol's premise to (src/sessions.mjs).
+// Null for a row the data does not hold, as premiseAt reads it; undefined for
+// a path this cannot read off the data (a citation, the boot, the level
+// files, the schema): only a whole fingerprint judges those (premiseAt).
+export function premiseHashOf(cdb, path) {
+  if (!Array.isArray(path) || !path.length) return undefined;
+  const [table, sheet, id] = path;
+  if (table === 'scripts') {
+    let text = null;
+    try { for (const s of cdb.lines('skill')) if (s?.script && s.id === sheet) text = String(s.script); } catch { return null; }
+    return text == null ? null : h(text);
+  }
+  if (!['sheets', 'core', 'numeric'].includes(table) || !SHEETS.includes(sheet) || path.length !== 3) return undefined;
+  if (table === 'numeric' && !SHEET_CHECKED.includes(sheet)) return null;
+  let row = null;
+  try {
+    // The last row of that id, as sheetHashes keeps it.
+    for (const r of cdb.lines(sheet)) if ((r?.id ?? (sheet === 'craft' ? r?.item : null)) === id) row = r;
+  } catch { return null; }
+  if (!row || typeof id !== 'string' || id === '') return null;
+  if (table === 'sheets') return hashOf(row);
+  if (table === 'core') return hashOf(coreOf(cdb, sheet, row));
+  return hashOf(stripCosmetic(decodeRow(cdb, sheet, row, { dropEnums: true })));
+}
+
 // THE PREMISE TABLE: every kind the work list raises (workList, and
 // serverOnlyItems), by its exact name, to the fingerprint entries an item of
 // it stands on. Exact names, never a prefix: a kind another router adds that

@@ -186,6 +186,8 @@ async function main() {
         talents: !!pins.talents,
       },
       infusion: result.infusion,
+      withheldSigils: result.sigils?.withheld ?? [],
+      talentTreesNotEntered: result.talentAlloc?.notEntered ?? [],
     });
 
     // WHAT THE SEARCH WAS ALLOWED TO DO - the half of an answer a build alone
