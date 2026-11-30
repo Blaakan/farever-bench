@@ -25733,8 +25733,9 @@ if (on) try {
 // --- what a merchant sells, as the client reads it ----------------------------
 // ent.Element.getShopItems@7660 builds a merchant's list: a line that names a
 // loot table sells every item of it and of every table it nests (the closure
-// fn@19732 on build 26954612, inline on 26297974; no filter) and its own `item`
-// is not read; a line that names none sells its item; a shop-list entry sells
+// fn@19732 on build 26954612; no filter) and its own `item` is not read - on
+// 26297974, which has no table branch and no table line, a line sells its
+// `item` alone; a line that names none sells its item; a shop-list entry sells
 // its table's DIRECT item lines at amount 1 with no price; a line's offer takes
 // the LINE's own `level` (fn@19731 ops 13-16 on build 26954612, getShopItems
 // ops 44-45 on 26297974 - the build of 2026-10-17 took the item row's), and a

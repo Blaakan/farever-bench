@@ -905,11 +905,16 @@ export function buildSources(cdb, { server = 'live', levelFiles = null, code: co
   //     the build of 2026-10-17 read the item row's level there instead. A
   //     line that names a loot table sells EVERY item that table names, its
   //     nested tables' included, with no chance, condition or difficulty
-  //     filter (the closure fn@19732 on build 26954612; inline on 26297974);
-  //     one that names none sells its `item`;
-  //   * every `props.shopList` entry (ops 97-158): the direct item lines of
-  //     its table only, at amount 1, with no price, condition or level;
-  //   * then lines that resolve to no item are dropped (ops 159-179), and each
+  //     filter (the closure fn@19732 on build 26954612); one that names none
+  //     sells its `item`. Build 26297974's getShopItems has no table branch:
+  //     a line sells its `item` alone (ops 31-47), and one that names none is
+  //     dropped below - no line of that build names a table, so the walk
+  //     changes nothing there;
+  //   * every `props.shopList` entry (ops 97-158; 94-155 on build 26297974):
+  //     the direct item lines of its table only, at amount 1, with no price,
+  //     condition or level;
+  //   * then lines that resolve to no item are dropped (ops 159-179; 156-176
+  //     on build 26297974), and each
   //     is priced by ent.Element.getCost@7661 (Element.hx:1446-1449): the
   //     stated `cost` when there is one, else round(item.sellPrice x amount x
   //     multiplier) in the currency getCost names, the multiplier being the
