@@ -1305,8 +1305,8 @@ that turns `{ratio, atb}` into a number:
 
 | the entry scales on | what the game reads | cited |
 |---|---|---|
-| an ordinary attribute, on a skill granted by a held weapon | `ratio × (0.6 × attribute + 0.4 × that attribute's own budget curve)` - `itemRatio` is `WeaponPowerRatio.MainhandWeaponSkill` (0.4) where the granting item's type chain reaches `MainhandWeapon`, 1 for `GearTrinket`, 0 otherwise | ops 2-35, 92-118 |
-| `WeaponPower` | `ratio × MEAN over the weapon's aptitudes of (0.4 × budget_i + 0.6 × attribute_i)` | ops 189-200, `convertWeaponPowerScaling@21781`, `getStepEffectItemScaling@21779` and its closure |
+| an ordinary attribute, on a skill granted by a held weapon | `ratio × (0.6 × attribute + 0.4 × that attribute's own budget curve)` - `itemRatio` is `WeaponPowerRatio.MainhandWeaponSkill` (0.4) where the granting item's type chain reaches `MainhandWeapon` (on build 26954612 `MainhandWeapon` or `OffhandWeapon`, so a shield too: `getStepEffectScaling@3850` ops 9-16), 1 for `GearTrinket`, 0 otherwise | ops 2-35, 92-118 |
+| `WeaponPower` | `ratio × MEAN over the weapon's aptitudes of (0.4 × budget_i + 0.6 × attribute_i)`; with no item share (none handed, or one whose share is 0) build 26954612 reads `ratio × MEAN of the active weapon's aptitude attributes`, no flat (`@3850` ops 56-78, 219-237), and 26297974 the sheet's `WeaponPower` stat, which nothing grants | ops 189-200, `convertWeaponPowerScaling@21781`, `getStepEffectItemScaling@21779` and its closure |
 | `AllAttributes` | `ratio × MEAN of the attributes flagged MainAttribute` - Strength, Dexterity, Faith, Intellect today - with no weapon share | ops 119-188 |
 | `MaxHealth`, first in the list | the MaxHealth of the hit's TARGET - yourself for a self heal or shield (Spark Shield, Rage Shield), the foe for damage. The eleven damage rows of that shape are trap and environment damage no build deals, and stay at zero | `getStepEffectVal@21774` ops 40-60 |
 | anything, on a class skill or a talent | `ratio × attribute` - the gate is `BaseSkill.isWeaponBased@6164`, a set of skill TYPES with no slot check, so the arsenal's weapon skills take the mix and class skills never do | - |
@@ -2890,7 +2890,11 @@ against the capture and closed in one pass. What each one taught:
   (getDamageScale@5238 returns 1 for Raw first). `[2026-10: on build
   25782799 a weapon-granted status takes the weapon mix whatever its
   affinity, Raw included, and the dmgMult hooks and crit grants reach Raw
-  status hits; the bracket still skips Raw.]`
+  status hits; the bracket still skips Raw.] [2026-12: on build 26954612 the
+  function also gives OffhandWeapon the weapon ratio
+  ($HSkill.getStepEffectScaling@3850 ops 9-16), so a shield's skills and the
+  statuses they lay - the orb's pulse among them - take the 0.6/0.4 mix
+  there; the pure reading is build 26297974's and its predecessors'.]`
 - **The trinket channel reads the character at rest and pays in full.**
   Trinket_Demon_Status ticks its authored amount undivided - three equal
   pulses per application - priced off floor(base primaries) + non-weapon

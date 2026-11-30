@@ -5953,7 +5953,7 @@ export function buildCombat(cdb, ctx, assume = {}) {
            'over the item\'s aptitude primaries (ratio / count, ops 51-55); and the flat is ' +
            'getStepEffectItemScaling@21779 through its closure fn@21783, which multiplies each ' +
            'primary\'s budget by the ratio, by itemRatio and by 1 / count. itemRatio is ' +
-           `WeaponPowerRatio.MainhandWeaponSkill (${shown(itemRatio)}); every weapon type inherits MainhandWeapon; no ` +
+           `WeaponPowerRatio.MainhandWeaponSkill (${shown(itemRatio)}); every weapon a base attack comes from inherits MainhandWeapon (a shield, Shield > OffhandWeapon > Weapon, takes the same ratio on build 26954612: getStepEffectScaling@3850 ops 9-16); no ` +
            'handedness factor exists anywhere in the damage path; rarity, stars and iLevel bonuses ' +
            'never enter the flat; the level is the WEAPON\'s own (fn@21783 ops 12-14 read item.level and ' +
            'ops 150-152 hand it to the budget curve), priced here at the character\'s, a weapon being ' +
