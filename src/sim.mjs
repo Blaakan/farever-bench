@@ -6515,15 +6515,18 @@ function runFight(spec) {
       foeLoad(b.foe, at);
     }
     function foeTurn(key, at, ready = false) {
-      if (key === foeNow) return;
-      foeBags.set(foeNow, foeBag());
-      const b = foeBags.get(key) ?? null;
-      foeBags.delete(key);
-      foeLoad(b, at);
+      if (key !== foeNow) {
+        foeBags.set(foeNow, foeBag());
+        const b = foeBags.get(key) ?? null;
+        foeBags.delete(key);
+        foeLoad(b, at);
+        foeNow = key;
+      }
       // (`ready`: every skill's charges handed back - not a recast's
-      // window or an ultimate's counter, which have their own clocks.)
+      // window or an ultimate's counter, which have their own clocks. A
+      // swap that stays on its foe hands them back all the same: the hero's
+      // death, verify.mjs `heroDeaths`.)
       if (ready) actives.forEach((x, i) => { if (!x.recast && !x.ult) state[i].charges = x.maxCharges; });
-      foeNow = key;
     }
     // THE HERO'S OWN STATUS ROWS (spec `statusFeeds`, a replay's: { t,
     // status, ev }). Where the log says a status of the hero's went up or

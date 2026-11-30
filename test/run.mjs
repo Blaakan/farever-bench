@@ -43763,6 +43763,30 @@ if (on) await (async () => { try {
       && src.includes('if (last != null && (awayPressAt.get(press) ?? []).includes(last)) (wfSteps ??= []).push({ t, statuses });'));
 } catch (e) { crashed(e); } })();
 
+// The hero's death hands every cooldown back: on Emsey's public Crabgantua
+// windows of 2026-11-29 every gap between two Death Marks or two Urges to
+// Kill shorter than its cooldown spans a death of hers, and the replay
+// refused them where she went back to an instance she had fought.
+group('verify: a death of the hero\'s hands her cooldowns back');
+if (on) await (async () => { try {
+  const P = (id) => ({ id, name: id, cooldown: 10, occupancy: 0.5, charges: 1, isCombo: false, isFiller: false, type: 'WeaponSkill', costs: [] });
+  const entry = (prof) => ({ prof, source: 't', applies: { self: [], target: [] } });
+  const run = (foeSwaps) => {
+    const sc = replaySchedule([{ t: 0, id: 'S' }, { t: 2, id: 'S' }], { fight: 4 });
+    simulate({
+      rotation: { active: [entry(P('S'))], filler: [], triggered: [], passive: [], dots: [], unmodelled: [], runes: [], rank: 3 },
+      cast: () => ({ damage: 1, heal: 0, shield: 0, hits: 1 }), dotOutput: () => ({ damage: 0, heal: 0 }), fight: 4, policy: sc.policy, foeSwaps,
+    });
+    return sc.tally.notReady;
+  };
+  ok('a swap that stays on its foe and says ready hands the cooldowns back, and one that does not hands nothing',
+    run([{ at: 0, key: 'A', ready: true }, { at: 1, key: 'A', ready: true }]) === 0 && run([{ at: 0, key: 'A', ready: true }]) === 1);
+  const src = readFileSync(fileURLToPath(new URL('../bin/bench.mjs', import.meta.url)), 'utf8');
+  ok('a replayed window reads the hero\'s deaths off her own status rows and hands her cooldowns back at each',
+    src.includes("const deaths = (wfFeeds ?? []).filter((f) => f.status === 'Dead' && f.ev === 'on').map((f) => f.t);")
+      && src.includes('...deaths.map((t) => ({ at: t, key: keyAt(t), ready: true }))'));
+} catch (e) { crashed(e); } })();
+
 // A dummy window replayed whole swung its chain whenever nothing was
 // pressed: Emsay's 2026-11-28 window swung 214 times with 41 finishers,
 // where she swung 95 times with 19. Its chain is swung where the window's own

@@ -7148,6 +7148,18 @@ const commands = {
           if (last != null && (awayPressAt.get(press) ?? []).includes(last)) (wfSteps ??= []).push({ t, statuses });
         }
         if (wfSteps) wfSteps.sort((a, b) => a.t - b.t);
+        // A DEATH OF THE HERO'S hands her every cooldown back (the respawn
+        // builds her anew: Hero.doRespawn calls Hero.init), on whatever
+        // instance she fights next. MEASURED on Emsey's Crabgantua windows:
+        // every gap between two Death Marks shorter than its cooldown, and
+        // every one between two Urges to Kill, spans a death of hers on the
+        // public sessions of 2026-11-29 (24 and 29 of them), and 58 of 76 and
+        // 88 of 96 on the PTR session of 2026-11-28 (the rest a kill while
+        // Marked hands Death Mark back, or the cooldown's last second). A
+        // swap to an instance she had not fought hands them back too; after a
+        // death she returned to one she had, once and six times.
+        const deaths = (wfFeeds ?? []).filter((f) => f.status === 'Dead' && f.ev === 'on').map((f) => f.t);
+        if (deaths.length) wf.swaps = [...wf.swaps, ...deaths.map((t) => ({ at: t, key: keyAt(t), ready: true }))].sort((a, b) => a.at - b.at);
       }
       // (No stretch of play at all: nothing to price.)
       if (wf) {
