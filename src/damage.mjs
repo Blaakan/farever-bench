@@ -7164,7 +7164,9 @@ export function buildCombat(cdb, ctx, assume = {}) {
            '`instigator != instigator.resolveProxy()`, and for such a hit ops 14-70 raise onProxyDamageEval ' +
            '(script slot 29) on every skill and status of the proxy-resolved OWNER, while ' +
            'BaseSkill.onInflictDamageEval@6126 ops 5-16 send the summon\'s own rows through slot 29 as well - so a ' +
-           'pet\'s hit is evaluated by its owner\'s onProxyDamageEval and by nobody\'s onInflictDamageEval, ' +
+           'pet\'s hit is evaluated by its owner\'s onProxyDamageEval and by nobody\'s onInflictDamageEval (on build ' +
+           '26954612 evalDamage@12047 ops 69-124 hand onInflictDamageEval to the summon\'s own skills and statuses, ' +
+           'and still none of the owner\'s), ' +
            'and a clause in a proxy hook never touches what the owner casts. `hit.sourceUnit` is the OWNER ' +
            'on such a hit (ScriptHitData.get_source@6294 resolves the proxy); the pet is ' +
            '`hit.instigatorUnit` or `hit.skill.ownerUnit`. Three kits moved onto the hooks and are read ' +

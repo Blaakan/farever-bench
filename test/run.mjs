@@ -54587,7 +54587,9 @@ if (on) await (async () => { try {
 // 14-70 raise onProxyDamageEval (script slot 29) on every skill and status of
 // the proxy-resolved OWNER, and BaseSkill.onInflictDamageEval@6126 ops 5-16 send the
 // summon's own rows through slot 29 as well. So a pet's hit is evaluated by
-// its owner's onProxyDamageEval and by nobody's onInflictDamageEval - and
+// its owner's onProxyDamageEval and by nobody's onInflictDamageEval (on build
+// 26954612 evalDamage@12047 ops 69-124 hand the summon's own rows
+// onInflictDamageEval, and still none of the owner's) - and
 // three kits were re-authored onto the new hooks, each breaking a reader in
 // silence:
 //

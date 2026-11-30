@@ -2035,7 +2035,9 @@ function thirdArgOf(body, from, call, vars = null) {
 // its summons. `BaseSkill.evalDamage@6124` ops 9-70 raise onProxyDamageEval
 // (slot 29) on the proxy-resolved owner's skills and statuses when the
 // hitting unit is not its own proxy, and BaseSkill.onInflictDamageEval@6126 ops 5-16
-// send the summon's own rows through the same slot - so the owner's
+// send the summon's own rows through the same slot (on build 26954612
+// evalDamage@12047 ops 69-124 hand the summon's own rows onInflictDamageEval
+// itself, after the owner's proxy hook) - so the owner's
 // onInflictDamageEval never sees a pet's hit, and a clause in a proxy hook
 // never sees the owner's. onProxyDamage (slot 30) is the post-damage twin;
 // its dispatcher is server-side and not in this client.
@@ -7556,7 +7558,9 @@ export function buildSkillPlan(cdb, ctx, cat, combat, { classSkillSlots = CLASS_
         limit: Number(st.props.summon.limit) > 0 ? Number(st.props.summon.limit) : null,
         // `proxied`: this profile is a SUMMON's, and a summon's hit is not its
         // owner's - evalDamage@6124 ops 9-70 send it to the owner's
-        // onProxyDamageEval and to nobody's onInflictDamageEval, so the
+        // onProxyDamageEval and to nobody's onInflictDamageEval (on build
+        // 26954612 to the summon's own rows' onInflictDamageEval, ops 69-124
+        // of evalDamage@12047, and still none of the owner's), so the
         // owner-wide riders above do not ride it.
         duration: dur, period, petProf: { ...auto, proxied: true }, trigger,
         // Nothing in this data extends a live pet in a way the runtime
