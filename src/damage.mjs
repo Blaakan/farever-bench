@@ -2637,7 +2637,10 @@ export function buildCombat(cdb, ctx, assume = {}) {
 
   // Crowd-control immunity is three unit flags. `ent.Foe.isCCImmune@7071` is
   // `inf.flags & 16 || inf.flags & 32 || inf.flags & 8` (ops 0-22; anything
-  // else falls to ent.GameObject.isCCImmune@4643, a constant false), and bits
+  // else falls to ent.GameObject.isCCImmune@4643, a constant false - on build
+  // 26954612 ent.GameObject.isCCImmune@12666 asks hasAffix(this, 5), the
+  // affix row CCImune, which only the Infusion_Swarowl_Tank_Shield status
+  // carries there, so no foe the bench prices is immune by it), and bits
   // 4, 5 and 3 of `unit.flags` are Boss, Miniboss and Elite on this build.
   // They are found by NAME here, so a patch that reorders the column moves
   // the mask with it, and one that drops a name fails loudly instead of

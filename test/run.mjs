@@ -31488,7 +31488,9 @@ if (on) await (async () => { try {
 // --- crowd-control immunity ---------------------------------------------------
 // ent.Foe.isCCImmune@7071 is `inf.flags & 16 || inf.flags & 32 || inf.flags & 8`
 // (ops 3, 10, 17) and nothing else; ent.GameObject.isCCImmune@4643 is a
-// constant false. An immune unit refuses every status flagged CrowdControl
+// constant false (on build 26954612 @12666 asks hasAffix(this, 5), the affix
+// CCImune, which only a player infusion's status carries). An immune unit
+// refuses every status flagged CrowdControl
 // that someone else applies (ent.GameObject.canReceiveStatus@4634). The
 // riders that depend on it read `foe.ccImmune`; this pins the flag itself.
 group('crowd-control immunity is the unit\'s flags');
