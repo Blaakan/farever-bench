@@ -4552,7 +4552,9 @@ const commands = {
     // The --against install's bytecode too: a record made by another listing
     // version's rules is re-derived from it where it holds the accepted body.
     const oldLabel = args.flags.against ? `${basename(String(args.flags.against))} (--against)` : null;
-    const cites = code ? resolveCitations(code, roots, { known, deferred: deferredList, oldCode, oldLabel }) : { resolved: {}, report: [], sites: [] };
+    // (This install's build: a line that names another one is a read of that
+    // build, said and judged there - ELSEWHERE.)
+    const cites = code ? resolveCitations(code, roots, { known, deferred: deferredList, oldCode, oldLabel, build: identity.build ?? null }) : { resolved: {}, report: [], sites: [] };
     // The ledger (model/worklog.json): the re-reads of changed formulas, and
     // what the last acceptance left owed. A changed body blocks --accept
     // until a re-read of the body it has now is on the record.
@@ -4778,7 +4780,7 @@ const commands = {
         return;
       }
       const only = typeof args.flags.only === 'string' ? args.flags.only : null;
-      const plan = planReanchor(code, roots, { known, only, deferred: deferredList, unread: new Map([...takenOpen].map(([q, d]) => [q, d.since])), taken: [...takenOpen.values()] });
+      const plan = planReanchor(code, roots, { known, only, deferred: deferredList, unread: new Map([...takenOpen].map(([q, d]) => [q, d.since])), taken: [...takenOpen.values()], build: identity.build ?? null });
       console.log(f.bold(`RE-ANCHOR  ${plan.edits.length} citation${plan.edits.length === 1 ? '' : 's'} can be rewritten mechanically, ${plan.manual.length} need a person`)
         + f.dim(only ? `  (only files matching ${only})` : ''));
       for (const e of plan.edits) {
@@ -4935,7 +4937,7 @@ const commands = {
     if (code) {
       const rep = cites.report;
       const of = (st) => rep.filter((c) => c.state === st);
-      const moved = of('MOVED'), missing = of('MISSING'), stubs = of('STUB'), anon = of('ANON');
+      const moved = of('MOVED'), missing = of('MISSING'), stubs = of('STUB'), anon = of('ANON'), elsewhere = of('ELSEWHERE');
       const ambiguous = moved.filter((c) => c.ambiguous);
       const suspect = rep.filter((c) => c.suspect);
       const changed = rep.filter((c) => c.body === 'CHANGED' && c.state !== 'STUB');
@@ -4954,7 +4956,10 @@ const commands = {
       const cap = captureLine(chain);
       console.log((cap.level === 'warn' ? f.warn : f.dim)(`CAPTURE    ${cap.text}`));
       const staleAnon = anon.filter((c) => c.stale);
-      console.log(f.bold(`CITATIONS  ${of('OK').length} ok, ${moved.length} moved, ${stubs.length} on a server-only stub, ${missing.length} missing`
+      // (MOVED is no fault: the number is a hint, and the name and the body
+      // under it are what a citation is held to.)
+      console.log(f.bold(`CITATIONS  ${of('OK').length + moved.length} found by name (${moved.length} away from the number written, which is a hint), ${stubs.length} on a server-only stub, ${missing.length} missing`
+        + (elsewhere.length ? `, ${elsewhere.length} read on another build that ${elsewhere.length === 1 ? 'its line names' : 'their lines name'}` : '')
         + (anon.length ? `, ${anon.length} anonymous${staleAnon.length ? ` (${staleAnon.length} stale)` : ''}` : ''))
         + (ambiguous.length ? f.dim(`  (${ambiguous.length} of the moved names match several functions - each placed by the shift its nearest unambiguous neighbour measured`) + (suspect.length ? f.warn(`, ${suspect.length} SUSPECT`) : '') + f.dim(')') : ''));
       // What a findex cannot say: whether the function under the name is still
@@ -4993,14 +4998,23 @@ const commands = {
       if (oldCodeError) console.log(f.warn(`  the bytecode beside --against could not be read (${oldCodeError}): no CHANGED body is diffed against it`));
       const noBody = changed.filter((c) => c.bodyDiff?.none);
       if (noBody.length) console.log(f.dim(`  ${noBody.length} CHANGED, and nothing says what moved in them: ${noBody[0].bodyDiff.none}`));
-      for (const c of moved.filter((x) => !x.suspect).slice(0, 20)) {
+      // A number that only moved is no fault, and is listed in --json; one
+      // whose body is owed a re-read is listed here, with that.
+      const movedOwed = moved.filter((x) => !x.suspect && (x.body === 'CHANGED' || unreadCites.includes(x) || x.acceptedUnread));
+      for (const c of movedOwed.slice(0, 20)) {
         console.log(`  MOVED    ${c.name}  @${c.cached} -> @${c.now}  ${f.dim(c.qualified ?? '')}`
           + (c.ambiguous || c.via ? f.dim(`  via ${c.via}`) : '')
           + (c.body === 'CHANGED' ? f.warn(`  BODY CHANGED (${c.opsWas ?? '?'} -> ${c.ops} ops)`) : '')
           + (unreadCites.includes(c) ? f.warn('  BODY NEVER RECORDED') : '')
           + (c.acceptedUnread ? f.warn('  BODY TAKEN IN UNREAD') : ''));
       }
-      if (moved.length > 20) console.log(f.dim(`  ...and ${moved.length - 20} more moved (all in --json)`));
+      if (movedOwed.length > 20) console.log(f.dim(`  ...and ${movedOwed.length - 20} more moved with a body owed a re-read (all in --json)`));
+      // A read of another build: every line it is written on names that
+      // build. Judged there; here only said.
+      if (elsewhere.length) {
+        console.log(f.dim(`  ELSEWHERE ${elsewhere.length} citation${elsewhere.length === 1 ? '' : 's'} of a function this build does not have under that name, each on lines that name the build its read dates from: `
+          + `${elsewhere.slice(0, 6).map((c) => `${c.closure === false ? '' : c.name}@${c.cached} (build ${c.readOn.join(', ')})`).join(', ')}${elsewhere.length > 6 ? ', ...' : ''} - judged on that build, not on this one`));
+      }
       for (const c of changed) {
         // With the accepted body on hand, what moved in it - and the same
         // program compiled otherwise is said as that, not as a re-read.
@@ -5079,7 +5093,9 @@ const commands = {
       for (const c of stubs) {
         const at = (c.at ?? c.in ?? []).slice(0, 4).join(', ');
         const head = `  STUB     ${c.name}@${c.cached}${c.stale ? ` -> @${c.now}` : ''} ${c.qualified}: ${c.ops} ops, throws "${c.stub.thrown}"`;
-        if (c.stub.recorded) console.log(f.dim(`${head} - annotated since ${String(c.stub.since).slice(0, 10)}; the formula it anchored cannot be re-read on this client`) + (c.stale ? f.warn('  (the number is stale)') : ''));
+        if (c.stub.recorded) console.log(f.dim(`${head} - annotated since ${String(c.stub.since).slice(0, 10)}; the formula it anchored cannot be re-read on this client`));
+        else if (c.stub.dated) console.log(f.dim(`${head} - its lines say its read dates from build ${c.stub.dated.join(', ')}; the formula it anchored cannot be re-read on this client`));
+        else if (c.stub.said) console.log(f.dim(`${head} - each line it is cited on says it is server-only, or dates its read to another build; the formula it anchored cannot be re-read on this client`));
         else console.log(f.warn(`${head} - the client no longer carries this body, so the formula it anchored cannot be re-read on this build${c.body === 'STRIPPED' ? ` (the accepted build recorded ${c.opsWas ?? 'a body of unknown'} ops there)` : ''}. Say so where it is cited: ${at}${c.printed ? ' [printed to the user]' : ''}`
           // Accepted stale: the stub got its date, the sentence stayed as it was.
           + (c.stub.acceptedStale ? `. Accepted STALE${c.stub.since ? ` on ${String(c.stub.since).slice(0, 10)}` : ''} (--with-stale-citations): the sentence was not reworded then and still states @${c.cached}` : '')));
@@ -5107,7 +5123,7 @@ const commands = {
       for (const c of rep.filter((x) => x.name === 'fn' && x.state === 'OK' && x.twins?.length)) {
         console.log(f.dim(`  ANON     fn@${c.cached} lands on the body the fingerprint recorded - and so ${c.twins.length === 1 ? 'does' : 'do'} ${c.twins.map((x) => `fn@${x}`).join(', ')}, with no owner recorded to tell them apart; the written number is taken at its word (${(c.at ?? []).slice(0, 3).join(', ')})`));
       }
-      const printed = rep.filter((c) => c.printed && (c.state !== 'OK' || c.body === 'CHANGED' || unreadCites.includes(c) || c.acceptedUnread));
+      const printed = rep.filter((c) => c.printed && (!['OK', 'MOVED', 'ELSEWHERE'].includes(c.state) || c.suspect || c.body === 'CHANGED' || unreadCites.includes(c) || c.acceptedUnread) && !(c.state === 'STUB' && (c.stub?.recorded || c.stub?.dated)) && !(c.state === 'ANON' && !c.stale));
       if (printed.length) console.log(f.warn(`  ${printed.length} of these sit in strings the bench PRINTS (an audit's why:), so a user is being told it: ${printed.map((c) => `${c.name}@${c.cached}`).join(', ')}`));
       // A deferral is put on the record so that it stays in view: what the
       // last --accept --with-stale-citations let through, and which of those

@@ -886,14 +886,16 @@ export function buildSources(cdb, { server = 'live', levelFiles = null, code: co
   // (Element.hx:1403-1442) builds a merchant's list from its element row - the
   // list the merchant window shows (ui.win.MerchantUI.init@27001 and
   // ui.win.ShopComp.init@33232 call it), and the one a purchase is looked up in:
-  //   * every `props.shop` line, through the closure fn@35690 (Element.hx:1411):
-  //     the line's amount (1 when it states none), a copy of its `cost`, its
-  //     `conds` - and the level of the ITEM ROW (ops 14-15; the build of
-  //     2026-09-30 copied the line's own `level` there, and this one reads no
-  //     line level at all). A line that names a loot table (ops 35-90) sells
-  //     EVERY item that table names, its nested tables' included, with no
-  //     chance, condition or difficulty filter (the closure fn@35691); one
-  //     that names none sells its `item` (ops 91-95);
+  //   * every `props.shop` line, through the closure fn@19731 (build 26954612;
+  //     Element.hx:1411 - build 26297974 writes the same inline in
+  //     getShopItems, ops 33-45): the line's amount (1 when it states none),
+  //     a copy of its `cost`, its `conds` - and the LINE's own `level` (ops
+  //     13-16; on build 26297974 ops 44-45), as the build of 2026-09-30 did;
+  //     the build of 2026-10-17 read the item row's level there instead. A
+  //     line that names a loot table sells EVERY item that table names, its
+  //     nested tables' included, with no chance, condition or difficulty
+  //     filter (the closure fn@19732 on build 26954612; inline on 26297974);
+  //     one that names none sells its `item`;
   //   * every `props.shopList` entry (ops 97-158): the direct item lines of
   //     its table only, at amount 1, with no price, condition or level;
   //   * then lines that resolve to no item are dropped (ops 159-179), and each
@@ -917,7 +919,8 @@ export function buildSources(cdb, { server = 'live', levelFiles = null, code: co
   const shopCurrency = code.shopCurrency?.items?.length === 1 ? code.shopCurrency.items[0] : null;
   const baseMultiplier = cdb.has('constant', 'BaseMerchantSellPriceMultiplier') ? cdb.constant('BaseMerchantSellPriceMultiplier') : null;
   const uniqueBit = itemFlags.indexOf('Unique');
-  // fn@35691 recurses with no guard: a table nested twice is sold twice. Only
+  // The walk of a nested table (fn@19732 on build 26954612) recurses with no
+  // guard: a table nested twice is sold twice. Only
   // a table nesting itself - which would never return in the client - is cut.
   const expand = (tableId, path = new Set()) => {
     const out = [];
@@ -945,6 +948,9 @@ export function buildSources(cdb, { server = 'live', levelFiles = null, code: co
           item: e.item, amount: line.amount ?? 1, authored: Array.isArray(line.cost) ? line.cost : null,
           conds: line.conds ?? null, via: table, from: e.table,
           line: table ? 'table' : 'item', rowLevel: true,
+          // (The level the line states, which the offer carries - above
+          // 0, the bought piece is made at it; see `arrives`.)
+          lineLevel: Number.isFinite(line.level) ? line.level : null,
         });
       }
     }
@@ -972,7 +978,9 @@ export function buildSources(cdb, { server = 'live', levelFiles = null, code: co
       const price = stated ? stated.map((c) => ({ kind: c?.kind ?? null, amount: c?.amount ?? 0 }))
         : shopCurrency != null && mult != null ? [{ kind: shopCurrency, amount: Math.round((it?.sellPrice ?? 0) * l.amount * mult) }]
           : null;
-      const level = l.rowLevel ? (it?.level ?? null) : null;
+      // A line's own level above 0 is the level the piece is made at
+      // (getBuyTransaction ops 88-126); else it is imported at its row's.
+      const level = l.lineLevel > 0 ? l.lineLevel : l.rowLevel ? (it?.level ?? null) : null;
       return {
         ...l, price, defaultPrice: !stated,
         priceWhy: price ? null : `priced by the game's default rule, and ${shopCurrency == null

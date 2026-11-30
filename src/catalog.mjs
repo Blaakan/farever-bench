@@ -399,7 +399,8 @@ export function buildCatalog(cdb, ctx, { levelFiles = null } = {}) {
   }
   // ...and the HIGHEST, where every source bounds it: a world-loot row is only
   // ever made within a band of its own level (sources.mjs worldLootCeiling -
-  // ent.Hero.generateWorldLootItem@7947 and Const.Items.WorldLootLevel), so a
+  // ent.Hero.generateWorldLootItem@7947 as build 25959898 has it - a server-only
+  // stub on build 26954612 - and Const.Items.WorldLootLevel), so a
   // level-15 necklace exists at 14 to 17 and at nothing above. Infinity where a
   // source makes it at any level; null where it could not be judged, or where
   // world loot's band or cap is unread on the build (sources.mjs worldLootTop).
@@ -1081,7 +1082,7 @@ export function buildCatalog(cdb, ctx, { levelFiles = null } = {}) {
           : budget(effLevel, e.start, e.end, ctx.consts.earlyMaxLevel);
         if (!total) continue;
         if (!e.gearOnly) total *= gearRatio;
-        // computeAtbScaling (build 26954612: @3817, ops 132-152, HItem.hx
+        // $HItem.computeAtbScaling@3817 (build 26954612: ops 132-152, HItem.hx
         // L497-503): with the divide flag set, an item naming exactly two
         // aptitudes scales a statGroup-0 (primary) line by
         // GearStats_BiAptitudesScale; any other line, or any other count, is

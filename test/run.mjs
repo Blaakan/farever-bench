@@ -1503,7 +1503,8 @@ if (on) await (async () => { try {
 } catch (e) { crashed(e); } })();
 
 // --- world loot makes a row only within a band of its level -------------------
-// ent.Hero.generateWorldLootItem@7947 keeps a WorldLoot row (Recipes aside)
+// ent.Hero.generateWorldLootItem@7947 (build 25959898's; a server-only stub on
+// build 26954612) keeps a WorldLoot row (Recipes aside)
 // only when its level R lies in [L + WorldLootLevel[0], L + WorldLootLevel[1]]
 // (ops 78-136), L being the roll's level capped at 20 (ops 46-50: after
 // `r9 = round(r22)`, `r14 = 20; if r14 >= r9 skip; r13 = 20; r9 = r13` - the 20
@@ -4233,7 +4234,7 @@ if (on) await (async () => { try {
 } catch (e) { crashed(e); } })();
 
 // --- which row a description's ref token reads ------------------------------------
-// One rule for names and descriptions: the client's fn@23369 reads texts.refs
+// One rule for names and descriptions: the client's fn@23369 (build 26790459) reads texts.refs
 // by column, and a row with no texts.refs reads its automatic reference
 // ($HSkill.getSkillRef) for ref_/ref1_ and nothing else. The description
 // filler used to read a row's status steps at any index instead and never the
@@ -4267,9 +4268,9 @@ if (on) await (async () => { try {
   ok('on this install, every status text that quotes the row laying it reads that row', left.length === 0, `${quoted.length} rows (${quoted.slice(0, 4).map((s) => `${s.id} <- ${skillRef(cdb, s.id).id}`).join(', ')}); left: ${left.map((s) => s.id).join(', ')}`);
 } catch (e) { crashed(e); } })();
 
-// The two readers read refs one way. The client (fn@23369 ops 80-95) reads
+// The two readers read refs one way. The client (fn@23369 ops 80-95, build 26790459) reads
 // texts.refs by NAME - get_ref, get_ref2, get_ref3, get_ref4 - and its
-// parseIdx (fn@23370) makes a "0" index -1, which reads no column and leaves
+// parseIdx (fn@23370, build 26790459) makes a "0" index -1, which reads no column and leaves
 // the token. The description filler mapped every key of texts.refs by the
 // digits in it, so a column of a shape not seen yet ("refNote") landed on
 // `ref` - and, the keys in one order, took its place - and it read "0" as 0.
@@ -8822,7 +8823,7 @@ if (on) await (async () => { try {
 
 // --- a cast that starts another row is read with it --------------------------
 // A CastSkill step starts the row its `props.targetSkill` names
-// (SkillStep.doApply@48499 case 5 -> BaseSkill.startSkill@12063). From build
+// (SkillStep.doApply@48499 case 5 -> BaseSkill.startSkill@12063, a server-only stub). From build
 // 26954612 Deceiver Trick is that shape: its stun, its damage and its rank-3
 // reset sit in Halos_Demon_Skill2_Area, and every reader read the host alone.
 // skills.mjs `castSkillView` is the one place that follows it.
@@ -13838,7 +13839,7 @@ if (on) await (async () => { try {
 // --- a stack on the hero is counted --------------------------------------------------
 // A self buff with a duration and nothing on a cooldown behind it, that a
 // swing, a finisher or a press hands out a stack of, used to be credited at
-// its cap from the first second. The rule is read (GameObject.addStacks@4637:
+// its cap from the first second. The rule is read (GameObject.addStacks@4637 on build 25959898:
 // one stack an application up to the cap, the whole status's window restarted;
 // the whole status goes at once) and the fight has the events, so it counts.
 // MEASURED 2026-10-13, the Warrior's sixty seconds of the chain from cold: the
@@ -14127,7 +14128,7 @@ if (on) await (async () => { try {
   ok('...no name of its own is the name of the row its refs.ref names, filled; nothing at all is no name', said.I === 'Plain' && said.J === null, JSON.stringify(said));
   // The departures it says it makes (cdb.mjs's header): a value in a
   // name is not filled - the client shows it at the context's rank, or at
-  // every rank (fn@23369, displayVar), and this reads no context - and a name
+  // every rank (fn@23369 on build 26790459, displayVar), and this reads no context - and a name
   // written '' is no name, where the client shows nothing.
   ok('...a value in a name is no name, never a guess at the number; a name written \'\' is no name, the rule going on to its refs.ref',
     said.L === null && said.M === 'Plain' && said.N === null, JSON.stringify({ L: said.L, M: said.M, N: said.N }));
@@ -15281,7 +15282,7 @@ if (on) await (async () => { try {
 // THE SLOT AN ARMED ULTIMATE TAKES IS READ IN EITHER SHAPE THE DATA WRITES IT,
 // AND SAID WHEN IT IS NEITHER. On 25959898 the override names `slot`, an input
 // row named for the skill type; 26790459 writes `target.type` - a structRef
-// into skill@type and an index, which st.skill.Status.getSkillTypeOverride@16749
+// into skill@type and an index, which build 26790459's st.skill.Status.getSkillTypeOverride@16749
 // matches. The reader took `slot` alone, read null on 26790459, and the fight
 // blocked nothing while Hidden Power stood: Judgment pressed inside the window
 // on the default Priest, the line dropped its slot clause, and nothing said
@@ -16329,7 +16330,7 @@ if (on) await (async () => { try {
 // --- the spheres played without a Rise lie in the bank too ------------------------
 // Abyssal Rise's object step carries a global id, and a script that plays that
 // global step plays it on the caster's own Abyssal Rise
-// (SkillScript.playGlobalStep@6839), so what it lays is one more sphere to
+// (SkillScript.playGlobalStep@6839, build 25959898), so what it lays is one more sphere to
 // gather. Two rows do: Aquatic Embrace's rank-3 roll on its own use, and the
 // recast's onProjectileEnd where each orb ends. Both were left out.
 group('the spheres played without a Rise lie in the bank too: the finisher\'s roll and where each orb ends');
@@ -23234,7 +23235,7 @@ if (on) await (async () => { try {
   ok('...as a context-level rider with a certain crit', reg?.level === 'ctx' && reg?.forcedCrit === true
     && /\.critChance\s*=\s*1\b/.test(proc.script));
   // The amount is the STATUS row at the rank it was applied at: a status takes
-  // its instigator skill's rank (Status.get_rank@15802), and the instigator is
+  // its instigator skill's rank (Status.get_rank@15802, build 25959898), and the instigator is
   // the passive (SkillScript.addStatus@6879 ops 13-16 pass this.skill).
   const procOver = proc.props.rankOverride.find((o) => o.vars?.damage != null);
   const r1 = eng.evaluate(build(), { target: soft, rank: procOver.minRank - 1 });
@@ -25434,10 +25435,12 @@ if (on) try {
 // --- what a merchant sells, as the client reads it ----------------------------
 // ent.Element.getShopItems@7660 builds a merchant's list: a line that names a
 // loot table sells every item of it and of every table it nests (the closure
-// fn@35691, no filter) and its own `item` is not read; a line that names none
-// sells its item; a shop-list entry sells its table's DIRECT item lines at
-// amount 1 with no price; every line takes the ITEM ROW's level (fn@35690 ops
-// 14-15), and the line's own `level` is read nowhere. A line with no price is
+// fn@19732 on build 26954612, inline on 26297974; no filter) and its own `item`
+// is not read; a line that names none sells its item; a shop-list entry sells
+// its table's DIRECT item lines at amount 1 with no price; a line's offer takes
+// the LINE's own `level` (fn@19731 ops 13-16 on build 26954612, getShopItems
+// ops 44-45 on 26297974 - the build of 2026-10-17 took the item row's), and a
+// piece is made at it above 0, else at its row's. A line with no price is
 // priced by ent.Element.getCost@7661: round(sellPrice x amount x the row's
 // shopPriceMultiplier, else Const.Items.BaseMerchantSellPriceMultiplier) in
 // the one currency getCost names. ent.Element.implInlineBuyItem@7681 holds a
@@ -25456,7 +25459,7 @@ if (on) try {
     const asRead = readPrefabRows(cdb.meta.game, { named: real.code.paks });
     const items = cdb.byId('item');
     const tables = cdb.byId('lootTable');
-    // fn@35691's walk: every item line, every nested table's - a table nested
+    // The nested walk (fn@19732 on build 26954612): every item line, every nested table's - a table nested
     // twice sold twice; only a table nesting itself is cut.
     const reach = (id, path = []) => (path.includes(id) ? []
       : (tables.get(id)?.loot ?? []).flatMap((l) => [...(l.item && items.has(l.item) ? [l.item] : []), ...(l.lootTable ? reach(l.lootTable, [...path, id]) : [])]));
@@ -25519,9 +25522,9 @@ if (on) try {
       const noMult = of(live, 'SynthNoLevel')[0];
       ok('...and by Const.Items.BaseMerchantSellPriceMultiplier when the merchant states none', noMult?.price?.[0]?.amount === Math.round(levelless.sellPrice * 1 * mult),
         JSON.stringify(noMult?.price));
-      ok('a bought piece arrives at its ROW\'s level - the line\'s own level is read nowhere', it?.arrives === priced.level && it.arrives !== 99, String(it?.arrives));
+      ok('a bought piece arrives at the level its line states, above 0 - the offer copies the line\'s own level, on both builds', it?.arrives === 99, String(it?.arrives));
       const shopOf = (src, id, m) => src.release(id).sources.find((s) => s.kind === 'shop' && s.merchant === `element:${m}`);
-      ok('...so the offer floors and tops the piece at that level', shopOf(live, priced.id, 'SynthItem')?.floor === priced.level && shopOf(live, priced.id, 'SynthItem')?.ceiling === priced.level);
+      ok('...so the offer floors and tops the piece at that level', shopOf(live, priced.id, 'SynthItem')?.floor === 99 && shopOf(live, priced.id, 'SynthItem')?.ceiling === 99);
       ok('a row with no level is bought with none of its own: no floor, no top', noMult?.arrives === null && shopOf(live, levelless.id, 'SynthNoLevel')?.floor === null
         && !('ceiling' in (shopOf(live, levelless.id, 'SynthNoLevel') ?? { ceiling: 1 })));
 
@@ -33260,27 +33263,33 @@ if (on) await (async () => { try {
   // commands, the tools, the UI server, the living docs and this file's own
   // comments: the roots `bench update` scans, so the gate and the command
   // cannot disagree about what one is - must resolve by name in the live
-  // bytecode with the written findex still true, onto a function that is
-  // still the function the sentence read. On patch day this test failing IS
-  // the alarm: MOVED means re-anchor (`bench update --reanchor`), MISSING
-  // means a formula's source no longer exists, CHANGED that the body under the
-  // name is not the one the fingerprint recorded, STUB that the client no
-  // longer carries the body at all - and a stub stays an alarm until an
-  // --accept has annotated it. All stop the build, on purpose. One check per
-  // root, so a failure says whose sentences are stale.
+  // bytecode onto a function that is still the function the sentence read.
+  // The number written is a hint: one set of citations stands on the live
+  // build and a preview alike, and a number that only moved is no fault. On
+  // patch day this test failing IS the alarm: MISSING means a formula's
+  // source no longer exists under that name, SUSPECT a bare name several
+  // functions answer to, CHANGED that the body under the name is not the one
+  // the fingerprint recorded and no re-read is on the record for the body it
+  // has now, STUB that the client no longer carries the body at all - and a
+  // stub stays an alarm until an --accept has annotated it or its sentence
+  // says which build its read dates from. A read of another build, whose
+  // line says so, is judged on that build (drift.mjs citationFault). All
+  // stop the build, on purpose. One check per root, so a failure says whose
+  // sentences are stale.
   const code = readHlb(requireBoot([]));
   const srcDir = fileURLToPath(new URL('../src', import.meta.url));
   {
     const repoRoot = fileURLToPath(new URL('..', import.meta.url));
     const accepted = drift.loadFingerprint(repoRoot);
-    const cites = resolveCitations(code, citationRoots(repoRoot), { known: accepted?.citations ?? null, deferred: accepted?.staleCitations ?? null });
-    const stale = new Set(drift.staleCitations(cites.report).map((x) => x.key));
+    // This install's build, as bench update knows it: a line naming another
+    // build is a read of that one.
+    const build = drift.installIdentity(cdb.meta.game, { meta: cdb.meta }).build ?? null;
+    const cites = resolveCitations(code, citationRoots(repoRoot), { known: accepted?.citations ?? null, deferred: accepted?.staleCitations ?? null, build });
     // A body cited since the last --accept, on another build than the one the
     // table was recorded on, is one nobody compared: an alarm like CHANGED.
     const unread = new Set(drift.unreadCitations(cites.report, { sameBoot: !!accepted?.bootSha && accepted.bootSha === cdb.meta.bootSha }).map((c) => `${c.name}@${c.cached}`));
-    const why = (c) => (stale.has(`${c.name}@${c.cached}`) ? (c.suspect ? 'SUSPECT' : c.state === 'STUB' ? 'STUB, stale number' : c.state)
-      : c.state === 'STUB' && !c.stub.recorded ? 'STUB, not annotated by an --accept'
-      : c.body === 'CHANGED' ? 'BODY CHANGED' : unread.has(`${c.name}@${c.cached}`) ? 'BODY NEVER RECORDED' : null);
+    const rereads = drift.loadWorklog(repoRoot).rereads ?? [];
+    const why = (c) => drift.citationFault(c, { code, rereads, unread });
     const byRoot = new Map();
     for (const c of cites.report) {
       for (const at of c.at ?? []) {
@@ -33293,7 +33302,7 @@ if (on) await (async () => { try {
     }
     ok('the gate reads what bench update reads: the source, the living docs and the comments of this file', ['src', 'docs', 'test'].every((r) => byRoot.has(r)), [...byRoot.keys()].join(', '));
     for (const [root, r] of byRoot) {
-      ok(`every bytecode citation in ${root}${/\./.test(root) ? '' : '/'} resolves - name, number and body (${r.n} sites)`, r.bad.length === 0, r.bad.join('; '));
+      ok(`every bytecode citation in ${root}${/\./.test(root) ? '' : '/'} resolves - by its name and its body, the number a hint (${r.n} sites)`, r.bad.length === 0, r.bad.join('; '));
     }
   }
 
@@ -54579,7 +54588,7 @@ if (on) await (async () => { try {
 // Pickup it always may (ops 24-27), on Hit or ProjectileHit it may unless its
 // canRepeat is false (ops 11-23), and on any other event only when its
 // canRepeat is true (ops 4-10). Each play lays props.status.stacks, or 1
-// (fn@50895 ops 35-41, the closure SkillStep.applyStatus@6172 makes to call
+// (fn@48453 on build 26297974 and fn@48494 on build 26954612, ops 35-41, the closure SkillStep.applyStatus@6172 makes to call
 // addStatus). Whether the step's event comes in the press at all is another
 // rule, and the row answers it for two events only: Hit comes on every hit
 // (BaseSkill.onHit@6410 op 100), and ProjectileHit, in a row with a

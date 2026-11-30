@@ -59,7 +59,7 @@ import { skillName as ruleName, fillLinks, refIndex, refRowOf } from './cdb.mjs'
 export const MISS = '?';
 
 const TOKEN_RE = /::(-?)(ref(\d*)_)?([a-zA-Z]+)(\d*)(%?)(#?)::/g;
-// `HText.parseIdx` (fn@23370, src/cdb.mjs `refIndex`): no digits is index 0,
+// `HText.parseIdx` (fn@23370 on build 26790459, src/cdb.mjs `refIndex`): no digits is index 0,
 // `ref2`/`val2` is index 1 - and a "0" is -1, which names nothing.
 const parseIdx = refIndex;
 

@@ -233,7 +233,7 @@ export function loadCdb({ game, quiet = false } = {}) {
 // The skill-text token, verbatim from the string the closure is built with.
 const SKILL_TOKEN = /::(-?)(ref([\d]*)_)?([a-zA-Z]+)([\d]*)(%?)(#?)::/g;
 const HAS_TOKEN = /::(-?)(ref([\d]*)_)?([a-zA-Z]+)([\d]*)(%?)(#?)::/;
-// fn@23370: Std.parseInt, then minus one; no digits is 0. So "1" is 0, "2" is
+// fn@23370 (build 26790459): Std.parseInt, then minus one; no digits is 0. So "1" is 0, "2" is
 // 1 - and "0" is -1, which names no column and no value: the client leaves
 // such a token as it stands. The one index reader for names and descriptions
 // alike (src/text.mjs reads a token's ref and its value index with it).
@@ -241,7 +241,7 @@ export const refIndex = (digits) => (/^\d+$/.test(digits ?? '') ? Number(digits)
 
 /**
  * The row a `refN_` token in `row`'s text reads, by the client's rule
- * (fn@23369 ops 64-105): with texts.refs, the column index `idx` names -
+ * (fn@23369 ops 64-105, build 26790459): with texts.refs, the column index `idx` names -
  * ref, ref2, ref3, ref4, read BY NAME, so no other column of the struct is
  * ever a ref and none moves another; with no texts.refs, the row's automatic
  * reference for index 0 alone. `idx` is `refIndex` of the token's digits.
@@ -328,7 +328,7 @@ function skillNameRule(cdb, id, path, item) {
 // pass over what that leaves - the "[id]" a name token becomes and every link
 // the row authors ("[Mage_SparkGolem]", "Gift of [CritChance]") - both in ONE
 // pass over the authored text (NAME_TEXT, below LINK_RE), as the game's one
-// link pass does. A link no walked sheet holds is its id, as in game (fn@27021
+// link pass does. A link no walked sheet holds is its id, as in game (build 26790459's fn@27021
 // ops 711-719); one that lands on a skill whose name cannot be told stops the
 // name as a name token does, the path carried so a circle still stops.
 function fillName(cdb, row, template, path, item) {
@@ -411,7 +411,7 @@ export function skillNameOrNull(cdb, id, { item = null } = {}) {
 /**
  * A skill row's automatic reference - `$HSkill.getSkillRef@21258`, the map
  * `$DataCache.initSkills@21115` builds (see the header) - or null. A `refN_`
- * token of a row with no texts.refs reads it, for N = 1 only (fn@23369 ops
+ * token of a row with no texts.refs reads it, for N = 1 only (build 26790459's fn@23369 ops
  * 64-103); src/text.mjs fills descriptions by the same rule.
  */
 export function skillRef(cdb, id) {
@@ -502,7 +502,7 @@ export const NAME_GAP_NOTES = new Set(['cycle', 'source-item']);
 // of them: a sheet this resolves names from is a sheet whose drift shows here.
 
 // The letters after a bracket pick a grammatical form, and the table is the
-// game's own - the static map `postfixToDeclension` that fn@48706
+// game's own - the static map `postfixToDeclension` that build 25959898's fn@48706
 // (shiro/loc/Declensions.hx:20) fills. English rows author `v` and at most
 // `plural`, so "s" is the only one that does anything today.
 const DECLENSION = {

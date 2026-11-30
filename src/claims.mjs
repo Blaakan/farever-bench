@@ -59,7 +59,7 @@ import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { readHlb } from './lib/hl.mjs';
 import { steamBuildId } from './lib/game.mjs';
-import { acceptedBuild, citationRoots, loadFingerprint, resolveCitations, staleCitations } from './drift.mjs';
+import { acceptedBuild, citationRoots, loadFingerprint, resolveCitations, staleCitations, installIdentity } from './drift.mjs';
 import { RATE_ENTRY, loadRateRecord } from './rate-record.mjs';
 
 // The captures and sessions the audit's measurements were taken in before the
@@ -166,7 +166,11 @@ function citationReport(repoRoot, game) {
   try {
     const code = readHlb(`${game}/hlboot.dat`);
     const fp = loadFingerprint(repoRoot);
-    const { report } = resolveCitations(code, citationRoots(repoRoot), { known: fp?.citations ?? null, deferred: fp?.staleCitations ?? null });
+    // (This install's build: a citation whose lines name another build is
+    // a read of that one - ELSEWHERE - and unchecked here.)
+    let build = null;
+    try { build = installIdentity(game).build ?? null; } catch { /* no build known: no line is read as another build's */ }
+    const { report } = resolveCitations(code, citationRoots(repoRoot), { known: fp?.citations ?? null, deferred: fp?.staleCitations ?? null, build });
     const missing = new Set(staleCitations(report).filter((x) => x.state === 'MISSING').map((x) => x.key));
     out = report.filter((c) => c.printed && c.name && c.cached != null).map((c) => {
       const off = readOff(c, missing.has(`${c.name}@${c.cached}`));
@@ -178,6 +182,7 @@ function citationReport(repoRoot, game) {
       // gate defines as "not the same, unknown"), a stub with none on record,
       // and a SUSPECT pick, which the gate refuses to record, neither.
       const unchecked = off || (c.body === 'SAME' && !c.suspect) ? null
+        : c.state === 'ELSEWHERE' ? `read on build ${c.readOn.join(', ')}, which this install is not`
         : c.state === 'ANON' ? (Array.isArray(c.twins) && c.twins.length ? 'a closure left among its twins'
           : c.named ? `no body on record, and its number lands on ${c.named}` : 'no body on record')
           : c.suspect ? 'placed by a guess the gate does not record'

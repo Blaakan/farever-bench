@@ -205,7 +205,7 @@ export function talentTreeReader(cdb) {
         skill: x.skill,
         tier: x.tier ?? 0,
         // The branch's NAME is for printing. The rule asks its INDEX, as the
-        // client does: checkTalentsValidity@9673 (ops 257-266) compares each
+        // client does: checkTalentsValidity@9673 (ops 257-266, build 26790459) compares each
         // node's branch with the literal 0 and with the other's, so index 0 is
         // the Root branch whatever the enum calls it.
         branch: branchNames?.[x.branch ?? 0] ?? ((x.branch ?? 0) === 0 ? 'Root' : `#${x.branch}`),

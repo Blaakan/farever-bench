@@ -1637,7 +1637,7 @@ function runFight(spec) {
   // every ACTIVE press - `ctx.isSkill` in onSkillProc, the weapon, class and
   // signature skills (BaseSkillAccess.get_isSkill@5193). `status-apply` is
   // every status the build lands on the foe: the hook is onInflictStatusEval
-  // and its one dispatch site is ent.GameObject.addStacks@4637 ops 23-77,
+  // and its one dispatch site is ent.GameObject.addStacks@4637 ops 23-77 (build 25959898),
   // which run it on every skill and status of the status's INSTIGATOR, on
   // every application - a fresh one, a stack gained, a re-application at the
   // cap alike (the cap is ops 130-144, after the hooks).
@@ -3839,8 +3839,8 @@ function runFight(spec) {
     // AN AURA LAID ONLY ON A STATE THAT ALREADY STANDS (engine.mjs: a
     // companion its script plays in onReceiveStatusEval behind
     // hasStatus(the state) - Divine Aura). That hook takes the application's
-    // context before the stacks land (script.skills.Priest_Talent_DivineAura.
-    // onReceiveStatusEval@40571 takes an st.StatusApplyContext, and
+    // context before the stacks land (on build 26954612
+    // script.skills.Priest_Talent_DivineAura.onReceiveStatusEval@40571 takes an st.StatusApplyContext, and
     // Mokshi_ChrysalisStatus.onReceiveStatusEval@41006 refuses one by writing
     // its stackAmount to 0), as the attempt hook does (THE GATE CONVERTS,
     // below): so hasStatus holds only when the state stood before. A fresh
@@ -4316,7 +4316,8 @@ function runFight(spec) {
     // ...and so are the statuses the fight keeps in a REGISTER OF THEIR OWN
     // rather than through `put` or `setUp`: the doses a cast lays toward a
     // gated status (`gates`: each is an addStatus on the target, and a
-    // re-dose goes through GameObject.addStacks@4637, which raises the hook a
+    // re-dose goes through GameObject.addStacks@4637 (build 25959898; a server-only
+    // stub on 26954612), which raises the hook a
     // status-application rider is written in), the mark a weapon skill
     // leaves for the next finisher (`comboMark`), the stacks a detonating
     // mark collects (`detoState`). None of them is raised as a status landed.
@@ -4336,7 +4337,7 @@ function runFight(spec) {
     const eventCount = { 'status-apply': 0, 'cc-apply': 0, knockback: 0, 'weapon-skill-hit': 0, 'knock-no-force': 0 };
     // A STACKING DEBUFF AN EVENT APPLIES. One more stack per application up to
     // the cap, the whole status gone at once when its duration runs out with
-    // no new application (GameObject.addStacks@4637: ops 130-144 clamp the count, ops
+    // no new application (GameObject.addStacks@4637 on build 25959898: ops 130-144 clamp the count, ops
     // 153-156 refresh the window on every positive application; nothing
     // decrements a stack on a timer). The fight holds it as ONE object per
     // stack count, so the pricing cache keys on how many are up.
@@ -4906,15 +4907,15 @@ function runFight(spec) {
     // A WEAPON SUB-SKILL'S USE, as the Mage's class passive sees it. A recast
     // is started like any press - client.UnitController.tryUseSkill@13211 op
     // 37 sends the useSkill RPC (GameObject.useSkill@4736), whose body
-    // (useSkill__impl@4652 op 28) runs Hero.doUseSkill@7817 -> GameObject
-    // .doUseSkill@4651, and op 18 there starts the skill (Skill.start@9625),
-    // which reaches tryConsumeCharge@9631 (op 2, or onStartStep@9630 op 10
+    // (GameObject.useSkill__impl@4652 op 28) runs Hero.doUseSkill@7817 ->
+    // GameObject.doUseSkill@4651, and op 18 there starts the skill (Skill.start@9625),
+    // which reaches tryConsumeCharge@9631 (op 2, or Skill.onStartStep@9630 op 10
     // for a skill with an execution step) - no skill-type gate on the way.
     // MEASURED 2026-10-13: the probe's press row is that client funnel, and
     // Void Fangs' recast came through it 14 times; on two other Mages' rows
     // (22 recasts) the pool fell by 5 a recast, never more, and the one that
-    // found Chaincast armed took it and paid nothing. So Mage_SparkMaster
-    // .onPreSkillProc@45397 runs for it, and its test is isWeaponSkill
+    // found Chaincast armed took it and paid nothing. So
+    // Mage_SparkMaster.onPreSkillProc@45397 runs for it, and its test is isWeaponSkill
     // (type 7 OR 8): the use spends an armed chain - free, the volleys, the
     // crit register armed - or else pays its own Spark, through the same
     // gauge test as any spend. Chaincast's reset hands back the context's own
@@ -4979,7 +4980,7 @@ function runFight(spec) {
       }
     };
     // The APPLICATION clock, for status-named onInflictStatusEval riders:
-    // GameObject.addStacks@4637 is the hook's only dispatch site, so the
+    // GameObject.addStacks@4637 (build 25959898) is the hook's only dispatch site, so the
     // rider fires once per application or stack-gain of the status it names
     // and never on a tick. The accepted build's Virulent Magic showed it:
     // 71k captured procs within 5ms of Lethal Poison applications. The tick
@@ -5451,7 +5452,7 @@ function runFight(spec) {
         // the guess matched nearly every dot in the game, including ones
         // applied on every swing, and took the answer to 44,000 dps.
         if (st) {
-          // One more stack, up to the cap. Read from `GameObject.addStacks@4637`: the
+          // One more stack, up to the cap. Read from `GameObject.addStacks@4637` (build 25959898): the
           // count carried forward is the current one, EXCEPT under
           // `DurationBased`, where it is `ceil(stacks x durationProgress)` -
           // sampled at the moment of application and never continuously, which
@@ -5739,7 +5740,7 @@ function runFight(spec) {
             // dosed adds nothing to the count (each dose row caps at one
             // stack) - and nothing to whatever banks on doses either. The
             // bank listens on onInflictStatus, and that hook has ONE raise
-            // site on this build: GameObject.onApplyStatus@4602 ops 15-19,
+            // site on build 25959898 (a server-only stub on 26954612): GameObject.onApplyStatus@4602 ops 15-19,
             // called by Status.start@15819 op 3, called by
             // Status.postInit@15818 op 15 - once per Status object that
             // starts. Re-dosing a held category starts none: the dose is

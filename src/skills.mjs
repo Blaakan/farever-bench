@@ -1721,7 +1721,7 @@ export const liveScript = (src) => {
 /**
  * THE ROW A CAST RUNS, WITH THE SKILL IT STARTS. A `CastSkill` step starts
  * another skill row: SkillStep.doApply@48499 case 5 (ops 13-111, server side
- * only) hands `props.targetSkill` to BaseSkill.startSkill@12063 on the step's
+ * only) hands `props.targetSkill` to BaseSkill.startSkill@12063 (a stub here) on the step's
  * own skill, at the target it aimed or at its position. Deceiver Trick is
  * that shape from build 26954612: its press is an animation, a CastSkill step
  * naming Halos_Demon_Skill2_Area (`on: Start`, delay 0.2) and an effect, and
@@ -1732,7 +1732,7 @@ export const liveScript = (src) => {
  *     if (rank >= 3) { resetCooldown(Skill.Halos_Demon_Skill1); } }
  *   function onAreaEntered(a, u) { playStep(Steps.Leash, u); }
  *
- * (script.skills.Halos_Demon_Skill2_Area.onAreaExited@39762 ops 0-14), its
+ * (script.skills.Halos_Demon_Skill2_Area.onAreaExited@39762 ops 0-14, build 26954612), its
  * `Damage` step `on: Code`, 1.5 x Intellect + 1.5 x Faith Magic carrying a
  * Stun for `dur2`, a var of that row. On 26297974 the host carried the same
  * script and step itself. Read off the host alone, the stun, the damage and
@@ -2395,7 +2395,7 @@ function blockAround(body, index) {
  * column, never assumed: skill@type) and `index` among the slots of that
  * type - which st.skill.Status.getSkillTypeOverride@16749 matches against the
  * type and the index asked (ops 35-58); or its `skill`, the skill whose slot
- * it takes wherever that sits, which getSkillOverride@16750 matches (ops
+ * it takes wherever that sits, which Status.getSkillOverride@16750 matches (ops
  * 31-34). Read on build 26790459.
  *
  * Returns { type, index, skill } - `type` the skill type's name, `index` 0
@@ -2665,7 +2665,7 @@ export function buildSkillPlan(cdb, ctx, cat, combat, { classSkillSlots = CLASS_
    *
    * WHICH rank is the caller's business, because the game has three: a weapon
    * row takes the weapon-skill rank, a status takes its instigator skill's
-   * (Status.get_rank@15802 ops 0-5), and a talent takes its points.
+   * (Status.get_rank@15802 ops 0-5, build 25959898), and a talent takes its points.
    */
   const varsOf = (id, rank = 1, runes = null) => combat.profile(id, rank, runes)?.vars
     ?? skills.get(id)?.vars ?? {};
@@ -3228,10 +3228,11 @@ export function buildSkillPlan(cdb, ctx, cat, combat, { classSkillSlots = CLASS_
   // node by node, every number out of the rows at the node's points, and the
   // fight holds the status as a window (sim.mjs `selfWin`). The compiled
   // twins agree with the text on every script read here
-  // (script.skills.Warrior_Talent_*@40209-40259).
+  // (script.skills.Warrior_Talent_*@40209-40259 on build 26954612).
   //
   // WHAT PUTS IT UP, one shape a node:
-  //   uses      Enrage.onSkillProc@40209: a use of a class skill
+  //   uses      Warrior_Talent_Enrage.onSkillProc@40209 (build 26954612): a use
+  //             of a class skill
   //             (BaseSkill.isClassSkill@12082: type 9) or of a weapon skill
   //             (BaseSkill.isWeaponSkill@12085: types 7 and 8) in combat adds
   //             one to a counter status (ops 22-47: getStatusCount, setStatus)
@@ -3240,9 +3241,9 @@ export function buildSkillPlan(cdb, ctx, cat, combat, { classSkillSlots = CLASS_
   //             again at every use - MEASURED 2026-11-27 (Emsai, 47
   //             completions): each refresh row reads `dur` = the time since it
   //             went up + 5 - so it lapses that long after the last use.
-  //   use-of    Rapid Assault.onSkillProc@40259: the named skill's first use
+  //   use-of    Warrior_Talent_Rapid_Assault.onSkillProc@40259: the named skill's first use
   //             in combat, and vars.chance of every later one.
-  //   pool-full Infinite Rage.onUpdate@40233: the pool at its cap in combat,
+  //   pool-full Warrior_Talent_Infinite_Rage.onUpdate@40233: the pool at its cap in combat,
   //             while no cooldown status stands; the cooldown is that row's
   //             duration, and the cap the attribute it names.
   // An add of the window in any other spelling, or on a hook the fight does
@@ -3250,9 +3251,10 @@ export function buildSkillPlan(cdb, ctx, cat, combat, { classSkillSlots = CLASS_
   // up.
   //
   // WHAT STRETCHES IT: `extendStatusDuration(owner, <it>, vars.x)`, on a
-  // finisher's use (onSkillProc isFinalAttack@12078) or on a named status
+  // finisher's use (onSkillProc BaseSkill.isFinalAttack@12078) or on a named status
   // being received (onReceiveStatus `s.kind == ...`), either through one
-  // function of the script's own (Unstoppable Momentum.doProc@40231).
+  // function of the script's own (Warrior_Talent_Unstoppable_Momentum.doProc@40231,
+  // build 26954612).
   // SkillScript.extendStatusDuration@38935 hands it to
   // Status.extendDuration@12251, a server-only stub on this client: how far a
   // stretch can go is NOT READ, and the fight takes it uncapped, held to the
@@ -3265,24 +3267,26 @@ export function buildSkillPlan(cdb, ctx, cat, combat, { classSkillSlots = CLASS_
   //                while this window stands as well as while the chain's arm
   //                does (Flurry of Fury).
   //   gains        Rage paid while it stands: on a weapon skill's first hit
-  //                (Fueled by Anger.onInflictHit@40241 - its script names the
+  //                (Warrior_Talent_Fueled_By_Anger.onInflictHit@40241 on build
+  //                26954612 - its script names the
   //                status bare, `hasStatus(owner, Warrior_Talent_Enrage_Status)`,
   //                and the compiled twin loads the same string constant,
-  //                global@17343, that every `Skill.` spelling of it does), or
-  //                on a named status received, at a roll (Flurry of Fury
-  //                .onReceiveStatus@40215).
+  //                global 17343, that every `Skill.` spelling of it does), or
+  //                on a named status received, at a roll (Flurry of Fury,
+  //                Warrior_Talent_Flurry_Of_Fury.onReceiveStatus@40215).
   //   proc         a step played on every damage instance of a base attack
   //                (BaseSkill.isBaseAttack@12077: types 0-4, the finisher in)
   //                while it stands, at vars.chance plus the chance of a
-  //                companion status where one stands (Slam.onInflictDamage
-  //                @40211 ops 27-46: `getStatus(owner, M)` then `chance +=
+  //                companion status where one stands
+  //                (Warrior_Talent_Slam.onInflictDamage@40211 ops 27-46:
+  //                `getStatus(owner, M)` then `chance +=
   //                M.vars.chance`), each play adding a stack of a counter;
   //                and the named skill's use, with the counter at its cap,
-  //                consumes it and starts a skill of its own (Slam
-  //                .onSkillProc@40212: hasStatusMaxStacked, tryConsumeStatus,
+  //                consumes it and starts a skill of its own (Slam,
+  //                Warrior_Talent_Slam.onSkillProc@40212: hasStatusMaxStacked, tryConsumeStatus,
   //                startSkill).
   //   companions   a status held while it stands and the main hand is of an
-  //                item type (Two-handed Master.onRegUpdate@40225: `isType(
+  //                item type (Warrior_Talent_Two_Handed_Master.onRegUpdate@40225: `isType(
   //                ItemType.THWeapon) && hasStatus(...)` -> setStatus), whose
   //                vars the proc reads and whose onInflictDamageEval writes
   //                the proc's own hits (`skillId == Skill.<the proc's row>`)
@@ -3348,7 +3352,7 @@ export function buildSkillPlan(cdb, ctx, cat, combat, { classSkillSlots = CLASS_
    *                                 CopyCDIn | CopyCDOut; onAfterSkillProc: a
    *                                 use of Skill1_B stop()s it; 10 s
    *
-   * Status.applySkillOverride@12262 copies the charges across: on entry the
+   * Status.applySkillOverride@12262 (build 26954612) copies the charges across: on entry the
    * sub-skill takes the parent's (CopyCDIn, ops 39-46 and 86-90), on exit the
    * parent takes the sub-skill's (CopyCDOut, ops 47-54 and 92-95). So the
    * slot is ONE cooldown pressed Skill1, Skill1_B, Skill1 ... - the sub-skill
@@ -3392,16 +3396,16 @@ export function buildSkillPlan(cdb, ctx, cat, combat, { classSkillSlots = CLASS_
    *   onAreaStart(area) { ...; if (rank >= 3) bounceInArea(area,
    *     Skill.Katana_Hasaki_Skill2, vars.speed, owner, 40, () -> { area.resetLife(); }); }
    *
-   * SkillScript.bounceInArea@39036 waits on a closure (@39035) every frame
+   * SkillScript.bounceInArea@39036 waits on a closure (fn@39035; build 26954612) every frame
    * of the tornado's life: it holds the nearest of the owner's areas of the
-   * named skill (getNearestOwnArea@39054 - no distance in it), once the
+   * named skill (getNearestOwnArea@39054, build 26954612 - no distance in it), once the
    * tornado stands within the held centre's range, and the centre it first
-   * holds is the tornado's own position, which set_posx@12335 moves in place
+   * holds is the tornado's own position, which Entity.set_posx@12335 moves in place
    * - so it takes a ground that stands at its spawn or comes up while it
-   * lives. Each frame it moves `speed` along its heading (moveTowards@38703);
+   * lives. Each frame it moves `speed` along its heading (ScriptBase.moveTowards@38703);
    * on reaching the ground's edge (SkillArea.getRange@48313: the step's range,
    * no AutoScale on this row) it reflects the heading off the edge, sets it
-   * back inside and calls the closure: resetLife@48304 restarts its life AND
+   * back inside and calls the closure: resetLife@48304 (build 26954612) restarts its life AND
    * clears its lastHitTime map, so the area's 5 s wait on a target starts over
    * at every bounce. It lives while the ground does, then flies on for what
    * is left of its own life. Each pass over the target after a bounce is a
@@ -3461,7 +3465,7 @@ export function buildSkillPlan(cdb, ctx, cat, combat, { classSkillSlots = CLASS_
    * tick (ops 158-174): so a bolt the moment the status goes up, the next 2.1 s
    * later, then every 2 s. A stack put on a standing status refreshes its life
    * and leaves the loop's clock alone; playStep(Loop) starts it over, a bolt
-   * now. isDash@12092 is the row's IsMovement flag (flags & 16). The bolt is
+   * now. BaseSkill.isDash@12092 is the row's IsMovement flag (flags & 16). The bolt is
    * priced at the hero's state when it strikes, times the stacks standing
    * ($HSkill.getStackFactor: ScaleWithStacks). MEASURED 2026-11-28 (Emsai):
    * the bolts read 10, 19, 28, 37, 47 a stack apart at a 9.25 base (ceil),
@@ -3851,7 +3855,8 @@ export function buildSkillPlan(cdb, ctx, cat, combat, { classSkillSlots = CLASS_
     && (a.conds?.maxRank == null || pts <= a.conds.maxRank);
   /**
    * REGISTERS A TALENT ARMS OFF A NAMED CAST. Havoc Reaper and Unbroken Streak
-   * are the shape (onSkillProc@40235 and @40217):
+   * are the shape on build 26954612 (Warrior_Talent_Havoc_Reaper.onSkillProc@40235
+   * and Warrior_Talent_Unbroken_Streak.onSkillProc@40217):
    *
    *   function onSkillProc(ctx) {
    *     if (ctx.skillId == Skill.Warrior_Rage_Strike && isInCombat())
@@ -3860,8 +3865,8 @@ export function buildSkillPlan(cdb, ctx, cat, combat, { classSkillSlots = CLASS_
    *
    * and the register's own script is the one-use shape `riderShape` reads
    * (`ctx.isWeaponSkill -> ctx.dmgMult += vars.damage * stacks; stop()`,
-   * Havoc_Reaper_Status.onSkillProc@40237), or the same on the finisher
-   * (`ctx.isFinalCombo`, Unbroken_Streak_Status.onSkillProc@40219 - op 3
+   * Warrior_Talent_Havoc_Reaper_Status.onSkillProc@40237 on build 26954612), or the same on the finisher
+   * (`ctx.isFinalCombo`, Warrior_Talent_Unbroken_Streak_Status.onSkillProc@40219, build 26954612 - op 3
    * BaseSkill.isFinalAttack@12078). `stacks` is the register's own count: one
    * an arm to its row's maxStacks, put back to its life by every arm (the
    * capture's rows: Unbroken Streak climbs 1, 2, 3 on Rage Strikes; Havoc
@@ -3944,7 +3949,7 @@ export function buildSkillPlan(cdb, ctx, cat, combat, { classSkillSlots = CLASS_
   }
   /**
    * COOLDOWN HANDED BACK EVERY SO MANY POINTS SPENT. Combat Focus
-   * (onOwnerConsumeResource@40239, build 26954612):
+   * (Warrior_Talent_Combat_Focus.onOwnerConsumeResource@40239, build 26954612):
    *
    *   var accum = 0.;
    *   function onOwnerConsumeResource(k, amount) {
@@ -4402,15 +4407,15 @@ export function buildSkillPlan(cdb, ctx, cat, combat, { classSkillSlots = CLASS_
     // spent, then every conduit fires free with a dmgMult. Its script is
     // read; the two bodies it rests on are server-side on build 26954612,
     // and the fight takes them as older builds ship them (the audit):
-    // SkillScript.consumeStatus@38972 hands off to GameObject.consumeStatus
-    // @12662, a stub here (ops 4-6 throw), whose body on build 24452851
-    // (@4564 ops 22-72) raised onStatusConsumed on every skill and status of
+    // SkillScript.consumeStatus@38972 hands off to
+    // GameObject.consumeStatus@12662, a stub here (ops 4-6 throw), whose body on build 24452851
+    // (GameObject.consumeStatus@4564 ops 22-72) raised onStatusConsumed on every skill and status of
     // the consumer - your hero, for a talent's script (getSource@38909 ops
     // 24-33); and MageComponent.triggerConduits@21171, a stub here, is the
     // part of triggerAllConduits that on build 25632706 (@30760 ops 55-131)
     // played each conduit's onStartConduit and then raised onConduitTriggers
     // once on every skill and status script of the hero. getAllConduits(true)
-    // is read: every slotted conduit, its trigger test skipped (@21169 ops
+    // is read: every slotted conduit, its trigger test skipped (MageComponent.getAllConduits@21169 ops
     // 8-17, fn@21167 ops 1-2).
     for (const tid of held) {
       if (nodes.has(tid)) continue;
@@ -4509,7 +4514,7 @@ export function buildSkillPlan(cdb, ctx, cat, combat, { classSkillSlots = CLASS_
    *   hit.dmgMult += stacksConsumed * vars.damage;            // ops 50-63
    *   if (rank >= 3 && stacksConsumed >= vars.var2) hit.critChance = 1;  // ops 64-81
    *
-   * with `hadProc` written by its onProc (Staff_Magefrost_Skill1.onProc@39991: ops 0-11 `hadProc =
+   * with `hadProc` written by its onProc (Staff_Magefrost_Skill1.onProc@39991 on build 26954612: ops 0-11 `hadProc =
    * hasStatus(owner, Proc)`, ops 12-24 remove it when it stood). The count
    * is the target's stacks of one status that the caster laid
    * (SkillScript.getStatusCount@38981 op 10 hands the owner to
@@ -4593,7 +4598,7 @@ export function buildSkillPlan(cdb, ctx, cat, combat, { classSkillSlots = CLASS_
   /**
    * WHAT LAYS THAT STATUS ON THE TARGET, read off a row the build holds.
    * Freezing Cold (Winterwaker's passive) is the row
-   * (Staff_Magefrost_Passive.onInflictDamage@39999):
+   * (Staff_Magefrost_Passive.onInflictDamage@39999, build 26954612):
    *
    *   if (dmg.isWeaponSkill && dmg.skillId != Skill.<spender>) {   // ops 0-9
    *     addStatus(dmg.target, Skill.<Stacks>);                      // op 15
@@ -5264,7 +5269,7 @@ export function buildSkillPlan(cdb, ctx, cat, combat, { classSkillSlots = CLASS_
         if (!(typeof chance === 'number' && chance > 0 && chance <= 1)) continue;
         // How long the window runs: the status row's duration at the rank it
         // was APPLIED at. A status takes its instigator skill's rank
-        // (Status.get_rank@15802 ops 0-5) and props.rankOverride restates
+        // (Status.get_rank@15802 ops 0-5, build 25959898) and props.rankOverride restates
         // `duration` like any other prop (updateSkillInf@21787 ops 189-203:
         // `inf.duration = props.duration`) - Swarmstrike Accord is 8s, 12 at
         // rank 3. `profile()` has folded it.
@@ -7505,7 +7510,7 @@ export function buildSkillPlan(cdb, ctx, cat, combat, { classSkillSlots = CLASS_
       // Pocket Hive's rank-3 clause says summoning one more extends the ones
       // already out, and it is READ AND REFUSED rather than credited.
       // `extendSummonDuration@6916` scopes to one skill INSTANCE -
-      // `BaseSkill.getSummons@6247` filters `f.summonSourceSkill == this` -
+      // `BaseSkill.getSummons@6247` (build 25959898) filters `f.summonSourceSkill == this` -
       // and `Buzzing` is consumed and removed on every cycle, so each climb
       // builds a brand-new Status. `GM_MassGrab_Passive_Status.onStacksChange@44767` calls the extend at
       // op37, synchronously, after a `playStep` deferred to the next frame:
@@ -7834,7 +7839,7 @@ export function buildSkillPlan(cdb, ctx, cat, combat, { classSkillSlots = CLASS_
     //
     // WHAT a register writes is read off its own script, per shape:
     //   * the AMOUNT is the status row's vars at the rank it is applied at -
-    //     a status takes its instigator skill's rank (Status.get_rank@15802
+    //     a status takes its instigator skill's rank (build 25959898's Status.get_rank@15802
     //     ops 0-5) and `props.rankOverride` restates vars like any other row.
     //     Domination's register is 0.10, and 0.15 from weapon rank 2; reading
     //     the row's bare vars priced it at 0.10 for everyone.
@@ -8704,7 +8709,7 @@ export function buildSkillPlan(cdb, ctx, cat, combat, { classSkillSlots = CLASS_
     const activeIds = new Set(active.map((a) => a.prof.id).filter((id) => !idleReleasers.has(id)));
     // `onHitNewTarget` is the host's own landing, once per enemy a cast has
     // not hit yet: BaseSkill.onHit@6233 ops 17-22 push the target onto the
-    // cast's list and call BaseSkill.onHitNewTarget@6232 only when it was not on it.
+    // cast's list and call BaseSkill.onHitNewTarget@6232 (build 25959898) only when it was not on it.
     // One per cast at one target; counted once per cast here.
     //
     // `onSkillProc` is every USE of a skill by the owner (tryConsumeCharge@9631
@@ -8775,7 +8780,7 @@ export function buildSkillPlan(cdb, ctx, cat, combat, { classSkillSlots = CLASS_
     //     Status.getMaxStacks@15831 defaults to 1) and is spent by the use it
     //     boosts, "the cast the proc handed back" and "the cast that takes
     //     the bonus" are the same cast. The status takes its instigator
-    //     skill's rank (Status.get_rank@15802), i.e. the weapon's.
+    //     skill's rank (Status.get_rank@15802 on build 25959898), i.e. the weapon's.
     const instantOf = (targetId, statusId) => {
       if (!statusId || instantStatusOf(targetId) !== statusId) return null;
       const stRow = skills.get(statusId);
@@ -9424,7 +9429,7 @@ export function buildSkillPlan(cdb, ctx, cat, combat, { classSkillSlots = CLASS_
         // Skill.X` in a plain conjunction, leaves that skill's events out of
         // the roll. Freezing Cold is the row: `dmg.isWeaponSkill &&
         // dmg.skillId != Skill.Staff_Magefrost_Skill1`
-        // (Staff_Magefrost_Passive.onInflictDamage@39999 ops 5-9 leave on the
+        // (Staff_Magefrost_Passive.onInflictDamage@39999 ops 5-9, build 26954612, leave on the
         // skill's kind), so Ice Lance's own hit never hands Ice Lance back -
         // read as every weapon skill, each hit of Ice Lance rolled the reset of itself.
         const except = /\|\|/.test(scope) ? []
@@ -9724,7 +9729,7 @@ export function buildSkillPlan(cdb, ctx, cat, combat, { classSkillSlots = CLASS_
     // fang and a stack in each turn of a `wait`, and the 2026-10-13 capture
     // has the three shots a press those stacks hand over) around
     // two statements in either order: one X spent, `consumeStatus(<owner>,
-    // X)` with its count of one written or left out (consumeStatus@7108 ops
+    // X)` with its count of one written or left out (SkillScript.consumeStatus@7108 ops
     // 0-1), and one step played, its target and position written or left out
     // (SkillScript.playStep@7059). The owner by any of its names. A spend
     // through the owner's own method, `owner.consumeStatus(X)`, is not that
@@ -9990,7 +9995,7 @@ export function buildSkillPlan(cdb, ctx, cat, combat, { classSkillSlots = CLASS_
         // THE SPHERES PLAYED WITHOUT A PRESS OF X. X's object step carries a
         // global id (`props.stepGlobal.globalId`: Book_WaterOrb_WaterOrb), and
         // a script's `playGlobalStep(StepGlobal.<id>, ..)` plays it on the
-        // OWNER'S OWN X - SkillScript.playGlobalStep@6839 ops 0-4 look the row
+        // OWNER'S OWN X - SkillScript.playGlobalStep@6839 (build 25959898) ops 0-4 look the row
         // up by that id, ops 34-39 take `getSkill(<row>)` of the caster, op 135
         // plays the step on it - so what it lays is one more of X's objects,
         // there for the parent to gather. (BaseSkill.playStep@6214, which
@@ -11265,7 +11270,7 @@ export function buildSkillPlan(cdb, ctx, cat, combat, { classSkillSlots = CLASS_
           const capped = maxStacked ? `, once ${maxStacked} is fully stacked - assumed held for the whole fight, so the ramp before the cap is credited as if it fired` : '';
           // A STATUS-NAMED onInflictStatusEval rider fires on the status's
           // APPLICATION clock, not its tick clock: the sole dispatch site is
-          // GameObject.addStacks@4637, once per application or stack-gain,
+          // GameObject.addStacks@4637 (build 25959898), once per application or stack-gain,
           // never on the tick path. The capture agrees to the millisecond -
           // 98.8% of 71,578 Virulent Magic procs land within 5ms of a Lethal
           // Poison application row, while ticks hold a fixed 2s cadence
@@ -12147,7 +12152,7 @@ export function buildSkillPlan(cdb, ctx, cat, combat, { classSkillSlots = CLASS_
   // `rank` is the rank the row answers its own props.rankOverride at: the
   // points in a talent node, the weapon rank for anything else. A status a
   // script applies takes the rank of the skill that applied it
-  // (Status.get_rank@15802 ops 0-5), so the counter and the bank are read at
+  // (Status.get_rank@15802 ops 0-5, build 25959898), so the counter and the bank are read at
   // that same rank.
   const hitHookCache = new Map();
   function hitHooksOf(hostId, rank = 1, runes = null) {
@@ -12310,7 +12315,7 @@ export function buildSkillPlan(cdb, ctx, cat, combat, { classSkillSlots = CLASS_
    *
    *   Nimble Fingers        onSkillProc(ctx) { if (ctx.skill.isBaseAttack())
    *                         { if (checkProba(vars.chance)) ... } }  - every
-   *                         swing and finisher (isBaseAttack@6153: types 0-4),
+   *                         swing and finisher (BaseSkill.isBaseAttack@6153: types 0-4),
    *                         each a use (tryConsumeCharge@9631 ops 67-121)
    *   Temporal Compression  onOwnerConsumeResource(attr, amount) { if (attr ==
    *                         Attribute.Spark) { var chance = -1 * amount *
@@ -12960,7 +12965,7 @@ export function buildSkillPlan(cdb, ctx, cat, combat, { classSkillSlots = CLASS_
   //     return val; }
   //
   // and the Finisher is the one player row of build 25959898 that has it
-  // (Rogue_Sig_Finisher.onCooldownEval@45231 ops 9-13: hasStatus@6884 on the
+  // (Rogue_Sig_Finisher.onCooldownEval@45231 ops 9-13: SkillScript.hasStatus@6884 on the
   // owner, then `ret 1`; op 14 returns what it was handed). What it was handed
   // is the row's cooldown times the owner's Cooldown Reduction modifier
   // (Skill.onTriggerCD@9634 op 0 getEffectiveCooldown@9605 - getBaseCooldown x
@@ -12980,8 +12985,8 @@ export function buildSkillPlan(cdb, ctx, cat, combat, { classSkillSlots = CLASS_
   // its parameter the value). The two spellings ask one thing of a
   // status its wearer put on itself: SkillScript.hasStatus@7110 (build
   // 26790459, ops 1-10) is GameObject.hasStatus@4773(owner, X, <the skill's
-  // owner>), the method is @4773(owner, X, null) (StoneOfPower_Trinket.
-  // onInflictDamage@48326 ops 21-22), and GameObject.getStatus@4775 asks the
+  // owner>), the method is GameObject.hasStatus@4773(owner, X, null)
+  // (StoneOfPower_Trinket.onInflictDamage@48326 ops 21-22), and GameObject.getStatus@4775 asks the
   // instigator only when one is handed (op 29; ops 30-38 compare it) - and
   // this map is read only for a status the press itself puts on its caster
   // (`cooldownWindowOf`). A hook that names a status and is in no shape read
@@ -13565,7 +13570,8 @@ export function buildSkillPlan(cdb, ctx, cat, combat, { classSkillSlots = CLASS_
         // ...and `<s>.owner` in onShield(s, amount) is YOU. The hook is raised
         // on the scripts of the unit that WEARS the shield:
         // Status.setShield@15840 ops 0-13, on any shield set at or above what it held, hand
-        // the onShield closure (fn@29860) to `this.owner`'s
+        // the onShield closure (Status.setShield's only one: fn@29976 on build 26297974,
+        // fn@12277 on build 26954612) to `this.owner`'s
         // GameObject.onSkillScripts@4624, which walks that unit's own skills
         // (ops 7-31) and statuses (ops 32-62). So a script of yours hears it
         // for a shield set on you, whoever set it, and `s.owner` is you.
@@ -16098,7 +16104,7 @@ export function buildSkillPlan(cdb, ctx, cat, combat, { classSkillSlots = CLASS_
   // at op 42, both behind op 12's null test of the binding): one use - with
   // nothing between them, and no condition over them but that null test, so
   // neither is gated on the other or on anything this does not read. The spend
-  // takes one stack, written or not (consumeStatus@7108 ops 0-1: a count left
+  // takes one stack, written or not (SkillScript.consumeStatus@7108 ops 0-1: a count left
   // out is 1), on the owner by any of its names (`recastUsesOf` reads the
   // counter off the same spend); the throw fires one of the parent's
   // hovering projectiles (its third argument is fireProjectiles@6423's
@@ -17141,14 +17147,14 @@ export function buildSkillPlan(cdb, ctx, cat, combat, { classSkillSlots = CLASS_
   // there (SignatureSkill). On 26790459 (the first build read that writes
   // it; which build first did is not known) it is `target.type`, {ref, index}:
   // `ref` a structRef into skill@type (read off the column, not assumed), and
-  // st.skill.Status.getSkillTypeOverride@16749 matches it and `index` (ops
+  // st.skill.Status.getSkillTypeOverride@16749 (build 26790459) matches it and `index` (ops
   // 35-58) while ent.GameObject.getActiveSkillByType@4805 presses the
   // override in that slot's stead (ops 6-18). The fight names a slot by its
   // type (`prof.type`), so it reads the first skill of a type; a
   // `target.skill` (one skill swapped wherever it sits,
   // Status.getSkillOverride@16750), a later index, or a name that is no skill
   // type is said (`slotUnread`), never guessed - and so is a swap flag the
-  // fight does not play (CopyCDIn / CopyCDOut: Status.applySkillOverride@16729
+  // fight does not play (CopyCDIn / CopyCDOut: build 26790459's Status.applySkillOverride@16729
   // ops 41-51 test them, ops 89-95 hand the charges across).
   function overrideSlot(ov) {
     const tt = ov.target?.type;
@@ -17616,7 +17622,7 @@ export function buildSkillPlan(cdb, ctx, cat, combat, { classSkillSlots = CLASS_
   //     read to the letter at its own points. What is read and not priced
   //     says why on its own line (`named`).
   // addStatus, addStacks and Status.refresh are server-only stubs on this
-  // client (GameObject.addStatus@12659, addStacks@12660, Status.refresh@12255
+  // client (GameObject.addStatus@12659, GameObject.addStacks@12660, Status.refresh@12255
   // each throw), so how a status already up takes another application is
   // not read: the fight puts its life back and adds the stacks, to the
   // row's cap, which is the rule measured on the 2026-10-13 dummy for the
@@ -18258,8 +18264,8 @@ export function buildSkillPlan(cdb, ctx, cat, combat, { classSkillSlots = CLASS_
    *
    * Returns [{ status: A, while: X, how, affixes, evalGated }]. `evalGated`
    * is the second spelling written in the Eval hook behind hasStatus(X): the
-   * order of that hook and the status landing is server-only (addStatus@12659
-   * and addStacks@12660 are stubs here), so it is said.
+   * order of that hook and the status landing is server-only (GameObject.addStatus@12659
+   * and GameObject.addStacks@12660 are stubs here), so it is said.
    */
   function companionsOf(skillId, rank = 1) {
     const s = skills.get(skillId);
@@ -18337,7 +18343,7 @@ export function buildSkillPlan(cdb, ctx, cat, combat, { classSkillSlots = CLASS_
    *     (Skill.resetCooldown@16729: one charge, capped at maxCharges);
    *   owner.doAllSkills(s -> { if (isMainWeaponSkill(s)) resetCooldown(s.kind); })
    *                                             - every skill of the main-hand
-   *     weapon (SkillScript.isMainWeaponSkill@39062 ops 1-7: the skill's item
+   *     weapon (SkillScript.isMainWeaponSkill@39062 ops 1-7 on build 26954612: the skill's item
    *     is the hero's weapon1; GameObject.doAllSkills@12643 walks every skill);
    *   playStep(Steps.S), S a step that lays a status on you (hitFilter with
    *     Self) - that status, at its own row's life (Luon Shield's shield);

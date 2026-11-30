@@ -940,7 +940,7 @@ export function buildCombat(cdb, ctx, assume = {}) {
         // WHOSE HITS the clause rides, which is the hook's and not the row's.
         // evalDamage@6124 ops 0-5 run the HITTING skill's own onDamageEval
         // (script slot 15); ops 71-123 then run onInflictDamageEval (slot 17,
-        // through BaseSkill.onInflictDamageEval@6126) on EVERY skill and
+        // through BaseSkill.onInflictDamageEval@6126, build 25782799) on EVERY skill and
         // status the instigator carries. So a rider in onDamageEval is this
         // skill's own hits, and one in onInflictDamageEval is every hit its
         // owner lands for as long as the row is owned. Per ENTRY: Raging Smash
@@ -1298,7 +1298,7 @@ export function buildCombat(cdb, ctx, assume = {}) {
         //                          std.math_floor, and AreaStep.initTicks@6070
         //                          leaves that to it unless the area is
         //                          instantiated, which only a type-Area step
-        //                          can be (AreaStep.init@48576 ops
+        //                          can be (AreaStep.init@48576 on build 26954612, ops
         //                          0-9). The same N the loop lands, so the
         //                          declared total is paid exactly once.
         //
@@ -1411,7 +1411,7 @@ export function buildCombat(cdb, ctx, assume = {}) {
   // THE FRAME. Everything above is the game's clock as authored; the hero
   // lives on the client's frames. Every frame the controller polls the input
   // (GameApp.update@12917 op 85: PlayerController.update ->
-  // UnitController.update@13195 -> tryResolveSkillRequests@13253 ->
+  // UnitController.update@13195 -> UnitController.tryResolveSkillRequests@13253 ->
   // Hero.attack@7840 for a held chain, updateSkillInput@13207 for a
   // press) BEFORE the game update
   // that ends a running skill (op 155 gameStateUpdate -> BaseSkill.update@6206
@@ -1528,9 +1528,9 @@ export function buildCombat(cdb, ctx, assume = {}) {
   // other set_goState sites - init, update, lock, refreshSkills, onDie -
   // write Free, Lock or Dead). GameObject.update@4536 ops 9-25 hold it
   // until BaseSkill.isRunning@6102 says the skill stopped, and
-  // canUseSkill@4614 ops 8-15 refuse every use but Free. doUseSkill is
+  // GameObject.canUseSkill@4614 ops 8-15 refuse every use but Free. doUseSkill is
   // reached from a press (UnitController.tryUseSkill@13211 ->
-  // GameObject.useSkill@4736 -> useSkill__impl@4652), from a chain link
+  // GameObject.useSkill@4736 -> GameObject.useSkill__impl@4652), from a chain link
   // (Hero.attack@7840 -> useSkill) and from a forced use
   // (rpcForceUseSkill__impl@4653), and it skips the state for one thing
   // only: a row flagged NonInterupting (ops 20-26, since build 25959898;
@@ -1597,7 +1597,7 @@ export function buildCombat(cdb, ctx, assume = {}) {
   // the exec step: Blazing Beam's rank-3 Blast, `on: CastEnd` after a 0.25 +
   // `dur1` = 3 s channel, is where its slow lands (the profile's `castEnd`).
   // The authored length is the game's: the spell-cast-time modifier that
-  // get_duration@5998 puts on a Cast step is 1 for every hero on this build,
+  // SkillStep.get_duration@5998 puts on a Cast step is 1 for every hero on this build,
   // nothing granting its attribute (the audit, "a cast bar lasts what its row
   // authors").
   function castEndOf(skill, staticOk = () => true, instant = false) {
@@ -5282,7 +5282,7 @@ export function buildCombat(cdb, ctx, assume = {}) {
   // ...and the arsenal's OWN skills read the arsenal weapon's: `slot` names
   // the hand. The item a WeaponPower entry is priced off is the skill's own
   // (getStepEffectVal@3848 ops 64-106 hand getStepEffectScaling@3850 the
-  // skill's getSourceItem@12037, its originItem, which Weapon.applySkills
+  // skill's BaseSkill.getSourceItem@12037, its originItem, which Weapon.applySkills
   // and Item.createSkill set to the item that grants the skill, and a
   // status copies from the skill that laid it: Status.__constructor__@12233
   // op 19), on build 26954612. The sheet's WeaponPower is this flat for the
@@ -6184,7 +6184,7 @@ export function buildCombat(cdb, ctx, assume = {}) {
            'step.getExpectedTicks()). That count is the step class\'s own. SkillStep.initTicks@5985 ops ' +
            '31-35 store floor(duration / tick); AreaStep.getExpectedTicks@6076 answers round(duration / ' +
            'tick) instead, but only for an instantiated area, which only a step of type Area can be ' +
-           '(AreaStep.init@48576 ops 0-9). The bench rounded for both, which is a ' +
+           '(AreaStep.init@48576 ops 0-9, build 26954612). The bench rounded for both, which is a ' +
            `different number wherever duration / tick ends in a half - ${census.count(census.halfLoops.length, 'step')} of the sheet ` +
            'that deal something, two of them a player\'s: Gash (9 s on a 2 s tick) and Sharpen Arrow\'s status. Gash lands four ' +
            'ticks and was priced at four fifths of its 0.35 x Dexterity. MEASURED 2026-10-13 (Rogue, ' +
@@ -6257,8 +6257,8 @@ export function buildCombat(cdb, ctx, assume = {}) {
            'hand (0.350 = 0.25 + 0.10), 26 on 74 with GM_Winter, 46 on 150 with a one-handed Mace_Ice (0.307 against 0.25). ' +
            'READ, and held to the same rows: COMBAT SCIENCE\'S PAIR is put up at every application, a refresh as well as a new life (in ' +
            'the 2026-11-28 capture its pair rows follow every Enraged status_on and status_refresh row), by a sort of a script-level ' +
-           'array the sort leaves in its new order - the client\'s insertion sort (hl.types.ArrayObj.sort@28263, haxe.ds.$ArraySort.rec' +
-           '@27389 ops 3-31: a[j] moves ahead of a[j-1] while the comparator answers below 0). The comparator answers -1 where the first ' +
+           'array the sort leaves in its new order - the client\'s insertion sort (hl.types.ArrayObj.sort@28263, haxe.ds.$ArraySort.rec@27389' +
+           ' ops 3-31: a[j] moves ahead of a[j-1] while the comparator answers below 0). The comparator answers -1 where the first ' +
            'attribute\'s live value is higher and never 1 by value (its second test, `c2 < c1`, repeats the first), then asks the main ' +
            'hand and the off hand, in turn, whether one of the two is among the item\'s primary attributes and the other is not ' +
            '(getItemPrimaryAttributes@39063: the endAtb of the first statGroup-0 atbScaling row of each aptitude). So a lower attribute ' +
@@ -6281,16 +6281,16 @@ export function buildCombat(cdb, ctx, assume = {}) {
     { severity: 'assumption', what: 'Blade of the Four Winds: Steel Storm is a press of its own in Steel Thrust\'s slot, its tornado bounces in Electrified Ground, and Energy Accumulation strikes on its own clock - read and measured; how often a bouncing tornado passes its target, that you stand on the ground, and the passive\'s knock-ups are assumed',
       why: 'READ, and held to Emsai\'s 2026-11-28 rows (snapshot 18, Katana_Hasaki in the arsenal at rank 3). ' +
            '(1) STEEL STORM: Steel Thrust\'s first hit lays Katana_Hasaki_Skill1_Status and at its cap (one from rank 2) the proc status whose ' +
-           'skillOverride puts Steel Storm in Steel Thrust\'s place, CopyCDIn | CopyCDOut (Status.applySkillOverride@12262 copies the charges ' +
+           'skillOverride puts Steel Storm in Steel Thrust\'s place, CopyCDIn | CopyCDOut (on build 26954612 Status.applySkillOverride@12262 copies the charges ' +
            'both ways), stopped by Storm\'s use; so the slot is one cooldown pressed Thrust, Storm, Thrust... (13 and 12 presses alternating ' +
            'in the window, each Storm 3.2-5.4 s after its Thrust). It had been a follow-up the Thrust\'s own cast played at the same instant, ' +
            'which twice-counted the slot in a free fight and spent no Havoc Reaper. ' +
            '(2) WEAPON POWER: an arsenal weapon\'s rows read their OWN weapon\'s (the verified entry on an arsenal weapon\'s WeaponPower, ' +
            'engine.mjs `itemPower`), Energy Accumulation among them: Strength and Dexterity for the Katana, not Chasm-Carver\'s Strength ' +
            'and Intellect, which priced every Katana hit 5-6% high and Electrified Ground\'s 2 x WeaponPower at 407.6 against 369 logged. ' +
-           '(3) THE TORNADO: at rank 3 bounceInArea@39036 holds the nearest of your Electrified Grounds - one standing at its spawn or one ' +
-           'put down while it lives (the centre it first holds is its own position, moved in place by set_posx@12335) - reflects off the ' +
-           'ground\'s 10 m edge at 15 m/s and calls resetLife@48304, which restarts its 2 s life and clears its hit map, so the 5 s wait ' +
+           '(3) THE TORNADO: at rank 3 bounceInArea@39036 (build 26954612) holds the nearest of your Electrified Grounds - one standing at its spawn or one ' +
+           'put down while it lives (the centre it first holds is its own position, moved in place by Entity.set_posx@12335) - reflects off the ' +
+           'ground\'s 10 m edge at 15 m/s and calls resetLife@48304 (build 26954612), which restarts its 2 s life and clears its hit map, so the 5 s wait ' +
            'on a target starts over at every bounce. ASSUMED: one pass over the target per chord, a diameter through it - 0.75 a second - and ' +
            'half a pass after the ground ends. MEASURED share of that on Emsai\'s rows with hit rows (probe v13 and v14): 0.85 in the ' +
            'verify window (39 passes of 45.8), 0.75 and 0.88 on two other dummies, 0.08 on a third (7 of 89.8) - where you stand, which ' +
@@ -6493,10 +6493,10 @@ export function buildCombat(cdb, ctx, assume = {}) {
            'next row. The fight had been holding such a press back until the pool could pay.' },
     { severity: 'assumption', what: 'six Mage talents are priced off their own scripts - read on build 25959898, none measured',
       why: 'They read as nothing until now, each a script no reader took; each is its own reader (skills.mjs) and the ' +
-           'fight plays it. NIMBLE FINGERS: onSkillProc on a base attack (isBaseAttack@6153: swings AND the finisher, ' +
+           'fight plays it. NIMBLE FINGERS: onSkillProc on a base attack (BaseSkill.isBaseAttack@6153: swings AND the finisher, ' +
            'each a use - tryConsumeCharge@9631 ops 67-121), vars.chance (7%, 15% at two points), then ' +
            'forAllWeaponSkills(owner, s -> reduceCooldown(s.kind, vars.time)): SkillScript.forAllWeaponSkills@6870 ' +
-           'walks the skills isWeaponSkill@6161 passes, and Skill.reduceCooldown@9609 adds time / getCooldown() to the ' +
+           'walks the skills BaseSkill.isWeaponSkill@6161 passes, and Skill.reduceCooldown@9609 adds time / getCooldown() to the ' +
            'charges, capped - 0.5 s off what is left of every weapon skill\'s recharge, on ONE roll. TEMPORAL ' +
            'COMPRESSION: the same closure, 1 s, from onOwnerConsumeResource - Unit.addResource@4885 raises it ' +
            '(proto 67) with post - prev whenever a pool fell, so the roll is vars.chance (2%, 4%) times what the Spark ' +
@@ -6521,12 +6521,12 @@ export function buildCombat(cdb, ctx, assume = {}) {
     { severity: 'assumption', what: 'Chrono Reset is pressed for the cooldowns it hands back and the Spark it fills - read on build 25959898, not measured',
       why: 'It deals nothing and puts nothing up, so it was filed under a rune\'s description and never pressed. READ: ' +
            'its onStart is forAllWeaponSkills(owner, s -> resetCooldown(s.kind)) (Mage_ChronoReset.onStart@45431 op 10, ' +
-           'closure fn@45433 -> SkillScript.resetCooldown@6849), and a skill runs its script\'s onStart as it starts, ' +
+           'its closure fn@45590 on build 26297974, fn@40610 on build 26954612 -> SkillScript.resetCooldown@6849), and a skill runs its script\'s onStart as it starts, ' +
            'where it simulates the server (BaseSkill.start@6145 ops 32-36, proto 5) - the press; Skill.resetCooldown@9615 ' +
            'sets the charges to min(maxCharges, floor(charges + 1)): one charge back, what had recharged of the next ' +
            'dropped, nothing for a skill already ready. Its GainAtb step is MaxSpark into Spark (the pool filled). ' +
            'Alignment adds forAllClassSkills(owner, s -> if (s.kind != skill.kind) reduceCooldown(s.kind, vars.dur1)) ' +
-           '(fn@45434; 15 s, the rune\'s vars); Rekindle takes vars.time (1 s) off its own cooldown in onConduitTriggers, ' +
+           '(its other closure: fn@45591 on build 26297974, fn@40611 on build 26954612; 15 s, the rune\'s vars); Rekindle takes vars.time (1 s) off its own cooldown in onConduitTriggers, ' +
            'which ent.hero.MageComponent.triggerAllConduits@30806 calls on every skill once a trigger (ops 74-131, after ' +
            'the conduits, and only when one could trigger: ops 48-52). The fight plays all three (sim.mjs, \'host\' ' +
            'mutations at the press, `atPress`, which its lookahead sees too; \'conduit\' ones in fireConduits). When a ' +
@@ -6551,7 +6551,7 @@ export function buildCombat(cdb, ctx, assume = {}) {
            'the Signature slot meanwhile (its lookahead too) - the slot read off the override as each build writes ' +
            'it (on 25959898 `slot`, an input row named for the skill type; on 26790459, the first build read that ' +
            'writes it, `target.type`, a structRef ' +
-           'into skill@type and an index, which st.skill.Status.getSkillTypeOverride@16749 matches and ' +
+           'into skill@type and an index, which st.skill.Status.getSkillTypeOverride@16749 (build 26790459) matches and ' +
            'ent.GameObject.getActiveSkillByType@4805 presses in the slot\'s stead), and one it cannot name is listed ' +
            'as not modelled and blocks nothing - and prices each use like any weapon skill\'s press: ' +
            'its hits at the state they land in, its time (Anger Release held 2.025 s, its hit at 1.36 s; Hidden ' +
@@ -6583,7 +6583,7 @@ export function buildCombat(cdb, ctx, assume = {}) {
            'checkProba, op 28 addStatus), to maxStacks (2; 4 from rank 2); each stack is a hovering projectile ' +
            '(onStacksChange plays one Projectile step a stack the status holds more than it has projectiles). Two ' +
            'spenders: the next weapon skill takes +50% and stops it (DS_Bladeleaf_Combo_Status.onSkillProc@44594), and a ' +
-           'Signature press fires every projectile at the target and consumes it (onUseSkill@44598: isSignature@6159, ' +
+           'Signature press fires every projectile at the target and consumes it (DS_Bladeleaf_Combo_Status.onUseSkill@44598: BaseSkill.isSignature@6159, ' +
            'fireProjectiles@6246, Status.consume@15836; onUseSkill is raised at the press, GameObject.doUseSkill@4651 ops ' +
            '34-36), each projectile the status row\'s Damage step, 0.35 x Strength + 0.35 x Intellect Magic, at the ' +
            'finisher\'s weapon mix. The fight keeps the count, puts the status\'s 6 s life back with each stack and ' +
@@ -6635,7 +6635,7 @@ export function buildCombat(cdb, ctx, assume = {}) {
            'from the last application (11 nothing spent went 12.0 s after it); Sharpened Metal one stack, 6 s from the last ' +
            'critical blade (23 of 24); one throw of eight - five lying, three orbiting - put up Set the Stage at 8 stacks, ' +
            'Ramping Up for 10 s and Skillfull Tricks for 8 s on one millisecond, and every Set the Stage (1 to 5 stacks, and ' +
-           '8) went well inside its life. ASSUMED, not on this client (GameObject.addStatus@12659, addStacks@12660 and ' +
+           '8) went well inside its life. ASSUMED, not on this client (GameObject.addStatus@12659, GameObject.addStacks@12660 and ' +
            'Status.refresh@12255 throw) and not in those rows: every blade thrown reaches the target and hits once, and what ' +
            'each hit is worth (none of that Rogue\'s damage rows are in the capture); a blade is laid from the first press ' +
            '(the guard asks isInCombat); a counter-cast Knives Tempest costs no charge of the skill and plays what a press of ' +
@@ -7148,7 +7148,7 @@ export function buildCombat(cdb, ctx, assume = {}) {
            'client goes: Foe.getSkillRecoveryTime@20089 takes the skill\'s aiProps.recoveryTime (ops 0-15), ' +
            'else the unit\'s props.foe.skillRecupTime (ops 16-34), else 0 for a summon whose owner\'s ' +
            'standaloneSummons() is false (ops 35-44: GameObject.standaloneSummons@12723 returns false and only ' +
-           'Element@19669 overrides it), before Skill_RecoveryTime or Skill_RecoveryTime_Boss (1.0 each); ' +
+           'Element.standaloneSummons@19669 overrides it), before Skill_RecoveryTime or Skill_RecoveryTime_Boss (1.0 each); ' +
            'neither field is authored on the golem\'s skills or on its unit\'s chain, so no recovery time ' +
            'applies, and the rows\' 1577 ms at no stack rule out the 1 s. NOT READ, and these are the ' +
            'assumptions: the AI\'s pick (the cooldown cast is taken as soon as the cast in hand ends - ' +
@@ -7187,9 +7187,9 @@ export function buildCombat(cdb, ctx, assume = {}) {
            'function(ctx) { ctx.dmgMult += vars.damage; }); getAllConduits(true) is every slotted conduit with ' +
            'its trigger test skipped (MageComponent.getAllConduits@21169 ops 8-17, fn@21167 ops 1-2). NOT READ ' +
            'on build 26954612, and these are the assumptions (skills.mjs sparkGolemOf, sim.mjs fireConduits): ' +
-           '(1) that the hook reaches your talent when the golem\'s hit spends the mark - SkillScript.consumeStatus' +
-           '@38972 hands off to GameObject.consumeStatus@12662, which here only throws (ops 4-6); on build ' +
-           '24452851 that body (@4564 ops 22-72) took the stacks and then raised onStatusConsumed on every ' +
+           '(1) that the hook reaches your talent when the golem\'s hit spends the mark - SkillScript.consumeStatus@38972' +
+           ' hands off to GameObject.consumeStatus@12662, which here only throws (ops 4-6); on build ' +
+           '24452851 that body (GameObject.consumeStatus@4564 ops 22-72) took the stacks and then raised onStatusConsumed on every ' +
            'skill and status of the consumer, your hero for a talent\'s script (SkillScript.getSource@38909 ' +
            'ops 24-33); (2) what the volley does - MageComponent.triggerConduits@21171 also only throws here ' +
            '(ops 4-6), and triggerAllConduits@21170 only gathers the conduits and calls it; on build 25632706 ' +
@@ -7222,9 +7222,9 @@ export function buildCombat(cdb, ctx, assume = {}) {
            'crit damage, a weapon-skill-scoped pool - now holds on a sub-skill\'s hits, and the modifier ' +
            'scope \'weaponSkill\' is routed to both types. Per USE it is READ on build 25959898, end to ' +
            'end: a recast is started like any press - client.UnitController.tryUseSkill@13211 op 37 sends ' +
-           'the useSkill RPC (GameObject.useSkill@4736), whose body (useSkill__impl@4652 op 28) runs ' +
+           'the useSkill RPC (GameObject.useSkill@4736), whose body (GameObject.useSkill__impl@4652 op 28) runs ' +
            'Hero.doUseSkill@7817 op 145 -> GameObject.doUseSkill@4651, op 18 of which starts the skill ' +
-           '(Skill.start@9625), and that reaches tryConsumeCharge@9631 (op 2, or onStartStep@9630 op 10 for ' +
+           '(Skill.start@9625), and that reaches tryConsumeCharge@9631 (op 2, or Skill.onStartStep@9630 op 10 for ' +
            'a skill with an execution step) - which has no skill-type gate (ops 0-9 test triggeredCD, the ' +
            'cooldown style and simulatingServer) and raises onPreSkillProc (ops 10-66) and onSkillProc (ops ' +
            '67-121) on every script of the owner and then the used skill\'s own onProc (op 124), the only site ' +

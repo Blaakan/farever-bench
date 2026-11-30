@@ -3501,8 +3501,8 @@ export function createEngine({ game, assume = {}, fight = {}, quiet = false, cla
       what: 'a key handed down a chain of sub-skills is a press a link, each opened by the press before it for the life of the status that press lays, and the parent\'s cooldown runs from its own press',
       why: 'READ on build 26954612: the key presses its effective skill (client.UnitController.updateSkillInput op 17, ' +
            'Skill.getEffectiveSkill@16759), which asks the script\'s getOverrideSkill first; Snow Dance\'s answers ' +
-           'Recast_1 while Recast1_Proc stands and Recast_2 while Recast2_Proc does (Crescent_Dance_Skill1.' +
-           'getOverrideSkill@39793), Snow Dance\'s onProc lays the first, the first link\'s onProc swaps it for the ' +
+           'Recast_1 while Recast1_Proc stands and Recast_2 while Recast2_Proc does (' +
+           'Crescent_Dance_Skill1.getOverrideSkill@39793), Snow Dance\'s onProc lays the first, the first link\'s onProc swaps it for the ' +
            'second, the second link\'s takes it off; each status lives 3 s (its row). The links are rows of their own ' +
            'with no cooldown, so a link pays a weapon sub-skill\'s Spark and a chain arm it takes resets the link ' +
            '(Mage_Talent_Chaincast\'s closure resets ctx.skill), not Snow Dance. At rank 3 the count of the three ' +
@@ -3554,7 +3554,7 @@ export function createEngine({ game, assume = {}, fight = {}, quiet = false, cla
       measured: [{ ...CAPTURE_2026_11_PTR, capture: 'Emsay\'s Snow Dance and Snowballs behind Winterwaker, 2026-11-28 (probe v14)', quote: 'MEASURED 2026-11-28 (Emsay: Winterwaker, Wizard, in the hand' }],
       what: 'an arsenal weapon\'s skills read their own weapon\'s WeaponPower: its flat and the mean of its own aptitudes\' attributes',
       why: 'READ on build 26954612: getStepEffectVal@3848 ops 64-106 hand getStepEffectScaling@3850 the skill\'s ' +
-           'getSourceItem@12037 - its originItem, which Weapon.applySkills@47031 sets to the weapon that grants it ' +
+           'BaseSkill.getSourceItem@12037 - its originItem, which Weapon.applySkills@47031 sets to the weapon that grants it ' +
            'and Status.__constructor__@12233 copies from the skill that laid the status - and the WeaponPower entry ' +
            'is that item\'s flat (getStepEffectItemScaling@3854) plus the keep of the mean of its aptitudes\' ' +
            'primaries (convertWeaponPowerScaling@3851 ops 6-82). The fight priced every cast off the main hand. ' +
@@ -3680,7 +3680,7 @@ export function createEngine({ game, assume = {}, fight = {}, quiet = false, cla
            'the state\'s; Divine Aura\'s buff appears on none of the 42, none of which added the state to one that ' +
            'stood. The state lives 10-15s there, one wearer\'s mostly 11 or 12, lengthened in whole seconds by a ' +
            'source the rows do not name (Undying Will at rank 2 and Ascended Fortitude at rank 2 both add 1s). ' +
-           'ASSUMED, each server-only on this client (GameObject.addStatus@12659, addStacks@12660 and ' +
+           'ASSUMED, each server-only on this client (GameObject.addStatus@12659, GameObject.addStacks@12660 and ' +
            'Status.extendDuration@12251 are stubs): a second application renews the state to a whole 10s rather than ' +
            'stacking or extending it (as Luon Shield\'s did, a row with the same status props; not seen on the state ' +
            'itself) and sets its entry riders off again; Undying Will\'s time is uncapped; Divine Aura\'s buff goes ' +
@@ -4362,11 +4362,11 @@ export function createEngine({ game, assume = {}, fight = {}, quiet = false, cla
                 const seen = SEEN[d.status] ?? null;
                 const list = (a) => a.map(([n, v]) => `${v.toFixed(1)} at ${n}`).join(', ');
                 return `${r.name} puts a stack of ${d.name} on a foe whenever a status of yours lands on it, its own excepted. `
-                  + 'READ: the hook is onInflictStatusEval and its one dispatch site is ent.GameObject.addStacks@4637 '
+                  + 'READ: the hook is onInflictStatusEval and its one dispatch site is ent.GameObject.addStacks@4637 (build 25959898) '
                   + 'ops 23-77, which run it on every skill and status of the applied status\'s instigator on EVERY '
                   + 'application - before the cap at ops 130-144, so a re-application at full stacks counts - and ops '
                   + '153-156 refresh the window each time. The status reads the rank of the skill that applied it '
-                  + '(Status.get_rank@15802), so its branches are the set\'s. PRICED: one stack per application, to '
+                  + '(Status.get_rank@15802, build 25959898), so its branches are the set\'s. PRICED: one stack per application, to '
                   + `${d.stacks}, each tick ${amount}${e?.spread ? ` / ${ticks} (the loop is flagged SpreadEffects: the amount is the total over its ${ticks} ticks)` : ''} `
                   + `per stack every ${d.tick}s, multiplied by the stacks on the foe at the tick${d.prof.tickCanCrit ? '' : ', with no crit chance of its own (its type carries the DoT flag)'}. `
                   + (dotTypes.length

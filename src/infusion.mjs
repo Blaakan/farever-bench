@@ -422,7 +422,7 @@ export function buildInfusionPlan(cdb, cat, combat, plan) {
   // raises it (sim.mjs `foeEvent` / `applyDots`).
   //
   //   onInflictStatusEval(s)   `s.target.isEnemy(owner)`      status-apply
-  //       ent.GameObject.addStacks@4637 ops 23-77 run the hook on every skill
+  //       ent.GameObject.addStacks@4637 ops 23-77 (build 25959898) run the hook on every skill
   //       and status of the status's instigator, on EVERY application - before
   //       the cap (ops 130-144), so a re-application at full stacks counts.
   //       `s.status.kind != Skill.X` leaves X's own applications out;
@@ -1067,7 +1067,7 @@ export function buildInfusionPlan(cdb, cat, combat, plan) {
     //    skill - its own object, with its own cooldown, cost and
     //    checkEnabled, and not the skill the slot held:
     //    client.UnitController.updateSkillInput@13207 ops 29-36 swap `sk` for
-    //    ent.Hero.getSkillOverride@7980 (first status whose
+    //    ent.Hero.getSkillOverride@7980 on build 25959898 (first status whose
     //    Status.getSkillOverride@15847 names the slot -> the hero's own skill
     //    of that id), and ops 54-71 check and request THAT one by kind.
     //
