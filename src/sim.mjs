@@ -6551,7 +6551,8 @@ function runFight(spec) {
       // (`ready`: every skill's charges handed back - not a recast's
       // window or an ultimate's counter, which have their own clocks. A
       // swap that stays on its foe hands them back all the same: the hero's
-      // death, verify.mjs `heroDeaths`.)
+      // death, read off her own status rows where bench verify builds the
+      // window's fight: "A DEATH OF THE HERO'S".)
       if (ready) actives.forEach((x, i) => { if (!x.recast && !x.ult) state[i].charges = x.maxCharges; });
     }
     // THE HERO'S OWN STATUS ROWS (spec `statusFeeds`, a replay's: { t,
