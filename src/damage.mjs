@@ -2148,6 +2148,11 @@ export function buildCombat(cdb, ctx, assume = {}) {
             // exists - SuperEliteDemon_Bomb, Proportion(0.3) - so no player
             // number moves; it belongs beside maxTargets because it is the same
             // kind of cap and the next patch may put one on a player skill.
+            // Build 26954612 adds a second case, Random(), which keeps hitCount
+            // of them at random (st.skill.AreaStep.applyHitStrategy@48589 ops
+            // 53-70), and authors it on Katana_Hasaki_EnergyAccumulation's Mono
+            // Proc step: one target, chosen at random instead of by priority,
+            // so no number moves there either.
             hitStrategy: area?.hitStrategy
               ? cdb.custom('AreaHitStrategy', area.hitStrategy) : null,
             // A splash that explicitly skips the enemy you hit. At one target
@@ -3869,7 +3874,9 @@ export function buildCombat(cdb, ctx, assume = {}) {
       // you hit out of the count, so at one target such a step lands on nobody.
       // The caps compose in the game's own order: the shape's own hitCount
       // first, then the proportion strategy over what the sweep kept, then the
-      // main target is taken out of the count.
+      // main target is taken out of the count. (Build 26954612's areaHit
+      // hands the strategy the whole sweep and trims to hitCount after it; no
+      // row of either build carries both caps, so the order moves no number.)
       let targets = 1;
       if (e.area) {
         let n = Math.min(wantTargets, e.area.maxTargets ?? Infinity);
