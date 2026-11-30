@@ -7743,7 +7743,8 @@ export function buildCombat(cdb, ctx, assume = {}) {
       why: 'SkillStep.get_duration@5998 ops 21-41 give a step of type Cast its duration times ' +
            'GameObject.getSpellCastTimeModifier@4599 (max(0, 1 - the caster\'s SpellCastTimeReduction), ' +
            'atbVal at that attribute\'s index) times the context\'s castTimeFactor, and Skill.getPlayRate@9584 ' +
-           'plays its animation at the same rate; the row\'s own duration (BaseSkill.evalDuration@6151) is ' +
+           'plays a row flagged SCTScaling at the same rate (flags & 512, ops 0-12); the row\'s own duration ' +
+           '(BaseSkill.evalDuration@6151) is ' +
            'not scaled. So where a cast bar ends, what waits for it - a CastEnd step, the exec offset it ' +
            'anchors, a control it lands - and the hold it sets would move with that attribute. No row of ' +
            'any sheet names SpellCastTimeReduction but its own attribute row (no affix, status, talent, item, ' +
