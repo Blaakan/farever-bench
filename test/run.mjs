@@ -43498,6 +43498,26 @@ if (on) await (async () => { try {
     b.instance === 'Dummy#2' && b.from === 20000 && Math.abs(b.seconds - 5) < 1e-9
       && b.presses.map((p) => `${p.t}:${p.id}`).join(',') === '0:GA_Other,0.5:GA_Skill', JSON.stringify(b));
   ok('...and one that opens none is dropped and counted', got.dropped === 1);
+  {
+    // THE OPENER: presses made before any instance was fought (unnamed, `T:`
+    // or `T:<unit>#-1`), carried into the stretch that opens within a break
+    // after them; one made more than a break before it is dropped.
+    const path2 = join(dir, 'opener.csv');
+    writeFileSync(path2, [
+      'ts_ms,event,source,target,skill_id,amount,crit,stacks,max_stacks,extra',
+      press(1000, 'GA_Early'),
+      '35000,press,Tester,T:Dummy#-1,GA_Open,,,,,kind=GA_Open',
+      hit(36000, 1), hit(40000, 1),
+      '',
+    ].join('\n'));
+    const cap2 = await aggregate(path2, { source: 'Tester', target: 'Dummy', groupBy: 'skill', follow: { isBaseAttack: (id) => /^GA_Base_Attack/.test(id) } });
+    ok('a press made before any instance was fought is filed to none of them, and kept',
+      (cap2.unfiled ?? []).map((p) => p.id).join(',') === 'GA_Early,GA_Open' && (cap2.fought[0]?.presses ?? []).length === 0, JSON.stringify({ unfiled: cap2.unfiled, fought: cap2.fought }));
+    const got2 = instanceFights(cap2.fought, { unfiled: cap2.unfiled });
+    ok('...and opens the first stretch when it falls within a break before its first row, the one made more than a break before it left out, and not as one filed to an instance',
+      got2.fights.length === 1 && got2.fights[0].from === 35000 && got2.fights[0].presses.map((p) => `${p.t}:${p.id}`).join(',') === '0:GA_Open'
+        && got2.carried === 1 && got2.before === 1 && got2.dropped === 0, JSON.stringify(got2));
+  }
   const t = addTallies([{ total: 3, replayed: 2, notReady: 1, cut: { voided: 1, kept: 0 }, notReadyBy: { X: 1 } }, { total: 2, replayed: 2, cut: { voided: 0, kept: 2 }, unknownBy: { Y: 4 } }]);
   const { BOSS_FIGHT } = await import('../src/verify.mjs');
   const { FLAGS } = await import('../src/flags.mjs');

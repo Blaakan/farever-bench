@@ -1250,7 +1250,21 @@ export function nearestHold(tried = [], { unheld, want }) {
 // next one is - opens the next stretch of any instance that starts within a
 // break; else it is `dropped`. Returns the stretches in time order, each
 // with its presses in seconds from its opening, and the count dropped.
-export function instanceFights(fought = [], { breakMs = 30_000 } = {}) {
+// A PRESS MADE BEFORE ANY INSTANCE WAS FOUGHT (capture.mjs `unfiled`: one
+// that names no unit and whose own hit filed it nowhere, made before the
+// window's first row on an instance) goes to the stretch it falls in, or
+// opens the next one that starts within a break, as a press filed after its
+// instance's last row does; else it is left out (`before`). The bound is
+// the break that ends a stretch of play: a press within one of a stretch's
+// first row is of that play, the rule a press filed to an instance is held
+// to. Left out, Emsey's public Crabgantua window of 2026-11-29 (v16 boot 1)
+// lost the opener she made 1.7, 1.3 and 0.8 s before the first crab's first
+// row - a Void Fangs, Death Mark and Urge to Kill, all three pressed at a
+// unit not yet named (`T:Crabgantua#-1`) - and the replay refused the
+// throws and Infernal Plunges the Void Fangs made ready, and the Finishers
+// Urge to Kill's window made ready: 10 presses refused in its first 11 s,
+// where carried in it refuses none.
+export function instanceFights(fought = [], { breakMs = 30_000, unfiled = [] } = {}) {
   const parts = [];
   for (const f of fought) for (const [from, to] of f.spans ?? []) parts.push({ instance: f.instance, from, to, raw: [] });
   parts.sort((a, b) => a.from - b.from || (a.instance < b.instance ? -1 : 1));
@@ -1263,8 +1277,16 @@ export function instanceFights(fought = [], { breakMs = 30_000 } = {}) {
       if (home) home.raw.push(p); else dropped++;
     }
   }
+  // (`before`: the ones more than a break before any stretch - play of
+  // another kind before the window's fight, filed to none of its instances,
+  // so not among the ones `dropped`.)
+  let carried = 0, before = 0;
+  for (const p of unfiled) {
+    const home = parts.find((x) => p.ts >= x.from && p.ts <= x.to) ?? parts.find((x) => x.from >= p.ts && x.from - p.ts <= breakMs);
+    if (home) { home.raw.push(p); carried++; } else before++;
+  }
   return {
-    dropped,
+    dropped, carried, before,
     fights: parts.map((x) => {
       const start = Math.min(x.from, ...x.raw.map((p) => p.ts));
       return {
