@@ -531,6 +531,21 @@ export function giveBackDie(seed, k, K, shared) {
     return (sh.perms[o.i++][k] + o.s()) / K;
   };
 }
+// HOW MANY OF `n` INSTANCES AT `p` SUCCEED, read off one draw `u` of the die:
+// the largest k whose upper tail P(X >= k) of the binomial still lies above
+// u. One instance succeeds where u < p, as a lone roll does, and the n of an
+// event cost the die one draw, not n; `max` stops the count where more would
+// change nothing (a status's stack cap). (Exported for the suite.)
+export function binomialTail(u, n, p, max = n) {
+  let k = 0, pk = Math.pow(1 - p, n), tail = 1;
+  while (k < n && k < max) {
+    tail -= pk;
+    if (!(tail > u)) break;
+    pk *= ((n - k) / (k + 1)) * (p / (1 - p));
+    k++;
+  }
+  return k;
+}
 
 // WHOSE EACH STORE OF A FIGHT IS, when the fight's foe changes. A window of
 // many instances is played as one fight (bench verify, verify.mjs
@@ -5383,20 +5398,22 @@ function runFight(spec) {
         // Emsey's public Crabgantua window of 2026-11-29 (v16 boot 1) 84 of
         // the 385 Gash applications rode its 409 rows - 20% of each row, 41%
         // of each finisher - where the fight laid one at 20% a finisher.
-        // Elsewhere an event applies it at most once.
-        const n = !entry.more && (d.trigger?.per === 'instance') && (d.stacks ?? 1) > 1 ? Math.max(1, hits) : 1;
+        // Elsewhere, and where an event's count of instances is no number
+        // (a loop the fight holds open), an event applies it at most once.
+        const n = !entry.more && (d.trigger?.per === 'instance') && (d.stacks ?? 1) > 1 && Number.isFinite(hits) ? Math.max(1, hits) : 1;
         let reps = 1;
         if (p < 1) {
           if (rand) {
             reps = 0;
-            for (let i = 0; i < Math.max(1, Math.round(n)); i++) if (rand() < p) reps++;
+            for (let i = 0; i < Math.max(1, Math.round(n)) && reps < (d.stacks ?? 1); i++) if (rand() < p) reps++;
           } else if (back) {
             // On a timeline the roll is rolled, on the timelines' die (see
-            // "THE APPLICATIONS LANDED ON A ROLL" in `runFight`) - a part
-            // instance at its part of the chance.
-            reps = 0;
+            // "THE APPLICATIONS LANDED ON A ROLL" in `runFight`): the whole
+            // instances on one draw, read off the upper tail of their count
+            // (`binomialTail` - one instance succeeds below p, as before), and
+            // a part instance at its part of the chance.
             const whole = Math.floor(n);
-            for (let i = 0; i < whole; i++) if (back(`apply:${d.status}`) < p) reps++;
+            reps = whole > 0 ? binomialTail(back(`apply:${d.status}`), whole, p, d.stacks ?? 1) : 0;
             if (n > whole && back(`apply:${d.status}`) < p * (n - whole)) reps++;
           } else {
             // Deterministic thinning: let one application through every 1/p
@@ -5515,7 +5532,20 @@ function runFight(spec) {
           }
         }
       }
-      for (const [d, k] of more ?? []) for (let i = 0; i < k; i++) put([{ d, chance: 1, credit: 0, more: true }], at);
+      // (At the instant of the first, each is a stack more on the instance it
+      // laid - the same price, the same expiry - and the buff kept while the
+      // cap stands goes up where they fill it. A stacking policy of its own
+      // is applied once for each.)
+      for (const [d, k] of more ?? []) {
+        const st = live.get(d);
+        if (st && d.stacking !== 'DurationBased' && d.stacking !== 'Override') {
+          st.stacks = Math.min(d.stacks ?? 1, st.stacks + k);
+          if (d.atCap && st.stacks >= (d.stacks ?? 1) && !(upSelf.get(d.atCap) >= st.expires)) {
+            upSelf.set(d.atCap, st.expires);
+            stateDirty = true;
+          }
+        } else for (let i = 0; i < k; i++) put([{ d, chance: 1, credit: 0, more: true }], at);
+      }
     };
     // A SHIELD SET ON THE HERO raises onShield on the hero's own scripts
     // (`onShieldSet`, above): wherever the fight prices a shield - a press, a

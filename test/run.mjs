@@ -43809,6 +43809,16 @@ if (on) await (async () => { try {
   near('a cast of two instances lays two stacks where the hook is raised on each', each.total.damage / each.hits, 2, 1e-9);
   near('...one where it is raised once a cast', once.total.damage / once.hits, 1, 1e-9);
   near('...and one on a status that holds one stack', one.total.damage / one.hits, 1, 1e-9);
+  // On a timeline the instances of one event are one draw of the die, read
+  // off the upper tail of their count: one instance succeeds below p.
+  const { binomialTail } = await import('../src/sim.mjs');
+  ok('one instance at 20% succeeds on a draw under 0.2 and not over it',
+    binomialTail(0.1, 1, 0.2) === 1 && binomialTail(0.5, 1, 0.2) === 0);
+  ok('...two: both under 0.04, one under 0.36, none above',
+    binomialTail(0.03, 2, 0.2) === 2 && binomialTail(0.2, 2, 0.2) === 1 && binomialTail(0.5, 2, 0.2) === 0);
+  ok('...and the count stops at the status\'s cap', binomialTail(0.0001, 10, 0.5, 3) === 3 && binomialTail(0.0001, 10, 0.5) > 3);
+  const grid = Array.from({ length: 10000 }, (_, i) => binomialTail((i + 0.5) / 10000, 3, 0.2));
+  near('...and over the die\'s whole range the count averages n x p', grid.reduce((a, b) => a + b, 0) / grid.length, 0.6, 1e-3);
 } catch (e) { crashed(e); } })();
 
 // Gash's count of the owner's statuses on the target asks whose each one is:
