@@ -565,7 +565,7 @@ function handPair(actives, i) {
 }
 
 export function replaySchedule(presses = [], { silence = 120, tail = 15, fight: asked = null, opens = null } = {}) {
-  const seq = presses.map((p) => ({ t: p.t, id: p.id, ...(p.away ? { away: true } : {}) })).sort((a, b) => a.t - b.t);
+  const seq = presses.map((p) => ({ t: p.t, id: p.id, ...(p.away ? { away: true, ...(p.unit != null ? { unit: p.unit } : {}) } : {}) })).sort((a, b) => a.t - b.t);
   let cutAtSilence = false;
   for (let i = 1; i < seq.length; i++) {
     if (seq[i].t - seq[i - 1].t > silence) { seq.length = i; cutAtSilence = true; break; }
@@ -630,6 +630,8 @@ export function replaySchedule(presses = [], { silence = 120, tail = 15, fight: 
   // unit than the fight's foe (`away`, windowFight): the fight plays it for
   // the hero's side alone.
   policy.lastAway = () => cursor > 0 && seq[cursor - 1].away === true;
+  // ...and the unit it was made at, where the recording names one.
+  policy.lastAwayUnit = () => (cursor > 0 && seq[cursor - 1].away === true ? seq[cursor - 1].unit ?? null : null);
   // Until when the fight stands still at its opening (see `opens`).
   policy.opensAt = () => (opens > 0 ? opens : 0);
   // ...and what it is, for a fight about to start a swing that press falls
@@ -1261,7 +1263,7 @@ export function instanceFights(fought = [], { breakMs = 30_000 } = {}) {
       return {
         instance: x.instance, from: start, to: x.to,
         seconds: Math.max(0.5, (x.to - start) / 1000),
-        presses: x.raw.map((p) => ({ t: (p.ts - start) / 1000, id: p.id, ...(p.away ? { away: true } : {}) })).sort((a, b) => a.t - b.t),
+        presses: x.raw.map((p) => ({ t: (p.ts - start) / 1000, id: p.id, ...(p.away ? { away: true, ...(p.unit != null ? { unit: p.unit } : {}) } : {}) })).sort((a, b) => a.t - b.t),
       };
     }),
   };
@@ -1317,7 +1319,7 @@ export function windowFight(fights = [], { swingHits = {}, awaySwings = [], slac
   const t1 = Math.max(...fights.map((x) => x.to));
   const sec = (ms) => (ms - t0) / 1000;
   const presses = [];
-  for (const x of fights) for (const p of x.presses) presses.push({ t: sec(x.from) + p.t, id: p.id, inst: x.instance, ...(p.away ? { away: true } : {}) });
+  for (const x of fights) for (const p of x.presses) presses.push({ t: sec(x.from) + p.t, id: p.id, inst: x.instance, ...(p.away ? { away: true, ...(p.unit != null ? { unit: p.unit } : {}) } : {}) });
   presses.sort((a, b) => a.t - b.t);
   const swingSet = new Map();
   for (const x of fights) {
@@ -1335,8 +1337,11 @@ export function windowFight(fights = [], { swingHits = {}, awaySwings = [], slac
     while (lo < hi) { const m = (lo + hi) >> 1; if (ownMs[m] < ts - sameMs) lo = m + 1; else hi = m; }
     return lo < ownMs.length && ownMs[lo] <= ts + sameMs;
   };
-  const away = [...new Set(awaySwings.filter(([ts]) => fights.some((x) => ts >= x.from && ts <= x.to) && !near(ts)).map(([ts]) => ts))]
-    .sort((a, b) => a - b).map(sec);
+  const awayAt = new Map();
+  for (const [ts, , unit] of awaySwings) if (fights.some((x) => ts >= x.from && ts <= x.to) && !near(ts) && !awayAt.has(ts)) awayAt.set(ts, unit ?? null);
+  const away = [...awayAt.keys()].sort((a, b) => a - b).map(sec);
+  // (...and the unit each was swung at, where the read names one.)
+  const awayUnits = [...awayAt].sort((a, b) => a[0] - b[0]).map(([, u]) => u);
   const marks = [
     ...[...presses.filter((p) => !p.away), ...swings].map((e) => ({ t: e.t, inst: e.inst, ev: 1 })),
     ...fights.map((x) => ({ t: sec(x.to), inst: x.instance, ev: 0 })),
@@ -1379,9 +1384,10 @@ export function windowFight(fights = [], { swingHits = {}, awaySwings = [], slac
     // (The fight's first instant, in the log's ms, for rows read beside it.)
     from: t0,
     seconds: Math.max(0.5, sec(t1)),
-    presses: presses.map((p) => ({ t: p.t, id: p.id, ...(p.away ? { away: true } : {}) })),
+    presses: presses.map((p) => ({ t: p.t, id: p.id, ...(p.away ? { away: true, ...(p.unit != null ? { unit: p.unit } : {}) } : {}) })),
     swings: swings.map((x) => x.t),
     away,
+    ...(awayUnits.some((u) => u != null) ? { awayUnits } : {}),
     swaps: all.map((x) => {
       const fresh = !seen.has(x.key);
       seen.add(x.key);
@@ -1444,8 +1450,8 @@ export const BOSS_FIGHT = {
 // seconds after it (and not before `lead`): the game's own cadence, with
 // room for the model's link to run a hair apart. Elsewhere the hero stood,
 // walked or dodged. `nextSwingAt` is the next moment a link may start.
-export function swingGate(ends = [], { window = 1.0, lead = 0.05, away = [] } = {}) {
-  const all = [...ends.map((t) => [t, false]), ...away.map((t) => [t, true])].sort((a, b) => a[0] - b[0] || a[1] - b[1]);
+export function swingGate(ends = [], { window = 1.0, lead = 0.05, away = [], awayUnits = [] } = {}) {
+  const all = [...ends.map((t) => [t, false, null]), ...away.map((t, k) => [t, true, awayUnits[k] ?? null])].sort((a, b) => a[0] - b[0] || a[1] - b[1]);
   const e = all.map((x) => x[0]);
   const atOrAfter = (x) => {
     let lo = 0, hi = e.length;
@@ -1467,6 +1473,8 @@ export function swingGate(ends = [], { window = 1.0, lead = 0.05, away = [] } = 
     // ...and whether the recorded swing a link started at `t` is was made at
     // another unit (`away`): the fight plays it for the hero's side alone.
     ...(away.length ? { swingAway: (t) => { const i = atOrAfter(t + lead); return i < e.length && all[i][1]; } } : {}),
+    // ...and the unit it was made at, where the read names one.
+    ...(away.length ? { swingAwayUnit: (t) => { const i = atOrAfter(t + lead); return i < e.length && all[i][1] ? all[i][2] : null; } } : {}),
   };
 }
 

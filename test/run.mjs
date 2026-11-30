@@ -43236,7 +43236,7 @@ if (on) await (async () => { try {
   const src2 = readFileSync(fileURLToPath(new URL('../bin/bench.mjs', import.meta.url)), 'utf8');
   ok('...and a replayed window swings at each instance\'s own, its RATE on the window\'s clock, as is a window replayed whole whose swings were gated',
     src2.includes('const wf = windowFight(fights, { swingHits: cap.swingHits ?? {}, awaySwings: cap.awaySwings ?? [] });')
-      && src2.includes('Object.assign(schedule.policy, swingGate(wf.swings, { away: wf.away }));')
+      && src2.includes('Object.assign(schedule.policy, swingGate(wf.swings, { away: wf.away, awayUnits: wf.awayUnits ?? [] }));')
       && src2.includes('if ((perInstance || swungAt?.length) && clocks.liveSeconds > 0) clocks.modelSeconds = clocks.liveSeconds;')
       && src2.includes('if (k === 0) windowSelfBuffs = e.throughput?.selfBuffs ?? null;')
       && src2.includes('...(windowSelfBuffs ? { selfBuffs: windowSelfBuffs } : {})'));
@@ -43287,7 +43287,7 @@ if (on) await (async () => { try {
   ok('...plays each band at its health, weighs its lines by the share every stretch put in it, and swings where the rows did',
     /\.\.\.\(b\.rep < 1 \? \{ targetHealth: b\.rep \} : \{\}\)/.test(src) && /const sl = scaleLine\(l, w\);/.test(src)
       && /pooled\[k\] \+= \(sh\[k\] \?\? 0\) \* x\.seconds;/.test(src)
-      && /Object\.assign\(schedule\.policy, swingGate\(wf\.swings, \{ away: wf\.away \}\)\);/.test(src));
+      && /Object\.assign\(schedule\.policy, swingGate\(wf\.swings, \{ away: wf\.away, awayUnits: wf\.awayUnits \?\? \[\] \}\)\);/.test(src));
 } catch (e) { crashed(e); } })();
 
 // Sharpen Fangs rolls Gash on every damage instance of a base attack OR a
@@ -43568,7 +43568,7 @@ if (on) await (async () => { try {
   const ps = cap.fought.find((x) => x.instance === 'Dummy#1')?.presses ?? [];
   ok('a press named at another unit is filed to the fought instance as made away, unless its own hit row struck the target within AWAY_STRUCK_MS',
     AWAY_STRUCK_MS === 1500 && ps.length === 3 && !ps[0].away && ps[1].away === true && !ps[2].away && ps[2].struck === true, JSON.stringify(ps));
-  ok('...and the link hits on other units than the target and the hero are read apart', JSON.stringify(cap.awaySwings) === '[[4500,"GA_Base_Attack2"]]', JSON.stringify(cap.awaySwings));
+  ok('...and the link hits on other units than the target and the hero are read apart', JSON.stringify(cap.awaySwings) === '[[4500,"GA_Base_Attack2","Crab#5"]]', JSON.stringify(cap.awaySwings));
   ok('...and an instance\'s stretch carries the flag to its presses',
     instanceFights(cap.fought).fights[0].presses.map((x) => x.id + (x.away ? '!' : '')).join(',') === 'GA_Skill,GA_Skill!,GA_Area');
   // A press that names NO unit (`T:<unit>#-1`, `T:` on the v14 probe) is
@@ -43708,6 +43708,36 @@ if (on) await (async () => { try {
   };
   ok('a press whose cooldown comes back within READY_GRACE waits for it, and one further off is refused',
     READY_GRACE === 0.1 && again(1.95).replayed === 2 && again(1.95).notReady === 0 && again(1.5).notReady === 1, JSON.stringify([again(1.95), again(1.5)]));
+} catch (e) { crashed(e); } })();
+
+// A press or a swing made at an add played on the fought foe's side, so a
+// Void Fangs throw's Chaos Mark on the add was never there for the Infernal
+// Plunge she pressed at it, and the Plunge after that was refused.
+group('verify: a press or a swing made at another unit finds that unit\'s own side, as the hero last left it');
+if (on) await (async () => { try {
+  const P = (id, more = {}) => ({ id, name: id, cooldown: 10, occupancy: 0.5, charges: 1, isCombo: false, isFiller: false, type: 'WeaponSkill', costs: [], ...more });
+  const entry = (prof) => ({ prof, source: 't', applies: { self: [], target: [] } });
+  // S lays a mark that H's hit spends for its cooldown; each 10 s long.
+  const markRun = (presses) => {
+    const sc = replaySchedule(presses, { fight: 6 });
+    simulate({
+      rotation: {
+        active: [entry(P('S')), entry(P('H'))], filler: [], triggered: [], passive: [], dots: [], unmodelled: [], runes: [], rank: 3,
+        cdMutations: [{ host: 'H', target: 'H', on: 'host', supply: ['S'], mark: { status: 'M', duration: 6, stacks: 1 }, chance: 1, critGated: false, kind: 'reset', seconds: 0, alt: null, via: null, instant: null, why: '' }],
+      },
+      cast: () => ({ damage: 1, heal: 0, shield: 0, hits: 1 }), dotOutput: () => ({ damage: 0, heal: 0 }), fight: 6, policy: sc.policy,
+    });
+    return sc.tally;
+  };
+  const atAdd = markRun([{ t: 0, id: 'S', away: true, unit: 'Add#1' }, { t: 1, id: 'H', away: true, unit: 'Add#1' }, { t: 2, id: 'H' }]);
+  ok('a press at an add finds the mark the hero\'s last press there laid, and is handed its cooldown back', atAdd.notReady === 0 && atAdd.replayed === 3, JSON.stringify(atAdd));
+  const other = markRun([{ t: 0, id: 'S', away: true, unit: 'Add#1' }, { t: 1, id: 'H', away: true, unit: 'Add#2' }, { t: 2, id: 'H' }]);
+  ok('...and one at another add does not', other.notReady === 1, JSON.stringify(other));
+  const foe = markRun([{ t: 0, id: 'S' }, { t: 1, id: 'H', away: true, unit: 'Add#1' }, { t: 2, id: 'H' }]);
+  ok('...nor does a press at an add find the mark the fought foe wears', foe.notReady === 1, JSON.stringify(foe));
+  const src = readFileSync(fileURLToPath(new URL('../src/sim.mjs', import.meta.url)), 'utf8');
+  ok('the fight hands the unit an away press or swing was made at to its bag',
+    src.includes('awayBag(policy.lastAwayUnit?.() ?? null, t)') && src.includes('awayBag(policy.swingAwayUnit?.(t) ?? null, t)'));
 } catch (e) { crashed(e); } })();
 
 // A dummy window replayed whole swung its chain whenever nothing was

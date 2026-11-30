@@ -7106,7 +7106,7 @@ const commands = {
       // (No stretch of play at all: nothing to price.)
       if (wf) {
         const schedule = replaySchedule(wf.presses, { fight: wf.seconds, silence: Infinity });
-        Object.assign(schedule.policy, swingGate(wf.swings, { away: wf.away }));
+        Object.assign(schedule.policy, swingGate(wf.swings, { away: wf.away, awayUnits: wf.awayUnits ?? [] }));
         const feeds = replayFeeds(schedule.seq);
         // (The health bands weighed over every stretch's time: the share each
         // instance's own damage rows put in each.)

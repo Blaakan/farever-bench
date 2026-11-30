@@ -598,7 +598,7 @@ export const FIGHT_STORES = {
   subUses: 'hero', subSkillUses: 'report', recastUseOf: 'hero',
   surge: 'fixed', surgeGauge: 'hero', surgeUntil: 'hero', surgeFrom: 'hero', surgeBank0: 'hero', surgeOut: 'report',
   groundHosts: 'fixed', groundsUp: 'foe', throwsOut: 'foe', FIRST_TICK: 'fixed', boltSt: 'hero',
-  landingTally: 'report', swapNext: 'hero', rowStepAt: 'hero', foeNow: 'hero', foeBags: 'hero', FRESH_MARK: 'fixed', FRESH_POOL: 'fixed',
+  landingTally: 'report', swapNext: 'hero', rowStepAt: 'hero', foeNow: 'hero', foeBags: 'hero', awayBags: 'hero', FRESH_MARK: 'fixed', FRESH_POOL: 'fixed',
   fedStatuses: 'fixed', fedMu: 'fixed', scheduled: 'fixed', pressReads: 'fixed', pendingReset: 'hero', resetsRead: 'report', fedRegs: 'fixed', fedRecasts: 'fixed', statusFeedAt: 'hero', feedOffs: 'hero', fedShards: 'fixed', chargeExt: 'hero', feedLastUp: 'hero', FEED_LEAD: 'fixed', rowSpans: 'fixed', spanAt: 'hero',
   dotTicks: 'scratch', meanState: 'scratch',
   shardSt: { side: 'hero', line: ['fires', 'shards', 'damage', 'pillars', 'pillarDamage', 'capped', 'ss', 'ps'] },
@@ -6482,11 +6482,29 @@ function runFight(spec) {
     // `awayLoad`), and keeps the rest. Nothing moves the clock in between.
     // (Every store that keeps a line's tallies, by its FIGHT_STORES name.)
     const lineStores = () => ({ actives, chain, boltLines, dots, poolDots, triggers, swLines, wsRegs, summonState, cvState, detoState, mcState, shardSt, acSt, golSt });
-    function awayBag() {
+    // ...and WHAT IT FOUND THERE is that unit's own side, where the recording
+    // names the unit (`unit`): what the hero's last press or swing at it left
+    // there (`awayBags`, by unit; a fresh one where she made none), less what
+    // has run out since. A mark a throw laid on an add is the one her next
+    // press at that add consumes, and the fought foe's is not. MEASURED on
+    // Emsey's public Crabgantua window of 2026-11-29 (v16 boot 1): a Void
+    // Fangs throw at an add laid the Chaos Mark there and the Infernal
+    // Plunge she pressed at it 0.6 s later consumed it and was handed its
+    // cooldown back; played on the fought foe's side, the Plunge found the
+    // mark a Plunge had spent there and was not, and the next Plunge was
+    // refused.
+    const awayBags = new Map();
+    function awayBag(unit = null, at = 0) {
       const lines = Object.entries(lineStores()).map(([name, v]) => (Array.isArray(v) ? v : v ? [v] : []).map((o) => lineKept(name).map((f) => tallyCopy(o[f]))));
-      return { foe: foeBag(), lines };
+      const b = { foe: foeBag(), lines, unit };
+      if (unit != null) {
+        foeLoad(awayBags.get(unit) ?? null, at);
+        for (const [d, x] of [...live]) if (wornByFoe(d) && !(x.expires > at)) live.delete(d);
+      }
+      return b;
     }
     function awayLoad(b, at) {
+      if (b.unit != null) awayBags.set(b.unit, foeBag());
       Object.entries(lineStores()).forEach(([name, v], i) => (Array.isArray(v) ? v : v ? [v] : []).forEach((o, j) => lineKept(name).forEach((f, k) => {
         const x = b.lines[i][j][k];
         if (o[f] instanceof Map) for (const [key, y] of x) Object.assign(o[f].get(key), y);
@@ -6884,7 +6902,7 @@ function runFight(spec) {
       if (pressed >= 0) {
         const a = actives[pressed], st = state[pressed];
         // (A press made at another unit: the hero's side alone, `awayBag`.)
-        const awayFrom = policy?.lastAway?.() ? awayBag() : null;
+        const awayFrom = policy?.lastAway?.() ? awayBag(policy.lastAwayUnit?.() ?? null, t) : null;
         // AN INSTANT CAST: a reset that came with the status this skill's
         // shouldPlayInstantly waits for, still inside that status's window.
         // The press costs what an instant cast costs (profile().instant - no
@@ -7775,7 +7793,7 @@ function runFight(spec) {
         }
       }
       // (A swing made at another unit: the hero's side alone, `awayBag`.)
-      const awaySwing = policy?.swingAway?.(t) ? awayBag() : null;
+      const awaySwing = policy?.swingAway?.(t) ? awayBag(policy.swingAwayUnit?.(t) ?? null, t) : null;
       chainIndex++;
       if (link.prof.isCombo) combos++; else swings++;
       // The object bank hears the link's use first: the finisher's throw
