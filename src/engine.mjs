@@ -3914,7 +3914,10 @@ export function createEngine({ game, assume = {}, fight = {}, quiet = false, cla
            'unlimited, `if (inf.type == Mono) hitCount = 1`, and the priority hit DECREMENTS it before ' +
            'the `if (hitCount == 0) return null` at L2034-2035 (ops 84-87) - so the GameLayer.find shape query at op 154 ' +
            'is never reached and props.area is dead for that cast. With no priority target the sweep ' +
-           'does run, and L2067-2071 (ops 226-271) then trims the result to the single NEAREST object. A Mono step ' +
+           'does run, and L2067-2071 (ops 226-271) then trims the result to the single NEAREST object; on build ' +
+           '26954612 (st.skill.AreaStep.areaHit@48586) the trim keeps hitCount objects by priority - the owner, then the ' +
+           'locked and the auto target where the camera constants LockAreaPrio and TargetAutoAreaPrio say so, then the ' +
+           'nearest - after applyHitStrategy, so still one. A Mono step ' +
            'IS an AreaStep at runtime (isAreaStep@6066 returns true for type 0) and does run the ' +
            'swept-shape routine, which is why the cone matters: it decides WHICH enemy and whether you ' +
            'connect at all, never how many. The only override is the step-level props.hitCount, and ' +

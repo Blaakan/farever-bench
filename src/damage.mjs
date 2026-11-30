@@ -164,7 +164,12 @@ export function buildCombat(cdb, ctx, assume = {}) {
   // 84-87; source lines of build 25959898) before the shape query runs. With no
   // priority target the sweep runs and is then trimmed to the single nearest
   // object (L2067-2071, ops 226-271, the farthest removed while more than
-  // hitCount remain). Mono IS an AreaStep at
+  // hitCount remain). On build 26954612 (st.skill.AreaStep.areaHit@48586) the
+  // priority hit and the return are ops 99-107, and the trim keeps hitCount
+  // objects by priority instead - the owner, then the locked and the auto
+  // target where the camera constants LockAreaPrio and TargetAutoAreaPrio say
+  // so, then the nearest - after applyHitStrategy has run: one all the same.
+  // Mono IS an AreaStep at
   // runtime - isAreaStep@6066 is true for type 0 - so the cone is real; it
   // decides WHICH enemy, never how many. See the audit for the full read.
   //
