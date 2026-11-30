@@ -7039,6 +7039,53 @@ if (on) await (async () => { try {
   near('a life begun under the blessing takes it', run(3, [{ t: 0, id: 'Bless' }, { t: 1, id: 'Lay' }, { t: 4, id: 'Lay' }, { t: 7, id: 'Lay' }]), 11, 1e-9);
 } catch (e) { crashed(e); } })();
 
+// --- a replay reads when the foe stood within reach of an area that follows the hero --
+// No row of probe v14 or v16 says where the hero or the foe stood. An area that
+// follows her strikes the foe only within its range of her, and a hit row of
+// hers on the foe by a skill that strikes no farther from her than that says
+// the foe stood in reach then - never the area's own rows, nor a status its
+// hits lay. MEASURED on Emsei's Crabgantua window of 2026-11-28: Hive Swarm
+// stood on her some 540 s and struck the boss 409 times; read from her swings
+// and Swirling Embers within a second, 362 of the 409 fall in reach and 107 of
+// its 129 missed ticks out of it.
+group('a replay reads when the foe stood within reach of an area that follows the hero, from her other hits on it');
+if (on) await (async () => { try {
+  const eng = createEngine({ quiet: true });
+  const R = (id) => eng.plan.nearReachOf(id);
+  ok('read: a swing whose area sits a unit ahead of her strikes within its range and that unit; a finisher\'s heal on her side is no strike',
+    R('Sword_Base_Attack') === 3 && R('Sword_Swarm_Combo') === 3, `${R('Sword_Base_Attack')} ${R('Sword_Swarm_Combo')}`);
+  ok('...an area that follows her strikes within its own range, and a wider press or one laid at the target is no proof of three',
+    R('Sword_Swarm_Passive_Swarm') === 3 && R('Spear_Eruption_Skill2') > 3 && R('Priest_Prayer_Smite') === null, `${R('Sword_Swarm_Passive_Swarm')} ${R('Spear_Eruption_Skill2')} ${R('Priest_Prayer_Smite')}`);
+  const { readReach, reachAt } = await import('../src/verify.mjs');
+  const rr = readReach({ proxyHits: [2, 2.5, 10], ownHits: [2.1, 3.1, 7], upSpans: [[0, 11]], w: 1 });
+  ok('the spans in reach are a tick either side of each proxy hit, merged', JSON.stringify(rr.spans) === '[[1,3.5],[9,11]]', JSON.stringify(rr.spans));
+  ok('...and the read is checked against the area\'s own rows: of its 3 strikes 2 in reach; of its missed ticks, those out of reach',
+    rr.agree.struck === 3 && rr.agree.struckIn === 2 && rr.agree.missed === 8 && rr.agree.missedOut === 4 && reachAt(rr.spans, 3.2) && !reachAt(rr.spans, 4), JSON.stringify(rr.agree));
+  // In a fight built by hand: one life of 8 ticks; in reach only from 2 to 4.5.
+  const P = (id, cooldown) => ({ id, name: id, cooldown, occupancy: 0.5, charges: 1, isCombo: false, isFiller: false, type: 'WeaponSkill', costs: [] });
+  const run = (follows, reach) => {
+    const sc = replaySchedule([{ t: 0, id: 'Lay' }], { fight: 12 });
+    const r = simulate({
+      rotation: {
+        filler: [], triggered: [], passive: [], unmodelled: [], runes: [], rank: 3,
+        dots: [{ status: 'Swarm', name: 'Swarm', from: 'Lay', fromName: 'Lay', to: 'Self', on: 'cast', chance: 1, duration: 8, tick: 1, stacks: 1,
+          scaleByStacks: false, types: ['Buff'], prof: { id: 'Swarm', effects: [] }, ...(follows ? { follows } : {}) }],
+        active: [{ prof: P('Lay', 30), source: 't', applies: { self: [], target: [] } }],
+      },
+      cast: () => ({ damage: 0, heal: 0, shield: 0 }), timedBuffs: [], fight: 12, policy: sc.policy, ...(reach ? { reach } : {}),
+      dotOutput: () => ({ damage: 10, heal: 0, plain: 10, riders: 0, critFree: true }),
+    });
+    return r.lines.find((x) => x.id === 'Swarm') ?? {};
+  };
+  const spans = { Swarm: [[2, 4.5]] };
+  const read = run(3, spans), full = run(3, null), notArea = run(0, spans);
+  ok('a tick out of reach strikes nothing, and the line says how many', read.hits === 3 && read.unreached === 5 && full.hits === 8 && notArea.hits === 8,
+    JSON.stringify({ read: [read.hits, read.unreached], full: full.hits, notArea: notArea.hits }));
+  // The bench hands the read to both replays, and says it.
+  const src = readFileSync(fileURLToPath(new URL('../bin/bench.mjs', import.meta.url)), 'utf8');
+  ok('both replays read it and hand it to the fight, and verify prints what it was read from and how it agrees',
+    src.includes('rowSteps: wfSteps, reach: wfReach,') && src.includes('statusFeeds, reach: replayReach,') && src.includes('console.log(f.dim(`reach: ${r.name}'));
+} catch (e) { crashed(e); } })();
 
 // --- a status that lengthens itself on its owner's critical hits -------------------
 // Swirling Embers (Spear_Eruption_Skill1_Status) at rank 3: `onInflictDamage(dmg)

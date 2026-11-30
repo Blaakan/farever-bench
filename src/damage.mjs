@@ -5225,6 +5225,8 @@ export function buildCombat(cdb, ctx, assume = {}) {
       statusFeeds: opts.statusFeeds ?? [],
       // ...and the steps its rows show played from a hook the fight never raises (sim.mjs `rowSteps`).
       rowSteps: opts.rowSteps ?? [],
+      // ...and when the foe stood in reach of the areas that follow the hero (sim.mjs `reach`).
+      reach: opts.reach ?? null,
       holdChain: opts.holdChain === true,
       // The crowd controls each entry lands on this target, for the fight to
       // carry as state of the foe (sim.mjs "CROWD CONTROL ON THE FOE").

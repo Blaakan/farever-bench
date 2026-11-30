@@ -60,7 +60,7 @@ import {
 import {
   compare, eraWarning, modelTarget, parseWindows, chooseSnapshot, INTEGER_STREAM, fillFromEvidence, fillFromPresses, replaySchedule,
   sideShare, swingFactors, sayMissing, pointsSpent, instanceSpan, INSTANCE_SPAN, heldPolicy, nearestHold, instanceFights, addTallies, BOSS_FIGHT,
-  swingGate, linkSwings, linkGate, healthBands, bandShares, scaleLine, windowFight,
+  swingGate, linkSwings, linkGate, healthBands, bandShares, scaleLine, windowFight, readReach,
 } from '../src/verify.mjs';
 import { readDump, toLoadout, listCharacters, fromSnapshot, classFromSnapshot } from '../src/inventory.mjs';
 import { skillNameOf } from '../src/skills.mjs';
@@ -6801,6 +6801,44 @@ const commands = {
       } catch { /* no feeds - replay still runs */ }
       return out;
     };
+    // WHEN THE FOE STOOD WITHIN REACH OF THE AREAS THAT FOLLOW THE HERO, for
+    // a replay (verify.mjs `readReach`, sim.mjs `reach`): for each status of
+    // the build's whose ticking area follows her (skills.mjs a dot's
+    // `follows`), her hit rows on the foe by the skills that strike no
+    // farther from her than its range (`nearReachOf`) - her chain's links,
+    // her presses, the other areas that follow her - never its own rows nor
+    // a status its hits lay; a tick in reach within one tick of one of them.
+    // `hits`: skill -> [seconds into the fight] of her hit rows on the foe;
+    // `feeds`: her own status rows (`statusFeeds`), for the ticks it missed;
+    // `end`: the fight's last second. Returns { reach, said }.
+    const readReachOf = (hits, feeds, end) => {
+      const out = { reach: {}, said: [] };
+      let rot;
+      try { rot = engine.plan.resolve(built.loadout, rank); } catch { return out; }
+      const follows = (rot.dots ?? []).filter((d) => d.follows > 0 && d.to === 'Self' && d.tick > 0);
+      for (const d of follows) {
+        const caused = new Set((rot.dots ?? []).filter((x) => x.on === 'tick-of' && x.tickOf === d.status).map((x) => x.status));
+        const ids = new Set([
+          ...(rot.filler ?? []).map((x) => x.prof.id),
+          ...(rot.active ?? []).flatMap((x) => [x.prof.id, x.via].filter(Boolean)),
+          ...follows.map((x) => x.status),
+        ]);
+        const proxies = [...ids].filter((id) => id !== d.status && !caused.has(id)
+          && engine.plan.nearReachOf(id) != null && engine.plan.nearReachOf(id) <= d.follows + 1e-9).sort();
+        const up = [];
+        let open = null;
+        for (const f of feeds ?? []) {
+          if (f.status !== d.status) continue;
+          if (f.ev === 'off') { if (open !== null) up.push([open, f.t]); open = null; } else if (open === null) open = f.t;
+        }
+        if (open !== null) up.push([open, end]);
+        const read = readReach({ proxyHits: proxies.flatMap((id) => hits.get(id) ?? []), ownHits: hits.get(d.status) ?? [], upSpans: up, w: d.tick });
+        if (proxies.length && read.spans.length) out.reach[d.status] = read.spans;
+        out.said.push({ status: d.status, name: d.name, range: d.follows, w: d.tick, proxies, read: proxies.length > 0, ...read.agree });
+      }
+      return out;
+    };
+    let reachSaid = null, replayReach = null;
     // (The link hits a replay swung at, for the line that says so.)
     let swungAt = null;
     // ...and the hero's own status rows it read (sim.mjs `statusFeeds`).
@@ -6814,6 +6852,7 @@ const commands = {
       let opensTs = null;
       // (A combat log with no skill start opens at a press or a swing: logOpeningWatch.)
       let watch = null;
+      const replayHits = new Map();
       if (combatLog) { try { watch = logOpeningWatch(character, new Set((engine.plan.resolve(built.loadout, rank).filler ?? []).map((x) => x.prof.id))); } catch { watch = null; } }
       await streamCapture(capturePath, (r) => {
         if (!inWindow(r.ts)) return;
@@ -6821,6 +6860,10 @@ const commands = {
         watch?.see(r);
         if (r.target === character && r.skill && (r.event === 'status_on' || r.event === 'status_refresh' || r.event === 'status_off')) {
           (statusFeeds ??= []).push({ t: (r.ts - since) / 1000, status: r.skill, ev: r.event.slice(7), ...(r.stacks != null ? { stacks: r.stacks } : {}) });
+        }
+        // (Her hit rows on the target, for when it stood in reach: `readReachOf`.)
+        if (wantArchetype && r.source === character && r.event === 'hit' && r.skill && r.target?.split('#')[0] === wantArchetype) {
+          (replayHits.get(r.skill) ?? replayHits.set(r.skill, []).get(r.skill)).push((r.ts - since) / 1000);
         }
         if (r.source !== character || r.event !== 'press') return;
         presses.push({ t: (r.ts - since) / 1000, id: r.skill });
@@ -6837,6 +6880,7 @@ const commands = {
       replayOpens = opensTs === null ? null : (opensTs - since) / 1000;
       const seq = schedule.seq;
       fightLen = schedule.fight;
+      if (fightLen > 0) ({ reach: replayReach, said: reachSaid } = readReachOf(replayHits, statusFeeds, fightLen));
       ({ chainFeeds, useFeeds } = replayFeeds(seq));
       // The tally is the schedule's own and is the RETURNED fight's: it starts
       // over with every fight the evaluation plays.
@@ -6959,7 +7003,7 @@ const commands = {
     }
     // Where a combat log leaves the fight to the model: no press recorded, no gauge carried (logPlayNotes).
     const logPlay = logPlayNotes(engine, combatLog, built, { rank, poolStart, replay: !!args.flags.replay });
-    let ev = engine.evaluate(built.loadout, { rank, mix, target: verifyTarget, policy: authoredPolicy ?? policy, fight: fightLen, chainFeeds, useFeeds, statusFeeds, holdChain: holdChain || nothingToPlay, poolStart });
+    let ev = engine.evaluate(built.loadout, { rank, mix, target: verifyTarget, policy: authoredPolicy ?? policy, fight: fightLen, chainFeeds, useFeeds, statusFeeds, reach: replayReach, holdChain: holdChain || nothingToPlay, poolStart });
     // THE SIDE THE WINDOW'S OWN SWINGS LANDED ON, where the build holds a perk
     // that pays from behind and the window holds the swings to read it from
     // (verify.mjs `sideShare`): the model is priced at that share, and
@@ -6986,7 +7030,7 @@ const commands = {
         if (sideRead) {
           sideRead.was = ev.sidePerks.fraction;
           sideRead.wasFrom = ev.sidePerks.from;
-          ev = engine.evaluate(built.loadout, { rank, mix, target: verifyTarget, policy: authoredPolicy ?? policy, fight: fightLen, chainFeeds, useFeeds, statusFeeds, holdChain: holdChain || nothingToPlay, poolStart, behindFraction: sideRead.share });
+          ev = engine.evaluate(built.loadout, { rank, mix, target: verifyTarget, policy: authoredPolicy ?? policy, fight: fightLen, chainFeeds, useFeeds, statusFeeds, reach: replayReach, holdChain: holdChain || nothingToPlay, poolStart, behindFraction: sideRead.share });
         }
       } catch { sideRead = null; }
     }
@@ -7004,7 +7048,7 @@ const commands = {
     const SEARCH_TIMELINES = 8;
     // (Every fight played again from here is the one above, on the share the
     // window's swings were read at.)
-    const fightOpts = { rank, mix, target: verifyTarget, fight: fightLen, chainFeeds, useFeeds, statusFeeds, holdChain: holdChain || nothingToPlay, poolStart,
+    const fightOpts = { rank, mix, target: verifyTarget, fight: fightLen, chainFeeds, useFeeds, statusFeeds, reach: replayReach, holdChain: holdChain || nothingToPlay, poolStart,
       ...(sideRead ? { behindFraction: sideRead.share } : {}) };
     // THE INSTANCES AS ONE FIGHT, THEIR OWN PRESSES REPLAYED. A window of many
     // instances is the hero walking from one to the next, and the window's
@@ -7081,7 +7125,7 @@ const commands = {
       // `rowSteps`): a step its skill's script plays only from onKill, its
       // `step` row and one of its hit rows on that instance within
       // ROW_STEP_MS after it; what that step's effects lay is what it lays.
-      let wfFeeds = null, wfSteps = null;
+      let wfFeeds = null, wfSteps = null, wfReach = null;
       if (wf) {
         const until = wf.from + wf.seconds * 1000;
         const killSteps = new Map();
@@ -7117,6 +7161,8 @@ const commands = {
           const foe = keyAt(t);
           if ((struck.get(p.skill) ?? []).some(([ts, inst]) => ts >= p.ts && ts <= p.ts + ROW_STEP_MS && inst === foe)) (wfSteps ??= []).push({ t, statuses: p.statuses });
         }
+        // ...and when the target stood in reach of the areas that follow her (`readReachOf`).
+        ({ reach: wfReach, said: reachSaid } = readReachOf(new Map([...struck].map(([k, v]) => [k, v.map(([ts]) => (ts - wf.from) / 1000)])), wfFeeds, wf.seconds));
       }
       // (No stretch of play at all: nothing to price.)
       if (wf) {
@@ -7138,7 +7184,7 @@ const commands = {
           const w = pooledOver > 0 ? pooled[k] / pooledOver : (k === 0 ? 1 : 0);
           if (!(w > 0) && k > 0) return;
           const e = engine.evaluate(built.loadout, { ...fightOpts, fight: wf.seconds, policy: schedule.policy, chainFeeds: feeds.chainFeeds, useFeeds: feeds.useFeeds,
-            foeSwaps: wf.swaps, statusFeeds: wfFeeds, rowSteps: wfSteps, ...(b.rep < 1 ? { targetHealth: b.rep } : {}) });
+            foeSwaps: wf.swaps, statusFeeds: wfFeeds, rowSteps: wfSteps, reach: wfReach, ...(b.rep < 1 ? { targetHealth: b.rep } : {}) });
           if (k === 0) tallies.push({ ...schedule.tally, cut: { ...schedule.tally.cut }, notReadyBy: { ...schedule.tally.notReadyBy }, unknownBy: { ...schedule.tally.unknownBy } });
           // (...and the self-buffs of the fight its lines come from: the
           // ledger's PRESSED SELF-BUFFS read the free fight's before.)
@@ -7774,6 +7820,10 @@ const commands = {
         // presses `dropped`, and whether --boss-fight `asked`): null where
         // the window was priced otherwise.
         perInstance,
+        // ...and, for a replay, when the target stood within reach of each area
+        // that follows the hero: what it was read from and how that agrees
+        // with the area's own rows (`readReachOf`), or null.
+        reach: reachSaid,
         // Which build the window was recorded on: true, false, or null when
         // it cannot be told - and the sentence that says why.
         captureEra: {
@@ -7906,6 +7956,20 @@ const commands = {
         .map(([id, n]) => `${engine.cdb.byId('skill').get(id)?.texts?.name ?? id} (${id}) x${n}`).join(', ');
       if (divergence.notReady) console.log(f.dim(`  refused as not ready: ${bySkill(divergence.notReadyBy)}`));
       if (divergence.unknown) console.log(f.dim(`  outside the model's rotation: ${bySkill(divergence.unknownBy)}`));
+    }
+    // WHERE THE HERO STOOD, for each area that follows her (`readReachOf`):
+    // what its reach was read from, and how the read agrees with the area's
+    // own rows - said, never fitted.
+    for (const r of reachSaid ?? []) {
+      const pct = (a, b) => (b > 0 ? ` (${(100 * a / b).toFixed(1)}%)` : '');
+      const unreached = (ev.throughput.lines ?? []).find((l) => l.id === r.status)?.unreached ?? 0;
+      console.log(f.dim(`reach: ${r.name} (${r.status}) strikes the target only within ${r.range} of ${character}, and no row says where either stood; `
+        + (r.read
+          ? `a tick is read in reach within ${r.w}s of a hit of hers on it by ${r.proxies.join(', ')} (each striking no farther from her than that, `
+            + `none of them its own rows or a status its hits lay) - of its ${r.struck.toLocaleString()} ticks the rows show striking the target the read puts `
+            + `${r.struckIn.toLocaleString()} in reach${pct(r.struckIn, r.struck)}, and of the ${r.missed.toLocaleString()} it missed while it stood, `
+            + `${r.missedOut.toLocaleString()} out of reach${pct(r.missedOut, r.missed)}; the fight's ticks struck nothing at ${(+unreached.toFixed(1)).toLocaleString()} of them`
+          : 'no skill of hers in the window strikes no farther than that, so its ticks are read in reach throughout')));
     }
     if (mixedNote) console.log(f.warn(mixedNote));
     if (window?.given) {

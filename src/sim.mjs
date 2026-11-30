@@ -611,7 +611,7 @@ export const FIGHT_FIELDS = {
   },
   chain: { damage: 'line', heal: 'line', shield: 'line', hits: 'line', fires: 'line', split: 'line' },
   boltLines: { damage: 'line', hits: 'line', fires: 'line', split: 'line', stats: 'line' },
-  dots: { damage: 'line', heal: 'line', ticks: 'line', credit: 'hero', split: 'line', splitUnknown: 'line' },
+  dots: { damage: 'line', heal: 'line', ticks: 'line', unreached: 'line', credit: 'hero', split: 'line', splitUnknown: 'line' },
   dotChannels: { credit: 'hero' },
   triggers: {
     fires: 'line', damage: 'line', heal: 'line', shield: 'line', hits: 'line', split: 'line',
@@ -659,6 +659,11 @@ function runFight(spec) {
     // raises, where they struck its foe ({ t, statuses }, in order): `rowSteps`
     // in runOne.
     rowSteps = [],
+    // When the foe stood within reach of each area that follows the hero, as
+    // a replay's rows read it ({ <status>: [[from, to], ...] }, sorted and
+    // merged: verify.mjs `readReach`): `reach` on the dots. Absent, in reach
+    // throughout.
+    reach = null,
     holdChain = false,
     statusHitScale = null, whileTyped = [],
     detonations = [],
@@ -1583,6 +1588,14 @@ function runFight(spec) {
   // instance the fight books (`splitAdd`, its expected crits) adds that much
   // to a life that stands.
   const critExtenders = dots.filter((d) => d.extendOnCrit > 0);
+  // ...and an area that follows the hero, read out of the foe's reach where a
+  // replay's rows put it there (`reach`): a tick then strikes nothing.
+  for (const d of dots) d.reach = d.follows > 0 && reach?.[d.status]?.length ? reach[d.status] : null;
+  const reachAt = (spans, t) => {
+    let lo = 0, hi = spans.length;
+    while (lo < hi) { const m = (lo + hi) >> 1; if (spans[m][1] < t) lo = m + 1; else hi = m; }
+    return lo < spans.length && spans[lo][0] <= t;
+  };
   // A status is applied by an EVENT, and which event is read off the guard in
   // front of the `addStatus` call: `Sword_Swarm_Passive` puts its swarm up on
   // every weapon skill you press, not on its own cast - it has no cast. Each
@@ -2398,7 +2411,7 @@ function runFight(spec) {
     for (const a of actives) { a.casts = 0; a.hits = 0; a.damage = 0; a.heal = 0; a.shield = 0; a.instantCasts = 0; a.instantSaved = 0; a.poolPresses = 0; a.poolHeld = 0; a.split = null; }
     for (const a of actives) { a.heldPast = 0; a.reHits = 0; a.latched = 0; }
     for (const L of boltLines) { L.damage = 0; L.hits = 0; L.fires = 0; L.split = null; L.stats = { applied: 0, refreshed: 0, capProcs: 0, restarts: 0, stackSum: 0, by: {} }; }
-    for (const d of dots) { d.damage = 0; d.heal = 0; d.ticks = 0; d.lives = 0; d.credit = 0; d.split = null; d.splitUnknown = false; }
+    for (const d of dots) { d.damage = 0; d.heal = 0; d.ticks = 0; d.lives = 0; d.unreached = 0; d.credit = 0; d.split = null; d.splitUnknown = false; }
     for (const w of dotChannels) w.credit = 0;
     for (const g of triggers) {
       g.fires = 0; g.damage = 0; g.heal = 0; g.shield = 0; g.nextReady = 0; g.spentAt = -Infinity; g.split = null;
@@ -4723,6 +4736,9 @@ function runFight(spec) {
       advanceSummons(until);
       for (const [d, st] of live) {
         while (st.nextTick <= Math.min(until, st.expires) && st.nextTick <= fight) {
+          // (An area that follows the hero, the foe out of its reach at this
+          // tick by a replay's rows: it strikes nothing, and raises nothing.)
+          if (d.reach && !reachAt(d.reach, st.nextTick)) { d.unreached++; st.nextTick += d.tick; continue; }
           const tOut = tickOutput(d, st, st.nextTick);
           // THE STACK COUNT IS LIVE, not snapshot. `getStackFactor@21771` reads
           // `Status.stacks` at every tick, downstream of everything else the
@@ -8605,8 +8621,9 @@ function runFight(spec) {
     }
     for (const d of dots) {
       damage += d.damage; heal += d.heal;
-      const e = acc.dot.get(d) ?? { ticks: 0, damage: 0, heal: 0, lives: 0 };
+      const e = acc.dot.get(d) ?? { ticks: 0, damage: 0, heal: 0, lives: 0, unreached: 0 };
       e.ticks += d.ticks; e.damage += d.damage; e.heal += d.heal; e.lives = (e.lives ?? 0) + (d.lives ?? 0);
+      e.unreached = (e.unreached ?? 0) + (d.unreached ?? 0);
       acc.dot.set(d, e);
     }
     for (const p of poolDots) {
@@ -9710,6 +9727,9 @@ function runFight(spec) {
       total: { damage: e.damage / rolls, heal: e.heal / rolls, shield: 0 },
       hits: ticks * perTickHits,   // a tick IS the damage event (or several: above)
       ...(perTickHits !== 1 ? { perTickHits } : {}),
+      // (...and the ticks an area that follows the hero struck nothing at,
+      // the foe out of its reach by a replay's rows: `reach`.)
+      ...(e.unreached > 0 ? { unreached: e.unreached / rolls } : {}),
       // ...and how many lives it went up for, where its spawn hit is paid
       // once a life.
       ...(spawnEvents > 0 && d.out?.spawnShare > 0 ? { lives: (e.lives ?? 0) / rolls } : {}),

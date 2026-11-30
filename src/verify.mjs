@@ -1447,6 +1447,53 @@ export function swingGate(ends = [], { window = 1.0, lead = 0.05, away = [] } = 
   };
 }
 
+// WHERE THE HERO STOOD, for a replayed fight's areas that follow her
+// (skills.mjs a dot's `follows`: Hive Swarm, Swirling Embers, Bitter Cold).
+// Such an area strikes the foe only while it stands within the area's range
+// of her, and no row of v14 or v16 says where either stood. What says it is
+// a hit row of hers on the foe by a skill that strikes no farther from her
+// than that range (`proxyHits`: her swings, an area that follows her - each
+// skills.mjs `nearReachOf` at or under the range - never the area's own rows
+// nor a status its hits lay): the foe stood in reach then. A tick is taken
+// to be in reach where such a hit lies within `w` either side of it (the
+// caller's: the area's own tick, once a second), out of reach elsewhere.
+// Returns the spans in reach, merged, and how the read agrees with the
+// area's own rows - checked, never fitted: of its ticks that struck the foe
+// (`ownHits`), how many the read puts in reach; and of the ticks it missed
+// while it stood on her (`upSpans`, one a `w` from its rise, none of its
+// own rows within half a `w`), how many it puts out of reach.
+export function readReach({ proxyHits = [], ownHits = [], upSpans = [], w = 1 } = {}) {
+  const ph = [...proxyHits].sort((a, b) => a - b);
+  const spans = [];
+  for (const t of ph) {
+    const last = spans[spans.length - 1];
+    if (last && t - w <= last[1]) last[1] = Math.max(last[1], t + w);
+    else spans.push([t - w, t + w]);
+  }
+  const inReach = (t) => reachAt(spans, t);
+  const own = [...ownHits].sort((a, b) => a - b);
+  const ownNear = (t) => {
+    let lo = 0, hi = own.length;
+    while (lo < hi) { const m = (lo + hi) >> 1; if (own[m] < t - w / 2) lo = m + 1; else hi = m; }
+    return lo < own.length && own[lo] <= t + w / 2;
+  };
+  let missed = 0, missedOut = 0;
+  for (const [a, b] of upSpans) {
+    for (let t = a + w; t <= b + 1e-9; t += w) {
+      if (ownNear(t)) continue;
+      missed++;
+      if (!inReach(t)) missedOut++;
+    }
+  }
+  return { spans, agree: { struck: own.length, struckIn: own.filter(inReach).length, missed, missedOut } };
+}
+// ...and whether `t` lies in one of those spans (sorted, merged).
+export function reachAt(spans, t) {
+  let lo = 0, hi = spans.length;
+  while (lo < hi) { const m = (lo + hi) >> 1; if (spans[m][1] < t) lo = m + 1; else hi = m; }
+  return lo < spans.length && spans[lo][0] <= t;
+}
+
 // WHICH LINK THE HERO SWUNG, AND WHEN, for a replayed fight (sim.mjs
 // `policy.nextSwing`): the client's hit rows of the window's links, each
 // naming its link ([t, link] in seconds), one swing per run of rows of one

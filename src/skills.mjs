@@ -2677,7 +2677,7 @@ export function buildSkillPlan(cdb, ctx, cat, combat, { classSkillSlots = CLASS_
   })();
   const areaAdmitsFoe = (bits) => areaHitNames.includes('Enemies')
     && (bits == null || !!((bits >> areaHitNames.indexOf('Enemies')) & 1));
-  // (What a dot's `follows` and its context read: an area's follow mode, a
+  // (What a dot's `follows` and its context and `nearReachOf` read: an area's follow mode, a
   // position's origin, and the effect that deals damage.)
   const areaFollowNames = cdb.enumValues('skill@steps@props@area', 'follow');
   const positionOriginNames = cdb.enumValues('skill@steps@props@position', 'origin');
@@ -14236,7 +14236,10 @@ export function buildSkillPlan(cdb, ctx, cat, combat, { classSkillSlots = CLASS_
           // unit that wears it or the status's owner (`area.follow` Self or
           // StatusOwner) - Hive Swarm, Swirling Embers, Bitter Cold: the area
           // is laid once a life, and so is the context its ticks are dealt in
-          // (sim.mjs `lifeContext`).
+          // (sim.mjs `lifeContext`); and it strikes the foe only while the foe
+          // stands within its `range` of the hero. A replay reads when it did
+          // (bench verify, `reach`); a fight of the model's own keeps it in
+          // reach throughout.
           follows: (() => {
             for (const x of st?.steps ?? []) {
               const f = x.props?.area?.follow;
@@ -18666,6 +18669,36 @@ export function buildSkillPlan(cdb, ctx, cat, combat, { classSkillSlots = CLASS_
   }
 
   /**
+   * HOW FAR FROM ITS CASTER A SKILL STRIKES, where every step of it that
+   * deals damage to an enemy strikes around its caster: a Mono or an Area
+   * step, no projectile, not placed at the target (no `area.rangeScale`, a
+   * position whose origin is its owner or unset, an area that follows no
+   * target), its reach its `range` and the forward `directionalOffset` it is
+   * centred at. Null where any such step strikes from elsewhere, or none
+   * deals damage. A hit row of such a skill on a unit says the unit stood
+   * within that reach of the hero (bench verify, `reach`).
+   */
+  function nearReachOf(skillId) {
+    const row = skills.get(skillId);
+    let reach = null;
+    for (const st of row?.steps ?? []) {
+      if (!(st.effects ?? []).some((e) => e.effect === damageEffect)) continue;
+      if (!areaAdmitsFoe(st.props?.area?.hitFilter)) continue;
+      const kind = stepTypeNames[st.type];
+      if (kind !== 'Mono' && kind !== 'Area') return null;
+      if (st.props?.projectile || st.props?.area?.rangeScale) return null;
+      const origin = st.props?.position?.origin;
+      if (origin != null && positionOriginNames[origin] !== 'Owner') return null;
+      const follow = st.props?.area?.follow;
+      if (follow != null && !['Self', 'StatusOwner'].includes(areaFollowNames[follow])) return null;
+      if (typeof st.range !== 'number') return null;
+      const r = st.range + (st.props?.position?.directionalOffset?.x ?? 0);
+      reach = Math.max(reach ?? 0, r);
+    }
+    return reach;
+  }
+
+  /**
    * A SKILL THAT TAKES ITS OWN TIME BACK FOR EACH PRAYER RELEASED (Surge of
    * Faith, Blessing of Fervor's third rune):
    *
@@ -19056,7 +19089,7 @@ export function buildSkillPlan(cdb, ctx, cat, combat, { classSkillSlots = CLASS_
     ccStepOf, triggerRule, sparkGolemOf, golemNodeOf,
     releaseCounterOf: memoState('release', releaseCounterOf), companionsOf: memoState('companions', companionsOf), hitStatusOf,
     gainRidersOf: memoState('gain', gainRidersOf), stateExtendsOf: memoState('extends', stateExtendsOf),
-    swingChainOf, hitRidersOf, prayerReadyGiftOf, prayerReleaseGiftOf,
+    swingChainOf, hitRidersOf, prayerReadyGiftOf, prayerReleaseGiftOf, nearReachOf,
     comboPointCapOf: (runes) => comboPointCap(cdb, runes),
     // (A rule with a condition over the play this does not read is not one the
     // audit can call read: null, as for a row without the shape.)
