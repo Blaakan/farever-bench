@@ -43811,6 +43811,27 @@ if (on) await (async () => { try {
   near('...and one on a status that holds one stack', one.total.damage / one.hits, 1, 1e-9);
 } catch (e) { crashed(e); } })();
 
+// Gash's count of the owner's statuses on the target asks whose each one is:
+// the owner of the skill it came from on build 26297974, its instigator on
+// build 26954612 (`s.getSourceObject() == owner`). The visible Lethal Dose
+// marker the talent keeps with enforceStatusCount has no source skill and
+// the owner for instigator, so it counts on the second build alone: a fit of
+// Emsey's Gash ticks gives it +0.05 a stack on her public Crabgantua
+// sessions of 2026-11-29 and +1.48 on the PTR session of 2026-11-28.
+group('Gash counts the visible Lethal Dose marker where its loop asks a status\'s instigator');
+if (on) await (async () => { try {
+  const { perOtherByOf } = await import('../src/skills.mjs');
+  ok('the loop\'s test says whose a status is: its instigator, or its source skill\'s owner',
+    perOtherByOf('for (s in dmg.target.statuses) { if (s.getSourceObject() == owner && s.kind != X) n++; }') === 'object'
+      && perOtherByOf('for (s in dmg.target.statuses) { if (s.getSourceSkill().owner == owner && s.kind != X) n++; }') === 'skill');
+  const row = createEngine({ quiet: true }).cdb.byId('skill').get('Daggers_DuplicatePoison_Passive');
+  const asks = /getSourceObject\s*\(\s*\)\s*==\s*owner/.test(row?.script ?? '');
+  ok('premise: this build\'s Sharpen Fangs asks one or the other', !!row && (asks || /getSourceSkill\s*\(\s*\)\s*\.owner\s*==\s*owner/.test(row.script)));
+  const src = readFileSync(fileURLToPath(new URL('../src/sim.mjs', import.meta.url)), 'utf8');
+  ok('...and the fight counts a dose gate\'s marker while a dose is held where it asks the instigator',
+    src.includes("if (except?.perOtherBy === 'object' && g.d.gate?.marker && g.held.size) foeIds.add(g.d.gate.marker);"));
+} catch (e) { crashed(e); } })();
+
 // A dummy window replayed whole swung its chain whenever nothing was
 // pressed: Emsay's 2026-11-28 window swung 214 times with 41 finishers,
 // where she swung 95 times with 19. Its chain is swung where the window's own

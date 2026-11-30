@@ -2746,6 +2746,10 @@ function runFight(spec) {
       }
       for (const g of gates) {
         for (const cat of g.held) foeIds.add(g.doseOf.get(cat));
+        // ...and the marker over them, where the count asks a status's
+        // instigator (skills.mjs `perOtherByOf`: 'object'), which the
+        // marker's is: up while a dose is.
+        if (except?.perOtherBy === 'object' && g.d.gate?.marker && g.held.size) foeIds.add(g.d.gate.marker);
         // What the build keeps on the target while the gated status or any
         // of its doses is there (statuses a talent applies off them).
         const up = statusUp(g.d.status, at);
