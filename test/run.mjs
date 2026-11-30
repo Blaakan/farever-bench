@@ -11110,6 +11110,27 @@ if (on) await (async () => { try {
   ok('a press is thrown three times, each at least the cooldown after the one before', now.filter((t) => t < 20).length === 3
     && now.slice(1, 3).every((t, i) => t - now[i] >= 0.5 - 1e-9), JSON.stringify(now));
   ok('...and a fang still hovering when the counter ends is never thrown', late.filter((t) => t < 20).length === 0, JSON.stringify(late));
+  // The throws stand on the counter (getOverrideSkill: recast() is
+  // hasStatus(owner, Counter)), so a replay's rows that take it off close the
+  // window there and the key is the press's again: a death takes it off with
+  // the rest, and hands the press back its cooldown. Held to its 8 s, the
+  // window kept the key on the throws, and the press the game made after
+  // the death was refused.
+  ok('the throws\' window stands on the counter', thr?.recast?.heldBy === COUNTER, JSON.stringify(thr?.recast ?? null));
+  {
+    const sc = replaySchedule([{ t: 0, id: 'P' }, { t: 3, id: 'P' }], { fight: 6 });
+    simulate({
+      rotation: {
+        active: [{ prof: P('P', 20), source: 't', applies: { self: [], target: [] } },
+          { prof: { ...P('R', 0.5), type: 'WeaponSubSkill' }, source: 't', applies: { self: [], target: [] }, recast: { of: 'P', parent: 'P', sub: true, uses: 3, useCooldown: 0.5, window: 8, heldBy: 'Ctr' } }],
+        filler: [], triggered: [], passive: [], unmodelled: [], runes: [], rank: 3, dots: [],
+      },
+      cast: () => ({ damage: 1, heal: 0, shield: 0, hits: 1 }), dotOutput: () => ({ damage: 0, heal: 0 }), fight: 6, policy: sc.policy,
+      statusFeeds: [{ t: 0.05, status: 'Ctr', ev: 'on', stacks: 3 }, { t: 1, status: 'Ctr', ev: 'off' }],
+      foeSwaps: [{ at: 0, key: 'A', ready: true }, { at: 1, key: 'A', ready: true }],
+    });
+    ok('...so the rows taking it off at a death close the window, and the press after the death is the press\'s', sc.tally.notReady === 0 && sc.tally.replayed === 2, JSON.stringify(sc.tally));
+  }
   // The ledger holds a throw's damage under the row the log names it by.
   const r = compare({
     modelLines: [{ id: SHOOT, name: 'Void Fangs', hits: 10, total: { damage: 1000 }, dealtBy: VF }],

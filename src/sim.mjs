@@ -614,7 +614,7 @@ export const FIGHT_STORES = {
   surge: 'fixed', surgeGauge: 'hero', surgeUntil: 'hero', surgeFrom: 'hero', surgeBank0: 'hero', surgeOut: 'report',
   groundHosts: 'fixed', groundsUp: 'foe', throwsOut: 'foe', FIRST_TICK: 'fixed', boltSt: 'hero',
   landingTally: 'report', swapNext: 'hero', lastReadyAt: 'hero', rowStepAt: 'hero', foeNow: 'hero', foeBags: 'hero', awayBags: 'hero', FRESH_MARK: 'fixed', FRESH_POOL: 'fixed',
-  fedStatuses: 'fixed', fedMu: 'fixed', scheduled: 'fixed', pressReads: 'fixed', pendingReset: 'hero', resetsRead: 'report', slackOn: 'fixed', rollsRead: 'report', fedRegs: 'fixed', fedRecasts: 'fixed', statusFeedAt: 'hero', feedOffs: 'hero', fedShards: 'fixed', chargeExt: 'hero', feedLastUp: 'hero', FEED_LEAD: 'fixed', rowSpans: 'fixed', spanAt: 'hero',
+  fedStatuses: 'fixed', fedMu: 'fixed', scheduled: 'fixed', pressReads: 'fixed', pendingReset: 'hero', resetsRead: 'report', slackOn: 'fixed', rollsRead: 'report', fedRegs: 'fixed', fedRecasts: 'fixed', heldRecasts: 'fixed', statusFeedAt: 'hero', feedOffs: 'hero', fedShards: 'fixed', chargeExt: 'hero', feedLastUp: 'hero', FEED_LEAD: 'fixed', rowSpans: 'fixed', spanAt: 'hero',
   dotTicks: 'scratch', meanState: 'scratch',
   shardSt: { side: 'hero', line: ['fires', 'shards', 'damage', 'pillars', 'pillarDamage', 'capped', 'ss', 'ps'] },
   acSt: { side: 'hero', line: ['fires', 'laid', 'lost', 'crits', 'damage', 'ss'] },
@@ -2989,6 +2989,18 @@ function runFight(spec) {
     const fedRegs = new Set(comboRegs.filter((r) => r.chainSpend?.status && fedStatuses.has(r.chainSpend.status)));
     const fedRecasts = new Map();
     actives.forEach((x, i) => { if (x.recast?.status && fedStatuses.has(x.recast.status)) fedRecasts.set(x.recast.status, [...(fedRecasts.get(x.recast.status) ?? []), i]); });
+    // ...and A WINDOW OF THROWS THE ROWS CLOSE: the throws stand on their
+    // counter (`recast.heldBy`: Void Fangs' getOverrideSkill hands the slot
+    // to them while hasStatus(owner, Counter), and its onStatusEnd destroys
+    // the fangs), so the counter's row going off closes the window, and the
+    // key is the parent's again. A death takes every status of the hero's
+    // off. MEASURED on Emsey's PTR Crabgantua window of 2026-11-28: 4 of the
+    // 14 Void Fangs the replay still refused came 7.1-8.0 s after a press of
+    // it 0.3-2.6 s before a death of hers, where the rows have its counter
+    // off at the death; the fight held the window it opened to its 8 s and
+    // the key to the throws.
+    const heldRecasts = new Map();
+    actives.forEach((x, i) => { if (x.recast?.heldBy && fedStatuses.has(x.recast.heldBy)) heldRecasts.set(x.recast.heldBy, [...(heldRecasts.get(x.recast.heldBy) ?? []), i]); });
     let activeCasts = 0;
     let chainFeedAt = 0;
     let useFeedAt = 0;
@@ -6864,6 +6876,8 @@ function runFight(spec) {
         const at = o.t - 0.1;
         for (const r of fedRegs) if (r.chainSpend.status === o.status && r.armed && r.armedAt <= at + 1e-9) r.armed = false;
         for (const w of wsRegs) if (wsFed(w) && w.r.status === o.status) w.armed = false;
+        // (...and a window of throws its counter held: `heldRecasts`.)
+        for (const ci of heldRecasts.get(o.status) ?? []) if (state[ci].openUntil > at + 1e-9) state[ci].openUntil = at;
         // (...and the register a reset's status opens - Hand of Frost's on Ice Lance - is gone with it.)
         if (tBank?.register && tBank.register.status === o.status && [...fedMu].some((mu) => mu.arms === o.status) && tBank.procUntil > at) tBank.procUntil = at;
         // (Only an end the rows have come early - before the status's own life
