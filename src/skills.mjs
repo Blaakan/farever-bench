@@ -1737,8 +1737,9 @@ export const liveScript = (src) => {
 
 /**
  * THE ROW A CAST RUNS, WITH THE SKILL IT STARTS. A `CastSkill` step starts
- * another skill row: SkillStep.doApply@48499 case 5 (ops 13-111, server side
- * only) hands `props.targetSkill` to BaseSkill.startSkill@12063 (a stub here) on the step's
+ * another skill row: SkillStep.doApply@48499 case 5 (ops 13-111 on build
+ * 26954612, 16-111 on 26297974; server side only) hands `props.targetSkill`
+ * to BaseSkill.startSkill@12063 (a stub here) on the step's
  * own skill, at the target it aimed or at its position. Deceiver Trick is
  * that shape from build 26954612: its press is an animation, a CastSkill step
  * naming Halos_Demon_Skill2_Area (`on: Start`, delay 0.2) and an effect, and
