@@ -89,7 +89,7 @@ import { join, dirname } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { execFile } from 'node:child_process';
 import { createHash } from 'node:crypto';
-import { loadCdb } from '../../src/cdb.mjs';
+import { loadCdb, skillName } from '../../src/cdb.mjs';
 import { header } from '../../src/format.mjs';
 import { createEngine } from '../../src/engine.mjs';
 import { readSheet, reportLines, reportItems as sheetReportItems } from '../../src/charsheet.mjs';
@@ -214,9 +214,11 @@ const sheetAttr = (s, id) => s.attributes?.find((a) => a.id === id)?.value;
 // pattern - the INPUTS of the infusion checks below, so none of them takes the
 // server's word for what to ask it. The same goes for which piece can be
 // infused (`gameInfusable`), its faction (`originOf`) and what it can roll.
+// Its name is the client's rule's (src/cdb.mjs `skillName`, links filled), as
+// the catalog names it: a name authored with a [link] is served filled.
 const infusionDefs = cdb.lines('item').filter((it) => it.type === 'InfusionPattern').map((p) => ({
   id: p.props?.ref?.skill,
-  name: cdb.byId('skill').get(p.props?.ref?.skill)?.texts?.name,
+  name: p.props?.ref?.skill != null ? skillName(cdb, p.props.ref.skill) : undefined,
   faction: p.faction,
   factionName: factionNameOf(p.faction),
   source: witness.cat.infusionSource(p.props?.ref?.skill),
@@ -385,7 +387,8 @@ try {
   // --- bootstrap: the infusions, and whether anything hands each one out -----
   {
     // One entry per InfusionPattern ITEM, keyed by the skill the pattern names
-    // ($HInfusion.tryFetchPatterns@21683) - named off the skill row, and of
+    // ($HInfusion.tryFetchPatterns@21683) - named off the skill row by the
+    // client's name rule (src/cdb.mjs `skillName`, links filled), and of
     // the PATTERN's faction ($HInfusion.getInfusionFaction@21693), under the
     // name the faction row prints. An id is not a name here: the three
     // `Infusion_Nightling_*` are of faction `Demon`, "Nightlings".
@@ -395,7 +398,7 @@ try {
     for (const p of patterns) {
       const id = p.props?.ref?.skill;
       const got = byId.get(id);
-      const want = { name: cdb.byId('skill').get(id)?.texts?.name, faction: p.faction, factionName: factionNameOf(p.faction) };
+      const want = { name: id != null ? skillName(cdb, id) : undefined, faction: p.faction, factionName: factionNameOf(p.faction) };
       if (!got || got.name !== want.name || got.faction !== want.faction || got.factionName !== want.factionName) {
         off.push(`${id}: ${JSON.stringify(got && { name: got.name, faction: got.faction, factionName: got.factionName })} wants ${JSON.stringify(want)}`);
       }
@@ -1146,32 +1149,62 @@ try {
       JSON.stringify(at?.infusions?.sets?.map((s) => [s.name, s.priced.length, s.unpriced.length])));
 
     // ONE GAP, ONE SPELLING. A set's gap is told twice - its entry in the
-    // `infusions` block and its row in `unmodelled` - and the engine's
-    // sentence quotes the rows it is about with their [links] still in them
-    // ("the status Gift of [CritChance]") and the stat rows in id form
-    // ("+4 Fervor"), while the block prints both the game's way. Served raw,
-    // the row read as a second, different account of the same thing. The
-    // witness is an infusion whose ENGINE sentence carries a raw link - found
-    // by evaluating each one beside the server, not named.
+    // `infusions` block and its row in `unmodelled` - and the two must be one
+    // account in one spelling. The engine names every row its sentence is
+    // about by the client's name rule (src/cdb.mjs skillName), links filled:
+    // a status whose row is authored "Gift of [CritChance]" reads "Gift of
+    // Critical Chance" there, as in the block. So the contract is three
+    // checks. (1) No infusion's gap row, as the ENGINE words it, carries a raw
+    // [link] - over every infusion evaluated beside the server, with the
+    // premise that some of those rows quote a row whose AUTHORED name holds a
+    // link, so the check reads sentences that had links to fill. (2) The
+    // witness's served row says what its block entry says, word for word: the
+    // engine says its stat rows in id form ("+4 Fervor") and the block through
+    // the affix template ("+4% Fervor"), and the server swaps the engine's
+    // scored list for the block's (ui/view.mjs `whyOf`). (3) No row of the
+    // witness's sheet is served with a link in it. The witness is found by
+    // evaluating, never named: an infusion whose engine set has a scored and
+    // an unscored part, one quoting a link-authored row first. A check with
+    // nothing to read fails, and says so in its own words.
     const hasLink = (s) => new RegExp(LINK.source).test(String(s));
     const wornAs = (id) => Object.fromEntries(worn.map(([slot, r]) => [slot, { item: r.id, infusion: id }]));
-    const rawGapOf = (id) => witness.evaluate(bare('Mage', wornAs(id)), { target: witness.combat.foe('boss', MAX_LEVEL, null), rank: 3 })
-      .throughput.unmodelled.find((u) => u.source === 'infusion' && u.id === id);
-    const quoting = worn.length === caps[1] ? infusionDefs.map((d) => [d, rawGapOf(d.id)]).find(([, raw]) => raw && hasLink(raw.why)) : null;
-    const [qDef, qRaw] = quoting ?? [];
+    const evalAs = (id) => witness.evaluate(bare('Mage', wornAs(id)), { target: witness.combat.foe('boss', MAX_LEVEL, null), rank: 3 });
+    // The rows whose authored name holds a link, and the name each prints: a
+    // gap row quotes one when it says either.
+    const linkNamed = cdb.lines('skill').filter((r) => typeof r.texts?.name === 'string' && hasLink(r.texts.name))
+      .map((r) => ({ id: r.id, raw: r.texts.name, shown: skillName(cdb, r.id) }));
+    const quotesLinked = (why) => linkNamed.some((n) => String(why).includes(n.shown) || String(why).includes(n.raw));
+    const gaps = worn.length === caps[1] ? infusionDefs.map((d) => {
+      const ev = evalAs(d.id);
+      return { def: d, raw: ev.throughput.unmodelled.find((u) => u.source === 'infusion' && u.id === d.id), set: ev.infusions?.sets?.find((s) => s.id === d.id) };
+    }).filter((g) => g.raw) : [];
+    const quoting = gaps.filter((g) => quotesLinked(g.raw.why));
+    const rawEngine = gaps.filter((g) => hasLink(g.raw.why) || hasLink(g.raw.name));
+    check(`engine: no infusion's gap row carries a raw [link] (${gaps.length} infusions worn on ${worn.length} pieces have one; ${quoting.length} of them quote a row whose authored name holds a link)`,
+      gaps.length > 0 && quoting.length > 0 && rawEngine.length === 0,
+      !gaps.length ? `no infusion worn on ${worn.length} pieces has a gap row to read (${caps[1]} are needed)`
+        : !quoting.length ? `none of the ${gaps.length} gap rows quotes any of the ${linkNamed.length} link-authored rows, so this reads no link the rule had to fill`
+          : rawEngine.map((g) => `${g.def.id}: ${g.raw.why.slice(0, 120)}`).join(' | '));
+    const both = (g) => (g.set?.priced?.length ?? 0) > 0 && (g.set?.unpriced?.length ?? 0) > 0;
+    const pick = quoting.find(both) ?? gaps.find(both) ?? null;
+    const qDef = pick?.def ?? null;
     const qSheet = qDef ? await sheetOf(wornAs(qDef.id)) : null;
     const qSet = qSheet?.infusions?.sets?.find((s) => s.id === qDef.id);
     const qRow = qSheet?.unmodelled?.find((u) => u.source === 'infusion' && u.id === qDef.id);
-    check(`sheet: ${qDef?.name}'s row in unmodelled says what its entry in the infusions block says, in the same words (the engine's own sentence carries raw [links])`,
-      !!qRaw && !!qSet && !!qRow && qSet.priced.length > 0 && qSet.unpriced.length > 0
+    const noWitness = `no infusion of the ${gaps.length} with a gap row has both a scored and an unscored part`;
+    check(`sheet: an infusion set's row in unmodelled says what its entry in the infusions block says, in the same words (witness: ${qDef ? `${skillName(cdb, qDef.id)}, ${qDef.id}${quoting.includes(pick) ? ', quoting a link-authored row' : ''}` : noWitness})`,
+      !!qSet && !!qRow && qSet.priced.length > 0 && qSet.unpriced.length > 0
       && !hasLink(qRow.why) && !hasLink(qRow.name)
       && qRow.why.includes(`Scored: ${qSet.priced.join('; ')}.`)
       && qSet.unpriced.every((x) => qRow.why.includes(x)),
-      JSON.stringify({ why: qRow?.why?.slice(0, 220), priced: qSet?.priced, unpriced: qSet?.unpriced?.[0] }));
+      qDef ? JSON.stringify({ why: qRow?.why?.slice(0, 220), priced: qSet?.priced, unpriced: qSet?.unpriced?.[0] }) : noWitness);
     // ...and no row of that sheet prints a link raw, whatever it is about.
     const rawRows = (qSheet?.unmodelled ?? []).filter((u) => hasLink(u.name) || hasLink(u.why));
     check('sheet: no unmodelled row is served with a [link] still in it',
-      (qSheet?.unmodelled?.length ?? 0) > 0 && rawRows.length === 0, rawRows.map((u) => `${u.name}: ${u.why.slice(0, 80)}`).join(' | '));
+      (qSheet?.unmodelled?.length ?? 0) > 0 && rawRows.length === 0,
+      !qSheet ? `no witness sheet to read: ${noWitness}`
+        : !(qSheet.unmodelled?.length) ? 'the witness sheet serves no unmodelled row'
+          : rawRows.map((u) => `${u.name}: ${u.why.slice(0, 80)}`).join(' | '));
 
     // THE BONUS LINE. st.item.Gear.isInfusionBonusActive@9766: a rolled stat
     // AND an infusion AND (Prismatic OR the infusion's faction is the piece's).

@@ -41,8 +41,10 @@ function opt(name, fallback = null) {
 }
 const flag = (name) => argv.includes(`--${name}`);
 
-// The live log is rotated when the game is patched, so the default may not
-// exist yet and the log beside it is another build's: say so and list what is
+// The probe appends every boot to the live log, each opened by a session row
+// that names the hlboot.dat it ran on; a person may move an old log aside
+// before a new build's first boot (nothing has to). So the default may not
+// exist yet and a log beside it is another build's: say so and list what is
 // there, rather than fail on a path. A bare --file name is looked up in the
 // install's log folder; a path that exists needs no install at all.
 const file = (() => {

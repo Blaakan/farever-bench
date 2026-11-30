@@ -30,6 +30,7 @@
 
 import { budget, resistForReduction, STAT_GROUPS } from './model.mjs';
 import { buildSources, isDevRow } from './sources.mjs';
+import { skillName } from './cdb.mjs';
 
 // A display name that stands where a name will go: "TODO" or "TODO_<x>" (and
 // "TBD"), as the build of 2026-11-20 ships on two weapons and seventeen gliders.
@@ -759,8 +760,10 @@ export function buildCatalog(cdb, ctx, { levelFiles = null } = {}) {
       const skillId = it.props?.ref?.skill;
       const sk = skillId ? skillRows.get(skillId) : null;
       if (!sk) throw new Error(`infusion pattern ${it.id} names no skill row (props.ref.skill = ${skillId})`);
+      // Named by the client's rule (src/cdb.mjs `skillName`), as the sheet,
+      // the refusals and the UI print it.
       infusions.set(skillId, {
-        id: skillId, name: sk.texts?.name ?? skillId, pattern: it.id, faction: it.faction ?? null,
+        id: skillId, name: skillName(cdb, skillId), pattern: it.id, faction: it.faction ?? null,
       });
     }
   }

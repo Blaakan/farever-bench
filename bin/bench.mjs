@@ -64,12 +64,12 @@ import {
   sheetCheck, inferTarget, judgeLines, metAtOf, ACCURACY_BAR, pairLedgers, pieceCheck, rollsByType, rollingTypes, authoredNoTarget,
 } from '../src/verify.mjs';
 import { readDump, toLoadout, listCharacters, fromSnapshot, classFromSnapshot, rankGap, unreadNamed } from '../src/inventory.mjs';
-import { skillNameOf } from '../src/skills.mjs';
 import { requireGame, requireBoot } from '../src/lib/game.mjs';
 import { readHlb } from '../src/lib/hl.mjs';
 import { steamState } from '../src/lib/steam.mjs';
 import { acquisitionRecord, acquisitionPrint, acquisitionPrintOf, referenceSheets, ACQUISITION_VERSION } from '../src/sources.mjs';
-import { loadCdb, Cdb } from '../src/cdb.mjs';
+import { loadCdb, Cdb, skillName as ruleName, skillNameOrNull, skillNameGaps, NAME_GAP_NOTES } from '../src/cdb.mjs';
+import { owedMeasurements, owedWhy } from '../src/claims.mjs';
 import { unreadCitations, neverRecordedBodies, unreadRecord, acceptedUnread, acceptedDiffers } from '../src/drift.mjs';
 import {
   buildFingerprint, diffFingerprints, resolveCitations, workList, loadFingerprint, fingerprintPath,
@@ -1968,7 +1968,7 @@ function sweepWeaponPairs(s, args, top) {
   const ranked = [...grid.entries()]
     .map(([k, v]) => ({ main: k.split('|')[0], ars: k.split('|')[1] || null, ...v }))
     .sort((a, b) => b.dps - a.dps);
-  const skillName = (x) => skillNameOf(s.engine.cdb.byId('skill'), x) ?? x;
+  const skillName = (x) => ruleName(s.engine.cdb, x);
   console.log('\n' + f.bold('BEST PAIRINGS'));
   console.log(f.table([s.goal.toUpperCase(), 'MAIN HAND', 'MAIN SKILLS', 'ARSENAL', 'ARSENAL SKILLS', 'CLASS SKILLS'],
     ranked.slice(0, 12).map((r) => [
@@ -2601,7 +2601,7 @@ const commands = {
       const held = new Set(ev.rotation.active.map((a) => a.prof.id));
       const gone = [...new Set(s.savedRotation.apl.entries.map((e) => e.skill))].filter((id) => !held.has(id));
       if (gone.length) {
-        const nameOf = (id) => skillNameOf(s.engine.cdb.byId('skill'), id) ?? id;
+        const nameOf = (id) => ruleName(s.engine.cdb, id);
         rotationGone = `the rotation saved in ${s.savedRotation.path} is NOT played: it presses ${gone.map(nameOf).join(', ')}, `
           + `which this build does not hold (a --pin or a --skills changed the kit it was written for). The derived order is played instead; `
           + `--rotation-file ${s.savedRotation.path} plays the saved list as it is, skipping those lines.`;
@@ -3848,7 +3848,7 @@ const commands = {
       goal: s.goal, weights: s.weights, target, rank: s.rank, mix: s.mix,
       ref: s.engine.evaluate(loadout, { target, rank: s.rank, mix: s.mix, goal: simGoalOf(s) }),
     });
-    const skillName = (x) => skillNameOf(s.engine.cdb.byId('skill'), x) ?? x;
+    const skillName = (x) => ruleName(s.engine.cdb, x);
 
     const kitSearch = (policy) => optimize(s.engine, {
       loadout, ...pins, goal: s.goal, weights: s.weights, target,
@@ -3950,7 +3950,7 @@ const commands = {
     console.log(f.table(['  #', 'SKILL', 'WHEN', 'PER CAST', 'EVERY'],
       best.apl.entries.map((e, i) => {
         const line = finalEv.throughput.lines.find((l) => l.id === e.skill);
-        return [`  ${i + 1}`, skillName(e.skill),
+        return [`  ${i + 1}`, ruleName(e.skill),
           condLabel(e.cond, skillName) || f.dim('always'),
           line ? (line.perCast.damage + line.perCast.heal + line.perCast.shield).toFixed(1) : f.dim('-'),
           line ? line.interval.toFixed(2) + 's' : f.dim('never')];
@@ -4086,7 +4086,7 @@ const commands = {
         + f.dim(`  - a fresh search at each corner, kit held fixed, ${fights} fights in `
           + `${((Date.now() - t1) / 1000).toFixed(1)}s`));
       const sig = (apl) => apl.entries
-        .map((e) => skillName(e.skill) + (e.cond.kind === 'always' ? '' : `[${condLabel(e.cond, skillName)}]`))
+        .map((e) => ruleName(e.skill) + (e.cond.kind === 'always' ? '' : `[${condLabel(e.cond, skillName)}]`))
         .join(' > ');
       console.log(f.table(['  CORNER', 'DERIVED', 'SEARCHED', 'GAIN', 'THE ROTATION IT WANTS'],
         corners.map((p) => {
@@ -4357,7 +4357,7 @@ const commands = {
         ? [f.warn('-'), '', r.name, '', '', '', f.warn(r.error), '', r.source]
         : [r.score.toFixed(1), best > 0 ? ((r.score / best - 1) * 100).toFixed(1) + '%' : '',
           r.name, r.type, String(r.chain), r.slots,
-          r.skills.map((x) => skillNameOf(s.engine.cdb.byId('skill'), x) ?? x).join(', '),
+          r.skills.map((x) => ruleName(s.engine.cdb, x)).join(', '),
           r.gaps.length ? f.warn(String(r.gaps.length)) : '', r.source])),
       { align: ['r', 'r'] }));
 
@@ -4369,13 +4369,13 @@ const commands = {
       console.log('\n' + f.bold(`NOT SCORED (${gaps.size})`) + f.dim(' - what these weapons declare that the model cannot price'));
       const named = new Map();
       for (const id of gaps.keys()) {
-        const nm = skillNameOf(s.engine.cdb.byId('skill'), id) ?? id;
+        const nm = ruleName(s.engine.cdb, id);
         named.set(nm, (named.get(nm) ?? 0) + 1);
       }
       for (const [id, why] of gaps) {
         // Five weapon types share the name "Weapon Upgraded" and they are five
         // different rows, so the id goes in wherever the name does not identify.
-        const nm = skillNameOf(s.engine.cdb.byId('skill'), id) ?? id;
+        const nm = ruleName(s.engine.cdb, id);
         const label = named.get(nm) > 1 || nm === id ? `${nm} (${id})` : nm;
         console.log(`  ${label}  ${f.dim(why)}`);
       }
@@ -5616,6 +5616,46 @@ const commands = {
     // The bytecode holds a priced target's known-inert attributes to the
     // functions that resolve a hit on it (null: it could not be read).
     const work = workList(diff, cdb, { srcDir, roots, oldCdb, bytecode: code });
+    // A skill name the game's text rule leaves at the row's id (cdb.mjs
+    // `skillNameGaps`): a template the row hash calls cosmetic, and that every
+    // name the bench prints for the row stands on. The ones the accepted rows
+    // already left there are not new work. A build whose sheets the names
+    // cannot be read off says so, and the report goes on. A name that leads
+    // round in a circle, or waits on a live item, is no model work
+    // (NAME_GAP_NOTES): it is a note, and the bench already prints the id.
+    try {
+      const had = new Set(oldCdb ? skillNameGaps(oldCdb).map((g) => g.id) : []);
+      for (const g of skillNameGaps(cdb).filter((x) => !had.has(x.id))) {
+        work.push(NAME_GAP_NOTES.has(g.cause)
+          ? { needs: 'none', kind: 'skill-name-unfilled', id: g.id,
+            why: `its name ${JSON.stringify(g.raw)} prints as its id: ${g.why} - ${g.cause === 'cycle'
+              ? 'the rows name each other round in a circle, which the client\'s own rule leaves unfilled too; nothing to model unless a row changes'
+              : 'only a live item fills it, and where none is known the bench prints the id'}` }
+          : { needs: 'model', kind: 'skill-name-unfilled', id: g.id,
+            why: `its name ${JSON.stringify(g.raw)} prints as its id: ${g.why} - read the row (--row skill:${g.id}) and the client's $HText.skill before a name is trusted` });
+      }
+    } catch (e) {
+      console.log(f.warn(`  the skill names cannot be read on this install (${e.message.split('\n')[0]}), so which of them print as their id is not listed`));
+    }
+    // The audit's verified rows, and the RATE entry, that rest on a
+    // measurement of another build (claims.mjs): each is owed a session on
+    // this one, with the row's own sentence for how it is settled, worded by
+    // its KIND (owedWhy). The id is the entry's own key, the same on every
+    // build - its WHAT counts things off the install, so it moves with the
+    // data - and the WHAT is said in the item. The audit is the engine's; a
+    // build the engine cannot be built on says so instead. A measurement is
+    // of one build, so each item's premise is the build's identity - the
+    // data.cdb and hlboot.dat hashes the fingerprint records - and a ledger
+    // that keeps it raises it again on every build.
+    try {
+      const engineHere = createEngine({ quiet: true, game });
+      for (const o of owedMeasurements(engineHere, { repoRoot })) {
+        work.push({ needs: 'in-game', kind: 'measurement-owed', id: o.key ?? o.what, what: o.what, why: owedWhy(o),
+          premise: [['build', 'cdbSha'], ['build', 'bootSha']] });
+      }
+    } catch (e) {
+      console.log(f.warn(`  the audit cannot be built on this install (${e.message.split('\n')[0]}), so which of its measured rows are owed is not listed - every one of them is`));
+    }
     const needsGame = work.filter((w) => w.needs === 'in-game');
     const needsSheet = work.filter((w) => w.needs === 'sheet');
     const needsModel = work.filter((w) => w.needs === 'model');
@@ -5661,10 +5701,21 @@ const commands = {
     // line above names every gate, merchant's list and level that moved.)
     const lead = (w) => (w.kind === 'schema-uncompared' || w.kind === 'target-reader-failed' ? -1 : w.kind.startsWith('schema-') ? 0 : /^(prefabs?|acquisition)-/.test(w.kind) ? 1 : 2);
     const modelOrdered = [...needsModel].sort((a, b) => lead(a) - lead(b));
-    // The in-game bucket: the targets every session is measured on first,
-    // then what a player summons, then the rest.
+    // The measurements the audit owes this build are in-game work, not rows
+    // that moved: a block of their own, first, with their count. Added after
+    // the drift's in-game items, they fell past the cap and printed nowhere
+    // but in --json. The count is of rows, each with its own way to settle
+    // it; how many sessions play them is not this report's to say (many rest
+    // on one capture, and one session can settle several).
+    const measurementsOwed = needsGame.filter((w) => w.kind === 'measurement-owed');
+    if (measurementsOwed.length) {
+      console.log(f.bold(`  MEASUREMENTS OWED  ${measurementsOwed.length} audit rows are owed a measurement on this build - each says how to settle it (bench audit says why, row by row)`));
+      show(measurementsOwed);
+    }
+    // The rest of the in-game bucket: the targets every session is measured
+    // on first, then what a player summons, then the rest.
     const gameLead = (w) => (w.role === 'target' ? 0 : w.role === 'summon' ? 1 : 2);
-    const gameOrdered = [...needsGame].sort((a, b) => gameLead(a) - gameLead(b));
+    const gameOrdered = needsGame.filter((w) => w.kind !== 'measurement-owed').sort((a, b) => gameLead(a) - gameLead(b));
     show(gameOrdered); show(sheetOrdered, 10); show(modelOrdered, 20);
     const dev = work.filter((w) => / dev\/test row/.test(w.why));
     if (dev.length) console.log(f.warn(`  ${dev.length} rows read like dev/test rows: ${dev.map((w) => w.id).join(', ')}`));
@@ -6375,9 +6426,12 @@ const commands = {
         + `Known in this install: ${listCharacters(game).join(', ') || '(none)'}`);
     }
 
-    // Which log. The probe's file is rotated when the game is patched - the
-    // old one renamed beside it, a new one started at the next boot - so the
-    // default path may not exist yet, and an older log beside it is another
+    // Which log. The probe APPENDS to one file across builds, and opens every
+    // boot with a session row naming the hlboot.dat it ran on; the readers
+    // split a log by those rows (captureEra), so a window is judged by the
+    // build it was recorded on whatever file it sits in. A person may move an
+    // old log aside before a new build's first boot (nothing has to) - then
+    // the default path may not exist yet, and the log beside it is another
     // build's. Reading that one is a decision (--capture <file>), never a
     // fallback: the ledger below would wear the patch as a model error.
     const captureFile = resolveCapture(game, typeof args.flags.capture === 'string' ? args.flags.capture : null);
@@ -6750,7 +6804,7 @@ const commands = {
     {
       let pools = [];
       try { pools = engine.plan.pools(built.loadout); } catch { pools = []; }
-      const nameOf = (id) => skillNameOf(engine.cdb.byId('skill'), id) ?? id;
+      const nameOf = (id) => ruleName(engine.cdb, id);
       const count = (ids) => [...new Set(ids)].map((id) => {
         const n = ids.filter((x) => x === id).length;
         return `${nameOf(id)}${n > 1 ? ` x${n}` : ''}`;
@@ -7157,7 +7211,7 @@ const commands = {
       }) : null;
       if (got) {
         built.loadout.skills = { ...(built.loadout.skills ?? {}), [pool.key]: got.fill };
-        const nameOf = (id) => skillNameOf(engine.cdb.byId('skill'), id) ?? id;
+        const nameOf = (id) => ruleName(engine.cdb, id);
         const from = imported ? imported.path : buildSnap ? 'the snapshot' : 'the modkit dump';
         const rest = got.fill.slice(got.kept.length + got.slotted.length);
         poolFacts.push({
@@ -7186,7 +7240,7 @@ const commands = {
       if (pool && !named && !imported && !buildSnap) {
         built.gaps.push(`the ${pool.label} slotted are not in the dump - `
           + (got ? pressedSaid(lineOf('above the table'))
-            : `the model's default stands (${(built.loadout.skills?.[pool.key]?.length ? built.loadout.skills[pool.key] : engine.plan.defaultSelection(built.loadout)[pool.key] ?? []).map((id) => skillNameOf(engine.cdb.byId('skill'), id) ?? id).join(', ')}); `
+            : `the model's default stands (${(built.loadout.skills?.[pool.key]?.length ? built.loadout.skills[pool.key] : engine.plan.defaultSelection(built.loadout)[pool.key] ?? []).map((id) => ruleName(engine.cdb, id)).join(', ')}); `
               + `--skills ${pool.label.replace(/\s+/g, '')}=<a,b,...> names it`));
       }
       // WHAT AN IMPORTED SHEET SAID OF THE BAR, said again by what verify did
@@ -7722,7 +7776,7 @@ const commands = {
       }
       const rowsIn = cmp.rows.filter((r) => r.status === 'CARRIED-IN');
       if (rowsIn.length && windows[0].from != null) {
-        const nameOf = (id) => skillNameOf(engine.cdb.byId('skill'), id) ?? id;
+        const nameOf = (id) => ruleName(engine.cdb, id);
         const state = await openingState(capturePath, { source: character, at: windows[0].from, wearers: cap.instances });
         const ago = (ts) => `${((windows[0].from - ts) / 1000).toFixed(1)}s`;
         opening = {
@@ -7840,7 +7894,7 @@ const commands = {
     const pricedLabel = ev.target?.name ?? verifyTarget?.name ?? null;
     // What the held chain priced as down (engine.mjs marks each row).
     const heldDown = (ev.buffs ?? []).filter((b) => b.heldDown)
-      .map((b) => ({ status: b.status, name: b.name ?? skillNameOf(engine.cdb.byId('skill'), b.status) ?? b.status, from: b.from }));
+      .map((b) => ({ status: b.status, name: b.name ?? ruleName(engine.cdb, b.status), from: b.from }));
     // WHAT THIS BUILD HOLDS THAT A HIT CAN FIND IN TWO STATES, as far as the
     // model itself knows - for the closing paragraph, which used to call a
     // per-hit disagreement "a formula error and nothing else" over a Mage
@@ -7863,7 +7917,7 @@ const commands = {
     // Only what the ledger has a row for is named.
     const stateMixes = [];
     {
-      const nameOf = (id) => skillNameOf(engine.cdb.byId('skill'), id) ?? id;
+      const nameOf = (id) => ruleName(engine.cdb, id);
       const inLedger = new Set(cmp.rows.filter((r) => (r.liveHits ?? 0) > 0).map((r) => r.id));
       const linesOf = (id) => (ev.throughput?.lines ?? []).filter((l) => l.id === id || String(l.id).startsWith(`${id}#`));
       for (const u of ev.throughput?.useRiders ?? []) {
@@ -8030,7 +8084,7 @@ const commands = {
       try { parts = (await stretches(capturePath, { source: character, target: wantArchetype, windows, gapMs: GAP_MS })).stretches; } catch { parts = []; }
       const pressing = parts.filter((x) => Object.keys(x.pressed).length);
       if (parts.length > 1 && pressing.length) {
-        const nameOf = (id) => skillNameOf(engine.cdb.byId('skill'), id) ?? id;
+        const nameOf = (id) => ruleName(engine.cdb, id);
         const buffCasts = new Set((ev.buffs ?? []).filter((b) => b.duration > 0 && b.trigger?.on === 'cast').map((b) => b.from));
         const partial = [...pressed].filter((id) => buffCasts.has(id))
           .map((id) => ({ skill: id, name: nameOf(id), stretches: pressing.filter((x) => x.pressed[id]).length }))
@@ -8072,7 +8126,7 @@ const commands = {
           got = await statusHits(capturePath, { source: character, target: wantArchetype, windows,
             groups: Object.fromEntries(held.map((b) => [b.status, [b.status, ...(b.twins ?? [])]])) });
         } catch { got = null; }
-        const nameOf = (id) => skillNameOf(engine.cdb.byId('skill'), id) ?? id;
+        const nameOf = (id) => ruleName(engine.cdb, id);
         if (got?.hits > 0) {
           selfBuffFacts = held.map((b) => ({
             status: b.status, name: nameOf(b.status) === b.status ? (b.name ?? b.status) : nameOf(b.status),
@@ -8100,7 +8154,7 @@ const commands = {
     // gives the share of the window's hits it stood at, and its lives).
     const winFacts = ev.throughput?.selfWindow ?? null;
     const winNote = winFacts ? (() => {
-      const nm = (id) => skillNameOf(engine.cdb.byId('skill'), id) ?? id;
+      const nm = (id) => ruleName(engine.cdb, id);
       const n1 = (x) => String(+x.toFixed(1));
       // The capture's own count of its applications (status_on and
       // status_refresh rows, `statusHits`), from the line above.
@@ -8525,7 +8579,7 @@ const commands = {
         + ` (otherwise ${Math.round(sideRead.was * 100)}%, ${sideRead.wasFrom === 'dummy' ? 'your share on a training dummy' : sideRead.wasFrom === 'other' ? 'your share off the dummy' : 'as given'}; --behind-fraction says another)`));
     }
     if (pointsRead) {
-      const p = pointsRead, nameOf = (id) => skillNameOf(engine.cdb.byId('skill'), id) ?? id;
+      const p = pointsRead, nameOf = (id) => ruleName(engine.cdb, id);
       console.log(f.dim(`${p.name}s: the probe writes none on a press. ${nameOf(p.by)} came up on ${p.plays.toLocaleString()} of the window's `
         + `${p.presses.toLocaleString()} ${nameOf(p.spender)} presses (${Math.round(p.chance * 100)}% a point), so they spent at least `
         + `${p.atLeast.toFixed(1)} a press on average${p.rate >= 0.999 ? ' - the most its roll can tell' : ''}; `
@@ -8544,7 +8598,7 @@ const commands = {
         + (perInstance.awayPresses || perInstance.awaySwings ? `; ${perInstance.awayPresses.toLocaleString()} presses and ${perInstance.awaySwings.toLocaleString()} link hits she made at its other units are played for her side alone, their damage and their statuses kept off the target` : '')
         + (perInstance.hookSteps ? `; ${perInstance.hookSteps.toLocaleString()} plays of a step from a hook the fight never raises (a kill) lay their statuses on the target where its rows say they struck it` : '')
         + (perInstance.health ? `, and ${(perInstance.health.below * 100).toFixed(0)}% of the time the target stood under `
-          + `${[...new Set(perInstance.health.cuts.map((c) => `${+(c.threshold * 100).toFixed(2)}%`))].join(', ')} health (${[...new Set(perInstance.health.cuts.map((c) => skillNameOf(engine.cdb.byId('skill'), c.row) ?? c.row))].join(', ')}), `
+          + `${[...new Set(perInstance.health.cuts.map((c) => `${+(c.threshold * 100).toFixed(2)}%`))].join(', ')} health (${[...new Set(perInstance.health.cuts.map((c) => ruleName(engine.cdb, c.row)))].join(', ')}), `
           + 'read off the damage every source dealt it, the instance taken to die at its last row' : '')
         + (perInstance.asked ? ' (--boss-fight)' : ` - ${BOSS_FIGHT.why}`)
         + '; --boss-fight free prices one fight of the median time in play on one instead'));
@@ -8555,7 +8609,7 @@ const commands = {
         + ' (--fight <s> says otherwise)'));
     }
     if (searchedOrder) {
-      const nameOf = (id) => skillNameOf(engine.cdb.byId('skill'), id) ?? id;
+      const nameOf = (id) => ruleName(engine.cdb, id);
       const order = searchedOrder.apl.entries.map((e) => nameOf(e.skill) + (condLabel(e.cond) ? ` if ${condLabel(e.cond)}` : '')).join(' > ');
       const scored = `${searchedOrder.score.toFixed(1)} a second against ${searchedOrder.free.toFixed(1)} pressing each whenever it is ready, `
         + `over ${SEARCH_TIMELINES} timelines (${searchedOrder.fights} fights, ${searchedOrder.seconds.toFixed(0)}s, ${searchedOrder.restarts} restart${searchedOrder.restarts === 1 ? '' : 's'})`;
@@ -8604,7 +8658,7 @@ const commands = {
         + (divergence.pressedLate ? `, ${divergence.pressedLate} landed >1s late` : '')));
       // Which skills they were, so each refusal can be traced to its row.
       const bySkill = (by) => Object.entries(by ?? {}).sort((a, b) => b[1] - a[1])
-        .map(([id, n]) => `${engine.cdb.byId('skill').get(id)?.texts?.name ?? id} (${id}) x${n}`).join(', ');
+        .map(([id, n]) => `${ruleName(engine.cdb, id)} (${id}) x${n}`).join(', ');
       if (divergence.notReady) console.log(f.dim(`  refused as not ready: ${bySkill(divergence.notReadyBy)}`));
       if (divergence.unknown) console.log(f.dim(`  outside the model's rotation: ${bySkill(divergence.unknownBy)}`));
     }
@@ -9269,7 +9323,12 @@ const USAGE = `farever-bench ${VERSION} - a gear bench for Farever
                    folder, read by this reader) or a record
                    \`bench shops --json\` saved on it (with no --branch); the
                    rest of the report stays the stored side's
-  bench audit      every assumption and gap in the model
+  bench audit      every assumption and gap in the model; a verified row, or
+                   any row that carries a measurement, that does not stand on
+                   this install - measured on another build, read on code that
+                   differs here from the accepted build's, or read on code
+                   nothing could re-check here - is marked * and says which
+                   first
   bench import     what a character sheet or a combat log says, as the bench
                    reads it: kept, dropped and why (--check for an
                    exporter's tests). Every command that builds takes a
@@ -9381,8 +9440,10 @@ const USAGE = `farever-bench ${VERSION} - a gear bench for Farever
                    conduit fires until Spark comes back.
                    --capture <file> reads another log than the live
                    hlx/logs/bench-probe.csv (a bare name is looked up in that
-                   folder): the probe starts a new log with each build, and
-                   the ledger says which build its window was recorded on.
+                   folder): the probe appends every boot to one log, each
+                   opened by a session row naming its build's hlboot.dat,
+                   and the ledger says which build its window was recorded
+                   on.
                    --dump builds the character from the modkit's inventory
                    dump even when the capture holds a snapshot of it.
                    --target <unit> picks the capture rows (hits on that
@@ -9666,9 +9727,9 @@ Common flags
   --no-mastery            drop the unverified mastery multipliers
   --tick-source <s>       instigator | carrier   (default instigator)
                           whose Fervor, mastery and crit a status tick takes:
-                          the unit that applied it (read on this build, not
-                          yet measured) or the unit wearing it (the rule the
-                          previous build measured)
+                          the unit that applied it (read on build 25782799,
+                          measured on one foe-worn poison on 2026-10-13) or
+                          the unit wearing it (the 2026-08-11 build's rule)
   --chain-persists        let the base-attack chain hold its place through a
                           skill cast (reported from play: it does not)
   --behind-fraction <f>   0..1   (default ${BEHIND_SHARE.dummy.share} on a dummy, ${BEHIND_SHARE.other.share} elsewhere)

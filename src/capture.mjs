@@ -155,13 +155,15 @@ function loggedLevels(tally, matched) {
 }
 
 // --- which file ------------------------------------------------------------
-// The probe appends to ONE file, <game>/hlx/logs/bench-probe.csv, and a log is
-// only evidence about the build it was recorded on. So the file is rotated
-// when the game is patched: the old one is renamed beside it (the pre-patch
-// capture is bench-probe.2026-08-02_2026-08-29.build-2026-07-29.csv) and the
-// probe starts a new one at its next boot. Between those two moments the
-// default path does not exist at all, and right after it the file is a header
-// and a session row. Neither is an error; both have to be said.
+// The probe appends to ONE file, <game>/hlx/logs/bench-probe.csv, across
+// builds, and opens every boot with a session row naming the hlboot.dat it
+// ran on. A log is only evidence about the build it was recorded on, so the
+// readers split it by those rows (captureEra below). A person may move an old
+// log aside - the pre-patch capture is
+// bench-probe.2026-08-02_2026-08-29.build-2026-07-29.csv - and nothing has to:
+// then the default path does not exist until the probe's next boot, and right
+// after it the file is a header and a session row. Neither is an error; both
+// have to be said.
 export const CAPTURE_LOG = 'bench-probe.csv';
 
 export function captureLogDir(gameDir) {
@@ -185,7 +187,7 @@ export function listCaptures(gameDir) {
 }
 
 // The capture a command should read: the one it was told, else the live log.
-// A bare file name is looked up in the log folder too, so the rotated capture
+// A bare file name is looked up in the log folder too, so a log moved aside
 // can be named without its path. Never falls back to another file on its own:
 // an older log is another build's, and reading it has to be a decision.
 export function resolveCapture(gameDir, named = null) {
@@ -216,7 +218,8 @@ export function describeOtherCaptures(resolved, flag = '--capture') {
 export function describeMissingCapture(resolved, flag = '--capture') {
   return `no capture at ${resolved.path}\n`
     + (resolved.defaulted
-      ? 'The probe starts a new log with each build, and nothing has been recorded on this one yet.\n'
+      ? 'The probe appends every boot to this one file, each opened by a session row that names the hlboot.dat it ran on - '
+        + 'nothing has been recorded since it was started, or since a person last moved it aside.\n'
       : 'That file does not exist, here or in the install\'s hlx/logs folder.\n')
     + describeOtherCaptures(resolved, flag);
 }

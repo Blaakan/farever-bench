@@ -11,12 +11,13 @@
 // prints them next to the winner.
 // ---------------------------------------------------------------------------
 
-import { loadCdb } from './cdb.mjs';
+import { loadCdb, skillName, skillNameOf, skillNameOrNull } from './cdb.mjs';
+import { CAPTURE_2026_10, CAPTURE_2026_08, BY_HAND_2026_07, CAPTURE_2026_11_PTR } from './claims.mjs';
 import { buildContext, baseStats, auditModel } from './model.mjs';
 import { buildCatalog } from './catalog.mjs';
 import { buildCombat } from './damage.mjs';
 import { LANDER_WAYS, GIVE_BACK_FIGHTS } from './sim.mjs';
-import { buildSkillPlan, skillNameOf } from './skills.mjs';
+import { buildSkillPlan } from './skills.mjs';
 import { buildTalentPlan } from './talents.mjs';
 import { buildProfiles } from './profiles.mjs';
 import { evaluate as evaluateLoadout, gearLayer, classOf, socketsOf } from './loadout.mjs';
@@ -420,7 +421,7 @@ export function createEngine({ game, assume = {}, fight = {}, quiet = false, cla
       // rotation alone, so an ultimate's slow and its knock stay out of it
       // and Overwhelming Tides counts what it counted.
       .concat(stackProcs.filter((sp) => sp.proc && sp.onHit?.length).map((sp) => ({
-        prof: { id: sp.skill, name: cdb.byId('skill').get(sp.skill)?.texts?.name ?? sp.skill, cooldown: 0 },
+        prof: { id: sp.skill, name: skillName(cdb, sp.skill), cooldown: 0 },
         cc: plan.crowdControlOf(sp.from, { rank, runes: ccRunes }).filter((c) => sp.onHit.includes(c.status)),
       })))
       .filter((e) => e.cc.length)
@@ -1121,7 +1122,7 @@ export function createEngine({ game, assume = {}, fight = {}, quiet = false, cla
       if (!x) stateHeld.set(b.status, (x = { ...b, affixes: [...(b.affixes ?? [])], stacks: 1, riders: [] }));
       return x;
     };
-    const rowName = (sid) => cdb.byId('skill').get(sid)?.texts?.name ?? sid;
+    const rowName = (sid) => skillName(cdb, sid);
     // (A state named as the nodes' texts name it - the root's name - not as
     // its own row's ::ref_name::, which links Ascendant Crusader.)
     const stName = (sid) => talents.stateName(sid);
@@ -1162,7 +1163,7 @@ export function createEngine({ game, assume = {}, fight = {}, quiet = false, cla
       for (const b of v.buffs) {
         const dep = b.trigger?.whileApplied ?? null;
         if (dep && !appliedInFight(dep)) {
-          talentOffGaps.push({ from: id, name: b.name, needsName: cdb.byId('skill').get(dep)?.texts?.name ?? dep });
+          talentOffGaps.push({ from: id, name: b.name, needsName: skillName(cdb, dep) });
           continue;
         }
         // (Only a trigger that is certain on every press: no roll, no guard
@@ -1233,14 +1234,14 @@ export function createEngine({ game, assume = {}, fight = {}, quiet = false, cla
           const buffType = (row?.props?.status?.types ?? []).some((x) => x.type === 'Buff');
           if (g.via !== 'step' || !stateHeld.has(g.on) || !(row?.duration > 0) || g.hitFilter == null || !buffType) continue;
           if (stateHeld.has(g.status)) continue;
-          const buff = heldState({ status: g.status, from: id, name: skillNameOf(cdb.byId('skill'), g.status) ?? g.status, duration: row.duration, affixes: [], to: 'Self', trigger: { on: 'gain-of', status: g.on } });
+          const buff = heldState({ status: g.status, from: id, name: skillName(cdb, g.status), duration: row.duration, affixes: [], to: 'Self', trigger: { on: 'gain-of', status: g.on } });
           stateBuffs.gains.push({ of: g.on, buff, from: id });
         }
       }
       for (const [id, rank] of held) {
         for (const c of plan.companionsOf(id, rank)) {
           const host = stateHeld.get(c.while);
-          const what = skillNameOf(cdb.byId('skill'), c.status) ?? c.status;
+          const what = skillName(cdb, c.status);
           if (!host) {
             stateGaps.push({ id, kind: 'off in this build', why: `${rowName(id)} holds ${what} only while ${stName(c.while)} stands, and nothing in this build puts that up` });
             continue;
@@ -1653,8 +1654,8 @@ export function createEngine({ game, assume = {}, fight = {}, quiet = false, cla
         const label = attrs.get(atb)?.name ?? atb;
         return ctx.affix.kindOf(a.ref) === 'addRatio' ? `+${+((a.val ?? 0) * 100).toFixed(2)}% ${label}` : `+${+(a.val ?? 0).toFixed(2)} ${label}`;
       }).join(', ');
-      const fromName = skillNameOf(row, b.from);
-      const shown = skillNameOf(row, b.status);
+      const fromName = skillNameOrNull(cdb, b.from);
+      const shown = skillNameOrNull(cdb, b.status);
       return {
         status: b.status, from: b.from,
         name: shown && shown !== fromName ? shown
@@ -2178,22 +2179,21 @@ export function createEngine({ game, assume = {}, fight = {}, quiet = false, cla
       // reads - an active line, its presses counted - and priced after it
       // otherwise.)
       const line = tp.lines.find((l) => l.source === sp.from && (l.postHoc || (l.kind === 'active' && l.id === sp.skill)));
-      const row = cdb.byId('skill').get(sp.from);
       const share = Math.max(0, Math.min(1, assumeAll.pickupShare ?? 1));
       const spot = sp.drop.from != null && sp.drop.to != null ? `, ${sp.drop.from} to ${sp.drop.to} units from you` : '';
       const stays = sp.drop.lasts != null ? `, and lies there ${sp.drop.lasts}s` : '';
       const casts = line?.kind === 'active' ? Math.round(line.casts ?? 0) : line && line.interval > 0 ? Math.round(tp.elapsed / line.interval) : 0;
       extraGaps.push({
-        id: sp.from, name: row?.texts?.name ?? sp.from, source: 'script', kind: 'assumption',
+        id: sp.from, name: skillName(cdb, sp.from), source: 'script', kind: 'assumption',
         // What the build's short form prints: the input, its flag, its size.
         input: {
           flag: '--pickups', value: share,
-          says: `${line?.name ?? row?.texts?.name ?? sp.from} is `
+          says: `${line?.name ?? skillName(cdb, sp.from)} is `
             + (line ? `${(line.total.damage / tp.elapsed).toFixed(1)} dps (${casts} cast${casts === 1 ? '' : 's'})` : 'nothing')
             + ` on walking into ${share === 1 ? `every ${sp.drop.step.toLowerCase()}` : `${Math.round(share * 100)}% of the ${sp.drop.step.toLowerCase()}s`} `
             + `its passive drops - --pickups <0..1> states the share you collect`,
         },
-        why: `${row?.texts?.name ?? sp.from} is armed by ${sp.cap} pickups, and the passive drops one every ${sp.drop.every}s of combat at a `
+        why: `${skillName(cdb, sp.from)} is armed by ${sp.cap} pickups, and the passive drops one every ${sp.drop.every}s of combat at a `
           + `random spot${spot}${stays}. Whether you reach it is not in the data: this fight takes `
           + `${share === 1 ? 'every one as collected the moment it lands' : `${Math.round(share * 100)}% of them as collected`} `
           + `(--pickups ${share}) and bills no step toward it`
@@ -2211,7 +2211,7 @@ export function createEngine({ game, assume = {}, fight = {}, quiet = false, cla
     // type) - so any other count is said too.
     for (const sp of stackProcs) {
       if (!sp.proc) continue;
-      const ult = cdb.byId('skill').get(sp.skill)?.texts?.name ?? sp.skill;
+      const ult = skillName(cdb, sp.skill);
       const held = sp.slot ? rot.active.filter((x) => x.prof?.type === sp.slot).length : 0;
       const slotWhy = sp.slotUnread
         ? `which slot is not read on this build (${sp.slotUnread}) - so the fight presses that slot's own skill meanwhile as well, and the build reads high by those presses`
@@ -2336,7 +2336,7 @@ export function createEngine({ game, assume = {}, fight = {}, quiet = false, cla
       ...(rot.passive ?? [])].flatMap((e) => [e.prof.id, e.via]).filter(Boolean));
     const summonSources = [...new Set((rot.summons ?? []).flatMap((sp) => [sp.from, sp.host]))]
       .filter((id) => id && !gapAsked.has(id))
-      .map((id) => ({ prof: { id, name: cdb.byId('skill').get(id)?.texts?.name ?? id }, summonOnly: true }));
+      .map((id) => ({ prof: { id, name: skillName(cdb, id) }, summonOnly: true }));
     for (const e of [...(rot.filler ?? []), ...(rot.active ?? []), ...(rot.triggered ?? []),
       ...(rot.passive ?? []), ...summonSources]) {
       // ...and the HOST of a grafted entry, not only the row that was grafted.
@@ -2380,7 +2380,7 @@ export function createEngine({ game, assume = {}, fight = {}, quiet = false, cla
         if (petRider) {
           const { pr } = petRider;
           const stRow = cdb.byId('skill').get(pr.needsStatus);
-          const stName = stRow?.texts?.name ? `${stRow.texts.name} (${pr.needsStatus})` : pr.needsStatus;
+          const stName = stRow && skillNameOf(cdb, pr.needsStatus).resolved ? `${skillName(cdb, pr.needsStatus)} (${pr.needsStatus})` : pr.needsStatus;
           const live = pr.appliers.filter((a) => a.live);
           const gated = pr.appliers.filter((a) => !a.live && a.minRank != null);
           extraGaps.push({
@@ -2550,7 +2550,7 @@ export function createEngine({ game, assume = {}, fight = {}, quiet = false, cla
       const want = Math.max(1, evalOpts.targets ?? 1);
       const on = nt.op === '>=' ? want >= nt.n : nt.op === '>' ? want > nt.n : want === nt.n;
       if (on) continue;
-      const name = cdb.byId('skill').get(mu.host)?.texts?.name ?? mu.host;
+      const name = skillName(cdb, mu.host);
       extraGaps.push({
         id: mu.host, name, source: 'script', kind: 'off at this target count',
         why: `${name} is scored, and one clause of its script is READ and worth zero here: ${mu.why}. `
@@ -2698,9 +2698,8 @@ export function createEngine({ game, assume = {}, fight = {}, quiet = false, cla
     // priced, and never spent is not the same as scored.
     for (const w of rot.wsRiders ?? []) {
       if (!(w.armedBy instanceof Set)) continue;
-      const row = cdb.byId('skill').get(w.from);
-      const name = row?.texts?.name ?? w.from;
-      const watched = cdb.byId('skill').get(w.watches)?.texts?.name ?? w.watches;
+      const name = skillName(cdb, w.from);
+      const watched = skillName(cdb, w.watches);
       if (!w.armedBy.size && w.watches) {
         offInBuild(w.from, name, `its next-weapon-skill bonus is armed by applying ${watched}, and `
           + 'nothing this build presses applies it'
@@ -2722,14 +2721,13 @@ export function createEngine({ game, assume = {}, fight = {}, quiet = false, cla
     // the stacks, their life, the projectile's row - sim.mjs); this is the
     // sentence for a shape it does not.
     for (const w of rot.wsRiders ?? []) {
-      const name = cdb.byId('skill').get(w.from)?.texts?.name ?? w.from;
+      const name = skillName(cdb, w.from);
       if (w.otherSpend && !w.otherSpend.prof) {
-        const st = cdb.byId('skill').get(w.status);
-        const stName = st?.texts?.name ? `${st.texts.name} (${w.status})` : w.status;
+        const stName = skillNameOf(cdb, w.status).resolved ? `${skillName(cdb, w.status)} (${w.status})` : w.status;
         const formula = w.otherSpend.hits.map((h) => h.scaling.map((x) => `${x.ratio} x ${x.atb}`).join(' + ')
           + (h.affinity ? ` ${h.affinity}` : '')).join('; ');
         extraGaps.push({
-          id: w.status, name: st?.texts?.name ?? w.status, source: 'script', kind: 'rider not read',
+          id: w.status, name: skillName(cdb, w.status), source: 'script', kind: 'rider not read',
           why: `${stName}, which ${name} puts on you, is scored for the +${Math.round(w.amount * 100)}% the next `
             + 'weapon skill takes and not for its other spender: using your signature skill while it stands fires '
             + `the stacks it holds (one a ${name}, up to ${w.otherSpend.cap}) as projectiles of ${formula} each, and `
@@ -3161,7 +3159,7 @@ export function createEngine({ game, assume = {}, fight = {}, quiet = false, cla
            'TWO PRESSES THAT BOTH PAY: priority order ranks a press by what it deals per second of its hold - ' +
            'its whole cast bar, also for a cast a proc made instant - and weighs nothing of what a long ' +
            'channel holds back from a short cooldown behind it. FOUND 2026-11-24 on game build 26790459\'s ' +
-           'data, which every figure here is taken on (not the accepted build\'s), on Radiance at weapon rank ' +
+           'data, which every figure here is taken on (not build 25959898\'s, the one the model was accepted on), on Radiance at weapon rank ' +
            '3, level 25, on the dummy: Blazing Beam\'s Blast priced under the slow it lands lifts the beam (a ' +
            '3.28 s hold) above Pyroclasm (1.52 s, though a proc made 11 of its 18 casts instant in the ' +
            'six-piece Overwhelming Tides build below), which then lands fewer casts; against a target that ' +
@@ -3200,7 +3198,7 @@ export function createEngine({ game, assume = {}, fight = {}, quiet = false, cla
           }
         }
         const rowsOf = (list) => [...new Set(list)];
-        const names = (list) => rowsOf(list).map((s) => skillNameOf(cdb.byId('skill'), s.id) ?? s.id).join(', ');
+        const names = (list) => rowsOf(list).map((s) => skillName(cdb, s.id)).join(', ');
         return `${sites.target.length} script clauses in ${rowsOf(sites.target).length} rows compare the TARGET's healthRatio against a `
           + `threshold of their row (${names(sites.target)}). None of that is live state this reader has to guess at: which phase of a fight `
           + 'you are asking about is an input, the same standing --targets has. So --target-health states '
@@ -3289,8 +3287,10 @@ export function createEngine({ game, assume = {}, fight = {}, quiet = false, cla
       what: opts.assume.chainResets
         ? 'the base-attack chain drops after ComboWindow (0.6s) without an attack'
         : 'the base-attack chain holds its place through anything (--chain-persists)',
+      key: 'combo-window',
+      measured: [{ ...CAPTURE_2026_08, capture: 'the 2026-08-02 v2 capture\'s basic-chain casts', quote: 'The 2026-08-02 v2 capture predicts' }],
       why: 'Read from ent.Hero.getNextAttackSkill@7811 (ops 41-52: the last used basic\'s stopTime ' +
-           'against Const.Hero.ComboWindow, asked when the next attack is requested; the accepted build ' +
+           'against Const.Hero.ComboWindow, asked when the next attack is requested; the 2026-08-11 build ' +
            'kept the same test in a function of its own and reset a counter from Hero.update, neither ' +
            'of which exists any more): ONE CUMULATIVE CLOCK, from the END ' +
            'of the last completed basic to the START of the next, never refreshed by a skill ending - ' +
@@ -3307,11 +3307,14 @@ export function createEngine({ game, assume = {}, fight = {}, quiet = false, cla
     {
       severity: 'verified',
       what: 'the base-attack chain is the weapon\'s own swing rows and its finisher - no padding - read, and measured on build 25782799',
+      key: 'chain-own-rows',
+      measured: [{ ...CAPTURE_2026_08, history: true, capture: 'the pre-patch capture\'s chains, the old client padding them', quote: 'MEASURED BEFORE THE PATCH' },
+        { ...CAPTURE_2026_10, capture: 'the 2026-10-13 capture: other players\' chains on Flame of Argol and Twin Pillars of Justice', quote: 'MEASURED AFTER THE PATCH' }],
       why: 'READ on build 25782799: ent.Hero.getNextAttackSkill@7811 ops 64-89 return the finisher once ' +
            'the last used basic is the last entry of attackSkills, else the next entry; ' +
            'ent.Hero.updateSkillCache@7812 ops 49-62 fill attackSkills with the hero\'s skills of type ' +
            'Attack..Attack4 whose originItem is the active weapon. moveSet.comboLength, which the ' +
-           'accepted build\'s Hero.attack reset its counter against, has NO reader left - its accessor ' +
+           '2026-08-11 build\'s Hero.attack reset its counter against, has NO reader left - its accessor ' +
            'get_comboLength@17283 has no caller - and ent.Hero.attack@7840 no longer touches the moveSet. ' +
            'So a weapon whose item row lists fewer swings than its moveSet says swings exactly what it ' +
            'lists: Flame of Argol one swing and Searing Furnace (the column says 4), Twin Pillars of ' +
@@ -3440,7 +3443,7 @@ export function createEngine({ game, assume = {}, fight = {}, quiet = false, cla
            'Sunlight\'s damage hands Purging Strikes\' status out again mid-press; why that costs the ' +
            'other bolts their play is not read, so a rider whose status another rider\'s fire has just ' +
            '(re)applied on the press is priced for ONE hit of it - a floor on those presses, where four ' +
-           'would be the over-read. (2) The chain is real: on the accepted build, when Brutal Frenzy ' +
+           'would be the over-read. (2) The chain is real: on the 2026-08-11 build, when Brutal Frenzy ' +
            'rolled 15% on every attack, 54 of the 411 presses with one bonus hit show a second (13%, ' +
            'the roll\'s own share). (3) A PROJECTILE finisher raises onInflictHit more than once a bolt: ' +
            'Lifestealing on Castigate\'s four bolts shows 5.8 rows a press on the target (397 presses, ' +
@@ -3493,6 +3496,8 @@ export function createEngine({ game, assume = {}, fight = {}, quiet = false, cla
     },
     {
       severity: 'verified',
+      key: 'sub-skill-chain-press',
+      measured: [{ ...CAPTURE_2026_11_PTR, capture: 'Emsay\'s Snow Dance presses on a training dummy, 2026-11-28 (probe v14)', quote: 'MEASURED 2026-11-28 (Emsay, probe v14, a training dummy)' }],
       what: 'a key handed down a chain of sub-skills is a press a link, each opened by the press before it for the life of the status that press lays, and the parent\'s cooldown runs from its own press',
       why: 'READ on build 26954612: the key presses its effective skill (client.UnitController.updateSkillInput op 17, ' +
            'Skill.getEffectiveSkill@16759), which asks the script\'s getOverrideSkill first; Snow Dance\'s answers ' +
@@ -3545,6 +3550,8 @@ export function createEngine({ game, assume = {}, fight = {}, quiet = false, cla
     },
     {
       severity: 'verified',
+      key: 'arsenal-weapon-power',
+      measured: [{ ...CAPTURE_2026_11_PTR, capture: 'Emsay\'s Snow Dance and Snowballs behind Winterwaker, 2026-11-28 (probe v14)', quote: 'MEASURED 2026-11-28 (Emsay: Winterwaker, Wizard, in the hand' }],
       what: 'an arsenal weapon\'s skills read their own weapon\'s WeaponPower: its flat and the mean of its own aptitudes\' attributes',
       why: 'READ on build 26954612: getStepEffectVal@3848 ops 64-106 hand getStepEffectScaling@3850 the skill\'s ' +
            'getSourceItem@12037 - its originItem, which Weapon.applySkills@47031 sets to the weapon that grants it ' +
@@ -3772,6 +3779,8 @@ export function createEngine({ game, assume = {}, fight = {}, quiet = false, cla
     {
       severity: 'verified',
       what: 'a cast costs only its own authored duration - no global recovery window',
+      key: 'no-global-recovery',
+      measured: [{ ...BY_HAND_2026_07, on: '2026-08-01', capture: 'ten Judgement chains timed by hand in game', quote: 'The stopwatch agreed first' }],
       why: 'Read from the bytecode: Skill_RecoveryTime\'s only reader is Foe.getSkillRecoveryTime@7043, ' +
            'whose only callers are foe AI (onUseSkillEnd, canAutoPickSkill), and the once-unplaced bare ' +
            '`recoveryTime` symbols resolve to the skill sheet\'s aiProps column - foe-AI data plumbing. ' +
@@ -3793,6 +3802,8 @@ export function createEngine({ game, assume = {}, fight = {}, quiet = false, cla
       return {
         severity: 'verified',
         what: 'a WEAPON and a piece of WORN ARMOUR are generated - each stands at the drop\'s level, its row\'s level being a floor - and only a weapon rolls its rarity',
+        key: 'generated-gear-level',
+        measured: [{ ...CAPTURE_2026_10, capture: 'the 2026-10-13 capture: snap_gear of four level-25 characters', quote: 'MEASURED 2026-10-13, snap_gear of four level-25 characters' }],
         why: 'The rule is catalog.mjs effectiveLevel. An unpinned weapon (everything under MainhandWeapon or ' +
              'OffhandWeapon in the itemType tree) and an unpinned piece of the eight worn-armour types that is ' +
              'not world loot stand at ' +
@@ -3888,6 +3899,7 @@ export function createEngine({ game, assume = {}, fight = {}, quiet = false, cla
     {
       severity: 'verified',
       what: 'a `Mono` step never cleaves, whatever area it carries',
+      key: 'mono-never-cleaves', measured: [],
       why: 'Read from AreaStep.areaHit@6077 (SkillStep.hx:1998-2071 on build 25959898): hitCount starts at -1 for ' +
            'unlimited, `if (inf.type == Mono) hitCount = 1`, and the priority hit DECREMENTS it before ' +
            'the `if (hitCount == 0) return null` at L2034-2035 (ops 84-87) - so the GameLayer.find shape query at op 154 ' +
@@ -3919,6 +3931,8 @@ export function createEngine({ game, assume = {}, fight = {}, quiet = false, cla
     {
       severity: 'verified',
       what: 'the arsenal gives two skills and 40% of its stats, and nothing else',
+      key: 'arsenal-two-skills',
+      measured: [{ ...BY_HAND_2026_07, capture: 'one spear read in game in the main hand and in the arsenal', quote: 'The same spear reads' }],
       why: 'Confirmed in game: you do not swap to it. It contributes no base-attack chain and no combo ' +
            'attack, so the main hand supplies all of the filler; its two slotted skills and its discounted ' +
            'stats are its entire contribution. The same spear reads +36/+18/+15/+39/+39 in the main hand ' +
@@ -3938,7 +3952,7 @@ export function createEngine({ game, assume = {}, fight = {}, quiet = false, cla
       let memo = null;
       const rows = () => (memo ??= plan.stackProcsOf([...cdb.byId('skill').keys()], { rank: 3 })
         .filter((sp) => sp.on === 'timer' && sp.drop));
-      const nameOf = (id) => skillNameOf(cdb.byId('skill'), id) ?? id;
+      const nameOf = (id) => skillName(cdb, id);
       const carrier = (id) => cat.items.find((it) => (it.skills ?? []).includes(id))?.name ?? null;
       return {
         severity: 'assumption',
@@ -3998,7 +4012,7 @@ export function createEngine({ game, assume = {}, fight = {}, quiet = false, cla
     (() => {
       let memo = null;
       const rows = () => (memo ??= cdb.lines('skill').map((s) => ({ s, m: plan.lastFiredOf(s.id) })).filter((x) => x.m));
-      const nameOf = (id) => skillNameOf(cdb.byId('skill'), id) ?? id;
+      const nameOf = (id) => skillName(cdb, id);
       return {
         severity: 'assumption',
         get what() {
@@ -4072,7 +4086,7 @@ export function createEngine({ game, assume = {}, fight = {}, quiet = false, cla
           .filter((x) => x.mods.length);
         return { shaped, priced };
       })());
-      const nameOf = (id) => skillNameOf(cdb.byId('skill'), id) ?? id;
+      const nameOf = (id) => skillName(cdb, id);
       return {
         severity: 'assumption',
         get what() {
@@ -4199,7 +4213,7 @@ export function createEngine({ game, assume = {}, fight = {}, quiet = false, cla
       const sealsOnAttack = (() => {
         const row = cdb.byId('skill').get('Infusion_Crimson_Support');
         const sc = (row?.steps ?? []).find((s) => s.id === 'WrathDmg')?.effects?.[0]?.scaling;
-        return sc?.length === 1 ? { name: row.texts?.name ?? row.id, ratio: sc[0].ratio, atb: sc[0].atb } : null;
+        return sc?.length === 1 ? { name: skillName(cdb, row.id), ratio: sc[0].ratio, atb: sc[0].atb } : null;
       })();
       return [
         {
@@ -4295,7 +4309,7 @@ export function createEngine({ game, assume = {}, fight = {}, quiet = false, cla
           // when a row of this install has it and naming the rows that do.
           const withPart = (pick) => { const { reads } = I(); return reads.filter((r) => pick(r.fight)); };
           const names = (rs) => rs.map((r) => r.name).join(', ');
-          const skillName = (sid) => cdb.byId('skill').get(sid)?.texts?.name ?? sid;
+          const nameOfSkill = (sid) => skillName(cdb, sid);
           const entry = (pick, what, why) => ({
             severity: 'assumption',
             get what() { return what(withPart(pick)); },
@@ -4320,8 +4334,8 @@ export function createEngine({ game, assume = {}, fight = {}, quiet = false, cla
             return cdb.lines('skill')
               .filter((s) => usable.has(s.id) && (s.steps ?? []).some((st) => (st.effects ?? [])
                 .some((e) => e.sideEffects?.knockBack && !combat.knockForce(e.sideEffects.knockBack))))
-              .map((s) => s.texts?.name
-                ?? `${s.id} (${typeNames[s.type] ?? 'a skill'} of ${(carriedBy.get(s.id) ?? []).join(', ') || 'no item'})`);
+              .map((s) => (skillNameOf(cdb, s.id).resolved ? skillName(cdb, s.id)
+                : `${s.id} (${typeNames[s.type] ?? 'a skill'} of ${(carriedBy.get(s.id) ?? []).join(', ') || 'no item'})`));
           };
           // NoPushback: who carries it (flags merged down the inheritance, as
           // the game merges them) and which of this bench's named targets do.
@@ -4523,7 +4537,7 @@ export function createEngine({ game, assume = {}, fight = {}, quiet = false, cla
                   const sc = (cdb.byId('skill').get(r.id)?.steps ?? []).find((s) => s.id === forced[0])?.effects?.[0]?.scaling;
                   return sc?.length === 1 ? { id: forced[0], ratio: sc[0].ratio } : null;
                 })();
-                return `${r.name} holds ${wins.map((w) => `${skillName(w.key)} for ${w.duration}s after ${w.on === 'weapon-skill' ? 'a weapon skill' : 'a class skill'}`).join(' and ')} `
+                return `${r.name} holds ${wins.map((w) => `${nameOfSkill(w.key)} for ${w.duration}s after ${w.on === 'weapon-skill' ? 'a weapon skill' : 'a class skill'}`).join(' and ')} `
                   + '- each taken off by the press that puts the other on - and plays '
                   + riders.map((t) => t.prof.id.split('#')[1]).join(', ')
                   + ' inside them. READ: the toggle is onSkillProc, raised once per USE before the cast\'s hits '
