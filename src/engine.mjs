@@ -4248,6 +4248,8 @@ export function createEngine({ game, assume = {}, fight = {}, quiet = false, cla
           // hlboot.dat: on another build the same bodies run on that build's
           // item levels, which nothing has measured.
           severity: cdb.meta.bootSha === '5133f32393ca94ba401e0396fc067eff5a6d2a63e16b66c5bf8658c75ab8fa3c' ? 'verified' : 'assumption',
+          key: 'infusion-bonus-lit',
+          measured: [{ on: '2026-11-29', build: '26297974', capture: 'Emsey\'s snapshot of 2026-11-29 (bench-probe v16) and a tooltip read beside it', quote: 'MEASURED on build 26297974' }],
           what: 'an infused piece pays a bonus rating only while it is lit, and only when its roll is stated',
           get why() { const { perSlot, bonusValues } = I(); return 'Read: st.item.Gear.getInfusionBonusAffix@9767 = round(Item_InfusionBonusRatio x '
             + '$HItem.computeAtbScaling@21737 of the InfusionBonus row for the rolled stat, at the piece\'s own item '

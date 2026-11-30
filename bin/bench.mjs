@@ -3502,7 +3502,7 @@ const commands = {
         talentPoints: s.talentPoints, exclude: s.exclude, includeAll: !!args.flags['include-all'],
         rotation: s.policyApl ? { lines: s.policyApl.entries.length, sha: digest(s.policyApl) } : null,
         assume: o.assume,
-        fight: { seconds: o.fight, count: o.fights, targets: o.targets, targetHealth: o.targetHealth, lookahead: o.lookahead, seed: o.seed },
+        fight: { seconds: o.fight, count: o.fights, targets: o.targets, targetHealth: o.targetHealth, lookahead: o.lookahead, seed: o.seed, giveBackFights: o.giveBackFights },
         infusions: o.infusions ?? null, infusionStat: o.infusionStat ?? null,
         classSkills: args.flags['class-skills'] != null && args.flags['class-skills'] !== true ? Number(args.flags['class-skills']) : null,
         profile: s.profile ?? null, profileValues: s.profileValues ?? {},
@@ -5764,7 +5764,9 @@ const commands = {
     // that sentence with every number masked, as a slug; two entries that
     // read the same once masked are told apart by their order (`~2`). It
     // holds while only the data moves: a reworded claim is a new key, as it
-    // is a new claim. A bare --json prints it instead of the table.
+    // is a new claim. An entry its source gives a key of its own - a measured
+    // row a build can owe, keyed by a literal no data moves - keeps it. A
+    // bare --json prints it instead of the table.
     const auditKeys = (entries) => {
       const seen = new Map();
       return entries.map((a) => {

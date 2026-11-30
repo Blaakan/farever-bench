@@ -254,12 +254,14 @@ export const LAYOUTS_FLAGS = Object.freeze({
   target: held('settings.target'), 'target-level': held('settings.targetLevel'),
   'target-health': held('settings.fight.targetHealth'), targets: held('settings.fight.targets'),
   fight: held('settings.fight.seconds'), fights: held('settings.fight.count'), lookahead: held('settings.fight.lookahead'),
+  'give-back-fights': held('settings.fight.giveBackFights'),
   'rotation-file': held('settings.rotation'),
   // the model's assumptions
   'fervor-scope': held('settings.assume.fervorScope'), 'no-fervor-damage': held('settings.assume.fervorScope'),
   'no-mastery': held('settings.assume.mastery'), 'tick-source': held('settings.assume.tickSource'),
   'chain-persists': held('settings.assume.chainResets'), 'behind-fraction': held('settings.assume.behindFraction'),
   'swing-floor': held('settings.assume.swingFloor'), pickups: held('settings.assume.pickupShare'), fps: held('settings.assume.fps'),
+  catches: held('settings.assume.catchShare'), 'volley-lands': held('settings.assume.volleyLands'),
   'spark-surge': held('settings.assume.sparkSurge'), 'spark-cube': held('settings.assume.sparkCube'),
   // a stat profile is read into the setup; held, not assumed unused
   profile: held('settings.profile'), 'profile-base': held('settings.profileValues'), 'profile-peak': held('settings.profileValues'),

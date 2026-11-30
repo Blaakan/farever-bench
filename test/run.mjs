@@ -19394,7 +19394,8 @@ if (on) await (async () => { try {
     // [row, class, weapon, ranks named, ranks not, kind, what the sentence quotes]
     ['Shield_Avalanche_Skill1_Shield', 'Warrior', 'Shield_Avalanche', [1, 3], [], 'foe is passive', /isAlly\(hit\.target\) && stacks >= vars\.var1/],
     ['Daggers_Demondash_Skill1_Status', 'Rogue', 'Daggers_Demondash', [3], [1, 2], 'no rate', /lastUses\.length >= vars\.var2.*a var its script keeps/],
-    ['Book_Frozenground_Combo_Mortars', 'Priest', 'Book_Frozenground', [1, 3], [], 'no rate', /starts Book_Frozenground_Combo_Mortars from onDamage, behind `ctx\.scriptData\.hasConsumed`/],
+    // (A row is named by its game name with its id beside it, as Biting Cold is below.)
+    ['Book_Frozenground_Combo_Mortars', 'Priest', 'Book_Frozenground', [1, 3], [], 'no rate', /starts Frigid Frostball \(Book_Frozenground_Combo_Mortars\) from onDamage, behind `ctx\.scriptData\.hasConsumed`/],
     ['Book_Frozenground_Skill2_Dot', 'Priest', 'Book_Frozenground', [3], [1], 'no rate', /Biting Cold \(Book_Frozenground_Skill2_Debuff\).*from onStacksChange/],
     ['Book_Frozenground_Skill2_HoT', 'Priest', 'Book_Frozenground', [3], [1], 'no rate', /Protective Cold \(Book_Frozenground_Skill2_Buff\).*from onStacksChange/],
     ['Book_Frozenground_Passive_Shield', 'Priest', 'Book_Frozenground', [3], [1], 'foe is passive', /from onStop, behind `ctx\.stopReason == Consume`/],
@@ -30396,9 +30397,19 @@ if (on) await (async () => { try {
   const keys = (a?.assumptions ?? []).map((x) => x.key);
   ok('every entry carries a key, and no two share one', keys.length === a?.count && keys.length > 50 && keys.every((k) => typeof k === 'string' && k.length > 0)
     && new Set(keys).size === keys.length, `${keys.length} of ${a?.count}, ${new Set(keys).size} distinct`);
-  const counted = (a?.assumptions ?? []).filter((x) => /\d/.test(x.what));
+  // An entry its source gives a key of its own keeps it - a measured row a
+  // build can owe (bench update's measurements), keyed by a literal of the
+  // source that no data moves; every other key is its claim, masked.
+  const slug = (what) => String(what ?? '').toLowerCase().replace(/\d+(?:[.,]\d+)*/g, '#').replace(/[^a-z#]+/g, '-').replace(/^-+|-+$/g, '') || 'entry';
+  const derived = (x) => x.key === slug(x.what) || x.key.startsWith(`${slug(x.what)}~`);
+  const srcText = drift.sourceFiles([fileURLToPath(new URL('../src', import.meta.url))]).map((p) => readFileSync(p, 'utf8')).join('\n');
+  const own = (a?.assumptions ?? []).filter((x) => !derived(x));
+  const counted = (a?.assumptions ?? []).filter((x) => /\d/.test(x.what) && derived(x));
   ok('...no key holds a digit: a count, a level or a measured value that moves with the data does not move it, and each stands masked where it stood',
-    counted.length > 10 && keys.every((k) => !/\d/.test(k.replace(/~\d+$/, ''))) && counted.every((x) => /#/.test(x.key)), counted.filter((x) => !/#/.test(x.key)).map((x) => x.key).join(', '));
+    counted.length > 10 && keys.every((k, i) => !derived(a.assumptions[i]) || !/\d/.test(k.replace(/~\d+$/, ''))) && counted.every((x) => /#/.test(x.key)),
+    counted.filter((x) => !/#/.test(x.key)).map((x) => x.key).join(', '));
+  ok('...and a key an entry is given by its source is a literal of the source - one no data moves',
+    own.every((x) => srcText.includes(`key: '${x.key}'`)), own.filter((x) => !srcText.includes(`key: '${x.key}'`)).map((x) => x.key).join(', '));
   const again = read();
   ok('...and the same install keys the same entries the same way', JSON.stringify((again?.assumptions ?? []).map((x) => x.key)) === JSON.stringify(keys));
 } catch (e) { crashed(e); } })();
@@ -32434,7 +32445,13 @@ if (on) await (async () => { try {
   const engine = createEngine({ quiet: true });
   const accepted = acceptedBuild(repoRoot, engine.meta);
   const verified = (st) => engine.audit.map((a, i) => [a, st.rows[i]]).filter(([a]) => a.severity === 'verified');
-  const cites = (a) => [...new Set(`${a.what} ${a.why}`.match(/[A-Za-z_$][A-Za-z0-9_$.]*[A-Za-z0-9_$]@\d{3,6}\b(?!-\d)/g) ?? [])];
+  // The citations a row's text carries that the source writes. A row may also
+  // cite what it read off this install's own code as it was printed (the item
+  // a skill shares with names the function codefacts.mjs read the rule in, at
+  // this install's number): that read is made here, and stands on any install
+  // - on build 26297974 no source line writes the number it prints.
+  const written = new Set(drift.scanCitationSites(drift.citationRoots(repoRoot)).map((s) => `${s.name}@${s.cached}`));
+  const cites = (a) => [...new Set(`${a.what} ${a.why}`.match(/[A-Za-z_$][A-Za-z0-9_$.]*[A-Za-z0-9_$]@\d{3,6}\b(?!-\d)/g) ?? [])].filter((k) => written.has(k));
   // The repository, on either side of an acceptance.
   const fp = drift.loadFingerprint(repoRoot);
   const st = claims.auditStanding(engine, { repoRoot });
