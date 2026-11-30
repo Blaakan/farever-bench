@@ -14984,9 +14984,12 @@ export function buildSkillPlan(cdb, ctx, cat, combat, { classSkillSlots = CLASS_
   function refusalOf(statusId, tgt) {
     const types = (skills.get(statusId)?.props?.status?.types ?? []).map((t) => t.type);
     if (tgt?.ccImmune === true && types.some((t) => statusTypeFlagsDeep(t).has('CrowdControl'))) return 'crowd control';
-    // The walk is the function's own (ops 41-51: the type's id against the
-    // string op 7 loads, then its parent). damage.mjs names that string as
-    // the statusType row "Stun" and fails loudly when the row is gone.
+    // On build 25959898 the walk is the function's own (ops 41-51: the type's
+    // id against the string op 7 loads, then its parent); on build 26954612
+    // ent.Unit.canReceiveStatus@12983 looks the type up in the lists
+    // $DataCache.initSkills@3341 builds at load walking the same parents.
+    // damage.mjs names that string as the statusType row "Stun" and fails
+    // loudly when the row is gone.
     const isStun = (typeId) => {
       for (let cur = typeId, hops = 0; cur != null && hops < 8; hops++) {
         if (cur === 'Stun') return true;

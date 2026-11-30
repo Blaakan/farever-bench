@@ -2673,6 +2673,12 @@ export function buildCombat(cdb, ctx, assume = {}) {
   //              CrowdControl ($HSkill.hasStatusFlag@21820, bit 1, parents
   //              walked) and isCCImmune() (proto 154)    -> refused
   //
+  //   On build 26954612 (ent.Unit.canReceiveStatus@12983) a status row whose
+  //   id is "CinematicStun" is admitted first, on every unit (ops 0-5; only a
+  //   unit script applies it); the four tests above follow at ops 6-50 (the
+  //   "Stun" type looked up in the lists $DataCache.initSkills@3341 builds at
+  //   load walking the same parents), 51-57, 58-69 and op 70.
+  //
   // So a unit that is none of Elite / Boss / Miniboss can still be one no
   // stun stands on - and that is the common case for the heavy trash: most
   // of what is built from W_Base_Big and D_Base_Big carries NoStun, and an
