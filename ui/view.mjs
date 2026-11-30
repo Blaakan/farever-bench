@@ -600,7 +600,7 @@ export function buildView({ engine, icons, loadout, ev, options = {}, gameText =
  * it has to, because the promise is that saving it and running
  * `bench sheet --build <file>` reproduces the same sheet.
  */
-export function buildEnvelope({ engine, loadout, options = {}, metrics, ev, pinned, infusion = null }) {
+export function buildEnvelope({ engine, loadout, options = {}, metrics, ev, pinned, infusion = null, withheldSigils = [], talentTreesNotEntered = [] }) {
   return {
     version: options.version ?? '0.1.0',
     cdbSha: engine.meta.cdbSha,
@@ -654,6 +654,11 @@ export function buildEnvelope({ engine, loadout, options = {}, metrics, ev, pinn
     // the infusions it could hand out and what an unowned piece's bonus roll
     // was taken to be. bin/bench.mjs reads both back as the run's defaults.
     infusionSearch: { offered: infusion?.offered ?? [], stat: infusion?.statPolicy ?? 'none' },
+    // ...and the sigils it withheld from a socket it searched, with why, and
+    // the talent trees it did not enter for their root's release gate - the
+    // CLI's two fields, in its order (empty where no search ran).
+    withheldSigils,
+    talentTreesNotEntered,
     build: loadout,
     // The sets the build wears and each piece's bonus line, as the engine
     // attached them (infusion.mjs `attach`) - the CLI's own field.
