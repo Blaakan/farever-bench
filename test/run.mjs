@@ -7450,7 +7450,8 @@ if (on) await (async () => { try {
 // The hits a status deals of its own roll the CritChance and take the
 // CritDamage of the context they are dealt in, read once: SkillContext.initVars
 // @48375 (ops 36-45) when the context is made, which for the area a status's
-// step lays is when the area is (SkillArea.initData@48276 op 41) - once a life.
+// step lays is when the area is (SkillArea.initData@48276 op 41; op 40 on build
+// 26297974) - once a life.
 // A refresh lays no area. MEASURED on Emsai's dummy window of 2026-11-28
 // (snapshot 18): both lives of Bitter Cold began before Battle Shout (+20
 // CritChance) went up; its 19 ticks under the shout crit 4 times, its 98 others
@@ -7492,7 +7493,8 @@ if (on) await (async () => { try {
 } catch (e) { crashed(e); } })();
 
 // --- an area that follows its wearer deals its ticks in its life's first context --
-// The context an area makes when it is laid (SkillArea.initData@48276 op 41 ->
+// The context an area makes when it is laid (SkillArea.initData@48276 op 41, op
+// 40 on build 26297974 ->
 // SkillContext.initVars@48375 ops 49-54) holds (1 + Fervor + mastery) x
 // DamageModifier as they stood then, once a life. MEASURED on Emsei's
 // Crabgantua window of 2026-11-28: Hive Swarm's ordinary ticks under Blessing
@@ -9193,7 +9195,8 @@ if (on) await (async () => { try {
 
 // --- an area's status lands on what stands in it ---------------------------------
 // A step whose props name a status is a presence area
-// (st.skill.SkillArea.detectPresence@48306 ops 20-37), and what it puts up is
+// (st.skill.SkillArea.detectPresence@48306 ops 20-37, build 26954612; on
+// 26297974 only props.area.detectPresence makes one), and what it puts up is
 // worn by what its sweep admits. Fermentation's Cheese carried its debuff as
 // an effect on 26297974 and carries it in its props on 26954612; filed as
 // landing on its owner there, the infusion reader found nothing the area

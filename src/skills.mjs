@@ -13451,7 +13451,9 @@ export function buildSkillPlan(cdb, ctx, cat, combat, { classSkillSlots = CLASS_
         // ...and an AREA that carries a status has its target whatever event
         // plays it: what stands in it. A step whose props name a status is a
         // presence area (st.skill.SkillArea.detectPresence@48306 ops 20-37:
-        // `props.area.detectPresence || props.status != null`), and its sweep
+        // `props.area.detectPresence || props.status != null`, build 26954612;
+        // on 26297974 it is props.area.detectPresence alone, and no Area step
+        // there names a status), and its sweep
         // lands on what its hitFilter admits. Fermentation's Cheese is the
         // row: on 26297974 its effect carried the debuff, flagged
         // StatusLinkedToArea; on 26954612 the step's props carry it - "reducing

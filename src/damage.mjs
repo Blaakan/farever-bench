@@ -4961,7 +4961,8 @@ export function buildCombat(cdb, ctx, assume = {}) {
     // @48375 (ops 49-54) stores as its physical and magic damage multipliers
     // and getDamageScale@48372 hands every hit dealt in that context. An
     // area that follows its wearer makes its context once, when the area is
-    // laid (SkillArea.initData@48276 op 41) - once a life - so the fight
+    // laid (SkillArea.initData@48276 op 41, op 40 on build 26297974) - once a
+    // life - so the fight
     // prices its ticks at the bracket its life began with (sim.mjs
     // `ctxAt`). A `dmgMult` a script's hook adds (Berserk's, which the fight
     // carries as a DamageModifier, `fromScript`) is a hit's own, added at
