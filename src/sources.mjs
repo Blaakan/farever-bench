@@ -1783,10 +1783,10 @@ const REVIEWED = new Set([
   // what the loadout holds, ops 621-635; a currency earned or spent, ops
   // 491-511); ent.Element.implAuthDialogChoice@7640 takes a goal's "ItemGive"
   // objectives as the choice's price (its closure fn@35685, ops 36-59, and
-  // ops 143-163, the transaction's exports); $HText.objectiveTargetId@23256
-  // names one in a text as "[<id>]" (ops 37-46); $DataCache.
-  // getDynamicObjectiveTargets@21279 logs a Dynamic one as a target it does not
-  // handle (ops 37-56). The runtime target of src/st/Objective.hx has no Item
+  // ops 143-163 - 144-164 on build 26297974 - the transaction's exports);
+  // $HText.objectiveTargetId@23256 names one in a text as "[<id>]" (ops
+  // 37-46); $DataCache.getDynamicObjectiveTargets@21279 logs a Dynamic one as
+  // a target it does not handle (ops 37-56). The runtime target of src/st/Objective.hx has no Item
   // case at all (st.Objective.getTargetName@23299).
   'cdb ach.objectives[].targets[].ref.Item.i -> item',
   'prefab element.dialog[].choices[].props.goal.objectives[].target.Item.i -> item',
