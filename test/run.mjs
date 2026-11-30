@@ -43745,6 +43745,28 @@ if (on) await (async () => { try {
   const ready = fight([{ t: 0, id: 'S' }, { t: 2, id: 'S' }], [{ at: 1, key: 'B', ready: true }]);
   ok('...and a swap that says ready hands S its charge back: the second S lands on the new foe, with its status',
     ready.casts === 2 && ready.ticks === 3 && ready.refused === 0, JSON.stringify(ready));
+  // A LIFE is a line's count, as its ticks are (`dots.lives`, ONCE A LIFE): a
+  // status the hero wears, begun by a press she made at another unit, stays
+  // hers and ticks on the foe after, but the spawn hit it landed as it went
+  // down landed there, and is not the line's.
+  ok('a life is a line\'s count in FIGHT_FIELDS', FIGHT_FIELDS.dots.lives === 'line');
+  const lived = (away) => {
+    const s = replaySchedule([{ t: 0, id: 'S', ...(away ? { away: true } : {}) }], { fight: 6 });
+    const r = simulate({
+      rotation: {
+        active: [entry(P('S', 30))], filler: [], triggered: [], passive: [], unmodelled: [], runes: [], rank: 3,
+        dots: [{ status: 'Aura', name: 'Aura', from: 'S', fromName: 'S', to: 'Self', on: 'cast', chance: 1, duration: 6, tick: 1, stacks: 1, scaleByStacks: false,
+          types: ['Buff'], prof: { id: 'Aura', effects: [], hitTimes: [{ t: 0, spawn: true }, ...[1, 2, 3, 4, 5, 6].map((t) => ({ t }))] } }],
+      },
+      cast: () => ({ damage: 0, heal: 0, shield: 0 }), dotOutput: () => ({ damage: 7, heal: 0, spawnShare: 1 / 7, critFree: true }), fight: 6.5, policy: s.policy,
+    });
+    const ln = r.lines.find((x) => x.id === 'Aura') ?? {};
+    return { lives: ln.lives, hits: ln.hits, damage: ln.total?.damage };
+  };
+  const ownLife = lived(false), awayLife = lived(true);
+  ok('...so a life begun by a press made away ticks on the foe after it, its spawn hit left out with its press',
+    ownLife.lives === 1 && Math.abs(ownLife.hits - 7) < 1e-9 && Math.abs(ownLife.damage - 42) < 1e-9
+      && awayLife.lives === 0 && Math.abs(awayLife.hits - 6) < 1e-9 && Math.abs(awayLife.damage - 36) < 1e-9, JSON.stringify({ ownLife, awayLife }));
 
   // The window as one fight (verify.mjs windowFight): two instances whose
   // stretches overlap, and a press that falls in no stretch.

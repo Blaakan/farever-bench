@@ -611,7 +611,10 @@ export const FIGHT_FIELDS = {
   },
   chain: { damage: 'line', heal: 'line', shield: 'line', hits: 'line', fires: 'line', split: 'line' },
   boltLines: { damage: 'line', hits: 'line', fires: 'line', split: 'line', stats: 'line' },
-  dots: { damage: 'line', heal: 'line', ticks: 'line', unreached: 'line', credit: 'hero', split: 'line', splitUnknown: 'line' },
+  // (`lives`: the lives the line's spawn hits are paid on, ONCE A LIFE - a line's
+  // count like its ticks, so a life a press made at another unit began is
+  // handed back with them: its spawn hit landed there.)
+  dots: { damage: 'line', heal: 'line', ticks: 'line', lives: 'line', unreached: 'line', credit: 'hero', split: 'line', splitUnknown: 'line' },
   dotChannels: { credit: 'hero' },
   triggers: {
     fires: 'line', damage: 'line', heal: 'line', shield: 'line', hits: 'line', split: 'line',
