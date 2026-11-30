@@ -8015,6 +8015,9 @@ const commands = {
         .map(([id, n]) => `${engine.cdb.byId('skill').get(id)?.texts?.name ?? id} (${id}) x${n}`).join(', ');
       if (divergence.notReady) console.log(f.dim(`  refused as not ready: ${bySkill(divergence.notReadyBy)}`));
       if (divergence.unknown) console.log(f.dim(`  outside the model's rotation: ${bySkill(divergence.unknownBy)}`));
+      // ...and the replayed presses the fight took on cooldown that the rolls
+      // since it started could still have handed back (sim.mjs `slackOn`).
+      if (divergence.rollsRead) console.log(f.dim(`  taken before the replay's own rolls had the cooldown back, on rolls that could still have handed it back by then (the press says they came): ${bySkill(divergence.rollsReadBy)}`));
     }
     // WHERE THE HERO STOOD, for each area that follows her (`readReachOf`):
     // what its reach was read from, and how the read agrees with the area's

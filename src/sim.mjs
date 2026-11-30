@@ -614,7 +614,7 @@ export const FIGHT_STORES = {
   surge: 'fixed', surgeGauge: 'hero', surgeUntil: 'hero', surgeFrom: 'hero', surgeBank0: 'hero', surgeOut: 'report',
   groundHosts: 'fixed', groundsUp: 'foe', throwsOut: 'foe', FIRST_TICK: 'fixed', boltSt: 'hero',
   landingTally: 'report', swapNext: 'hero', rowStepAt: 'hero', foeNow: 'hero', foeBags: 'hero', awayBags: 'hero', FRESH_MARK: 'fixed', FRESH_POOL: 'fixed',
-  fedStatuses: 'fixed', fedMu: 'fixed', scheduled: 'fixed', pressReads: 'fixed', pendingReset: 'hero', resetsRead: 'report', fedRegs: 'fixed', fedRecasts: 'fixed', statusFeedAt: 'hero', feedOffs: 'hero', fedShards: 'fixed', chargeExt: 'hero', feedLastUp: 'hero', FEED_LEAD: 'fixed', rowSpans: 'fixed', spanAt: 'hero',
+  fedStatuses: 'fixed', fedMu: 'fixed', scheduled: 'fixed', pressReads: 'fixed', pendingReset: 'hero', resetsRead: 'report', slackOn: 'fixed', rollsRead: 'report', fedRegs: 'fixed', fedRecasts: 'fixed', statusFeedAt: 'hero', feedOffs: 'hero', fedShards: 'fixed', chargeExt: 'hero', feedLastUp: 'hero', FEED_LEAD: 'fixed', rowSpans: 'fixed', spanAt: 'hero',
   dotTicks: 'scratch', meanState: 'scratch',
   shardSt: { side: 'hero', line: ['fires', 'shards', 'damage', 'pillars', 'pillarDamage', 'capped', 'ss', 'ps'] },
   acSt: { side: 'hero', line: ['fires', 'laid', 'lost', 'crits', 'damage', 'ss'] },
@@ -2467,10 +2467,12 @@ function runFight(spec) {
     rollChainLinks = chainLinks;
     // A skill opens the fight with its full bank of charges - that is exactly
     // what a charge is - and regains one per cooldown thereafter. A recast
-    // opens with none: only its first press hands it one.
+    // opens with none: only its first press hands it one. (`slack`: the
+    // seconds the rolls landed on its running cooldown could still have
+    // handed it, for a replay to read off its next press - `slackOn`.)
     const state = actives.map((a) => (a.recast || a.ult
       ? { charges: 0, nextCharge: Infinity, openUntil: -Infinity }
-      : { charges: a.maxCharges, nextCharge: a.cooldown }));
+      : { charges: a.maxCharges, nextCharge: a.cooldown, slack: 0 }));
     // A parent whose slot a status hands to its sub-skill (`slotHandOf`) is
     // off the bar while that status stands; the status is laid by the
     // parent's hit once a counter of `every` presses fills, inside the
@@ -2743,10 +2745,14 @@ function runFight(spec) {
         const give = rand ? (rand() < r.chance ? r.seconds : 0)
           : back && r.chance < 1 ? (back(`${d.status}#cooldown${j}`) < r.chance ? r.seconds : 0)
             : r.chance * r.seconds;
-        if (!(give > 0)) continue;
+        // (...and what it could still have given, where a replay reads it:
+        // `slackOn`.)
+        const could = r.chance < 1 ? r.seconds - give : 0;
+        if (!(give > 0) && !(could > 0 && slackOn)) continue;
         for (let i = 0; i < actives.length; i++) {
           if (!weaponSkillIds.has(actives[i].prof.id)) continue;
           if (state[i].charges >= actives[i].maxCharges) continue;
+          if (could > 0 && slackFor(i)) state[i].slack += could;
           state[i].nextCharge -= give;
         }
       }
@@ -2952,6 +2958,34 @@ function runFight(spec) {
       && mu.chance * (mu.critGated ? critChance : 1) < 1 && scheduled.has(actives[mu.targetIdx]?.prof.id)) : []);
     const pendingReset = new Set();
     let resetsRead = 0;
+    // ...AND TIME OFF A COOLDOWN ON A ROLL, READ THE SAME WAY. A roll that
+    // hands seconds back (Noxious Stratagem: 0.5 s off every weapon skill on
+    // 30% of Lethal Poison's damage instances, a status's `cooldownRiders`;
+    // Prosecutor: 1 s off Judgment on 15% of the critical swings and
+    // finishers, a cooldown mutation at a chance) is rolled where nothing
+    // says how it came out, and a replay's timeline that rolled short of the
+    // game's luck refused the press the game took. So in a replay each
+    // skill the schedule presses keeps what the rolls landed on its running
+    // cooldown could still have handed it (`slack`: each such roll's seconds
+    // less what this play gave, gone with the charge it was for), and a
+    // recorded press found not ready by no more than that takes it: the
+    // press says the rolls came. A press the rolls could not have paid for
+    // stays refused. Each skill is read off its own presses: Noxious
+    // Stratagem's one roll serves every weapon skill, so a reading on one
+    // says the rolls in its own stretch came, and not which of them, and
+    // another's stretch is not moved by it. MEASURED on Emsey's PTR
+    // Crabgantua window of 2026-11-28: of the 188 gaps between her Void
+    // Fangs shorter than its 20 s with no death between, 140 are within the
+    // rule's expectation over the poison's rows in the gap and 186 within
+    // what its rolls could give at all; the replay refused 35 Void Fangs,
+    // 24 of them by under 3.6 s, and 108 of their throws. Read off the
+    // presses it takes 27 of those Void Fangs and refuses 14, and 51 throws.
+    // (Not read this way: the spend rolls and the magic-crit ones, and a
+    // roll on a mark.)
+    const slackOn = !!scheduled;
+    let rollsRead = 0;
+    const slackFor = (i) => slackOn && !actives[i].recast && !actives[i].ult && scheduled.has(actives[i].prof.id)
+      && state[i].charges < actives[i].maxCharges;
     const fedRegs = new Set(comboRegs.filter((r) => r.chainSpend?.status && fedStatuses.has(r.chainSpend.status)));
     const fedRecasts = new Map();
     actives.forEach((x, i) => { if (x.recast?.status && fedStatuses.has(x.recast.status)) fedRecasts.set(x.recast.status, [...(fedRecasts.get(x.recast.status) ?? []), i]); });
@@ -6019,6 +6053,12 @@ function runFight(spec) {
         else if (back && p < 1) fire = back(mu.rollKey) < p ? 1 : 0;
         else { mu.credit += p; if (mu.credit >= 1) { mu.credit -= 1; fire = 1; } }
         if (mu.group && !groupFire.has(mu.group)) groupFire.set(mu.group, fire);
+        // (...and what the rolls could still have handed a cooling target,
+        // for a replay to read off its press: `slackOn`.)
+        if (slackOn && mu.kind !== 'reset' && !mu.supply && mu.on !== 'magic-crit' && q < 1 && slackFor(mu.targetIdx)) {
+          const most = perHit ? n : 1;
+          if (most > fire) state[mu.targetIdx].slack += (mu.alt && !doseHeld(mu.alt.absent) ? mu.alt.seconds : mu.seconds) * (most - fire);
+        }
         if (!fire) continue;
         if (mu.supply) {
           if (mu.mark && !(mu.markUntil > at)) mu.bank = 0;   // the mark ran out unspent
@@ -6693,7 +6733,7 @@ function runFight(spec) {
       // swap that stays on its foe hands them back all the same: the hero's
       // death, read off her own status rows where bench verify builds the
       // window's fight: "A DEATH OF THE HERO'S".)
-      if (ready) actives.forEach((x, i) => { if (!x.recast && !x.ult) state[i].charges = x.maxCharges; });
+      if (ready) actives.forEach((x, i) => { if (!x.recast && !x.ult) { state[i].charges = x.maxCharges; state[i].slack = 0; } });
     }
     // THE HERO'S OWN STATUS ROWS (spec `statusFeeds`, a replay's: { t,
     // status, ev }). Where the log says a status of the hero's went up or
@@ -6882,6 +6922,19 @@ function runFight(spec) {
           resetsRead++;
         }
       }
+      // ...and one the rolls since its cooldown started could still have
+      // brought back by now: they came (`slackOn`).
+      if (slackOn && policy?.peek) {
+        const nx = policy.peek();
+        const i = nx && nx.t <= t + 0.05 ? actives.findIndex((x) => x.prof.id === nx.id || x.via === nx.id) : -1;
+        const st = i >= 0 ? state[i] : null;
+        if (st && st.slack > 0 && st.charges < 1 && st.nextCharge > t && st.nextCharge - t <= st.slack + 1e-9) {
+          st.slack -= st.nextCharge - t;
+          st.nextCharge = t;
+          rollsRead++;
+          if (policy.rollsCame) policy.rollsCame(actives[i].prof.id);
+        }
+      }
       // Recharge anything whose timer has come round.
       for (let i = 0; i < actives.length; i++) {
         const a = actives[i], st = state[i];
@@ -6895,6 +6948,8 @@ function runFight(spec) {
           // hands the charge over), as it raises the hook in game.
           if (weaponSkillIds.has(a.prof.id) && !a.recast) chargeGained(st.nextCharge);
           st.nextCharge += scaledCooldown(a, st.cdScale ?? 1);
+          // (A full bank has nothing left for a roll to hand it.)
+          if (st.charges >= a.maxCharges && st.slack) st.slack = 0;
         }
       }
 

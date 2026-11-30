@@ -19968,6 +19968,67 @@ if (on) await (async () => { try {
   }
 } catch (e) { crashed(e); } })();
 
+// --- a replay reads a give-back's rolls off the press the game made ----------
+// A roll that hands seconds back is rolled where nothing says how it came out,
+// and a replay's timeline that rolled short of the game's luck refused a press
+// the game took. A recorded press found not ready by no more than what the
+// rolls on its running cooldown could still have handed it takes it: the press
+// says they came (sim.mjs `slackOn`). Emsey's Void Fangs on her PTR Crabgantua
+// window of 2026-11-28 is the case: Noxious Stratagem's half-seconds, on 30% of
+// Lethal Poison's damage instances, brought it back 16.4-19.9 s after a press
+// where it authors 20, and the replay refused 35 of them.
+group('a replay takes a press its own rolls could still have made ready: the press says they came, and one they could not have stays refused');
+if (on) await (async () => { try {
+  const P = (id, cooldown, type, extra = {}) => ({ id, name: id, cooldown, occupancy: 1, execOffset: 0, charges: 1, isCombo: false, isFiller: false, type, costs: [], ...extra });
+  const act = (id, cd, type) => ({ prof: P(id, cd, type), source: 't', applies: { self: [], target: [] } });
+  // W (a weapon skill), C (a class skill) and J (the signature), swings between.
+  const play = (presses, { muts = [], dots = [], fight = 30, ...extra } = {}) => {
+    const sc = replaySchedule(presses, { fight });
+    const r = simulate({
+      rotation: {
+        active: [act('W', 20, 'WeaponSkill'), act('C', 20, 'ClassSkill'), act('J', 12, 'SignatureSkill')],
+        filler: [{ prof: { ...P('Swing', 0, 'Attack'), isFiller: true }, applies: { self: [], target: [] } }],
+        triggered: [], passive: [], dots, unmodelled: [], runes: [], rank: 3, cdMutations: muts,
+      },
+      cast: () => ({ damage: 1, heal: 0, shield: 0, hits: 1 }),
+      dotOutput: (d) => ({ damage: d.status === 'D' ? 1 : 0, heal: 0 }), fight, policy: sc.policy, ...extra,
+    });
+    return { tally: sc.tally, casts: (id) => r.lines.find((x) => x.id === id)?.casts ?? 0 };
+  };
+  {
+    // A status's own (Noxious Stratagem's shape): D ticks every second from
+    // W's press, and 30% of its ticks hand every weapon skill half a second.
+    // At 17 s W is 3 s short of its 20 with 16 ticks behind it: 2.4 s at the
+    // rule's expectation, 8 s had every one of them come. Taken there, its
+    // next cooldown runs from 17, and the press at 36 finds it back.
+    const D = {
+      status: 'D', name: 'D', from: 'W', fromName: 'W', to: 'Target', on: 'weapon-skill', chance: 1, isDoT: true, duration: 60, tick: 1, stacks: 1,
+      types: ['Poison'], prof: P('D', 0, 'Passive'), cooldownRiders: [{ chance: 0.3, seconds: 0.5, from: 'R', name: 'R' }],
+    };
+    const presses = [{ t: 0, id: 'W' }, { t: 0.5, id: 'C' }, { t: 17, id: 'W' }, { t: 17.5, id: 'C' }, { t: 20, id: 'W' }, { t: 36, id: 'W' }];
+    const one = play(presses, { dots: [D], fight: 40 });
+    ok('a weapon skill pressed 3 s early, on 16 ticks of a status whose rolls could hand it 8 s, is taken: the press says they came',
+      one.casts('W') === 3 && one.tally.rollsReadBy.W >= 1 && one.tally.notReadyBy.W === 1, JSON.stringify({ W: one.casts('W'), tally: one.tally }));
+    ok('...and the press 3 s after it, which the 3 ticks between could not have paid for, stays refused, as does the class skill the rolls do not reach',
+      one.tally.notReadyBy.C === 1 && one.casts('C') === 1 && !one.tally.rollsReadBy.C, JSON.stringify(one.tally));
+    const lines = play(presses, { dots: [D], fight: 40, giveBackFights: 64 });
+    ok('...on every timeline of the give-back\'s die, whatever it rolled', lines.casts('W') === 3, String(lines.casts('W')));
+  }
+  {
+    // A cooldown mutation at a chance (Prosecutor's shape): 1 s off J on 15%
+    // of the critical swings. At 10 s J is 2 s short of its 12 after 9 swings
+    // at a crit chance of a half: 0.7 s at the rule's expectation, 9 s had
+    // every one of them crit and come.
+    const muts = [{ host: 'T', target: 'J', on: 'attack', per: 'instance', chance: 0.15, critGated: true, kind: 'reduce', seconds: 1 }];
+    const two = play([{ t: 0, id: 'J' }, { t: 10, id: 'J' }, { t: 11, id: 'J' }], { muts, critChance: 0.5 });
+    ok('a skill a mutation at a chance hands time back, pressed 2 s early after 9 swings it rolls on, is taken',
+      two.casts('J') === 2 && two.tally.rollsReadBy.J === 1, JSON.stringify({ J: two.casts('J'), tally: two.tally }));
+    ok('...and the press a second after it, with no swing between, stays refused', two.tally.notReadyBy.J === 1, JSON.stringify(two.tally));
+    const sure = play([{ t: 0, id: 'J' }, { t: 10, id: 'J' }], { muts: [{ ...muts[0], chance: 1, critGated: false, seconds: 0.1 }] });
+    ok('...where a give-back that comes every time is no roll, and its press reads nothing', sure.casts('J') === 1 && !sure.tally.rollsRead, JSON.stringify(sure.tally));
+  }
+} catch (e) { crashed(e); } })();
+
 // --- a status applied at a chance is the same roll --------------------------
 // Thinned on a running credit, a status a hook puts up at a chance came evenly
 // spaced: one application every 1/p events, which holds a status up through
