@@ -369,8 +369,9 @@ export function readCodeLiterals(game, groups) {
 }
 
 // THE SERVER A STEAM BRANCH PLAYS ON. $Main.getServerBranch@18074
-// (Main.hx:774-788) turns the Steam beta name ($Main.get_branchName) into the
-// name of a server branch, and $HData.checkStatus@23008 ops 10-16 open a
+// (Main.hx:774-788; 701-715 on build 26297974) turns the Steam beta name
+// ($Main.get_branchName) into the name of a server branch, and
+// $HData.checkStatus@23008 ops 10-16 open a
 // Beta-gated row wherever that name is not "live". Not a table kept here: the
 // function is RUN, on every name it compares the beta name against and on one
 // it does not, with the client's debugging switch off (the shipped game's) -
