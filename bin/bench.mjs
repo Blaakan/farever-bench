@@ -7968,7 +7968,7 @@ const commands = {
           ? `a tick is read in reach within ${r.w}s of a hit of hers on it by ${r.proxies.join(', ')} (each striking no farther from her than that, `
             + `none of them its own rows or a status its hits lay) - of its ${r.struck.toLocaleString()} ticks the rows show striking the target the read puts `
             + `${r.struckIn.toLocaleString()} in reach${pct(r.struckIn, r.struck)}, and of the ${r.missed.toLocaleString()} it missed while it stood, `
-            + `${r.missedOut.toLocaleString()} out of reach${pct(r.missedOut, r.missed)}; the fight's ticks struck nothing at ${(+unreached.toFixed(1)).toLocaleString()} of them`
+            + `${r.missedOut.toLocaleString()} out of reach${pct(r.missedOut, r.missed)}; the fight's ticks struck nothing at ${unreached.toFixed(1).replace(/\.0$/, '')} of them`
           : 'no skill of hers in the window strikes no farther than that, so its ticks are read in reach throughout')));
     }
     if (mixedNote) console.log(f.warn(mixedNote));
