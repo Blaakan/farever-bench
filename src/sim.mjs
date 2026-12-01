@@ -5905,7 +5905,12 @@ function runFight(spec) {
       if (ev.landed !== false && !ev.subUse) {
         for (const ss of selfStacks) {
           const sb = ss.sb;
+          // (`press-of`: a press of one of the skills its guard's kinds name -
+          // engine.mjs trackStack - and, where the guard asks for the use's
+          // first hit, one that landed a hit. Build 27062809's Energized Talon
+          // and Ice Cream Cone.)
           const fires = sb.on === 'cast' ? (skillId === sb.from && (wasCast || attack || combo))
+            : sb.on === 'press-of' ? (wasCast && (sb.presses ?? []).includes(skillId) && (!sb.landed || (ev.hits ?? 1) > 0))
             : sb.on === 'attack' ? attack : sb.on === 'combo' ? combo
               : sb.on === 'attack-or-combo' ? (attack || combo) : false;
           if (!fires) continue;

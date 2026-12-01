@@ -83,8 +83,8 @@
    "optional": true,
    "class": "Warrior",
    "branch": "public-test-branch",
-   "written": { "build": "26954612", "branch": "public-test-branch", "at": "2026-11-30" },
-   "why": "Whether the tornado that knocks the dummy up gives Energy Accumulation a stack: its script adds one in onTryApplyKnockUp, and whether the dummy can be knocked up is in no row the bench reads. It decides most of a main-hand Blade of the Four Winds' number.",
+   "written": { "build": "27062809", "branch": "public-test-branch", "at": "2026-12-01" },
+   "why": "Whether the tornado that knocks the dummy up gives Energy Accumulation a stack: its script adds one in onTryApplyKnockUp, and whether the dummy can be knocked up is in no row the bench reads. It decides most of a main-hand Blade of the Four Winds' number. Re-read on build 27062809: the two skills and the Passive's onTryApplyKnockUp are as they were; the item's row now authors level 32 (35 before), and the Major Update Preview Merchant (debug) still sells it at its line's level, 35, for 1 Gold on the beta server.",
    "wear": [{ "item": "Katana_Hasaki", "slot": "weapon1", "skills": ["Katana_Hasaki_Skill1", "Katana_Hasaki_Passive"] }],
    "take": [],
    "press": [{ "skill": "Katana_Hasaki_Skill1", "times": 15, "until": "five of its tornadoes have hit" }],
@@ -101,7 +101,7 @@
     { "at": ["scripts", "Katana_Hasaki_Skill1"], "hash": "0ec9bf63e9ce" },
     { "at": ["core", "skill", "Katana_Hasaki_Passive"], "hash": "9beb08c755f5" },
     { "at": ["scripts", "Katana_Hasaki_Passive"], "hash": "fd2e18359a17" },
-    { "at": ["core", "item", "Katana_Hasaki"], "hash": "44a1a718b60c" }
+    { "at": ["core", "item", "Katana_Hasaki"], "hash": "f7d3f9a7d8a3" }
    ]
   },
   {

@@ -56,7 +56,7 @@ import { existsSync, statSync, readdirSync } from 'node:fs';
 import { join } from 'node:path';
 import { openPak } from './lib/pak.mjs';
 import { readHBSON } from './lib/hbson.mjs';
-import { readHlb } from './lib/hl.mjs';
+import { readHlb, fieldsRead } from './lib/hl.mjs';
 
 // WHICH ARCHIVES. Not a list kept here: "no level file in this install names
 // it" is a sentence about every archive, and one typed out would go on being
@@ -314,6 +314,29 @@ export function readCodeLiterals(game, groups) {
     const worldLootCapWhy = worldLootCap ? null
       : !wl ? 'gone'
         : wl.ops.at(-1)?.op === 'Throw' && !wl.ops.some((o) => o.op === 'Ret') ? 'stub' : 'shape';
+    // THE PICK ITSELF, where the client carries it - build 27062809 moved it
+    // into $HItem.getWorldLoot@3791 (HItem.hx:559-573), and dropped the band
+    // constant. Its table, built once for every level 0 to round(MaxLevel)
+    // (ops 50-59): the WorldLoot rows (flags & 2, ops 26-32) that are no
+    // Recipe ($HItem.isSameType, ops 33-39) and author a level at or below L
+    // (ops 80-84), less each row a row of the same table SUPERSEDES - a
+    // higher level, the same type and rarity, as many aptitudes and every one
+    // of its own among them (ops 108-202). It answers a level clamped into
+    // that table (ops 210-233). Recognised by its NAME and by what it reads -
+    // the row's flags, level, type, rarity and aptitudes, MaxLevel, and a call
+    // of isSameType - so a build that moves it yields null, said, and not a
+    // wrong band. The level it is handed is generateWorldLootItem's, a
+    // server-only stub here: whether that caps it is not read (see
+    // `worldLootCeiling`).
+    let worldLootPick = null;
+    const gwl = code.functions.find((fn) => code.nameOf(fn.findex) === '$HItem.getWorldLoot');
+    if (gwl) {
+      const reads = fieldsRead(code, gwl.findex);
+      const calls = new Set(gwl.ops.filter((o) => /^Call[0-4N]$/.test(o.op)).map((o) => code.nameOf(o.args[1])));
+      if (['flags', 'level', 'type', 'rarity', 'aptitudes', 'ref', 'MaxLevel'].every((f) => reads.has(f)) && calls.has('$HItem.isSameType')) {
+        worldLootPick = { rule: 'supersede', at: `$HItem.getWorldLoot@${gwl.findex}` };
+      }
+    }
     // WHAT A SHOP IS PAID IN, as the code names it - two reads, each the item
     // ids a function loads by literal, found by the function's NAME (a build
     // that renames it yields nothing, and the reader of it says so):
@@ -357,7 +380,7 @@ export function readCodeLiterals(game, groups) {
       for (const id of itemsNamedBy(fn)) (premium.get(id) ?? premium.set(id, []).get(id)).push(`${code.nameOf(fn.findex)}@${fn.findex}`);
     }
     out = {
-      read: true, why: null, by, paks: paks.size ? [...paks].sort() : null, worldLootCap,
+      read: true, why: null, by, paks: paks.size ? [...paks].sort() : null, worldLootCap, worldLootPick,
       worldLootCapWhy: worldLootCapWhy ? { why: worldLootCapWhy, at: wl ? `ent.Hero.generateWorldLootItem@${wl.findex}` : null } : null,
       serverBranch: readServerBranch(code), shopCurrency, premium,
     };
@@ -763,7 +786,41 @@ export function buildSources(cdb, { server = 'live', levelFiles = null, code: co
   // the cap stand at any level from the cap up.
   const wlBand = cdb.has('constant', 'WorldLootLevel') ? cdb.constantFloats('WorldLootLevel') : null;
   const wlCap = code.worldLootCap?.level ?? null;
-  const worldLootCeiling = (it) => worldLootTop(it?.level, wlBand, wlCap);
+  // ...and on a build with no band, where the client carries the pick
+  // ($HItem.getWorldLoot, `worldLootPick` above - build 27062809): a row R is
+  // in the table at every level from its own up to the level below the
+  // lowest row that SUPERSEDES it (a higher level, the same type and rarity,
+  // as many aptitudes, every one of R's among them), and at every level from
+  // R up where none does - the table's own top being round(MaxLevel), the
+  // highest level a character holds. So Necklace_Z1_Ap (6) stands at 6 to 14
+  // beside Necklace_Z2_Ap (15), which stands at 15 and every level above. (A
+  // row of no level is in no level's table; on 27062809 the only such
+  // WorldLoot rows are Recipes, and the flag still names the source, as
+  // before.) INFERRED, not read, beside the
+  // bridge above: that the server hands getWorldLoot the roll's level
+  // uncapped below MaxLevel - its caller is a stub here, and a cap of the
+  // old kind (20 on build 25959898) would leave every row authored above it
+  // dropping nowhere, where the table runs to round(MaxLevel) and the rows
+  // to 33.
+  const wlPick = !wlBand && code.worldLootPick ? code.worldLootPick : null;
+  const supersedeTop = (() => {
+    if (!wlPick || worldLootBit < 0) return null;
+    const types = cdb.sheets.has('itemType') ? cdb.byId('itemType') : new Map();
+    const isRecipe = (typeId) => {
+      for (let t = types.get(typeId), n = 0; t && n < 64; t = types.get(t.inherit), n++) if (t.id === 'Recipe') return true;
+      return typeId === 'Recipe';
+    };
+    const table = cdb.lines('item').filter((r) => ((r.flags ?? 0) >> worldLootBit) & 1 && r.level != null && !isRecipe(r.type));
+    const apts = (r) => (r.aptitudes ?? []).map((a) => a.ref);
+    return (it) => {
+      if (it?.level == null) return Infinity;
+      const mine = apts(it);
+      const over = table.filter((r) => r.level > it.level && r.type === it.type && r.rarity === it.rarity
+        && apts(r).length === mine.length && mine.every((a) => apts(r).includes(a))).map((r) => r.level);
+      return over.length ? Math.min(...over) - 1 : Infinity;
+    };
+  })();
+  const worldLootCeiling = (it) => (supersedeTop ? supersedeTop(it) : worldLootTop(it?.level, wlBand, wlCap));
 
   const nameOf = (sheet, id) => {
     const r = cdb.sheets.has(sheet) ? cdb.byId(sheet).get(id) : null;
@@ -1467,8 +1524,11 @@ export function buildSources(cdb, { server = 'live', levelFiles = null, code: co
     // (`capUnread`: why the cap is not read, where it is not - the bytecode
     // unread, or what the client holds of the function: gone, a server-only
     // stub, a body without the shape.)
+    // (`pick`: on a build with no band, the pick the client carries -
+    // `worldLootPick` - by which `worldLootCeiling` reads a row's top.)
     worldLoot: { band: wlBand, cap: wlCap, capAt: code.worldLootCap?.at ?? null,
-      capUnread: wlCap != null ? null : !code.read ? { why: 'bytecode', at: null } : code.worldLootCapWhy ?? null },
+      capUnread: wlCap != null ? null : !code.read ? { why: 'bytecode', at: null } : code.worldLootCapWhy ?? null,
+      pick: wlPick, top: supersedeTop ? (itemId) => supersedeTop(items.get(itemId)) : null },
     heroicOf,
     // The units whose drops this reader gates by a Heroic: a heroicLootTable
     // (judgeTable), or a Heroic-only line in a table a unit names through

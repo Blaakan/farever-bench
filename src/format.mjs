@@ -464,6 +464,10 @@ export function skillsBlock(engine, loadout, ev, { pinnedSkills = new Set(), ver
       ['not pressed', 'slotted, and left unpressed: the fight was played with it and without it - the numbers are under each'],
       ['crowd control', 'a stun, root or slow - worth nothing while the simulated foe does not act'],
       ['foe is passive', 'it fires on a block or on being hit, and the simulated foe never attacks'],
+      // ...and its kin on the other side: a foe dying (onKill, and
+      // onKillParticipation from build 27062809) - one target that does not
+      // die inside the fight raises neither.
+      ['nothing dies', 'it fires on a foe dying, and this fight kills nothing'],
       // Read, and hung on where things stand on the ground - a blade lying,
       // you between it and the target, another enemy beside yours - which
       // this fight does not place.

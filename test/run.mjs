@@ -1736,10 +1736,18 @@ if (on) await (async () => { try {
   // (170, the band's top, where the client holds the cap's body; its row's
   // 150 where generateWorldLootItem is a server-only stub and the top unread.)
   const capRead = eng.cat.sources().worldLoot?.cap != null;
+  // (...and at its top where the pick is read - build 27062809 on, no band:
+  // the level-15 necklace is superseded by none, so at your level.)
+  // (The pick's entry prices it at the level cap, where nothing supersedes it.)
+  const pickTop = eng.cat.sources().worldLoot?.pick ? eng.cat.maxInstanceLevel(necklace) : null;
+  const atCap = Math.round(eng.cat.effectiveLevel(necklace, { charLevel: eng.ctx.consts.maxLevel }) * 10);
   ok('...carrying what the capture logged and what the model prices, the second being the model\'s own figure',
-    /level=17;ilevel=170/.test(jewel?.why ?? '') && jewel.why.includes(`Necklace of Clarity at iLevel ${Math.round(eng.cat.effectiveLevel(necklace, { charLevel: L }) * 10)}`)
-      && Math.round(eng.cat.effectiveLevel(necklace, { charLevel: L }) * 10) === (capRead ? 170 : necklace.level * 10),
-    String(Math.round(eng.cat.effectiveLevel(necklace, { charLevel: L }) * 10)));
+    /level=17;ilevel=170/.test(jewel?.why ?? '') && (pickTop != null
+      ? jewel.why.includes(`Necklace of Clarity at iLevel ${atCap}`) && atCap === Math.max(necklace.level, Math.min(eng.ctx.consts.maxLevel, pickTop)) * 10
+        && Math.round(eng.cat.effectiveLevel(necklace, { charLevel: L }) * 10) === Math.max(necklace.level, Math.min(L, pickTop)) * 10
+      : jewel.why.includes(`Necklace of Clarity at iLevel ${Math.round(eng.cat.effectiveLevel(necklace, { charLevel: L }) * 10)}`)
+        && Math.round(eng.cat.effectiveLevel(necklace, { charLevel: L }) * 10) === (capRead ? 170 : necklace.level * 10)),
+    `${Math.round(eng.cat.effectiveLevel(necklace, { charLevel: L }) * 10)} ${atCap}`);
   ok('...the rows counted off the sheet, and what would settle it', (jewel?.why ?? '').includes(`${levelled.length} author a level`)
     && /WHAT SETTLES IT/.test(jewel.why) && /logged level=0/.test(jewel.why));
 
@@ -1788,6 +1796,59 @@ if (on) await (async () => { try {
   const flat = createEngine({ quiet: true, assume: { dropsScale: false } });
   const cat = eng.cat;
   const wl = cat.sources().worldLoot;
+  // BUILD 27062809 ON: no band in the data, and the pick is the client's -
+  // $HItem.getWorldLoot@3791 (HItem.hx:559-573): at level L the WorldLoot rows
+  // that are no Recipe and author a level at or below L, less each one a row
+  // of that table SUPERSEDES (a higher level, the same type and rarity, as
+  // many aptitudes, every one of its own among them). So a row stands from its
+  // own level to the level below the lowest row that supersedes it. The rule
+  // is restated here off the rows, not off the reader, and held to it.
+  if (!eng.cdb.has('constant', 'WorldLootLevel')) {
+    const pick = wl.pick;
+    ok('with no band in the data, the pick is read off $HItem.getWorldLoot by name', wl.band === null && pick?.rule === 'supersede'
+      && /^\$HItem\.getWorldLoot@\d+$/.test(pick.at ?? ''), JSON.stringify({ band: wl.band, cap: wl.cap, pick }));
+    const at = (id, C, e = eng) => e.cat.instanceLevel(e.cat.itemById.get(id), { charLevel: C });
+    const bit = eng.cdb.enumValues('item', 'flags').indexOf('WorldLoot');
+    const table = eng.cdb.lines('item').filter((r) => ((r.flags ?? 0) >> bit) & 1 && r.level != null && !cat.chain(r.type).includes('Recipe'));
+    const apts = (r) => (r.aptitudes ?? []).map((a) => a.ref);
+    const top = (i) => {
+      const over = table.filter((r) => r.level > i.level && r.type === i.type && r.rarity === i.rarity
+        && apts(r).length === apts(i).length && apts(i).every((a) => apts(r).includes(a))).map((r) => r.level);
+      return over.length ? Math.min(...over) - 1 : Infinity;
+    };
+    const looted = eng.cdb.lines('item').filter((i) => i.level != null && !cat.isCrafted(i.id)
+      && (cat.isArmorType(i.type) || cat.isJewelleryType(i.type))
+      && (cat.release(i).sources ?? []).length && cat.release(i).sources.every((x) => x.kind === 'world-loot'));
+    ok('premise: world-loot jewels and armour, some superseded by a later row of their kind and some by none',
+      looted.some((i) => cat.isJewelleryType(i.type)) && looted.some((i) => cat.isArmorType(i.type))
+        && looted.some((i) => top(i) !== Infinity) && looted.some((i) => top(i) === Infinity), String(looted.length));
+    const z1 = cat.itemById.get('Necklace_Z1_Ap'), z2 = cat.itemById.get('Necklace_Z2_Ap');
+    ok('the level-6 necklace stands at 6 to 14, below the level-15 necklace of its aptitude that supersedes it',
+      z1?.level === 6 && z2?.level === 15 && cat.maxInstanceLevel(z1) === 14 && at('Necklace_Z1_Ap', 25) === 14 && at('Necklace_Z1_Ap', 10) === 10,
+      `${cat.maxInstanceLevel(z1)} ${at('Necklace_Z1_Ap', 25)} ${at('Necklace_Z1_Ap', 10)}`);
+    ok('...the level-15 one, which nothing supersedes, at your level', cat.maxInstanceLevel(z2) === Infinity && at('Necklace_Z2_Ap', 25) === 25
+      && at('Necklace_Z2_Ap', 35) === 35, `${at('Necklace_Z2_Ap', 25)} ${at('Necklace_Z2_Ap', 35)}`);
+    ok('...and at its row under --drops authored', at('Necklace_Z2_Ap', 25, flat) === 15);
+    ok('every world-loot row is priced at your level, its own level a floor, up to the level below the row that supersedes it',
+      looted.every((i) => cat.maxInstanceLevel(i) === top(i) && [10, 25, 35].every((C) => at(i.id, C) === Math.max(i.level, Math.min(C, top(i))))),
+      looted.filter((i) => cat.maxInstanceLevel(i) !== top(i) || [10, 25, 35].some((C) => at(i.id, C) !== Math.max(i.level, Math.min(C, top(i)))))
+        .map((i) => `${i.id}:${at(i.id, 25)}/${Math.max(i.level, Math.min(25, top(i)))}`).slice(0, 6).join(' '));
+    ok('a crafted necklace keeps its row', at('Necklace_Z2RCraft', 25) === cat.itemById.get('Necklace_Z2RCraft').level);
+    const demon = cat.itemById.get('Waist_RDemon_FigCle');
+    ok('...while a faction drop authored level 1 still stands at yours', demon && at('Waist_RDemon_FigCle', 25) === 25 && cat.maxInstanceLevel(demon) === Infinity);
+    // The pick moved out from under the reader - the same data, the code read
+    // without it: the top is unjudged, and the reader falls back as before.
+    const { buildSources, readCodeLiterals } = await import('../src/sources.mjs');
+    const code = readCodeLiterals(eng.cdb.meta.game, { lootTable: new Set(eng.cdb.byId('lootTable').keys()), item: new Set(eng.cdb.byId('item').keys()) });
+    const src = buildSources(eng.cdb, { code: { ...code, worldLootPick: null } });
+    ok('...and with the pick unread, a world-loot row\'s top is unjudged', code.worldLootPick?.at === pick?.at && src.worldLoot.pick === null
+      && src.release('Necklace_Z2_Ap').ceiling === null && src.release('Necklace_Z1_Ap').ceiling === null);
+    const entry = eng.audit.find((a) => /stands where world loot can make it/.test(a.what));
+    ok('the audit entry reads the pick by name, and says the level it is handed is inferred', !!entry && entry.what.includes(`read (${pick?.at})`)
+      && /INFERRED, not read: that the server hands getWorldLoot the roll's level as it is/.test(entry.why)
+      && entry.why.includes('Necklace_Z1_Ap, 6) at 6 to 14'), entry?.what ?? '');
+    return;
+  }
   const band = eng.cdb.constantFloats('WorldLootLevel');
   ok('the band is the sheet\'s Const.Items.WorldLootLevel, and on this build it is [-2, +1]', JSON.stringify(wl.band) === JSON.stringify(band)
     && band[0] === -2 && band[1] === 1, JSON.stringify(wl.band));
@@ -1924,13 +1985,16 @@ if (on) await (async () => { try {
   const movedCat = buildCatalog(moved, eng.ctx);
   movedCat.setDropsScale(true);   // the engine's default, `--drops scaled`
   const rows = worldLoot(movedCat);
-  ok('premise: with no hlboot.dat beside the data the cap is unread and the band still read, over jewels and armour',
+  // (On a build with no band - 27062809 on - what goes with the bytecode is
+  // the pick, $HItem.getWorldLoot: read on the install, and unread here.)
+  ok('premise: with no hlboot.dat beside the data the cap is unread and the band still read (or, with none in the data, the pick unread), over jewels and armour',
     movedCat.sources().code.read === false && movedCat.sources().worldLoot.cap === null
-      && JSON.stringify(movedCat.sources().worldLoot.band) === JSON.stringify(cat.sources().worldLoot.band) && cat.sources().worldLoot.band != null
+      && JSON.stringify(movedCat.sources().worldLoot.band) === JSON.stringify(cat.sources().worldLoot.band)
+      && (cat.sources().worldLoot.band != null || (cat.sources().worldLoot.pick != null && movedCat.sources().worldLoot.pick === null))
       && rows.some((i) => movedCat.isJewelleryType(i.type)) && rows.some((i) => movedCat.isArmorType(i.type)), JSON.stringify(movedCat.sources().worldLoot));
   ok('...and every world-loot jewel keeps its row, world-loot armour rides your level, and no top is priced',
     rows.length > 0 && rows.every(fallsBack(movedCat)), off(movedCat, rows));
-  if (cat.sources().worldLoot.cap == null) {
+  if (cat.sources().worldLoot.cap == null && !cat.sources().worldLoot.pick) {
     const here = worldLoot(cat);
     ok('with the cap unread on this install, the same holds here', here.length > 0 && here.every(fallsBack(cat)), off(cat, here));
   }
@@ -14833,6 +14897,97 @@ if (on) await (async () => { try {
     ok('...which the fight counts from cold', (ev2.throughput.stackBuffs ?? []).some((s) => s.status === 'Enchant_Zealot_Status' && s.cap === 5 && s.mean < 5),
       JSON.stringify(ev2.throughput.stackBuffs ?? null));
   }
+} catch (e) { crashed(e); } })();
+
+// --- build 27062809's enchants and trinkets ----------------------------------
+// What that build's rows ask of the fight, each read off its script:
+//   * a buff laid from a hook the fight never raises is refused by the hook's
+//     name - Anesthesia (onReceiveDamage, +50 FervorRating), Stone of Resist,
+//     and the move speed Lost Relic Found and Energizing Weapon lay from
+//     onKillParticipation, the hook the build adds for a death you took part
+//     in; Spark Harvesting's heal on it is said the same way;
+//   * Snowball's own onSkillProc counts your weapon, class and signature
+//     skills and plays its Proc step at the counter's cap;
+//   * Energized Talon lays its stack on a use of a skill flagged IsMovement
+//     and Ice Cream Cone on the first hit of an active, weapon or signature
+//     skill: counted on those presses, not held at the cap - and what takes
+//     Ice Cream Cone's stacks off (onReceiveDamageLastEval, a hit on you) is
+//     said on its line.
+group('build 27062809\'s enchants and trinkets: a buff from a death or a hit on you is refused by its hook, Snowball counts its uses, and Energized Talon and Ice Cream Cone count their presses');
+if (on) await (async () => { try {
+  const eng = createEngine({ quiet: true });
+  if (!eng.cdb.byId('skill').has('Trinket_Bagon')) { ok('premise: this build has no Ice Cream Cone (Trinket_Bagon is build 27062809\'s)', true); return; }
+  const target = eng.combat.foe('boss', 35);
+  const base = () => {
+    const l = emptyLoadout(eng.cat, 'Warrior', 35);
+    l.gear.Slot_Weapon1 = { item: 'GA_Craft', rarity: 'Legendary', stars: 5 };
+    eng.plan.pruneSelection(l);
+    return l;
+  };
+  const bare = eng.evaluate(base(), { target, rank: 3 });
+  const enchanted = (formula) => {
+    const l = base();
+    const sock = eng.socketsOf(l).find((s) => s.type === 'AugmentEnchantWeapon');
+    l.augments = { [sock.key]: formula };
+    return l;
+  };
+  const worn = (trinket) => {
+    const l = base();
+    l.gear.Slot_Trinket = { item: trinket, rarity: eng.cat.itemById.get(trinket).rarity, stars: 0 };
+    return l;
+  };
+  // A buff from a hook the fight never raises.
+  for (const [skill, status, hook, kind, sentence] of [
+    ['Enchant_Anesthesia', 'Enchant_Anesthesia_Status', 'onReceiveDamage', 'foe is passive', 'you being hit, and the simulated foe never attacks'],
+    ['StoneOfResist_Trinket', 'StoneOfResist_Trinket_Status', 'onReceiveDamage', 'foe is passive', 'you being hit, and the simulated foe never attacks'],
+    ['Trinket_Crimson', 'Trinket_Crimson_Status', 'onKillParticipation', 'nothing dies', 'a foe dying, and this fight kills nothing'],
+    ['Enchant_EnergizingWeapon', 'Enchant_EnergizingWeapon_Status', 'onKillParticipation', 'nothing dies', 'a foe dying, and this fight kills nothing'],
+  ]) {
+    const body = String(eng.cdb.byId('skill').get(skill)?.script ?? '');
+    ok(`premise: ${skill} lays ${status} on you from ${hook}`, new RegExp(`function\\s+${hook}\\s*\\([\\s\\S]*addStatus\\s*\\(\\s*owner\\s*,\\s*Skill\\.${status}\\b`).test(body));
+    const st = eng.plan.statusesOf(skill, { rank: 3 });
+    const u = st.unreadable.find((x) => x.status === status);
+    ok(`...and it is refused, filed under "${kind}" and said by its hook - not a buff that stands`,
+      !st.self.some((x) => x.status === status) && u?.kind === kind && u.why === `it is put on you from ${hook} - ${sentence}`, JSON.stringify(u ?? st.self));
+  }
+  const an = eng.evaluate(enchanted('FormulaWeaponAnesthesia'), { target, rank: 3 });
+  ok('Anesthesia\'s +50 FervorRating is worth nothing in the fight, and the line says why', Math.abs(an.throughput.dps - bare.throughput.dps) < 1e-9
+    && an.throughput.unmodelled.some((x) => x.id === 'Enchant_Anesthesia' && x.kind === 'foe is passive'), `${an.throughput.dps} ${bare.throughput.dps}`);
+  const spark = eng.plan.resolve(enchanted('FormulaWeaponSparkHarvesting'), 3).unmodelled.find((x) => x.id === 'Enchant_SparkHarvesting');
+  ok('Spark Harvesting\'s step, played from onKillParticipation, is said as a death the fight does not hold - not as a rate the data withholds',
+    spark?.kind === 'nothing dies' && /^its script plays it from onKillParticipation - a foe dying/.test(spark.why), JSON.stringify(spark));
+  // Snowball: one stack a use, the step at the cap.
+  const cap = eng.cdb.byId('skill').get('Enchant_Snowball_Stack')?.props?.status?.maxStacks ?? null;
+  const sbRot = eng.plan.resolve(enchanted('FormulaWeaponSnowball'), 3);
+  const sb = (sbRot.triggered ?? []).find((x) => x.prof.id === 'Enchant_Snowball#Proc');
+  ok('premise: Snowball\'s counter stacks to 4', cap === 4, String(cap));
+  ok('Snowball\'s Proc step is played on every weapon, class or signature skill you use, thinned by the counter\'s cap',
+    sb?.rule.kind === 'per-skill' && sb.rule.divisor === cap && sb.rule.counter === 'Enchant_Snowball_Stack'
+      && /once every 4 uses; the stacks last 10s, which is not kept/.test(sb.rule.why), JSON.stringify(sb?.rule ?? null));
+  const sbEv = eng.evaluate(enchanted('FormulaWeaponSnowball'), { target, rank: 3 });
+  const presses = sbEv.throughput.lines.filter((x) => x.kind === 'active').reduce((n, x) => n + (x.casts ?? 0), 0);
+  const sbLine = sbEv.throughput.lines.find((x) => x.id === 'Enchant_Snowball#Proc');
+  ok('...so the fight lands a quarter as many Snowballs as it presses skills', !!sbLine && presses > 0 && Math.abs(sbLine.hits - presses / cap) < 1,
+    `${sbLine?.hits} of ${presses}`);
+  // Energized Talon and Ice Cream Cone: counted on their presses.
+  const flagBit = eng.cdb.enumValues('skill', 'flags').indexOf('IsMovement');
+  for (const [trinket, status, cap2, test] of [
+    ['Trinket_Swarowl', 'Trinket_Swarowl_Status', 5, (b) => b.trigger.press?.flag === 'IsMovement'],
+    ['Trinket_Bagon', 'Trinket_Bagon_Status', 10, (b) => ['WeaponSkill', 'ClassSkill', 'SignatureSkill'].every((t) => b.trigger.press?.types?.includes(t)) && b.trigger.press.firstHit === true],
+  ]) {
+    const b = eng.plan.statusesOf(trinket, { rank: 3 }).self.find((x) => x.status === status);
+    ok(`${trinket}: its stack rides the presses its guard names`, b?.trigger?.on === 'press-of' && test(b) && !b.trigger.wider, JSON.stringify(b?.trigger ?? null));
+    const ev = eng.evaluate(worn(trinket), { target, rank: 3 });
+    const s = (ev.throughput.stackBuffs ?? []).find((x) => x.status === status);
+    ok('...and the fight counts it from cold, below its cap', s?.cap === cap2 && s.mean > 0 && s.mean < cap2, JSON.stringify(s ?? null));
+  }
+  ok('premise: Charge is the one press of this Warrior flagged IsMovement', flagBit >= 0
+    && (eng.plan.resolve(worn('Trinket_Swarowl'), 3).active ?? []).filter((x) => ((eng.cdb.byId('skill').get(x.prof.id)?.flags ?? 0) >> flagBit) & 1).map((x) => x.prof.id).join() === 'Warrior_Charge');
+  const ice = eng.evaluate(worn('Trinket_Bagon'), { target, rank: 3 });
+  const off = ice.throughput.unmodelled.find((x) => x.id === 'Trinket_Bagon_Status');
+  ok('Ice Cream Cone says what takes its stacks off, a hit on you the fight never lands, and that it is priced as never taken off',
+    off?.kind === 'assumption' && off.why.includes('onReceiveDamageLastEval, when `hit.isBaseAttack && !hit.hasBeat(GameBeat.BlockWellTimed)`')
+      && /priced as never taken off: against a foe that hits you, a ceiling$/.test(off.why), JSON.stringify(off ?? null));
 } catch (e) { crashed(e); } })();
 
 // --- a stack on the hero is counted --------------------------------------------------

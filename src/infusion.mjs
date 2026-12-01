@@ -371,8 +371,12 @@ export function buildInfusionPlan(cdb, cat, combat, plan) {
   // foe at all - calling that "a block" would be reading the hook's name.
   const BLOCK_BEATS = new Set(['AttackBlock', 'BlockWellTimed']);
   const HOOK_NEVER = [
-    [/^onKill$/, () => 'a foe dying, and this fight kills nothing'],
-    [/^onReceive(Damage|DamageEval|Hit)$/, () => 'you being hit, and the simulated foe never attacks'],
+    // (onKillParticipation, a death you took part in, is build 27062809's:
+    // Balance of Justice's rank-3 burst and Gift Beyond Realities' statuses
+    // moved to it from onKill - skills.mjs KILL_HOOK_NAME. And
+    // onReceiveDamageLastEval, the hit's last word, is that build's too.)
+    [/^onKill(?:Participation)?$/, () => 'a foe dying, and this fight kills nothing'],
+    [/^onReceive(Damage|DamageEval|DamageLastEval|Hit)$/, () => 'you being hit, and the simulated foe never attacks'],
     [/^onGameBeat$/, (body) => {
       const beats = [...new Set([...body.matchAll(/\bGameBeat\.([A-Za-z0-9_]+)/g)].map((m) => m[1]))];
       return beats.length && beats.every((b) => BLOCK_BEATS.has(b))
