@@ -199,7 +199,7 @@ checks that this block, with its comments taken out, is that file.
       "sockets": ["ResonantCutAmber"]
     }
   },
-  "talents": {                           // points SPENT, 16 in all; the sigil's node is not listed
+  "talents": {                           // points SPENT, 16 at level 25; the sigil's node is not listed
     "Rogue_Talent_LethalPoison": 1,
     "Rogue_Talent_AcidicSplatter": 1,
     "Rogue_Talent_Envenom": 1,
@@ -352,11 +352,13 @@ the same as empty.
 ### `talents`
 
 `{talent node id: points spent}`, as `HeroSpecialization.talents` holds them.
-Nodes are skill ids of type Talent from the class's own tree; a node holds at
-most 2 points, and the tree's tier thresholds apply. The bench allows up to 16
-points from level 10 (`UnlockLevel_Talents`): 16 is the count at the level
-cap, confirmed in game, and the levels in between are not modelled, so a
-sheet below the cap is checked against the cap's allowance. The allocation is
+Nodes are skill ids of type Talent from the class's own trees; a node holds
+at most 2 points, and the tier thresholds of the node's own tree apply. The
+allowance is the client's own rule at the sheet's level: `level -
+UnlockLevel_Talents + 1` points from `UnlockLevel_Talents` on, one pool for
+every tree, a tree opened by a point in its root, and a node in a tree whose
+root the data does not release refused (`bench talents` prints the rule as
+your install reads it). The allocation is
 checked **whole**: if it is not one the
 game allows, the whole block is dropped with the reason, because pricing part
 of a tree as if it were all of it misprices the rest.

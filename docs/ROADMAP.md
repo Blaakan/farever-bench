@@ -6,7 +6,13 @@ can check. This document is the handoff: the method that got there, the exact
 remaining items with the reads already done against them, and what "done" means
 per class.
 
-## Where this stands on build 25959898 (2026-10-17)
+## Where this stood on build 25959898 (2026-10-17)
+
+What stands today is printed, not written here: `bench update` says which
+build is installed, which the model was accepted on and what that
+acceptance left owed, `node tools/release.mjs --check` whether the suite
+vouches for the tree, and `bench sessions` what a build owes in game.
+[PATCH-DAY.md](PATCH-DAY.md) is the order of work on a new build.
 
 This document was written as the handoff of 2026-08-03 and most of it is the
 record of that program. The September 30 update (build 25782799) moved the
@@ -15,8 +21,8 @@ ground under it, and two hotfix builds followed (25933712 on 2026-10-14,
 list is [TODO.md](TODO.md); the rules are [MODEL.md](MODEL.md); what was
 measured is [GROUND-TRUTH.md](GROUND-TRUTH.md).
 
-**State.** Build 25959898 accepted on 2026-10-17, 4,305 checks green on it
-(`model/suite-pass.json`). Baselines, `optimize`,
+**State then.** Build 25959898 accepted on 2026-10-17, the full suite green
+on it (`model/suite-pass.json`). Baselines, `optimize`,
 level 25, default target: Warrior 841.7, Rogue 1,082.3, Mage 718.8, Priest
 579.1. They are not comparable with any baseline below: another game build,
 another default target (ul'Serous at your level, where it was Ratsar at a
@@ -72,7 +78,8 @@ forced.
   priced per bolt, Mystic Empowerment and its Cooldown Reduction latch are
   priced. Open: Chaos Bolts' reset rolled once a finisher where the game
   rolls per bolt, the staff's second link (+6.6%), six talents unpriced.
-- *Priest*: the whole-span ledger reads 11 match, 2 close, 0 miss. The auras
+- *Priest*: the whole-span ledger read 11 match, 2 close, 0 miss (before
+  `bench verify` judged a window against a bar). The auras
   lose their spawn hit, the status steps a swing plays are not attacks,
   Faithful Winds' lane is pressed for Sunlight, Soothing Rays is priced. Its
   search is about 2.4 times as long as it was.
@@ -330,7 +337,7 @@ weapon tooltips against the Legendary 5★ pin. Neither can rescue Ratsar.
    dummy (which authored no armour when this was written, and authors 40% at
    level 1 since the 2026-10 build - see the section at the top):
    naked character sheet, bag-vs-equipped tooltips, single-swing damage,
-   stopwatch cadences. Since 2026-10-13 the faster instrument is a driven
+   stopwatch cadences. Since 2026-10-13 the faster instrument is a probe
    capture: the probe logs every hit with its target's level, and
    `bench verify` prints the model minus the capture per skill. Every past measurement reproduced the model to the
    integer once the formula was right; design the protocol so one read
@@ -343,13 +350,13 @@ weapon tooltips against the Legendary 5★ pin. Neither can rescue Ratsar.
    printed a damage effect for them on the same build. Check the sentence, not
    just the zero.
 
-Discipline: adversarially verify multi-agent findings before acting — this pass
-ran a verifier over every read and it caught a hook name that does not exist
+Discipline: check every finding against the data before acting — this pass
+re-checked every read and it caught a hook name that does not exist
 (`onStatusApply`; the real one is `onInflictStatusEval`), four stale line cites,
 a memo-key hazard, and a tick schedule driven by `Refresh` rather than `Start`.
 Roughly one claim in six needed correcting. Every change lands with tests in
 `test/run.mjs` style; suite + all-four baselines before every commit; commit
-messages in the repo's voice with **no AI attribution**; caches must stay bounded
+messages in the repo's voice; caches must stay bounded
 (see "A cache that never evicts is a leak with a hit rate").
 
 ## What landed in this pass
@@ -774,9 +781,10 @@ each half makes the other look wrong.
 
 Each is one session on the training dummy - a 0-armor target when these were
 written, a 40%-armour unit at level 1 since the 2026-10 build, so read a
-protocol below as a ratio of two hits or price it with `--target dummy`. The
-protocols owed on the new build are in TODO.md, grouped by where you have to
-stand. Design note: every one of these is
+protocol below as a ratio of two hits (`bench verify` prices a dummy window
+on the dummy's own row). The checks a build owes in game are data now, in
+[protocols.json](protocols.json), which `bench sessions` plans; TODO.md keeps
+the older queue not yet written as protocols. Design note: every one of these is
 built so a single reading discriminates between candidate formulas.
 
 1. ~~**Mage conduit gauge.**~~ **DONE, 2026-08-02.** The trigger rule turned out
