@@ -1622,6 +1622,7 @@ export function createEngine({ game, assume = {}, fight = {}, quiet = false, cla
     const infusionStatuses = new Set(infusion.buffs.map((x) => x.status));
     const fightSkills = new Set([...(rot.active ?? []), ...(rot.filler ?? [])].map((e) => e.prof.id));
     const tracked = [];
+    const takenOffGaps = [];
     const trackStack = (b, cd) => {
       const tr = b.trigger ?? {};
       const on = tr.on ?? 'cast';
@@ -1635,11 +1636,26 @@ export function createEngine({ game, assume = {}, fight = {}, quiet = false, cla
       // every swing, finisher and weapon skill lays it - so it stays at its cap.
       if (tr.wider) return null;
       if (tr.hook === 'onStartConduit') return null;
-      if (!['attack', 'combo', 'attack-or-combo', 'cast'].includes(on)) return null;
+      if (!['attack', 'combo', 'attack-or-combo', 'cast', 'press-of'].includes(on)) return null;
       if (on === 'cast' && !fightSkills.has(b.from)) return null;
       if (!b.affixes.length || !b.affixes.every((a) => !isScriptDmgMult(a)
         && ['flat', 'addRatio'].includes(ctx.affix.kindOf(a.ref)))) return null;
       const row = cdb.byId('skill');
+      // A USE OF A SKILL OF THE KINDS ITS GUARD NAMES (skills.mjs
+      // `pressKindsOf`, build 27062809's Energized Talon and Ice Cream
+      // Cone): the presses of this fight whose row is of those types, or
+      // carries that flag. None of them pressed, the stack is never laid - and
+      // the fight holds it at none.
+      let presses = null;
+      if (on === 'press-of') {
+        const p = tr.press ?? {};
+        const bit = p.flag ? cdb.enumValues('skill', 'flags').indexOf(p.flag) : -1;
+        if (p.flag && bit < 0) return null;
+        presses = [...new Set((rot.active ?? [])
+          .filter((x) => (p.types ? p.types.includes(x.prof.type)
+            : (((row.get(x.prof.id)?.flags ?? 0) >> bit) & 1) === 1))
+          .map((x) => x.prof.id))];
+      }
       // A status with no name of its own is named by what grants it AND what it
       // gives: Chaos Bolts' rank-3 buff has no texts.name, and "Chaos Bolts is
       // counted ... of its 1 stack" read as the finisher holding a stack. The
@@ -1667,6 +1683,7 @@ export function createEngine({ game, assume = {}, fight = {}, quiet = false, cla
           : (fromName ? `${fromName}${/s$/.test(fromName) ? '\'' : '\'s'} status (${gives()})` : b.status),
         cap: Math.max(1, b.stacks ?? 1), duration: b.duration, on,
         per: tr.per ?? 'cast', chance: tr.chance ?? 1, affixes: b.affixes,
+        ...(presses ? { presses, landed: tr.press?.firstHit === true } : {}),
       };
     };
     // A rough swing cadence, for the DISPLAY sheet only. The fight derives the
@@ -1716,6 +1733,19 @@ export function createEngine({ game, assume = {}, fight = {}, quiet = false, cla
         b.uptime = 0;
         b.timed = false;
         continue;
+      }
+      // A buff its applier takes off from a hook this fight never raises
+      // (skills.mjs `takenOffBy`): priced as the fight has it - never taken
+      // off - and said on its line, since against a foe that swings at you
+      // that is a ceiling (Ice Cream Cone, build 27062809).
+      if (b.takenOff && !takenOffGaps.some((g) => g.id === b.status)) {
+        const name = skillNameOrNull(cdb, b.status) ?? b.status;
+        takenOffGaps.push({
+          id: b.status, name, source: 'script', kind: 'assumption',
+          why: `${skillNameOrNull(cdb, b.from) ?? b.from}'s script takes ${name} off in ${b.takenOff.hook}`
+            + (b.takenOff.test ? `, when \`${b.takenOff.test}\`` : '')
+            + ` - ${b.takenOff.why}, so it is priced as never taken off: against a foe that hits you, a ceiling`,
+        });
       }
       // A stack the fight counts (`trackStack`): on the sheet at its cap, and
       // the fight prices what is missing below it.
@@ -2111,6 +2141,7 @@ export function createEngine({ game, assume = {}, fight = {}, quiet = false, cla
     // A talent buff whose uptime is not derivable is a real gap, and the list
     // the user reads has to carry it.
     const extraGaps = [
+      ...takenOffGaps,
       ...talentBuffGaps.map((g) => ({
         id: g.id,
         source: 'talent',

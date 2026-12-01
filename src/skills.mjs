@@ -1871,8 +1871,33 @@ function inlineReturnHelpers(text) {
 // Returns null when nothing defensive is declared, else the two hook lists and
 // whether an offensive one rides along. Naming the hooks is the point: "half of
 // it fires" without saying WHICH half is not an improvement on the old lie.
-const DEF_HOOK_NAME = /^on(?:ReceiveDamage|ReceiveDamageEval|ReceiveHit|BlockEval)$/;
-const OFF_HOOK_NAME = /^on(?:InflictDamage|InflictDamageEval|InflictHit|SkillProc|FirstHit|StacksChange|Damage|DamageEval|Hit|Cast|UseSkill|Kill)$/;
+// (onReceiveDamageLastEval is a hit landing on you too: build 27062809 adds
+// it - script.SkillScript.onReceiveDamageLastEval, handed the hit and its final
+// amount - and Ice Cream Cone (Trinket_Bagon) takes its stacks off in it.)
+const DEF_HOOK_NAME = /^on(?:ReceiveDamage|ReceiveDamageEval|ReceiveDamageLastEval|ReceiveHit|BlockEval)$/;
+const OFF_HOOK_NAME = /^on(?:InflictDamage|InflictDamageEval|InflictHit|SkillProc|FirstHit|StacksChange|Damage|DamageEval|Hit|Cast|UseSkill|Kill|KillParticipation)$/;
+// A FOE DYING. onKill is the kill's own hook; onKillParticipation, which build
+// 27062809 adds (script.SkillScript.onKillParticipation@38831, a one-op stub
+// script._SkillScript.DynSkillScript.onKillParticipation@39111 forwards to),
+// is raised for a death you took part in - and no client function raises
+// either: ent.Hero.onKill__impl@13332 shows the boss card and samples the hero
+// path, ent.Unit.killedBy@12992 hands out the kill's experience to the group
+// in range, and what calls a script's hook on a death is the server's. Five rows of that build
+// moved from onKill to it (Spark Harvesting, Energizing Weapon, Lost Relic
+// Found, Balance of Justice's rank-3 burst, Gift Beyond Realities' statuses);
+// none of their scripts asks anything else of the death. This fight is one
+// target that does not die inside it, so neither hook is raised.
+const KILL_HOOK_NAME = /^onKill(?:Participation)?$/;
+// The hooks this fight never raises, by name, and why - for a status put on
+// you from one (statusesOf) and a step played from one (`scriptedRiders`). A
+// block beat is not here: onGameBeat is handed seven beats and only two are a
+// hit on you, which is the body's to say (foeGating).
+export function neverRaised(hook) {
+  if (!hook) return null;
+  if (KILL_HOOK_NAME.test(hook)) return { kind: 'nothing dies', why: 'a foe dying, and this fight kills nothing' };
+  if (DEF_HOOK_NAME.test(hook)) return { kind: 'foe is passive', why: 'you being hit, and the simulated foe never attacks' };
+  return null;
+}
 // Exported for the session planner (src/sessions.mjs): a check on a skill
 // whose every hook is defensive needs a foe that attacks, not the dummy.
 export function foeGating(script) {
@@ -2669,6 +2694,48 @@ export function buildSkillPlan(cdb, ctx, cat, combat, { classSkillSlots = CLASS_
    * the hook, so the path matches nothing today; it stays because the hook does.
    */
   const MAX_STACK_SCRIPT = /function\s+getStatusMaxStacks\s*\([^)]*\)\s*\{\s*return\s+\w+\s*\+\s*getTalentRank\s*\(\s*(?:Skill\.)?([A-Za-z0-9_]+)/;
+  // WHERE AN APPLIER TAKES ITS OWN STATUS OFF in a hook this fight never
+  // raises (`neverRaised`): the hook, and the test around the removal as
+  // written. Ice Cream Cone's
+  //   function onReceiveDamageLastEval(hit, finalAmount) {
+  //     if (hit.isBaseAttack && !hit.hasBeat(GameBeat.BlockWellTimed)) removeStatus(owner, BUFF); }
+  // (build 27062809; `var BUFF = Skill.Trinket_Bagon_Status`). Null where none.
+  function takenOffBy(applierId, statusId) {
+    const body = liveScript(skills.get(applierId)?.script ?? '');
+    if (!/removeStatus/.test(body)) return null;
+    const names = new Set([statusId, `Skill.${statusId}`]);
+    for (const m of body.matchAll(new RegExp(SKILL_ALIAS.source, 'g'))) if (m[2] === statusId) names.add(m[1]);
+    for (const m of body.matchAll(/\bremoveStatus\s*\(\s*([\w.]+)\s*,\s*([\w.]+)\s*\)/g)) {
+      if (!SELF_TARGETS.has(m[1]) || !names.has(m[2])) continue;
+      const hook = hookAt(body, m.index);
+      const never = neverRaised(hook);
+      if (!never) continue;
+      const test = /if\s*\(([\s\S]*)\)\s*\{?\s*$/.exec(enclosingBlock(body.slice(0, m.index)))?.[1]?.replace(/\s+/g, ' ').trim() ?? null;
+      return { hook, test, why: never.why };
+    }
+    return null;
+  }
+  // A COUNT OF YOUR USES THAT PLAYS A STEP AT ITS CAP, in the one spelling read
+  // (Snowball, build 27062809 - see triggerRule): onSkillProc, guarded on
+  // `<p>.skill.isActiveSkill()` and nothing else, lays a stack of a counter on
+  // you and, at its cap, plays a Code step of the row's own and spends the
+  // count. Returns { counter, step, cap, life, why } or null.
+  function useCounterOf(skillId, rank = 1) {
+    const s = skills.get(skillId);
+    const t = liveScript(s?.script ?? '').replace(/\s+/g, '');
+    const m = /^functiononSkillProc\((\w+)\)\{if\(\1\.skill\.isActiveSkill\(\)\)\{addStatus\(owner,Skill\.(\w+)\);if\(hasStatusMaxStacked\(owner,Skill\.\2\)\)\{playStep\(Steps\.(\w+)\);removeStatus\(owner,Skill\.\2\);\}\}\}$/.exec(t);
+    if (!m || !skills.get(m[2])?.props?.status) return null;
+    const step = (s.steps ?? []).find((x) => x.id === m[3]);
+    const cap = maxStacksOf(m[2], rank);
+    if (!step || stepOnNames[step.on ?? -1] !== 'Code' || !Number.isFinite(cap) || cap < 2) return null;
+    const life = Number(skills.get(m[2])?.duration);
+    return {
+      counter: m[2], step: m[3], cap, life: life > 0 ? life : null,
+      why: `lays a stack of ${skillName(cdb, m[2])} on you each time you use a weapon, class or signature skill `
+        + `(${m[1]}.skill.isActiveSkill()) and plays its ${m[3]} step at the ${cap}th, spending them - once every ${cap} uses`
+        + (life > 0 ? `; the stacks last ${life}s, which is not kept: uses further apart than that start the count over, and there this is a ceiling` : ''),
+    };
+  }
   function maxStacksOf(statusId, rank = 1, talents = null) {
     const s = skills.get(statusId);
     if (!s) return 1;
@@ -6120,6 +6187,24 @@ export function buildSkillPlan(cdb, ctx, cat, combat, { classSkillSlots = CLASS_
               + keepAlwaysOn(),
           });
           return;
+        }
+        // A payload its script plays only from hooks this fight never raises
+        // (`neverRaised`: a foe dying, you being hit) has no rate for a
+        // reason the script states: Spark Harvesting's Proc step, played
+        // from onKillParticipation on build 27062809 (onKill before), was
+        // "declares damage but no trigger rate can be derived from the data"
+        // - of a heal on a kill.
+        {
+          const sb = liveScript(skills.get(id)?.script ?? '');
+          const plays = [...sb.matchAll(/\b(?:playStep|chainStep)\s*\(\s*Steps\.(\w+)/g)].map((pm) => hookAt(sb, pm.index));
+          const never = plays.length ? neverRaised(plays[0]) : null;
+          if (never && plays.every((hk) => neverRaised(hk)?.kind === never.kind)) {
+            unmodelled.push({
+              id, name: prof.name, source, kind: never.kind,
+              why: `its script plays it from ${[...new Set(plays)].join(' and ')} - ${never.why}` + keepAlwaysOn(),
+            });
+            return;
+          }
         }
         // (A step the script plays behind a memory of its own that the reader
         // above does not follow is said as that - its rate IS in the script -
@@ -10963,9 +11048,25 @@ export function buildSkillPlan(cdb, ctx, cat, combat, { classSkillSlots = CLASS_
             }
           }
         }
+        // A count of your uses that plays the step at its cap (`useCounterOf`,
+        // Snowball on build 27062809): onSkillProc is raised once a use
+        // (Skill.tryConsumeCharge - see the cooldown reader's onSkillProc), and
+        // the step plays at every cap-th use of a weapon, class or signature
+        // skill - the fight's `skill` event, thinned by the cap.
+        if (hook === 'onSkillProc') {
+          const uc = useCounterOf(skillId, opts.rank ?? 1);
+          if (uc && uc.step === step.stepId) {
+            rule = { kind: 'per-skill', chance: 1, divisor: uc.cap, counter: uc.counter, accountsFor: [uc.counter], why: `${label} is played by a count of your uses: its script ${uc.why}` };
+            continue;
+          }
+        }
         if (!hook || !RIDER_HOOKS.test(hook)) {
           unraisedSites++;
-          why ??= `${label} is played from ${/^[aeiou]/i.test(hook ?? 'top-level') ? 'an' : 'a'} ${hook ?? 'top-level'} hook, which is an event this fight does not produce`;
+          // (A hook the fight never raises by its nature - a foe dying, you
+          // being hit - is said as that: `neverRaised`.)
+          const never = neverRaised(hook);
+          why ??= never ? `${label} is played from ${hook} - ${never.why}`
+            : `${label} is played from ${/^[aeiou]/i.test(hook ?? 'top-level') ? 'an' : 'a'} ${hook ?? 'top-level'} hook, which is an event this fight does not produce`;
           continue;
         }
         // A TEST THE SCRIPT HANDS TO A FUNCTION OF ITS OWN is read put back
@@ -11822,6 +11923,30 @@ export function buildSkillPlan(cdb, ctx, cat, combat, { classSkillSlots = CLASS_
     // Rogue talents and a Priest one); none of them reaches this function,
     // and the whole weapon / talent / trinket surface reads the same with and
     // without the test.
+    //
+    // (First, A COUNT OF YOUR USES THAT PLAYS A STEP AT ITS CAP - no roll at
+    // all. Snowball moved its rule onto the enchant's own row on build
+    // 27062809, its whole script:
+    //
+    //   function onSkillProc(ctx) {
+    //     if (ctx.skill.isActiveSkill()) {
+    //       addStatus(owner, Skill.Enchant_Snowball_Stack);
+    //       if (hasStatusMaxStacked(owner, Skill.Enchant_Snowball_Stack)) {
+    //         playStep(Steps.Proc); removeStatus(owner, Skill.Enchant_Snowball_Stack); } } }
+    //
+    // - one stack a use of a weapon, class or signature skill
+    // ($HSkill.isActiveSkill@3859 op 6: types 7, 9 and 17, sim.mjs
+    // ACTIVE_SKILL_TYPES; the fight's `skill` event, every press but a
+    // sub-skill's), the row's own Code step at the cap-th, the count spent: one
+    // play every `cap` uses. On build 26954612 the counter's own onSkillProc
+    // played the step a use after the cap, and that shape is not read: it
+    // stays named as before. NOT KEPT: the counter's own life - a gap between
+    // two uses longer than it starts the count over, so where uses come
+    // further apart than that this is a ceiling, and the sentence says so.)
+    {
+      const uc = useCounterOf(id, opts.rank ?? 1);
+      if (uc) return { kind: 'per-skill', chance: 1, divisor: uc.cap, counter: uc.counter, why: `its script ${uc.why}` };
+    }
     const chance = (prof?.vars ?? s?.vars)?.chance;
     const ownsRoll = !s?.script || /checkProba\s*\(|\bchance\b/.test(liveScript(s.script));
     if (typeof chance === 'number' && chance > 0 && ownsRoll) {
@@ -14608,6 +14733,28 @@ export function buildSkillPlan(cdb, ctx, cat, combat, { classSkillSlots = CLASS_
         });
         continue;
       }
+      // A buff put on you from a hook this fight never raises (`neverRaised`):
+      // a foe dying, or you being hit. Filed under its applier's own hook -
+      // `triggerOf` - it read "<hook> applies it" and stood for the whole
+      // fight, cap and all: Anesthesia's +50 FervorRating from onReceiveDamage
+      // (+1.6% on a Warrior at 35, build 27062809), Stone of Resist's armour,
+      // and the move speed Lost Relic Found and Energizing Weapon lay on a
+      // kill (onKillParticipation on 27062809, onKill before). Refused, by the
+      // hook's own name.
+      const never = wearer === 'Self' && isBuff ? neverRaised(trigger?.hook) : null;
+      if (never) {
+        unreadable.push({ ...entry, kind: never.kind, why: `it is put on you from ${trigger.hook} - ${never.why}` });
+        continue;
+      }
+      // ...and one its applier TAKES OFF from such a hook stands as though
+      // that hook never ran - which it does not, here - and is said so on
+      // its line (`takenOff`, engine.mjs): Ice Cream Cone (Trinket_Bagon,
+      // build 27062809) removes its stacks in onReceiveDamageLastEval
+      // whenever a base attack you did not block in time lands on you.
+      if (wearer === 'Self' && isBuff) {
+        const takenOff = takenOffBy(skillId, statusId);
+        if (takenOff) entry.takenOff = takenOff;
+      }
       // A status the ENEMY wears is a debuff on them, not a stat on you. Merging
       // it into your own sheet would credit you with their armour reduction.
       if (wearer === 'Self' && isBuff) self.push(entry);
@@ -15032,6 +15179,62 @@ export function buildSkillPlan(cdb, ctx, cat, combat, { classSkillSlots = CLASS_
   }
 
   /**
+   * THE KINDS OF SKILL A GUARD ASKS A USE TO BE, where it asks in one of the
+   * two spellings build 27062809's trinkets write (read on that build):
+   *
+   *   Energized Talon (Trinket_Swarowl)
+   *     onUseSkill(ctx) { if (owner.isInCombat && ctx.skill.isMovement()) addStatus(owner, ...); }
+   *     st.skill.BaseSkill.isMovement@12065 ops 0-9: `inf.flags & 16`, the skill
+   *     flag IsMovement (read by its name here) - Charge, Shadowstep, Blink,
+   *     a dash weapon skill. The fight is in combat throughout.
+   *   Ice Cream Cone (Trinket_Bagon)
+   *     onInflictDamage(dmg) { var s = dmg.skill; if (dmg.isFirstHit && !dmg.isProxy
+   *       && (s.isActiveSkill() || s.isWeaponSkill() || s.isSignature())) addStatus(owner, BUFF); }
+   *     the first damage instance of a use of a skill of the union of
+   *     st.skill.BaseSkill.isActiveSkill@12055 (types 7, 9 and 17),
+   *     st.skill.BaseSkill.isWeaponSkill@12060 (7 and 8) and
+   *     st.skill.BaseSkill.isSignature@12058 ($HSkill.isSignature@3863: 17 to
+   *     20, and two ids). Not a summon's (`!isProxy`).
+   *
+   * Returns { types | flag, firstHit, why } - the uses the fight PRESSES of
+   * those kinds raise it (engine.mjs `trackStack`, sim.mjs `press-of`) - or null.
+   * The kinds no press is (a prayer, a conduit, a poison - isSignature's other
+   * types) and a sub-skill's use are not counted, and the sentence says so.
+   */
+  const SKILL_KIND_TYPES = {
+    isActiveSkill: ['WeaponSkill', 'ClassSkill', 'SignatureSkill'],
+    isWeaponSkill: ['WeaponSkill', 'WeaponSubSkill'],
+    isSignature: ['SignatureSkill', 'RoguePoison', 'PriestPrayer', 'MageConduit'],
+  };
+  function pressKindsOf(scope, hook) {
+    const t = String(scope ?? '').replace(/\s+/g, '');
+    if (/^on(?:UseSkill|SkillProc)$/.test(hook ?? '')) {
+      const mv = /(?<![!\w.])(\w+)\.skill\.isMovement\(\)/.exec(t);
+      if (!mv || cdb.enumValues('skill', 'flags').indexOf('IsMovement') < 0) return null;
+      return { flag: 'IsMovement', firstHit: false,
+        why: `on every skill you use whose row carries the flag IsMovement (${mv[1]}.skill.isMovement(): BaseSkill.isMovement reads it)` };
+    }
+    if (!/^onInflict(?:Damage|Hit)$/.test(hook ?? '') || !/\.isFirstHit\b/.test(t)) return null;
+    const P = '([\\w.]+)\\.(isActiveSkill|isWeaponSkill|isSignature)\\(\\)';
+    const grp = new RegExp(`\\((${P}(?:\\|\\|${P})+)\\)`).exec(t);
+    if (!grp) return null;
+    const preds = [...grp[1].matchAll(new RegExp(P, 'g'))];
+    // Asked of the hit's own skill - `<p>.skill`, or a local written from it.
+    const param = /^function\w+\((\w+)/.exec(t)?.[1] ?? /\b(\w+)\.isFirstHit\b/.exec(t)?.[1];
+    const ownSkill = (r) => r === `${param}.skill` || new RegExp(`var${r}=${param}\\.skill;`).test(t);
+    if (!param || !preds.every((p) => ownSkill(p[1]))) return null;
+    const kinds = [...new Set(preds.map((p) => p[2]))];
+    const types = [...new Set(kinds.flatMap((k) => SKILL_KIND_TYPES[k]))];
+    const typeNames = cdb.enumValues('skill', 'type');
+    if (!types.every((x) => typeNames.includes(x))) return null;
+    const unpressed = types.filter((x) => ['RoguePoison', 'PriestPrayer', 'MageConduit', 'WeaponSubSkill'].includes(x));
+    const pressed = types.filter((x) => !unpressed.includes(x));
+    return { types, firstHit: true,
+      why: `on the first hit of each use of a skill of type ${pressed.join(', ')} (${preds.map((p) => `${p[1]}.${p[2]}()`).join(' || ')})`
+        + (unpressed.length ? ` - the fight counts its presses, so a hit of a ${unpressed.join(', ')} use is not counted: a floor` : '') };
+  }
+
+  /**
    * When an `addStatus` call site fires, read off the guard that precedes it.
    *
    * This is deliberately a handful of predicates and no more. Each one names an
@@ -15143,10 +15346,17 @@ export function buildSkillPlan(cdb, ctx, cat, combat, { classSkillSlots = CLASS_
     // holds the hook (Status.setShield@15840, which raises it on the
     // wearer's scripts - see `viaStatusOwner` in statusesOf). The fight
     // raises it wherever it sets a shield on you (sim.mjs, `shieldSet`).
+    // A USE OF A SKILL OF A KIND THE GUARD NAMES (`pressKindsOf`): Energized
+    // Talon's `ctx.skill.isMovement()` in onUseSkill, Ice Cream Cone's first hit
+    // of an active, weapon or signature skill - build 27062809's two trinkets.
+    // Read as "applies it" and "on every weapon skill you press", both stood at
+    // their cap for the whole fight.
+    const press = combo || attack ? null : pressKindsOf(scope, hook);
     if (hook === 'onShield') { on = 'shield'; why = 'each time a shield is set on you'; }
     else if (combo && attack) { on = 'attack-or-combo'; why = 'on a base attack or a combo finisher'; }
     else if (combo) { on = 'combo'; why = 'on the combo finisher'; }
     else if (attack) { on = 'attack'; why = 'on a base attack'; }
+    else if (press) { on = 'press-of'; named = { press }; why = press.why; }
     else if (/isWeaponSkill/.test(scope)) { on = 'weapon-skill'; why = 'on every weapon skill you press'; }
     else if (castOf) {
       on = 'cast-of'; named = { skill: castOf };
@@ -15310,7 +15520,10 @@ export function buildSkillPlan(cdb, ctx, cat, combat, { classSkillSlots = CLASS_
     // function on the hit's skill or status.
     let wider = null;
     {
-      const carried = on === 'attack-or-combo' ? ['attack', 'combo'] : [on];
+      const carried = on === 'attack-or-combo' ? ['attack', 'combo']
+        // (A use of the kinds `press` names carries a weapon skill's when they
+        // hold WeaponSkill.)
+        : on === 'press-of' ? [on, ...((named?.press?.types ?? []).includes('WeaponSkill') ? ['weapon-skill'] : [])] : [on];
       const left = [...eventsOf(scope)].filter((e) => !carried.includes(e));
       const helper = /(?<![.\w])([a-z]\w*)\s*\(\s*\w+\.(?:skill|status)\b/.exec(scope)?.[1] ?? null;
       if (helper && new RegExp(`\\bfunction\\s+${helper}\\s*\\(`).test(liveScript(skill?.script ?? ''))) left.push(`${helper}()`);

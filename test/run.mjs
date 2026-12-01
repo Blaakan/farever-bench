@@ -14360,6 +14360,97 @@ if (on) await (async () => { try {
   }
 } catch (e) { crashed(e); } })();
 
+// --- build 27062809's enchants and trinkets ----------------------------------
+// What that build's rows ask of the fight, each read off its script:
+//   * a buff laid from a hook the fight never raises is refused by the hook's
+//     name - Anesthesia (onReceiveDamage, +50 FervorRating), Stone of Resist,
+//     and the move speed Lost Relic Found and Energizing Weapon lay from
+//     onKillParticipation, the hook the build adds for a death you took part
+//     in; Spark Harvesting's heal on it is said the same way;
+//   * Snowball's own onSkillProc counts your weapon, class and signature
+//     skills and plays its Proc step at the counter's cap;
+//   * Energized Talon lays its stack on a use of a skill flagged IsMovement
+//     and Ice Cream Cone on the first hit of an active, weapon or signature
+//     skill: counted on those presses, not held at the cap - and what takes
+//     Ice Cream Cone's stacks off (onReceiveDamageLastEval, a hit on you) is
+//     said on its line.
+group('build 27062809\'s enchants and trinkets: a buff from a death or a hit on you is refused by its hook, Snowball counts its uses, and Energized Talon and Ice Cream Cone count their presses');
+if (on) await (async () => { try {
+  const eng = createEngine({ quiet: true });
+  if (!eng.cdb.byId('skill').has('Trinket_Bagon')) { ok('premise: this build has no Ice Cream Cone (Trinket_Bagon is build 27062809\'s)', true); return; }
+  const target = eng.combat.foe('boss', 35);
+  const base = () => {
+    const l = emptyLoadout(eng.cat, 'Warrior', 35);
+    l.gear.Slot_Weapon1 = { item: 'GA_Craft', rarity: 'Legendary', stars: 5 };
+    eng.plan.pruneSelection(l);
+    return l;
+  };
+  const bare = eng.evaluate(base(), { target, rank: 3 });
+  const enchanted = (formula) => {
+    const l = base();
+    const sock = eng.socketsOf(l).find((s) => s.type === 'AugmentEnchantWeapon');
+    l.augments = { [sock.key]: formula };
+    return l;
+  };
+  const worn = (trinket) => {
+    const l = base();
+    l.gear.Slot_Trinket = { item: trinket, rarity: eng.cat.itemById.get(trinket).rarity, stars: 0 };
+    return l;
+  };
+  // A buff from a hook the fight never raises.
+  for (const [skill, status, hook, kind, sentence] of [
+    ['Enchant_Anesthesia', 'Enchant_Anesthesia_Status', 'onReceiveDamage', 'foe is passive', 'you being hit, and the simulated foe never attacks'],
+    ['StoneOfResist_Trinket', 'StoneOfResist_Trinket_Status', 'onReceiveDamage', 'foe is passive', 'you being hit, and the simulated foe never attacks'],
+    ['Trinket_Crimson', 'Trinket_Crimson_Status', 'onKillParticipation', 'nothing dies', 'a foe dying, and this fight kills nothing'],
+    ['Enchant_EnergizingWeapon', 'Enchant_EnergizingWeapon_Status', 'onKillParticipation', 'nothing dies', 'a foe dying, and this fight kills nothing'],
+  ]) {
+    const body = String(eng.cdb.byId('skill').get(skill)?.script ?? '');
+    ok(`premise: ${skill} lays ${status} on you from ${hook}`, new RegExp(`function\\s+${hook}\\s*\\([\\s\\S]*addStatus\\s*\\(\\s*owner\\s*,\\s*Skill\\.${status}\\b`).test(body));
+    const st = eng.plan.statusesOf(skill, { rank: 3 });
+    const u = st.unreadable.find((x) => x.status === status);
+    ok(`...and it is refused, filed under "${kind}" and said by its hook - not a buff that stands`,
+      !st.self.some((x) => x.status === status) && u?.kind === kind && u.why === `it is put on you from ${hook} - ${sentence}`, JSON.stringify(u ?? st.self));
+  }
+  const an = eng.evaluate(enchanted('FormulaWeaponAnesthesia'), { target, rank: 3 });
+  ok('Anesthesia\'s +50 FervorRating is worth nothing in the fight, and the line says why', Math.abs(an.throughput.dps - bare.throughput.dps) < 1e-9
+    && an.throughput.unmodelled.some((x) => x.id === 'Enchant_Anesthesia' && x.kind === 'foe is passive'), `${an.throughput.dps} ${bare.throughput.dps}`);
+  const spark = eng.plan.resolve(enchanted('FormulaWeaponSparkHarvesting'), 3).unmodelled.find((x) => x.id === 'Enchant_SparkHarvesting');
+  ok('Spark Harvesting\'s step, played from onKillParticipation, is said as a death the fight does not hold - not as a rate the data withholds',
+    spark?.kind === 'nothing dies' && /^its script plays it from onKillParticipation - a foe dying/.test(spark.why), JSON.stringify(spark));
+  // Snowball: one stack a use, the step at the cap.
+  const cap = eng.cdb.byId('skill').get('Enchant_Snowball_Stack')?.props?.status?.maxStacks ?? null;
+  const sbRot = eng.plan.resolve(enchanted('FormulaWeaponSnowball'), 3);
+  const sb = (sbRot.triggered ?? []).find((x) => x.prof.id === 'Enchant_Snowball#Proc');
+  ok('premise: Snowball\'s counter stacks to 4', cap === 4, String(cap));
+  ok('Snowball\'s Proc step is played on every weapon, class or signature skill you use, thinned by the counter\'s cap',
+    sb?.rule.kind === 'per-skill' && sb.rule.divisor === cap && sb.rule.counter === 'Enchant_Snowball_Stack'
+      && /once every 4 uses; the stacks last 10s, which is not kept/.test(sb.rule.why), JSON.stringify(sb?.rule ?? null));
+  const sbEv = eng.evaluate(enchanted('FormulaWeaponSnowball'), { target, rank: 3 });
+  const presses = sbEv.throughput.lines.filter((x) => x.kind === 'active').reduce((n, x) => n + (x.casts ?? 0), 0);
+  const sbLine = sbEv.throughput.lines.find((x) => x.id === 'Enchant_Snowball#Proc');
+  ok('...so the fight lands a quarter as many Snowballs as it presses skills', !!sbLine && presses > 0 && Math.abs(sbLine.hits - presses / cap) < 1,
+    `${sbLine?.hits} of ${presses}`);
+  // Energized Talon and Ice Cream Cone: counted on their presses.
+  const flagBit = eng.cdb.enumValues('skill', 'flags').indexOf('IsMovement');
+  for (const [trinket, status, cap2, test] of [
+    ['Trinket_Swarowl', 'Trinket_Swarowl_Status', 5, (b) => b.trigger.press?.flag === 'IsMovement'],
+    ['Trinket_Bagon', 'Trinket_Bagon_Status', 10, (b) => ['WeaponSkill', 'ClassSkill', 'SignatureSkill'].every((t) => b.trigger.press?.types?.includes(t)) && b.trigger.press.firstHit === true],
+  ]) {
+    const b = eng.plan.statusesOf(trinket, { rank: 3 }).self.find((x) => x.status === status);
+    ok(`${trinket}: its stack rides the presses its guard names`, b?.trigger?.on === 'press-of' && test(b) && !b.trigger.wider, JSON.stringify(b?.trigger ?? null));
+    const ev = eng.evaluate(worn(trinket), { target, rank: 3 });
+    const s = (ev.throughput.stackBuffs ?? []).find((x) => x.status === status);
+    ok('...and the fight counts it from cold, below its cap', s?.cap === cap2 && s.mean > 0 && s.mean < cap2, JSON.stringify(s ?? null));
+  }
+  ok('premise: Charge is the one press of this Warrior flagged IsMovement', flagBit >= 0
+    && (eng.plan.resolve(worn('Trinket_Swarowl'), 3).active ?? []).filter((x) => ((eng.cdb.byId('skill').get(x.prof.id)?.flags ?? 0) >> flagBit) & 1).map((x) => x.prof.id).join() === 'Warrior_Charge');
+  const ice = eng.evaluate(worn('Trinket_Bagon'), { target, rank: 3 });
+  const off = ice.throughput.unmodelled.find((x) => x.id === 'Trinket_Bagon_Status');
+  ok('Ice Cream Cone says what takes its stacks off, a hit on you the fight never lands, and that it is priced as never taken off',
+    off?.kind === 'assumption' && off.why.includes('onReceiveDamageLastEval, when `hit.isBaseAttack && !hit.hasBeat(GameBeat.BlockWellTimed)`')
+      && /priced as never taken off: against a foe that hits you, a ceiling$/.test(off.why), JSON.stringify(off ?? null));
+} catch (e) { crashed(e); } })();
+
 // --- a stack on the hero is counted --------------------------------------------------
 // A self buff with a duration and nothing on a cooldown behind it, that a
 // swing, a finisher or a press hands out a stack of, used to be credited at
