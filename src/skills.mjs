@@ -2034,8 +2034,9 @@ function thirdArgOf(body, from, call, vars = null) {
 // The two hooks build 25782799 added for damage dealt by a hero's PROXIES -
 // its summons. `BaseSkill.evalDamage@6124` ops 9-70 raise onProxyDamageEval
 // (slot 29) on the proxy-resolved owner's skills and statuses when the
-// hitting unit is not its own proxy, and BaseSkill.onInflictDamageEval@6126 ops 5-16
-// send the summon's own rows through the same slot (on build 26954612
+// hitting unit is not its own proxy, and
+// BaseSkill.onInflictDamageEval@6126 (build 25782799) ops 5-16 send the
+// summon's own rows through the same slot (on build 26954612
 // evalDamage@12047 ops 69-124 hand the summon's own rows onInflictDamageEval
 // itself, after the owner's proxy hook) - so the owner's
 // onInflictDamageEval never sees a pet's hit, and a clause in a proxy hook
@@ -10977,7 +10978,8 @@ export function buildSkillPlan(cdb, ctx, cat, combat, { classSkillSlots = CLASS_
         // A FAN: the site sits in `for (x in <list>)` where the list is
         // `getInflictedStatuses(Skill.S)` - every S the owner has put on
         // anyone (SkillScript.getInflictedStatuses@6873 filters the unit's
-        // instigatedStatuses by kind; on build 26954612 @38957 takes the unit
+        // instigatedStatuses by kind; on build 26954612
+        // SkillScript.getInflictedStatuses@38957 takes the unit
         // to ask - the owner when none is named - and hands it to
         // ent.Unit.getInflictedStatuses, which walks that unit's `combat` list
         // and keeps each one's status of the kind from this source: one per

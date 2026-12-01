@@ -4610,7 +4610,7 @@ export function createEngine({ game, assume = {}, fight = {}, quiet = false, cla
                   + 'onInflictStatusEval behind a test that the status applied is the one it counts, once per '
                   + 'application (GameObject.addStacks@4637); at its cap its own script hands over a second status whose '
                   + 'props.status.skillOverride names a slot of the bar; on build 25959898 client.UnitController.updateSkillInput@13207 '
-                  + 'ops 29-36 swap the pressed slot\'s skill for ent.Hero.getSkillOverride@7980 and ops 54-71 check '
+                  + 'ops 29-36 swap the pressed slot\'s skill for ent.Hero.getSkillOverride@7980 (build 25959898) and ops 54-71 check '
                   + 'and request THAT skill; on build 26954612 updateSkillInput@5650 swaps it while it looks the pressed skill up '
                   + '(op 14, ent.GameObject.getActiveSkillByType@12681, for an override aimed at a skill type; op 17, '
                   + 'Skill.getEffectiveSkill@16759, for one aimed at the slot\'s skill) and ops 39-56 check and request it - '

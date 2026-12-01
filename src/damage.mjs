@@ -7182,7 +7182,7 @@ export function buildCombat(cdb, ctx, assume = {}) {
            '(+50%) in Mad Buzz\'s own onProxyDamageEval, for a bee wearing the status Brood Leap\'s ' +
            'rank-2 area puts on a bee standing in it (the status carried it as a x1.5 DamageModifier ' +
            'affix on build 24452851, and carries no affix on build 25632706) - which is a position this fight does not have; and the rank-3 extension, which extendSummonDuration@6916 scopes to one Status ' +
-           'INSTANCE (BaseSkill.getSummons@6247 filters summonSourceSkill == this) while every cycle consumes and ' +
+           'INSTANCE (BaseSkill.getSummons@6247, build 25959898, filters summonSourceSkill == this) while every cycle consumes and ' +
            'rebuilds that instance, so the set it extends is empty (build 26297974; on build 26954612 ' +
            'extendSummonDuration@39011 extends every summon filed under the skill that applied the status, and ' +
            'SkillStep.doApply@48499 files the bees there, so the extension reaches the bees of earlier cycles still ' +

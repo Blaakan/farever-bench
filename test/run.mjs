@@ -31610,7 +31610,8 @@ if (on) await (async () => { try {
 // --- crowd-control immunity ---------------------------------------------------
 // ent.Foe.isCCImmune@7071 is `inf.flags & 16 || inf.flags & 32 || inf.flags & 8`
 // (ops 3, 10, 17) and nothing else; ent.GameObject.isCCImmune@4643 is a
-// constant false (on build 26954612 @12666 asks hasAffix(this, 5), the affix
+// constant false (on build 26954612 ent.GameObject.isCCImmune@12666 asks
+// hasAffix(this, 5), the affix
 // CCImune, which only a player infusion's status carries). An immune unit
 // refuses every status flagged CrowdControl
 // that someone else applies (ent.GameObject.canReceiveStatus@4634). The
@@ -54709,7 +54710,7 @@ if (on) await (async () => { try {
 // Build 25782799 split "damage I deal" in two. BaseSkill.evalDamage@6124 ops
 // 9-13 test `instigator != instigator.resolveProxy()`; for such a hit ops
 // 14-70 raise onProxyDamageEval (script slot 29) on every skill and status of
-// the proxy-resolved OWNER, and BaseSkill.onInflictDamageEval@6126 ops 5-16 send the
+// the proxy-resolved OWNER, and BaseSkill.onInflictDamageEval@6126 (build 25782799) ops 5-16 send the
 // summon's own rows through slot 29 as well. So a pet's hit is evaluated by
 // its owner's onProxyDamageEval and by nobody's onInflictDamageEval (on build
 // 26954612 evalDamage@12047 ops 69-124 hand the summon's own rows
