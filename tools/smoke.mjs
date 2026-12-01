@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 // ---------------------------------------------------------------------------
-// smoke.mjs - run every command a patch-day agent relies on against the
+// smoke.mjs - run every command a patch day relies on against the
 // installed build, and fail on what a new build breaks without anyone
 // noticing: a crash, a template the bench prints raw, a number gone NaN.
 //

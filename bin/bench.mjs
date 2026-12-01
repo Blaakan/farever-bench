@@ -2462,7 +2462,7 @@ const commands = {
       console.log(f.dim('\nINFUSE: the ratings the piece\'s infusion bonus can roll (the ones it does not already pay).'));
     }
     console.log(f.dim('\nSOURCE: where a piece comes from - a merchant and its price, loot, world loot, a faction\'s drop, a recipe, or "given" '
-      + '(a reward or a kit). A merchant is named first only when its copy is the one priced here: a bought piece is made at its row\'s level, '
+      + '(a reward or a kit). A merchant is named first only when its copy is the one priced here: a bought piece is made at its shop line\'s own level where the line names one, else at its row\'s, '
       + 'so where the row is priced at another level the other sources lead and the merchant follows with the level it makes the piece at '
       + '(inferred from the client\'s purchase code). `bench shops` lists every merchant and offer.'));
     if (gone.size) {
@@ -2556,7 +2556,7 @@ const commands = {
             o.arrives.level ?? f.dim('none'), o.merchantName ?? f.dim('(no name)'), o.merchant, priceWords(o), conds];
         })));
     }
-    console.log(f.dim('ARRIVES AT: the level a bought piece is made at - its row\'s, and "none" where the row states none (the purchase then '
+    console.log(f.dim('ARRIVES AT: the level a bought piece is made at - its shop line\'s own where the line names one, else its row\'s, and "none" where neither states one (the purchase then '
       + 'imports it with no level of its own); its loot record names the rarity Rare. Read off the client\'s copy of the purchase '
       + '(ent.Element.getBuyTransaction), not yet seen in a log.'));
 

@@ -31102,7 +31102,7 @@ if (on) await (async () => { try {
 } catch (e) { crashed(e); } })();
 
 // --- the patch-day smoke gate ------------------------------------------------------
-// tools/smoke.mjs runs every command a patch-day agent leans on, each in a
+// tools/smoke.mjs runs every command a patch day leans on, each in a
 // folder of its own behind a network guard, and fails what a new build breaks
 // without a test noticing. Held here on two real commands of this install,
 // and on a stand-in bench of which each command does one thing wrong.

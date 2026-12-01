@@ -327,7 +327,8 @@ export function buildCatalog(cdb, ctx, { levelFiles = null } = {}) {
   // the kinds of its live sources, else "unknown".
   //
   // A merchant is named first only when its copy is the one priced: a bought
-  // piece is made at its row's level (sources.mjs shopLines, read off
+  // piece is made at its shop line's own level where the line names one,
+  // else at its row's (sources.mjs shopLines, read off
   // ent.Element.getBuyTransaction@7643 ops 88-126 - inferred, the server
   // runs the purchase), and a row that also drops is priced at the
   // character's level. So at level 28 the Guild Merchant's 2000-Gold "Glory"
