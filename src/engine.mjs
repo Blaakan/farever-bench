@@ -3749,6 +3749,22 @@ export function createEngine({ game, assume = {}, fight = {}, quiet = false, cla
            'No capture of a character whose allocation is known holds the tree, so nothing above is measured against ' +
            'a known build.',
     },
+    {
+      severity: 'assumption',
+      what: 'Ascendancy\'s nodes on build 27062809: Divine Aura stands with the state, Luminous Path hands back Radiant Verdict, the chain reaches one more, and Supremacy asks the main hand - read, not measured',
+      why: 'READ on build 27062809, where four of the tree\'s scripts changed shape. Divine Aura plays its aura from onReceiveStatus ' +
+           'with no test in front (script.skills.Priest_Talent_DivineAura.onReceiveStatus@40592 ops 0-21 on build 27062809: the state\'s kind, ' +
+           'stopAreas, playStep), a hook that takes the status after it landed, on a fresh entry as on a second one, and stops it when the state ' +
+           'ends: so its +5 to both masteries stands exactly while the state does, the count\'s fresh entries included. Luminous Path resets ' +
+           'Radiant Verdict on entering it, not Faithful Winds. Luminescent Cleave cuts its chain to vars.var1 + 1 (its text now counts the ' +
+           'enemy hit apart): one more enemy past one target, the same extra hit at one. Supremacy asks the main hand ' +
+           '(Priest_Talent_Supremacy.onInflictDamageEval@40542 and Priest_Talent_Supremacy.onInflictDamage@40543 on build 27062809: ' +
+           'Hero.getMoveSet()\'s props.range): with a ranged one the chain\'s hits ignore var1 of the target\'s MagicArmor; with a melee one ' +
+           'each chain hit lays Priest_Talent_Supremacy_Status (4 s), whose own onReceiveDamageEval makes every hit its wearer takes ignore ' +
+           'its var1 of the Armor (0.10, 0.15 from rank 2, its instigator\'s rank) - laid by the fight where the chain\'s line fires. ' +
+           'ASSUMED: a hit of the chain lays the debuff before the hits after it are priced, and a second lay puts its 4 s back to whole ' +
+           '(the server\'s, GameObject.addStatus a stub on this client). NOT MEASURED: no capture of that build holds the tree.',
+    },
     // (Built from this install's read, as the world-loot entry is: where what
     // the flags need is not read they are refused, and the entry says so
     // first - the reading below is then the accepted build's. Each flag is

@@ -128,6 +128,25 @@ import { skillName, skillNameOrNull } from './cdb.mjs';
 //           closure is empty); with one tree a class there, the rule above
 //           gives the same verdicts.
 //
+//           Build 27062809 moves the one-point edit's checks into a function
+//           of their own. HeroSpecialization.implSetTalentRank@47562 (build 27062809)
+//           is 20 ops: it hands the committed allocation (this.talents' map)
+//           to HeroSpecialization.setTalentRankReason@47560 (build 27062809), returns
+//           its reason when it is not the OK one (ops 13-16) and a closure
+//           when it is (ops 17-19) - an empty one, one `ret`, so the edit
+//           itself is the server's, as on build 26297974. setTalentRankReason holds what
+//           build 26954612's implSetTalentRank held, op for op: the refusal
+//           in combat, admins aside (ops 4-13), the level gate unless forced
+//           (ops 14-25), a Talent row with a name (ops 26-56), the release
+//           gate (ops 57-68), at most maxPoints and not below 0 (ops 69-88),
+//           the node's own tree (ops 96-145), the points at lower tiers of
+//           its branch and the Root branch against
+//           Talents_TierThresholds[tier] (ops 146-244) and the points left
+//           (ops 245-254) - reading the map it is handed where build
+//           26954612's read pendingTalents. And
+//           HeroSpecialization.checkTalentsValidity@47566 (build 27062809) is
+//           build 26954612's program. So the rule above stands there unchanged.
+//
 // The constants are the data's, read at run time; the rule's use of them is
 // what the citations watch. A sigil's node is granted, not spent: it is not
 // in the client's map (see DemonSigil above).
@@ -1064,14 +1083,22 @@ export function buildTalentPlan(cdb, ctx, cat, combat, plan) {
         const row = skillName(cdb, h.on);
         if (h.kind === 'weapon-cooldown') return `${h.seconds}s off your weapon skills each time ${row} deals damage`;
         const st = skills.get(h.status);
-        return `${skillName(cdb, h.status)} (${gives(st?.affixes)}, ${st?.duration}s) on the enemy ${row} hits`
-          + (h.chance < 1 ? `, ${pcOf(h.chance)} of the time` : '');
+        // (A debuff with no rows whose payload is its script's armour ignore
+        // on every hit its wearer takes - Supremacy's, build 27062809 - says
+        // that; one behind the main hand's kind says which.)
+        const ign = (plan.statusesOf(skillId, { rank }).onTarget ?? []).find((d) => d.status === h.status)?.scriptIgnore;
+        const what = st?.affixes?.length || !ign ? gives(st?.affixes)
+          : `${pcOf(ign.amount)} of its ${ign.field === 'armorIgnore' ? 'Armor' : 'MagicArmor'} ignored on every hit it takes`;
+        return `${skillName(cdb, h.status)} (${what}, ${st?.duration}s) on the enemy ${row} hits`
+          + (h.chance < 1 ? `, ${pcOf(h.chance)} of the time` : '')
+          + (h.wield ? `, with a ${h.wield} main hand` : '');
       }),
       // ...and the armour a talent takes off one named row's hits, which the
       // fight carries to that row (skills.mjs, Piercing Light on Sunlight).
       ...(s?.type != null && (cdb.enumValues('skill', 'type')[s.type] ?? '') === 'Talent'
         ? (combat.profile(skillId, rank)?.armorIgnores ?? []).filter((a) => a.skill && a.skill !== skillId)
-          .map((a) => `${pcOf(a.amount)} of the target's ${a.field === 'armorIgnore' ? 'Armor' : 'MagicArmor'} ignored on ${skillName(cdb, a.skill)}'s hits`)
+          .map((a) => `${pcOf(a.amount)} of the target's ${a.field === 'armorIgnore' ? 'Armor' : 'MagicArmor'} ignored on ${skillName(cdb, a.skill)}'s hits`
+            + (a.wield ? `, with a ${a.wield} main hand` : ''))
         : []),
     ];
     const fightLabels = [
