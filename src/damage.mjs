@@ -1410,14 +1410,18 @@ export function buildCombat(cdb, ctx, assume = {}) {
 
   // THE FRAME. Everything above is the game's clock as authored; the hero
   // lives on the client's frames. Every frame the controller polls the input
-  // (GameApp.update@12917 op 85: PlayerController.update ->
-  // UnitController.update@13195 -> UnitController.tryResolveSkillRequests@13253 ->
-  // Hero.attack@7840 for a held chain, updateSkillInput@13207 for a
-  // press) BEFORE the game update
+  // (GameApp.update@12917 op 88, op 85 with the debugging switch on:
+  // PlayerController.update -> UnitController.update@13195, which polls a
+  // press, updateSkillInput@13207, and then resolves what is queued -
+  // UnitController.tryResolveSkillRequests@13253 a queued press, and the
+  // player controller's own after it a held chain's next link through
+  // Hero.attack@7840) BEFORE the game update
   // that ends a running skill (op 155 gameStateUpdate -> BaseSkill.update@6206
   // ops 136-143: stopped once its elapsed time EXCEEDS its duration). A use is
   // refused while the hero is not Free (GameObject.canUseSkill@4614 ops 8-15,
-  // through Hero.canAttack@7839 and Skill.checkUse@9621), so the next link or
+  // save a use that may interrupt the running skill, ops 0-7 - the
+  // interruptStyle case above; through Hero.canAttack@7839 and
+  // Skill.checkUse@9621), so the next link or
   // press starts on the frame after the one that ended the last: a Free state
   // of one frame sits before every action, and the end itself waits for the
   // first frame past the duration - half a frame on average.
@@ -1449,7 +1453,7 @@ export function buildCombat(cdb, ctx, assume = {}) {
   // Two things put the Skill state where the rows have it. (1) A skill's
   // clock starts at Time.serverNow as it stood before this frame's
   // Time.update (BaseSkill.start@6145 ops 26-29 run from the controller at
-  // GameApp.update@12917 op 85; Time.update@14824 ops 21-24 add the frame's
+  // GameApp.update@12917 op 88; Time.update@14824 ops 21-24 add the frame's
   // real time only at op 139), so its first update already reads a frame
   // elapsed - the one before its start (getElapsedTime@6117 is serverNow
   // minus startTime) - and it ends on the first frame past its duration
@@ -1528,7 +1532,8 @@ export function buildCombat(cdb, ctx, assume = {}) {
   // other set_goState sites - init, update, lock, refreshSkills, onDie -
   // write Free, Lock or Dead). GameObject.update@4536 ops 9-25 hold it
   // until BaseSkill.isRunning@6102 says the skill stopped, and
-  // GameObject.canUseSkill@4614 ops 8-15 refuse every use but Free. doUseSkill is
+  // GameObject.canUseSkill@4614 ops 8-15 refuse every use but Free (save one
+  // that may interrupt the running skill, ops 0-7: interruptStyle, above). doUseSkill is
   // reached from a press (UnitController.tryUseSkill@13211 ->
   // GameObject.useSkill@4736 -> GameObject.useSkill__impl@4652), from a chain link
   // (Hero.attack@7840 -> useSkill) and from a forced use
@@ -2516,28 +2521,28 @@ export function buildCombat(cdb, ctx, assume = {}) {
   // `DataCache.initUnits@19817` builds a closure (fn@19874; ops 22-29 capture
   // the mode, the cache and the closure itself for the recursion) and runs it
   // over every unit row. That closure iterates EVERY entry of `inherit` (ops
-  // 12-17), not just the first - and most unit rows declare two or three.
+  // 11-16), not just the first - and most unit rows declare two or three.
   // The shape is consistently (archetype, species):
   // Boar_Z2W_2 inherits [W_Base, Boar_Z1W], so following only the first parent
   // finds the world-trash base and never the boar.
   //
-  // Each parent is resolved first (op 51 recurses), then merged field-wise:
+  // Each parent is resolved first (op 50 recurses), then merged field-wise:
   //
   //   a row of the child whose `heroic`
-  //   is set and is not the mode   -> removed before anything merges (ops 85-110)
-  //   no matching attribute        -> deep-copy the parent's row      (ops 155-162)
+  //   is set and is not the mode   -> removed before anything merges (ops 84-109)
+  //   no matching attribute        -> deep-copy the parent's row      (ops 154-161)
   //   the child's row is a MODIFIER-ONLY stub - no value, no
   //   levelScaling, no specScaling - -> drop the stub, take the parent's
   //                                   row, and MULTIPLY the two
-  //                                   multipliers together             (ops 163-204)
+  //                                   multipliers together             (ops 162-203)
   //   otherwise                    -> the child's row stands, except
   //                                   that a null multiplier or
   //                                   levelMultiplier is filled from
-  //                                   the parent                       (ops 205-218)
+  //                                   the parent                       (ops 204-217)
   //   two rows of one attribute
   //   left on the child            -> the game THROWS "Unit <id> has <n>
   //                                   lines for attribute <atb> in its
-  //                                   stats, there can only be one!"   (ops 219-264)
+  //                                   stats, there can only be one!"   (ops 218-263)
   //
   // Because the merge only ever fills what is still null, a child beats its
   // parents and an earlier `inherit` entry beats a later one.
@@ -2551,7 +2556,7 @@ export function buildCombat(cdb, ctx, assume = {}) {
   // would keep every row; no unit that carries a heroic-keyed row is one (a
   // test holds that), so filtering every unit here is the same thing.
   // A MODIFIER-ONLY stub: a stat row that authors no value, no levelScaling
-  // and no specScaling (closure ops 163-172), so all it can carry is a
+  // and no specScaling (closure ops 162-171), so all it can carry is a
   // multiplier for the row it lands on.
   const isModifierOnly = (row) => row.value == null
     && (row.levelScaling ?? []).length === 0
@@ -2565,7 +2570,7 @@ export function buildCombat(cdb, ctx, assume = {}) {
     if (!u) return [];
     const inMode = (rows) => (rows ?? [])
       .filter((s) => s.heroic == null || s.heroic === heroic).map((s) => ({ ...s }));
-    // The game throws on a unit inheriting itself (ops 32-39). Cycles through
+    // The game throws on a unit inheriting itself (ops 31-38). Cycles through
     // a longer path are not checked there and would hang here, so they stop.
     if (seen.has(id)) return inMode(u.stats);
     seen.add(id);
@@ -2573,7 +2578,7 @@ export function buildCombat(cdb, ctx, assume = {}) {
     const out = inMode(u.stats);
     for (const inh of u.inherit ?? []) {
       // A text-only parent contributes names and descriptions, never stats
-      // (ops 52-57 jump past the whole numeric merge).
+      // (ops 51-56 jump past the whole numeric merge).
       if (inh?.textOnly) continue;
       if (!inh?.ref) continue;
       for (const ps of mergedStats(inh.ref, heroic, seen)) {
@@ -2601,7 +2606,7 @@ export function buildCombat(cdb, ctx, assume = {}) {
   }
 
   // A unit's `flags` are merged too: every bit a non-text parent carries is
-  // OR-ed into the child (the same closure, ops 266-289), so a flag is read
+  // OR-ed into the child (the same closure, ops 265-288), so a flag is read
   // off the whole inheritance closure and never off the row alone.
   const flagsCache = new Map();
   function mergedFlags(id, seen = new Set()) {
@@ -2705,7 +2710,7 @@ export function buildCombat(cdb, ctx, assume = {}) {
     return false;
   })();
   // A unit's type is its own; the merge takes a parent's only where the row
-  // has none (fn@19874 ops 58-63), which no row is on this build.
+  // has none (fn@19874 ops 57-62), which no row is on this build.
   const mergedType = (id, seen = new Set()) => {
     const u = units.get(id);
     if (!u || seen.has(id)) return null;
@@ -2774,7 +2779,7 @@ export function buildCombat(cdb, ctx, assume = {}) {
   //
   // The summoner of a skill's summon is whoever carries the skill: a unit row
   // through `skills` - which a row with none takes whole from its first
-  // parent that has some (the unit merge, fn@19874 ops 72-79) - or a hero,
+  // parent that has some (the unit merge, fn@19874 ops 71-78) - or a hero,
   // through a class row or an item. Skills started by other skills
   // (`targetSkill`, a status) are not followed: whose level such a summon
   // takes was not read, and no unit with an armour intent is summoned only
@@ -4956,7 +4961,8 @@ export function buildCombat(cdb, ctx, assume = {}) {
     // @48375 (ops 49-54) stores as its physical and magic damage multipliers
     // and getDamageScale@48372 hands every hit dealt in that context. An
     // area that follows its wearer makes its context once, when the area is
-    // laid (SkillArea.initData@48276 op 41) - once a life - so the fight
+    // laid (SkillArea.initData@48276 op 41, op 40 on build 26297974) - once a
+    // life - so the fight
     // prices its ticks at the bracket its life began with (sim.mjs
     // `ctxAt`). A `dmgMult` a script's hook adds (Berserk's, which the fight
     // carries as a DamageModifier, `fromScript`) is a hit's own, added at
@@ -5316,7 +5322,7 @@ export function buildCombat(cdb, ctx, assume = {}) {
   // skill's BaseSkill.getSourceItem@12037, its originItem, which Weapon.applySkills
   // and Item.createSkill set to the item that grants the skill, and a
   // status copies from the skill that laid it: Status.__constructor__@12233
-  // op 19), on build 26954612. The sheet's WeaponPower is this flat for the
+  // op 19), on build 26954612 (op 27 on 26297974). The sheet's WeaponPower is this flat for the
   // main hand; engine.mjs `itemPower` hands an arsenal skill its own.
   //
   // `aptitude.props.flags` has one case today, EquipCondition, and the flat's
@@ -5565,7 +5571,7 @@ export function buildCombat(cdb, ctx, assume = {}) {
     return { severity: 'assumption', what: 'a heroic target is the unit\'s heroic stat rows at MaxLevel - read from the client, not yet measured in game',
       why: 'Heroic is the third ActivityDifficulty (st.GameLayer.isHeroicMode@7661: difficulty == 2). A unit stat row is ' +
            'three-state - no `heroic` key applies in both modes, false in Normal only, true in Heroic only (the unit merge, ' +
-           'DataCache.initUnits@19817 closure fn@19874 ops 85-110) - and on this build ' +
+           'DataCache.initUnits@19817 closure fn@19874 ops 84-109) - and on this build ' +
            `${tf.heroicTrue} rows on ${tf.heroicUnits.length} units carry true (${tf.heroicUnits.join(', ')}) and ${tf.heroicFalse} carry false. ` +
            'Every foe a spawner makes in Veteran or Heroic is created at MaxLevel whatever its row says ' +
            '(ent.FoeGenerator.spawnUnit@7528 ops 40-76). `--target <unit>@heroic` reads exactly that, and `heroic` is what the ' +
@@ -5846,7 +5852,7 @@ export function buildCombat(cdb, ctx, assume = {}) {
       key: 'unit-armour-one-row',
       measured: [{ ...CAPTURE_2026_08, capture: 'the pre-patch capture\'s per-hit pairs on units with and without a row of their own', quote: 'Held by the pre-patch capture' }],
       why: 'Read from the client: the unit merge keeps a child\'s reduction row and throws if two rows of one attribute survive ' +
-           '(DataCache.initUnits@19817 closure fn@19874 ops 155-264), and ent.Unit.getAtbLevelScaling@4882 builds the pool from the ' +
+           '(DataCache.initUnits@19817 closure fn@19874 ops 154-263), and ent.Unit.getAtbLevelScaling@4882 builds the pool from the ' +
            'single row DataCache.getStatInfo@19835 returns, times its multiplier, rounded. Held by the pre-patch capture: for one ' +
            'hero and one skill, a unit with its own 0.25 or 0.20 row under an inherited 0.30 takes MORE than a plain 0.30 unit at ' +
            'the same logged level in 186 of 201 pairs (median 1.073; one row predicts 1.071, a sum 0.811). Until the 2026-10 build ' +
@@ -5884,7 +5890,7 @@ export function buildCombat(cdb, ctx, assume = {}) {
     dummyAudit(),
     { severity: 'assumption', what: 'crowd-control immunity is read off the unit\'s flags, and on an archetype it is a census',
       why: `ent.Foe.isCCImmune@7071 is the unit flags ${CC_IMMUNE_FLAGS.join(' / ')} and nothing else, and flags merge down the ` +
-           'inheritance chain (fn@19874 ops 266-289), so a target that is a unit carries the game\'s own answer: ' +
+           'inheritance chain (fn@19874 ops 265-288), so a target that is a unit carries the game\'s own answer: ' +
            `${ccOf('boss')}, ${ccOf('dummy')}. An archetype base carries no flag itself - the flag sits on the units built from ` +
            `it - so its immunity is a majority vote of its heirs and an assumption about which one you meant: ${ccOf('elite')}, ` +
            `${ccOf('trash')}. Name the unit to get its own flags. \`none\` and \`reference\` are not units and can always be ` +
@@ -6580,7 +6586,8 @@ export function buildCombat(cdb, ctx, assume = {}) {
            'UltProc)` and converts in the call that fills it, so the rest of that press lands under the proc - the ' +
            'fight keeps no more than a fraction of one expected hit), arms the press for the status\'s life, blocks ' +
            'the Signature slot meanwhile (its lookahead too) - the slot read off the override as each build writes ' +
-           'it (on 25959898 `slot`, an input row named for the skill type; on 26790459, the first build read that ' +
+           'it (on 25959898 and 26297974 `slot`, an input row named for the skill type, which Hero.getSkillOverride asks ' +
+           'by the slot pressed; on 26790459, the first build read that ' +
            'writes it, `target.type`, a structRef ' +
            'into skill@type and an index, which st.skill.Status.getSkillTypeOverride@16749 (build 26790459) matches and ' +
            'ent.GameObject.getActiveSkillByType@4805 presses in the slot\'s stead), and one it cannot name is listed ' +
@@ -7737,7 +7744,8 @@ export function buildCombat(cdb, ctx, assume = {}) {
       why: 'SkillStep.get_duration@5998 ops 21-41 give a step of type Cast its duration times ' +
            'GameObject.getSpellCastTimeModifier@4599 (max(0, 1 - the caster\'s SpellCastTimeReduction), ' +
            'atbVal at that attribute\'s index) times the context\'s castTimeFactor, and Skill.getPlayRate@9584 ' +
-           'plays its animation at the same rate; the row\'s own duration (BaseSkill.evalDuration@6151) is ' +
+           'plays a row flagged SCTScaling at the same rate (flags & 512, ops 0-12); the row\'s own duration ' +
+           '(BaseSkill.evalDuration@6151) is ' +
            'not scaled. So where a cast bar ends, what waits for it - a CastEnd step, the exec offset it ' +
            'anchors, a control it lands - and the hold it sets would move with that attribute. No row of ' +
            'any sheet names SpellCastTimeReduction but its own attribute row (no affix, status, talent, item, ' +
@@ -8120,11 +8128,13 @@ export function buildCombat(cdb, ctx, assume = {}) {
            'links, are the frame: the next entry.' },
     { severity: 'assumption', what: 'a Free state of one frame sits before every link and press, and a cast ends on the first frame past its span: 1.5 frames a cast, priced at --fps (default 60)',
       why: 'READ: every frame the controller polls the input BEFORE the game update that ends a running ' +
-           'skill (GameApp.update@12917: op 85 PlayerController.update, which uses a held chain\'s next link ' +
+           'skill (GameApp.update@12917: op 88 PlayerController.update - op 85 with the debugging switch on - which uses a held chain\'s next link ' +
            'through Hero.attack@7840 and a press through UnitController.updateSkillInput@13207; op 155 ' +
            'gameStateUpdate), BaseSkill.update@6206 stops a skill on the frame its elapsed time first EXCEEDS ' +
            'its duration with no step pending (ops 136-143), and a use is refused while the hero is not Free ' +
-           '(GameObject.canUseSkill@4614 ops 8-15, through Hero.canAttack@7839 and Skill.checkUse@9621). So ' +
+           '(GameObject.canUseSkill@4614 ops 8-15, through Hero.canAttack@7839 and Skill.checkUse@9621), save a use that may ' +
+           'interrupt the running skill (ops 0-7: its row\'s interruptStyle, or a cast the running skill may cancel - ' +
+           'priced on its own). So ' +
            'the next link or press starts on the frame after the one that ended the last, and nothing in the ' +
            'code waits a fixed time. MEASURED 2026-10-13 (the go_state and skill_end rows of the four ' +
            'characters): skill_end and Free fall within 2 ms of each other on 7,758 of 7,777 casts, the same ' +
@@ -8138,7 +8148,7 @@ export function buildCombat(cdb, ctx, assume = {}) {
            'a link runs 1.1 to 3.2 frames past its hold - the Warrior 1.1 to 2.5, the Priest 1.5 to 2.2, the ' +
            'Mage 1.7 to 2.9, the longest being the links that end on a step (below). WHY 1.5, READ: a ' +
            'skill\'s clock starts at the time as it stood before the frame\'s Time.update (BaseSkill.start@6145 ' +
-           'ops 26-29, run from op 85; Time.update@14824 ops 21-24 at op 139), so its first update already ' +
+           'ops 26-29, run from op 88; Time.update@14824 ops 21-24 at op 139), so its first update already ' +
            'reads a frame - and the hero\'s own update runs before its skills\' (State.doUpdate@4260 op 29, ' +
            'then its child states at ops 58-77; GameObject.createSkill@4613 makes the owner the parent), so ' +
            'GameObject.update@4536 ops 9-25 write Free a frame after the skill stopped: the two cancel, and ' +

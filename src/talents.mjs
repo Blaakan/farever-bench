@@ -120,6 +120,14 @@ import { skillName, skillNameOrNull } from './cdb.mjs';
 //           the one-point edit, dropped that and holds each point to the same
 //           thresholds, tree by tree, and to the same gate.
 //
+//           Build 26297974 has no setTalents and no checkTalentsValidity: its
+//           implSetTalentRank is the one edit, and it still refuses a node
+//           outside the tree whose root holds a point (ops 106-113 find that
+//           tree, ops 142-145 refuse), asks no release gate (no talent row
+//           there authors one) and leaves the edit itself to the server (its
+//           closure is empty); with one tree a class there, the rule above
+//           gives the same verdicts.
+//
 // The constants are the data's, read at run time; the rule's use of them is
 // what the citations watch. A sigil's node is granted, not spent: it is not
 // in the client's map (see DemonSigil above).
@@ -551,7 +559,9 @@ export function buildTalentPlan(cdb, ctx, cat, combat, plan) {
     // the wounded before the unhurt, then the nearest (ops 48-133) - cut to the
     // count (ops 136-141), which the hit enemy, wounded and nearest, heads. So
     // a chain passed the hit's own enemy hits it too: at one target it is an
-    // extra hit on it, not nothing. Its amount is a share of the hit its
+    // extra hit on it, not nothing (build 26954612; build 26297974's leaves
+    // `from` in the list, ops 143-145, for its wait to play again, and no
+    // talent there has this shape). Its amount is a share of the hit its
     // script sets (setDynVal) - the shape Castigate's Splash is said for in
     // skills.mjs, a number the fight does not compute - so it is named, not
     // priced. Read only in this shape (the hit's enemy as `from`, the guard a

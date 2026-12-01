@@ -489,7 +489,8 @@ export function createEngine({ game, assume = {}, fight = {}, quiet = false, cla
       // id the fight prices it under. getStepEffectScaling@3850 is handed
       // the skill's source item (getStepEffectVal@3848 ops 64-106), its
       // originItem - the arsenal weapon for the skills it grants and for
-      // the statuses they lay (Status.__constructor__@12233 op 19) - and both
+      // the statuses they lay (Status.__constructor__@12233 op 19; op 27 on
+      // build 26297974) - and both
       // halves are read off it: getStepEffectItemScaling@3854 ops 49-115 the
       // flat over its aptitudes, convertWeaponPowerScaling@3851 ops 6-82 the
       // mean of their attributes, on build 26954612. Priced off the main
@@ -3669,7 +3670,7 @@ export function createEngine({ game, assume = {}, fight = {}, quiet = false, cla
            'Transcendance, Nova of Absolution and Luminous Path hand back every main-hand skill, Judgment and ' +
            'Faithful Winds on its entry (Skill.resetCooldown@16729: one charge); Undying Will adds 0.5s (1s at rank 2) ' +
            'a combo finisher while it stands. Luminescent Cleave\'s chain is played by SkillScript.chainStep@39038, ' +
-           'which plays the step first on the unit it is passed as `from` (ops 143-148) - here the enemy the ' +
+           'which plays the step first on the unit it is passed as `from` (ops 143-148, build 26954612) - here the enemy the ' +
            'finisher hit - so at one target it is an extra hit on that enemy, not nothing. ' +
            'MEASURED, on the status rows of three other players\' Priests in the 2026-11-28 probe capture (their ' +
            'allocations cannot be seen): every one of 42 entries is the count\'s and fresh - the state goes on in the ' +
@@ -3756,7 +3757,7 @@ export function createEngine({ game, assume = {}, fight = {}, quiet = false, cla
            'every member the status (SparkSurge.start@31987); a hero alone is a group of one (Group.get_isSolo@8456: one ' +
            'player). The out-of-combat fill is SparkSurge_Fill 0. Its key is GroupSkill1. WHY NO DEFAULT NUMBER ' +
            'HOLDS IT: BaseHero lists the skill at level 20, and a unit takes its parent\'s skills only when its own ' +
-           'list is empty ($DataCache.initUnits closure fn@19874 ops 72-79) - all four classes list their own, so ' +
+           'list is empty ($DataCache.initUnits closure fn@19874 ops 71-78) - all four classes list their own, so ' +
            'by this client\'s reading no class hero owns it (the server\'s skill refresh is not in the client: ' +
            'GameObject.refreshSkills@4676 here only resets the state); the HUD hides its gauge from a hero who ' +
            'does not own it (fn@31983 ops 0-35), and the gauge carries the key its input is bound to ' +

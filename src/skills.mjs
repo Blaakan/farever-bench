@@ -466,8 +466,9 @@ export function hookCountOf(hook, guard, upTo = guard) {
 // source skill; Status.getSourceSkill falls back to the status, whose owner
 // is the target): 'skill'. On build 26954612 it is `s.getSourceObject() ==
 // owner` - the status's instigator (Status.getSourceObject@12240) - and
-// enforceStatusCount hands the owner as that (SkillScript.enforceStatusCount
-// @38977 ops 17-28): 'object', the marker one of them. MEASURED on Emsey's
+// enforceStatusCount hands the owner as that
+// (SkillScript.enforceStatusCount@38977 ops 17-28): 'object', the marker one
+// of them. MEASURED on Emsey's
 // Crabgantua rows (each status's term in a fit of Gash's ordinary tick per
 // stack on what stood on the target): the marker's +0.05 against +0.9 to
 // +2.0 for the doses and poisons on the public sessions of 2026-11-29, and
@@ -1737,8 +1738,9 @@ export const liveScript = (src) => {
 
 /**
  * THE ROW A CAST RUNS, WITH THE SKILL IT STARTS. A `CastSkill` step starts
- * another skill row: SkillStep.doApply@48499 case 5 (ops 13-111, server side
- * only) hands `props.targetSkill` to BaseSkill.startSkill@12063 (a stub here) on the step's
+ * another skill row: SkillStep.doApply@48499 case 5 (ops 13-111 on build
+ * 26954612, 16-111 on 26297974; server side only) hands `props.targetSkill`
+ * to BaseSkill.startSkill@12063 (a stub here) on the step's
  * own skill, at the target it aimed or at its position. Deceiver Trick is
  * that shape from build 26954612: its press is an animation, a CastSkill step
  * naming Halos_Demon_Skill2_Area (`on: Start`, delay 0.2) and an effect, and
@@ -10922,7 +10924,8 @@ export function buildSkillPlan(cdb, ctx, cat, combat, { classSkillSlots = CLASS_
             // starts raises its script's onStep (SkillStep.start@48481 op 36
             // calls the skill's onStartStep, proto 76, and
             // BaseSkill.onStartStep@12162 op 4 hands the step to
-            // script.onStep, SkillScript proto 10), so the Area is played
+            // script.onStep, SkillScript proto 10 - proto 11 on build
+            // 26297974), so the Area is played
             // when the cast's own Trigger is - once a cast, on the event
             // its `on` names. MEASURED 2026-11-28 (Emsey): 312 presses of
             // Knives Tempest, 300 Area step rows. Read refused, the press
@@ -13049,7 +13052,8 @@ export function buildSkillPlan(cdb, ctx, cat, combat, { classSkillSlots = CLASS_
   // 26790459, ops 1-10) is GameObject.hasStatus@4773(owner, X, <the skill's
   // owner>), the method is GameObject.hasStatus@4773(owner, X, null)
   // (StoneOfPower_Trinket.onInflictDamage@48326 ops 21-22), and GameObject.getStatus@4775 asks the
-  // instigator only when one is handed (op 29; ops 30-38 compare it) - and
+  // instigator only when one is handed (op 29; ops 30-38 compare it, 30-31 on
+  // build 26297974, whose status holds its instigator plainly) - and
   // this map is read only for a status the press itself puts on its caster
   // (`cooldownWindowOf`). A hook that names a status and is in no shape read
   // here is kept apart (`cooldownAnswersUnread`, status -> rows), whatever
@@ -13450,7 +13454,9 @@ export function buildSkillPlan(cdb, ctx, cat, combat, { classSkillSlots = CLASS_
         // ...and an AREA that carries a status has its target whatever event
         // plays it: what stands in it. A step whose props name a status is a
         // presence area (st.skill.SkillArea.detectPresence@48306 ops 20-37:
-        // `props.area.detectPresence || props.status != null`), and its sweep
+        // `props.area.detectPresence || props.status != null`, build 26954612;
+        // on 26297974 it is props.area.detectPresence alone, and no Area step
+        // there names a status), and its sweep
         // lands on what its hitFilter admits. Fermentation's Cheese is the
         // row: on 26297974 its effect carried the debuff, flagged
         // StatusLinkedToArea; on 26954612 the step's props carry it - "reducing
@@ -16204,7 +16210,8 @@ export function buildSkillPlan(cdb, ctx, cat, combat, { classSkillSlots = CLASS_
   // counter its parent lays spent, and one of the parent's own projectiles
   // thrown. In the function that binds the parent (`<s> = owner.getSkill(
   // Skill.<parent>)`) they are two statements side by side, in EITHER order -
-  // build 25959898 spends, then throws; 26790459 throws, then spends
+  // builds 25959898 and 26297974 spend, then throw (on 26297974 ops 24 and
+  // 37); 26790459 throws, then spends
   // (Daggers_Demondash_Skill2_Shoot.fireProjectile@46610 calls
   // BaseSkill.fireProjectiles@6423 at op 30 and SkillScript.consumeStatus@7108
   // at op 42, both behind op 12's null test of the binding): one use - with
@@ -16419,7 +16426,8 @@ export function buildSkillPlan(cdb, ctx, cat, combat, { classSkillSlots = CLASS_
       // throws (`throwStep`, the hovering projectile it fires) - the ONE step
       // played anywhere in that loop's body, before the stack or after it, its
       // target and position written or left out (SkillScript.playStep@7059
-      // takes `(step, target, pos, dir)`; a target left out is null). Read
+      // takes `(step, target, pos, dir)` on build 26790459 and `(step, target,
+      // pos)` on 26297974; a target left out is null). Read
       // only between the loop's start and the stack, in one spelling, the
       // stack laid first or `playStep(Steps.X, null)` lost the throw and
       // priced the press at one fang under a reason that was not so; a loop
@@ -16861,7 +16869,7 @@ export function buildSkillPlan(cdb, ctx, cat, combat, { classSkillSlots = CLASS_
    *               SparkSurge.start@31987 empties every member's and hands each the status.
    *               WHO OWNS IT: BaseHero lists it at level 20, and a unit takes
    *               its parent's skills only when its own list is empty
-   *               ($DataCache.initUnits closure fn@19874 ops 72-79) - every class
+   *               ($DataCache.initUnits closure fn@19874 ops 71-78) - every class
    *               lists its own, so none takes BaseHero's on this client
    *               (`owned`). The server's skill refresh is not in it.
    *   the cube    an item whose use effect is the bank's status (Spark Cube,
@@ -17249,8 +17257,10 @@ export function buildSkillPlan(cdb, ctx, cat, combat, { classSkillSlots = CLASS_
     return { proc: procId, procName: skillName(cdb, procId), window: d > 0 ? d : Infinity, ...overrideSlot(ov), stopsOnUse };
   }
   // THE SLOT AN OVERRIDE TAKES, in the shape each build writes it. On
-  // 25959898 `slot` names an `input` row whose id is the skill type pressed
-  // there (SignatureSkill). On 26790459 (the first build read that writes
+  // 25959898 and 26297974 `slot` names an `input` row whose id is the skill
+  // type pressed there (SignatureSkill; on 26297974 Status.getSkillOverride
+  // matches it by the input pressed, and getActiveSkillByType presses no
+  // override). On 26790459 (the first build read that writes
   // it; which build first did is not known) it is `target.type`, {ref, index}:
   // `ref` a structRef into skill@type (read off the column, not assumed), and
   // st.skill.Status.getSkillTypeOverride@16749 (build 26790459) matches it and `index` (ops
@@ -18533,7 +18543,10 @@ export function buildSkillPlan(cdb, ctx, cat, combat, { classSkillSlots = CLASS_
    * passed as `from` (op 146, then op 148 takes it out of the list) and on the
    * others from a wait (op 174), the targets cut to `count` (op 140) with the
    * hit enemy at their head: at one target an extra hit on it, at several up
-   * to `count` in all. Read in this shape only; any other spelling is null.
+   * to `count` in all (build 26954612; build 26297974's plays `from` at once,
+   * ops 143-145, and leaves it in the list for the wait at op 167 to play
+   * again - and no script there calls it in this shape). Read in this shape
+   * only; any other spelling is null.
    * Returns { from, stepId, slot, share, while: X, combo: 1, attack, by: Y,
    * byChance, range, count }; `attack` is Y's chance at the rank `held` gives
    * it, 0 where Y is not held.

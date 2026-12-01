@@ -2627,7 +2627,7 @@ built on:
 **A unit's armour is ONE row: its own when it authors one, the nearest
 inherited otherwise.** READ: the unit merge keeps a child's reduction row and
 throws if two rows of one attribute survive (`DataCache.initUnits@19817`,
-ops 155-264 of the row-merging closure it creates), and
+ops 154-263 of the row-merging closure it creates), and
 `ent.Unit.getAtbLevelScaling@4882` builds the pool from the single row `DataCache.getStatInfo@19835` returns, times its
 multiplier, rounded.
 
@@ -2702,7 +2702,7 @@ resolves.
 
 Heroic is the third `ActivityDifficulty` (`st.GameLayer.isHeroicMode@7661`).
 READ: a unit stat row is three-state - no `heroic` key applies in both modes,
-`false` in Normal only, `true` in Heroic only (ops 85-110 of the same
+`false` in Normal only, `true` in Heroic only (ops 84-109 of the same
 row-merging closure of `DataCache.initUnits@19817`) - and 35 rows on 11
 units carry `true` on build 25959898 (27 on 9 on 25782799). `--target
 <unit>@heroic` reads exactly that at `MaxLevel`, and `heroic` is what the 10

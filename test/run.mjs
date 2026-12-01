@@ -3479,7 +3479,7 @@ if (on) await (async () => { try {
   const red = (n) => engine.combat.foe(n, 25).physReduction;
   // ONE ROW. A unit resolves its own armour row when it authors one - a child
   // row REPLACES its parent's, it does not add to it (the unit merge,
-  // DataCache.initUnits@19817 closure ops 155-218, and the throw at 219-264 on
+  // DataCache.initUnits@19817 closure ops 154-217, and the throw at 218-263 on
   // a second row). So every archetype shortcut mitigates exactly what its own
   // row says. Under the closure SUM this file used to pin, each of these but
   // `trash` read 12 to 18 points higher than its row.
@@ -7450,7 +7450,8 @@ if (on) await (async () => { try {
 // The hits a status deals of its own roll the CritChance and take the
 // CritDamage of the context they are dealt in, read once: SkillContext.initVars
 // @48375 (ops 36-45) when the context is made, which for the area a status's
-// step lays is when the area is (SkillArea.initData@48276 op 41) - once a life.
+// step lays is when the area is (SkillArea.initData@48276 op 41; op 40 on build
+// 26297974) - once a life.
 // A refresh lays no area. MEASURED on Emsai's dummy window of 2026-11-28
 // (snapshot 18): both lives of Bitter Cold began before Battle Shout (+20
 // CritChance) went up; its 19 ticks under the shout crit 4 times, its 98 others
@@ -7492,7 +7493,8 @@ if (on) await (async () => { try {
 } catch (e) { crashed(e); } })();
 
 // --- an area that follows its wearer deals its ticks in its life's first context --
-// The context an area makes when it is laid (SkillArea.initData@48276 op 41 ->
+// The context an area makes when it is laid (SkillArea.initData@48276 op 41, op
+// 40 on build 26297974 ->
 // SkillContext.initVars@48375 ops 49-54) holds (1 + Fervor + mastery) x
 // DamageModifier as they stood then, once a life. MEASURED on Emsei's
 // Crabgantua window of 2026-11-28: Hive Swarm's ordinary ticks under Blessing
@@ -9193,7 +9195,8 @@ if (on) await (async () => { try {
 
 // --- an area's status lands on what stands in it ---------------------------------
 // A step whose props name a status is a presence area
-// (st.skill.SkillArea.detectPresence@48306 ops 20-37), and what it puts up is
+// (st.skill.SkillArea.detectPresence@48306 ops 20-37, build 26954612; on
+// 26297974 only props.area.detectPresence makes one), and what it puts up is
 // worn by what its sweep admits. Fermentation's Cheese carried its debuff as
 // an effect on 26297974 and carries it in its props on 26954612; filed as
 // landing on its owner there, the infusion reader found nothing the area
@@ -14498,7 +14501,7 @@ if (on) await (async () => { try {
 // texts.refs.ref names WRITES ($HText.skill ops 37-53), and else by its
 // automatic reference (ops 54-62) - which, for a row whose texts.refs.ref
 // names a row, is that same row: $DataCache.initSkills@21115 gives a row its
-// own first reference (ops 125-151). So the client never reads the ref of
+// own first reference (ops 125-151; 121-147 on build 26297974). So the client never reads the ref of
 // the ref, and the bench's reader (cdb.mjs), which went on down the chain, stops there.
 group('a row with no name is named by what its refs.ref row writes, and the reader goes no further, as the client');
 if (on) await (async () => { try {
@@ -25733,8 +25736,9 @@ if (on) try {
 // --- what a merchant sells, as the client reads it ----------------------------
 // ent.Element.getShopItems@7660 builds a merchant's list: a line that names a
 // loot table sells every item of it and of every table it nests (the closure
-// fn@19732 on build 26954612, inline on 26297974; no filter) and its own `item`
-// is not read; a line that names none sells its item; a shop-list entry sells
+// fn@19732 on build 26954612; no filter) and its own `item` is not read - on
+// 26297974, which has no table branch and no table line, a line sells its
+// `item` alone; a line that names none sells its item; a shop-list entry sells
 // its table's DIRECT item lines at amount 1 with no price; a line's offer takes
 // the LINE's own `level` (fn@19731 ops 13-16 on build 26954612, getShopItems
 // ops 44-45 on 26297974 - the build of 2026-10-17 took the item row's), and a
@@ -31461,7 +31465,7 @@ if (on) await (async () => { try {
 //                      rebuilt at the STRIKER's level
 //   which rows         the unit merge drops a stat row whose `heroic` is set
 //                      and is not the mode (DataCache.initUnits@19817 closure
-//                      ops 85-110)
+//                      ops 84-109)
 group('a target stands where the game stands it');
 if (on) await (async () => { try {
   const engine = createEngine({ quiet: true });
@@ -31505,7 +31509,7 @@ if (on) await (async () => { try {
   }
   for (const set of summonedBySkill.values()) for (const id of set) summonedAtAll.add(id);
   // A row with no skills of its own takes its first skilled parent's whole
-  // (the unit merge, closure ops 72-79).
+  // (the unit merge, closure ops 71-78).
   const skillsOf = (id, seen = new Set()) => {
     const u = unitRows.get(id);
     if (!u || seen.has(id)) return [];
@@ -31636,7 +31640,7 @@ if (on) await (async () => { try {
         of(false).length === 1 && of(true).length === 1, `${of(false).length} / ${of(true).length}`);
       // Such rows are modifier-only stubs, so each lands as a multiplier on
       // the inherited row, composed with whatever the parents multiply by
-      // (closure ops 163-204). The parent factor is common to both modes: the
+      // (closure ops 162-203). The parent factor is common to both modes: the
       // two differ by exactly the ratio of the two authored rows, and a read
       // that swapped them would return its inverse.
       near('the heroic:true row is the one read in Heroic, the heroic:false row the one read in Normal',
@@ -31780,7 +31784,7 @@ if (on) await (async () => { try {
     names[3] === 'Elite' && names[4] === 'Boss' && names[5] === 'Miniboss', names.slice(0, 8).join(','));
   const mask = 8 | 16 | 32;
   // Flags merge down the inheritance chain - every bit of every non-text
-  // parent is OR-ed into the child (the unit merge, closure ops 266-289) -
+  // parent is OR-ed into the child (the unit merge, closure ops 265-288) -
   // re-derived here from the raw rows, independently of the model.
   const parents = (u) => (u.inherit ?? []).filter((i) => !i.textOnly && i.ref).map((i) => i.ref);
   const merged = (id, seen = new Set()) => {
@@ -33772,9 +33776,9 @@ if (on) await (async () => { try {
   // The declared bases, unchanged by any of this.
   near('W_Base mitigates what its row authors', intent('W_Base').phys, ownRed('W_Base'), 1e-12);
   // A child's own row REPLACES the one it inherits. The unit merge
-  // (DataCache.initUnits@19817, closure ops 155-218) copies a parent's row
+  // (DataCache.initUnits@19817, closure ops 154-217) copies a parent's row
   // only when the child has none for that attribute or carries a
-  // modifier-only stub, and throws if two survive (219-264); the read is of
+  // modifier-only stub, and throws if two survive (218-263); the read is of
   // that single row (DataCache.getStatInfo@19835, an IntMap keyed by
   // attribute). This file pinned the closure SUM here until the 2026-10
   // build - 0.4916 for a unique - which the capture contradicts by sign.
@@ -37203,6 +37207,18 @@ if (on) try {
   try {
     for (const d of ['src', 'bin', 'model']) cpSync(join(repoRoot, d), join(box, d), { recursive: true });
     cpSync(join(repoRoot, 'package.json'), join(box, 'package.json'));
+    // The repository's ledger may hold re-reads no acceptance has stood on
+    // yet (the ones a patch's re-read records for the next acceptance): the
+    // copy starts without them, so the refusal and the re-read below are this
+    // run's own whatever the ledger holds. What earlier acceptances recorded
+    // stays.
+    {
+      const held = drift.loadWorklog(box);
+      if (!held.error && held.rereads.some((r) => !r.accepted)) {
+        held.rereads = held.rereads.filter((r) => r.accepted);
+        drift.saveWorklog(box, held);
+      }
+    }
     mkdirSync(join(box, 'tools'), { recursive: true });
     cpSync(join(repoRoot, 'tools', 'release.mjs'), join(box, 'tools', 'release.mjs'));
     const env = { ...process.env, NO_COLOR: '1', FAREVER_BENCH_UPLOAD_LINK: 'none', FAREVER_DIR: cdb.meta.game };

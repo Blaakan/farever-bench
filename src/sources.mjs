@@ -369,8 +369,9 @@ export function readCodeLiterals(game, groups) {
 }
 
 // THE SERVER A STEAM BRANCH PLAYS ON. $Main.getServerBranch@18074
-// (Main.hx:774-788) turns the Steam beta name ($Main.get_branchName) into the
-// name of a server branch, and $HData.checkStatus@23008 ops 10-16 open a
+// (Main.hx:774-788; 701-715 on build 26297974) turns the Steam beta name
+// ($Main.get_branchName) into the name of a server branch, and
+// $HData.checkStatus@23008 ops 10-16 open a
 // Beta-gated row wherever that name is not "live". Not a table kept here: the
 // function is RUN, on every name it compares the beta name against and on one
 // it does not, with the client's debugging switch off (the shipped game's) -
@@ -905,11 +906,16 @@ export function buildSources(cdb, { server = 'live', levelFiles = null, code: co
   //     the build of 2026-10-17 read the item row's level there instead. A
   //     line that names a loot table sells EVERY item that table names, its
   //     nested tables' included, with no chance, condition or difficulty
-  //     filter (the closure fn@19732 on build 26954612; inline on 26297974);
-  //     one that names none sells its `item`;
-  //   * every `props.shopList` entry (ops 97-158): the direct item lines of
-  //     its table only, at amount 1, with no price, condition or level;
-  //   * then lines that resolve to no item are dropped (ops 159-179), and each
+  //     filter (the closure fn@19732 on build 26954612); one that names none
+  //     sells its `item`. Build 26297974's getShopItems has no table branch:
+  //     a line sells its `item` alone (ops 31-47), and one that names none is
+  //     dropped below - no line of that build names a table, so the walk
+  //     changes nothing there;
+  //   * every `props.shopList` entry (ops 97-158; 94-155 on build 26297974):
+  //     the direct item lines of its table only, at amount 1, with no price,
+  //     condition or level;
+  //   * then lines that resolve to no item are dropped (ops 159-179; 156-176
+  //     on build 26297974), and each
   //     is priced by ent.Element.getCost@7661 (Element.hx:1446-1449): the
   //     stated `cost` when there is one, else round(item.sellPrice x amount x
   //     multiplier) in the currency getCost names, the multiplier being the
@@ -1177,8 +1183,9 @@ export function buildSources(cdb, { server = 'live', levelFiles = null, code: co
 
   // --- a table is alive when a live thing names it -------------------------
   // Each referrer is judged on its own terms:
-  //   unit.props.heroicLootTable   dropBossLoot@28748 ops 55-86 reads it only
-  //                                in heroic mode, so it needs heroicOf(unit)
+  //   unit.props.heroicLootTable   dropBossLoot@28748 drops it only in heroic
+  //                                mode (ops 56-87, and op 163 for a bonus
+  //                                drop), so it needs heroicOf(unit)
   //   unit.props.(boss)lootTable   the kill itself
   //   item.props.gainItem          a container: alive when the container is
   //   a prefab row                 alive when placed and its own releaseStatus
@@ -1776,11 +1783,12 @@ const REVIEWED = new Set([
   // getObjectiveProgress@9407 counts it (the collection's copy, ops 410-420;
   // what the loadout holds, ops 621-635; a currency earned or spent, ops
   // 491-511); ent.Element.implAuthDialogChoice@7640 takes a goal's "ItemGive"
-  // objectives as the choice's price (its closure fn@35685, ops 36-59, and
-  // ops 143-163, the transaction's exports); $HText.objectiveTargetId@23256
-  // names one in a text as "[<id>]" (ops 37-46); $DataCache.
-  // getDynamicObjectiveTargets@21279 logs a Dynamic one as a target it does not
-  // handle (ops 37-56). The runtime target of src/st/Objective.hx has no Item
+  // objectives as the choice's price (its closure fn@35685 on build 26790459,
+  // ops 36-59, and ops 143-163 - 144-164 on build 26297974 - the transaction's
+  // exports);
+  // $HText.objectiveTargetId@23256 names one in a text as "[<id>]" (ops
+  // 37-46); $DataCache.getDynamicObjectiveTargets@21279 logs a Dynamic one as
+  // a target it does not handle (ops 37-56). The runtime target of src/st/Objective.hx has no Item
   // case at all (st.Objective.getTargetName@23299).
   'cdb ach.objectives[].targets[].ref.Item.i -> item',
   'prefab element.dialog[].choices[].props.goal.objectives[].target.Item.i -> item',

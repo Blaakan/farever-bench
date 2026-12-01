@@ -4690,7 +4690,7 @@ function runFight(spec) {
     // once: SkillContext.initVars@48375 (ops 36-45) reads the owner's
     // CritChance and CritDamage into it, and the context of an area a
     // status's step lays is made when the area is (SkillArea.initData@48276,
-    // op 41) - once a life, as its spawn hit is (see "ONCE A LIFE"). A
+    // op 41; op 40 on build 26297974) - once a life, as its spawn hit is (see "ONCE A LIFE"). A
     // refresh lays no new area, and initVars is not run again outside a
     // debug helper (BaseSkill.refreshCtx@12017). So a refresh re-prices the
     // tick's value from what stands then (a DoT's snapshot), but its crit
@@ -4715,7 +4715,8 @@ function runFight(spec) {
     }
     // ...AND THE AREA'S CONTEXT BRACKET TOO. An area that follows its wearer
     // (a dot's `follows`) deals every tick in the context its area made when
-    // it was laid, once a life (SkillArea.initData@48276 op 41 ->
+    // it was laid, once a life (SkillArea.initData@48276 op 41, op 40 on build
+    // 26297974 ->
     // SkillContext.initVars@48375 ops 49-54): (1 + Fervor + mastery) x
     // DamageModifier as they stood then (damage.mjs `statusContext`, a
     // script hook's dmgMult left out - it is the hit's own). So a refresh
@@ -5036,8 +5037,8 @@ function runFight(spec) {
     // (type 7 OR 8): the use spends an armed chain - free, the volleys, the
     // crit register armed - or else pays its own Spark, through the same
     // gauge test as any spend. Chaincast's reset hands back the context's own
-    // skill (Mage_Talent_Chaincast.onMageChainCast@45437 op 11 waits on a
-    // closure whose ops 1-10 reset `ctx.skill`) - the SUB-SKILL's cooldown,
+    // skill (Mage_Talent_Chaincast.onMageChainCast@45437 op 12 waits on the
+    // closure op 11 makes, whose ops 1-10 reset `ctx.skill`) - the SUB-SKILL's cooldown,
     // not its parent's - so a chain a recast takes buys no cast. Returns the
     // arm it spent, or null.
     const subSkillSpend = (prof, at) => {
