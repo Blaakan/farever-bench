@@ -5918,8 +5918,9 @@ function runFight(spec) {
             // is carried over to that build unread). Re-dosing a held category starts none: the dose is
             // found by getStackableStatus@4629 (Status.stacksWith@15830:
             // same kind, both without a duration, same instigator) and goes
-            // to GameObject.addStacks@4637, which raises onInflictStatusEval (ops 46,
-            // 76), the receiver's hooks (ops 99, 128, 157) and a refresh
+            // to GameObject.addStacks@4637 (build 25959898), which raises
+            // onInflictStatusEval (ops 46, 76), the receiver's hooks (ops 99,
+            // 128, 157) and a refresh
             // (op 156), never onInflictStatus. That the found status skips
             // Status.create was read in GameObject.addStatus on the
             // 2026-08-11 build, and that a running status is not started
