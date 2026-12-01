@@ -1951,6 +1951,30 @@ per-hit error went from 4.00% to 3.33% (`bench verify` prints each window's).
   arm was then refused in turn. On Emsay's 2026-11-28 window the replay
   refused 78 presses of 293; it refuses 53, and Snow Dance's 13 refused of
   45 are 6.
+- **A recorded press is refused only when no roll its cooldown could still
+  hand back would have readied it.** The replay rolls its own cooldown cuts,
+  and they can fall otherwise than the fight's did, so a press the game took
+  was refused as not ready. `bench verify` lists each press taken on what
+  the rolls could still give. Emsey's Void Fangs on her PTR Crabgantua
+  window is refused 14 times where it was 35, and Emsei's Judgment once
+  where it was three times.
+- **Alacrity hands Judgment its 2 s on a prayer readied, and nowhere else.**
+  A weapon skill's cast or hit handed them too.
+- **A press made before a window's first fight goes to the fight that opens
+  right after it**, within the break any press is held to. The replay of
+  Emsey's first public Crabgantua window plays the Void Fangs, Death Mark
+  and Urge to Kill she opened with, and refuses none of the 10 presses it
+  refused in its first 11 s. A press the rows put just before a death, or
+  before the turn to the next fight, keeps the cooldowns that death or turn
+  hands back.
+- **Void Fangs' throws end where the hero's rows take its counter off**, a
+  death among them, and the key is the press's again: Emsey's PTR window
+  refuses 10 Void Fangs where it refused 14 and 144 Infernal Plunges where
+  it refused 152, and her second public window 18 presses where 25. Together
+  with the entries above, the per-hit error of her three Crabgantua windows
+  reads 1.96%, 1.63% and 2.28% where it read 2.11%, 1.84% and 2.51%.
+- `tools/release.mjs` moves only the UI lockfile's own two version fields. A
+  dependency that carried the old version number was moved with them.
 - A Wink summary given alone was said to file its rows under the skill that
   started each hit; the first real one filed them under the ids that dealt
   them - a status's own, a pet's own skill - and the note, the report's
