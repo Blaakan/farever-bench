@@ -22,8 +22,100 @@ reader cannot follow a script, the line says so instead of pricing it as
 certain. A patch to the level files (merchants, Heroic gates) is now seen
 and judged by `bench update`.
 
+And the bench runs its own patch day. `bench update` opens with which build
+is installed, from which Steam branch, and whether it is the live one. It
+finds every citation by its function's name and holds it to the body it
+recorded, so one set of citations stands on the live build and a test
+branch's alike, and the bench prices the two side by side, each from its own
+code and data. What an acceptance leaves open is kept in a committed ledger
+until it is settled on the record; `bench sessions` plans what only the game
+can settle, and `bench verify` judges each window against a stated,
+provisional bar. [docs/PATCH-DAY.md](docs/PATCH-DAY.md) is the order of
+work. A replayed fight reads more of its window off the window's own rows -
+where a cast was cut short, which unit a press was made at, when the hero
+died - and pooled over the owner's six saved windows of build 26954612 the
+per-hit error went from 4.00% to 3.33% (`bench verify` prints each window's).
+
 ### Changed
 
+- **A citation is found by its function's name, and held to the body the
+  fingerprint recorded.** The number written beside it is only a hint, so
+  one set of citations stands on the live build and a preview alike, and a
+  function that only moved is no fault (`bench update --reanchor --write`
+  still rewrites the number). A citation whose lines name the build their
+  read dates from, and it is another, is ELSEWHERE: said, and judged on that
+  build only. A bare name several functions answer to, placed by its
+  neighbours' shift, is AMBIGUOUS, and `--accept` refuses it until it is
+  written in full, as it refuses MISSING, SUSPECT and a stale anonymous
+  number. `--accept` also refuses a body that CHANGED, or one cited since the
+  last acceptance and never recorded, while no re-read is on the record for
+  the body it has now: `bench update --reread <function> --note "<what was
+  read, and the verdict>"` records one, and `--with-unread-citations` takes
+  the never-recorded ones in, on the record. A body compiled otherwise from
+  the same program is RECOMPILED, not CHANGED, and a CHANGED one says what
+  moved where the accepted body is on hand (`--against <an older install>`,
+  or the listings `--accept` now keeps in `.cache/`).
+- **The fingerprint sees every sheet's shape, and routes what moved by what
+  it is.** It records the schema of every sheet: a new or removed sheet, a
+  new or retyped column, a new top-level key is a work item. A row is hashed
+  by what it holds, so a key order or an empty list is no change. A unit is
+  routed by what it is - the player base to a SHEET check, a player's summon
+  and the targets the model prices to the game, other foes to a note - and
+  layout-only script changes and duplicate talents no longer reach the
+  in-game list. The level files are read as the client reads them, HBSON or
+  JSON text. Both READMEs are citation roots, scanned and re-anchored like
+  the living docs.
+- **A character's talent points are the client's, at every level.** The rule
+  is read from the client's own checks with every constant from the data:
+  `level - UnlockLevel_Talents + 1` points, one pool for every tree, a tree
+  opened by a point in its root, the tier thresholds counted inside the
+  node's own tree, and a node behind a shut release gate refused. The same
+  code gives 16 points at level 25 on a build of one tree a class and 19 at
+  level 28 on build 26790459's two, and a level-28 sheet imports with its
+  talents. The search, the rotation and the layouts only recommend what the
+  client accepts. A tree the search does not enter for its root's release
+  gate is named with why, and so is a Demon sigil whose node sits in a tree
+  the client shuts, which is withheld (`--include-all` or a pin of the socket
+  offers it); `bench optimize --json` and the UI's saved build carry both
+  (`talentTreesNotEntered`, `withheldSigils`).
+- **What the search is offered.** Rows whose id reads like a dev or test
+  row, and rows with no name (or a placeholder such as `TODO`) that nothing
+  names, are withheld by default beside the rows nothing hands out, each
+  with its reason; `--include-all` or a pin re-admits them. `bench items`,
+  `bench rank` and `bench weapons` print a SOURCE column: a merchant and its
+  price, loot, world loot, a faction's drop, a recipe. A piece bought from a
+  merchant's line is made at the line's own level where it names one, as
+  the client's purchase code reads on builds 26297974 and 26954612 (on
+  25959898 it took the row's).
+- **`bench audit` says what does not stand on this build.** A verified row,
+  or any row that carries a measurement, that was measured on another build,
+  read on code that differs here from the accepted body, or read on code
+  nothing could re-check here is marked `*`, its WHY opens with which, and a
+  summary line counts them. `bench update` lists each as a measurement the
+  build owes.
+- **`--json <file>` is written by every command that takes it**, and a
+  command that writes no JSON refuses the flag with a sentence; a bare
+  `--json` prints it where a printed report makes sense. A flag only another
+  command reads is refused (`--branch` outside `bench shops`, a flag of
+  `verify`'s elsewhere). `bench verify` with no `--target` reads the unit its
+  rows are on, and refuses several, naming `--price-as reference`.
+- **Where the client keeps no body, the audit says so.** From build 26790459
+  on, the client keeps `generateWorldLootItem` only as a server-only stub, so
+  the world-loot level cap is unread there: the audit entry says why, and the
+  bench prices a world-loot jewel at its row and world-loot armour at your
+  level.
+- **The release gate never releases a preview.** An acceptance made with
+  `--preview` is recorded as one, and `tools/release.mjs` refuses it,
+  `--unverified` or not; `--check` says when an acceptance records no Steam
+  build, and finds the install without writing a cache.
+- **Housekeeping.** A `bench layouts` sweep keeps its pair files in a folder
+  named by the run they were computed under (the game files and every
+  setting), resumes only those of the same run and model code, says why it
+  computes the others again, and ranks a pair whose file could not be
+  written, exiting 1. The help defines each flag once. The download and a
+  fight's bundle share one zip writer, byte for byte as before.
+  `bin/capture.mjs sources` names its column TARGETS. Every link in the
+  documents leads to a file git tracks, and the suite holds it.
 - **The share of swings that land from behind is read off the swings
   themselves.** The daggers' upgrade perks pay a swing from behind (+20%
   on Emsey's pair), and where the hero stands is in no data. The fight
@@ -727,7 +819,12 @@ and judged by `bench update`.
   log's `initial[]` is not an application.
 - **Names are filled as the game fills them.** The CLI and the UI print a
   name the data writes as a template through one reader of the client's
-  rule: a link, a description's name, a rune's host, a tooltip.
+  rule: a link, a description's name, a rune's host, a tooltip. Every skill
+  name the bench prints now goes through that one port of the client's text
+  rule (`src/cdb.mjs`): a nameless row takes its reference's name, a name
+  that authors a link prints the link's name, and a name the rule cannot
+  fill prints the row's id, and `bench update` lists it. A talent tree goes
+  by its root's name as the game prints it.
 - **Faster where it changes nothing.** These are each read once instead of
   over and over:
   - what is live in a script, once per text;
@@ -796,6 +893,93 @@ and judged by `bench update`.
 
 ### Added
 
+- **The live build and a test branch's, priced side by side.** Build
+  26297974 (the live one) and 26954612 (the public test branch's) are each
+  read from their own code and data. Where the two clients spell a rule
+  otherwise, it is read in each spelling: Sharpen Fangs' walk over the
+  statuses its owner laid, who a script hands a status to, the Lethal Dose
+  marker Gash counts. A two-aptitude piece's primary is scaled as the
+  install's own `computeAtbScaling` says - halved on 26297974, three
+  quarters on 26954612 - so Emsey's public sheet reads her Dexterity 165,
+  Intellect 70 and Faith 40 as the game does. The infusion bonus line is
+  measured on 26297974: Emsey's rows give +14 on her infused head and chest,
+  0.4 of each piece's own rating, as the bench prices it.
+- **The patch-day tools**, each said in its own header and in
+  [docs/PATCH-DAY.md](docs/PATCH-DAY.md):
+  - `tools/steam-state.mjs`: which build is installed, from which Steam
+    branch, and whether it is the live one (`live`, `live-behind`, `preview`
+    or `unknown`), read offline from Steam's own files; `--require <verdict>`
+    exits 1 on any other.
+  - `tools/custody.mjs --to <root>`: a copy of the installed build, checked
+    file by file and named by its build, date and manifest, before Steam
+    replaces it; `FAREVER_DIR` or `--game` reads it as an install.
+  - `tools/capture-archive.mjs --to <root>`: the probe's logs, `game.log` and
+    the modkit's dumps copied out of the game folder with their hashes,
+    hard-linked where an earlier archive holds the same bytes, and refused
+    inside a git work tree.
+  - `tools/smoke.mjs`: every command a patch day relies on, run against the
+    installed build with the network refused, failing on a crash, a raw
+    template, `undefined` or `NaN`, or a refusal that did not come.
+  - `node test/run.mjs --failures <file>` and `tools/suite-diff.mjs`: which
+    of the suite's failures a change caused, and which were the data moving
+    under a test that did not change.
+- **`bench update` opens with the install and the acceptance**: `INSTALL`,
+  the build, its Steam branch and whether Steam lists it as live (from
+  Steam's files, or a custody copy's record), and `ACCEPTED`, the build the
+  model was accepted on. `--accept` takes the live branch's build alone;
+  `--preview` accepts another, recorded as a preview.
+- **The work ledger, `model/worklog.json`.** `--accept` records every item it
+  leaves open - and every server-only rule the build cites - keyed by the
+  fingerprint entries it was raised on, and every later `bench update` prints
+  it (`OWED`) and marks an item whose rows moved. An item is settled on the
+  record: `--settle <kind:id> --note "..."` for a model item, with
+  `--evidence <a bench verify --json file>` for an in-game or SHEET one, which
+  settles it only where it judges it within the bar on this build; `--void`
+  records one raised in error. `--reread <function> --note "..."` records a
+  re-read of a changed formula, and every report lists it until `--reviewed
+  <function|all> --note "..."` marks it read. Each runs alone.
+- **`bench shops`**: every merchant and offer the install holds, read the
+  way the client reads a merchant's line - the price it states or the
+  game's default, the currency, reputation and release conditions, the
+  level the piece arrives at - with the premium currency marked and never a
+  budget. Under it, every way the data and the level files name an item or
+  a loot table, keyed by its shape: a shape nobody has reviewed is flagged,
+  and `bench update` routes it as model work, so a new way of obtaining gear
+  arrives as a work item. `--all`, `--branch <live|beta|a Steam branch>`,
+  `--json [<file>]`; `bench update --acquisition-from <a kept copy, or that
+  file>` diffs how items are obtained against the build before.
+- **`bench sessions`** plans what a build owes in game: the protocols of
+  [docs/protocols.json](docs/protocols.json), now data with the rows each was
+  written against, and the ledger's open in-game items. Each session names
+  the character the capture's snapshots say plays that class, what to wear
+  and obtain and for how much (never the premium currency), what to press on
+  whom and for how long, the rows that answer it, and the `bench verify` call
+  that judges it; bosses first, the dummy optional. `bench update` lists a
+  protocol whose rows moved as stale (`PROTOCOLS`, and `protocols` in
+  `--json`). `--capture <file>`, `--json [<file>]`.
+- **`bench verify` judges.** Every line carries its sample count and the 95%
+  interval of its mean against a per-hit band, a line that rolls nothing is
+  held exactly to the log's rounding, and crit rates are held with their
+  binomial interval; the window is `met`, `off`, `unsettled` (with how many
+  more hits would settle it) or `unjudged` (with why). The band is a
+  provisional default, `--bar <percent>` sets another. `--pair <A.json>
+  --pair <B.json>` holds two ledgers of one character on one target, in two
+  builds, as one paired difference with its interval. A snapshot's pieces are
+  checked one by one (`PIECES`), and a snapshot with no fight under it is
+  judged on its SHEET and PIECES. `--json` carries every judgement printed.
+- **The measurements a build owes.** `bench update` lists every audit row
+  verified on another build's measurement, and the RATE entry, as an in-game
+  item (`measurement-owed:<key>`), and every skill name the client's text
+  rule leaves at its id.
+- **bench-probe v15 and v16 are read on any build.** A session row places
+  its window on a build by the `hlboot.dat` hash it names, with its Steam
+  build and branch; a file that starts at a session row - one boot copied
+  out of the log - is read from there. The infusion bonus stat reaches the
+  loadout (Emsey's CritChanceRating and ArmorPenetrationRating read 146 and
+  275 against the game's 160 and 289, and now agree), `snap_infusion` is
+  read, and the v16 bag is listed by `bench verify --snapshots`.
+- [docs/PATCH-DAY.md](docs/PATCH-DAY.md): a new build, step by step, from
+  detection to release, and what only the owner does.
 - **The Blade of the Four Winds (Katana_Hasaki) is played as its scripts
   write it** (build 26954612):
   - **Steel Storm is a press of its own.** Steel Thrust's hit hands its slot
@@ -933,6 +1117,80 @@ and judged by `bench update`.
 
 ### Fixed
 
+- **A replayed cast ends at the next recorded press that interrupts it.** No
+  link is swung into the gap before a press, and a press a frame ahead of its
+  cooldown waits for it, so Emsey's Demonic Bite lays its Chaos Mark before
+  the Infernal Plunge she pressed after it: her three Crabgantua windows
+  refuse 32, 38 and 303 Plunges where they refused 61, 49 and 404.
+- **A press made at another unit is played against that unit's side.** A
+  press or a swing named at an add finds the add's own side as the hero last
+  left it, so the Chaos Mark a Void Fangs throw laid there is there for the
+  Infernal Plunge pressed at it (the three windows refuse 20, 33 and 213). A
+  press whose release struck the target is not made away: the Smites of nine
+  of Emsei's Judgments at crab summons land on Crabgantua, and Prayer:
+  Smite's rate reads -1.7% where it read -17.2%. A talent's step played off
+  such a press lays its status where its own hit row struck, so the Acidic
+  Splatter of a Finisher Emsey pressed at an add lands on Crabgantua, and its
+  ticks read -2.9% a second where they read -17.9%. A press that names no
+  unit is filed to the instance its own hit struck: Emsey's Shadowsteps open
+  her next Crabgantua, and their rate reads +12.1% and +8.8% on her public
+  sessions where it read +89.5% and +125%.
+- **A death hands the hero's cooldowns back** at the instant her rows say she
+  died, so Emsey's second public Crabgantua window refuses none of her Death
+  Marks and Urges to Kill where it refused five of each.
+- **A stacking status applied on each damage instance is applied once an
+  instance.** Demonic Bite's two hits lay Gash at 20% each, so Emsey's Gash
+  stands at 4.04 stacks a tick on her first public Crabgantua window where
+  her rows hold 4.05 and the model held 3.90, and its ticks read -3.4%, -5.2%
+  and -7.9% a hit on her three windows where they read -7.1%, -9.7% and
+  -11.2%. The instances of one event are one draw of the timelines' die,
+  stopped at the status's cap.
+- **Gash counts the Lethal Dose marker on the build that counts it**: on
+  26954612, whose loop asks a status's instigator, and not on 26297974, whose
+  loop asks its source skill's owner. Emsey's Gash on her test-branch window
+  reads -3.8% a hit where it read -7.9%.
+- **An area that follows its wearer** deals its ticks in the Fervor, mastery
+  and damage modifier its life began with, through every refresh, and a
+  replay reads when the foe stood within its reach from the hero's own
+  swings and the other such areas striking it. Hive Swarm on Emsei's
+  Crabgantua window reads -3.9% a hit where it read +4.9%, and its rate -4.5%
+  where it read +35.1%.
+- **A status's own hits roll the crit chance its life began with**, through
+  every refresh: Bitter Cold's ticks under Battle Shout crit at 16% and not
+  36%, and its per-hit on Emsai's dummy window reads +4.6% where it read
+  +7.0%. A status refreshed while it stands lands its area's spawn hit once a
+  life, and its Pulse plays from rank 3 alone, as its script's rank test
+  says.
+- **Surge of Faith** takes a second off Blessing of Fervor's cooldown for
+  each prayer a release starts, so Emsei's Crabgantua window refuses none of
+  her 9 presses of it where it refused 3.
+- **Swirling Embers stands longer on its owner's critical hits**, as its own
+  script lengthens it: it ticks 296 times on Emsei's Crabgantua window, as
+  her rows stand it 296 s, where it ticked 224.
+- **A prayer-releaser press is played where the rows pressed it**, where
+  the fight would have held it for its count of ready prayers: Emsei's
+  Crabgantua window refuses 1 of her Judgments where it refused 6.
+- **Chaotic Flames counts a press the replay refuses as not ready** as the
+  use it was, for a status handed out on the Nth use: it goes up 407 times
+  for 2,365 s on Emsey's test-branch Crabgantua window, where her rows hold
+  400 for 2,329 s and the replay held 341 for 1,979 s.
+- **A Shoot of Void Fangs pays a Combo Point at its use and another at its
+  fang's first hit**, so Emsey's Finishers find 4.5 points where they found
+  4.3, and read -4.7% and -5.4% a hit on her public sessions where they read
+  -7.4% and -7.7%.
+- **A status's hits are counted on its own clock**: Hive Venom's
+  script-played eruption is no tick of it, so its line reads -3.0% and -7.7%
+  a hit on Emsey's public sessions where it read -27.6% and -30.6%; Bitter
+  Cold's Pulse, which lands on the target, is counted again on 26954612.
+- **A shield's skills share their item as the install's own code says**: the
+  weapon ratio on 26954612, so Emsai's Avalanche reads the shield's Strength
+  and Faith (418.3 against 404.7 logged, where the mace in the other hand
+  priced 533.6), and nothing on 26297974.
+- **An area that carries a status puts it on what stands in it**, so
+  Fermentation's Cheese leaves its debuff on the foe again on 26954612.
+- **A skill whose press starts another row is read with that row**, so
+  Deceiver Trick's stun, its damage step and its rank-3 reset of Chaotic
+  Distorsion are found again on 26954612.
 - **Lightning Strike is priced and pressed.** Its Damage step is played once
   at each target that bears a Storm Mark you laid, and the cast is enabled
   only while one is out. So every cast plays it at least once, and on one
