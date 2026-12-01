@@ -3498,7 +3498,9 @@ export function buildSkillPlan(cdb, ctx, cat, combat, { classSkillSlots = CLASS_
    * and leaves the loop's clock alone; playStep(Loop) starts it over, a bolt
    * now. BaseSkill.isDash@12092 is the row's IsMovement flag (flags & 16). The bolt is
    * priced at the hero's state when it strikes, times the stacks standing
-   * ($HSkill.getStackFactor: ScaleWithStacks). MEASURED 2026-11-28 (Emsai):
+   * ($HSkill.getStackFactor: ScaleWithStacks; on build 27062809 getStackFactor@3818
+   * rounds the 9.25 a stack up to 10 before the multiply, so the read there is
+   * 10, 20, 30, 40, 50 - not measured). MEASURED 2026-11-28 (Emsai):
    * the bolts read 10, 19, 28, 37, 47 a stack apart at a 9.25 base (ceil),
    * 1.2x under Berserk while it stood whatever the stacks' age; the loop ran
    * 2.12 s then 1.97-2.02 s; a Charge put it back to a bolt at once and 2.1 s
@@ -7554,7 +7556,7 @@ export function buildSkillPlan(cdb, ctx, cat, combat, { classSkillSlots = CLASS_
       // of `this.skill.getSummonSkill()`, which for a status is the skill
       // that applied it (Status.getSourceSkill@12267), and the summon step
       // files every bee under that same skill (SkillStep.doApply@48499 ops
-      // 1179 and 1311 - the client's copy, run when it simulates the
+      // 1179 and 1311, 1190 and 1322 of doApply@48554 on build 27062809 - the client's copy, run when it simulates the
       // server; GM_MassGrab_Passive_Status.onStacksChange@39621 calls the
       // extend at op 35): there it reaches every bee of an earlier cycle
       // still out whose Buzzing the same skill applied, and this refusal is
@@ -10443,10 +10445,15 @@ export function buildSkillPlan(cdb, ctx, cat, combat, { classSkillSlots = CLASS_
 
     // The Spark Golem, where the build holds its root (`sparkGolemOf`). Its
     // burn is a dot of the fight's like any other, put up by the golem's
-    // damage and nothing else.
+    // damage and nothing else - and its instigator is the golem, not you:
+    // the talent's script hands addStatus the golem as the source. A rule
+    // that rounds a stacking status's value by its instigator takes a summoned
+    // unit's rounding for it (damage.mjs `stackFlattened`: a floor on build
+    // 27062809, where yours is a ceiling).
     const golem = sparkGolemOf(loadout, { wield });
     const golemDots = golem?.burn && !liveDots.some((d) => d.status === golem.burn.dot.status)
-      ? [{ ...golem.burn.dot, golemBurn: true }] : [];
+      ? [{ ...golem.burn.dot, golemBurn: true,
+        ...(golem.burn.dot.prof ? { prof: { ...golem.burn.dot.prof, stackInstigator: 'unit' } } : {}) }] : [];
     // ...and the burn the golem's hits put up on a marked target is that
     // dot's rate: "nothing gives Magic Burn Mark a rate" was said beside its
     // own line (Spark Burn, 275 ticks on Emsay's 2026-11-28 window).
@@ -14256,6 +14263,13 @@ export function buildSkillPlan(cdb, ctx, cat, combat, { classSkillSlots = CLASS_
           // carries the `ScaleWithStacks` effect flag. It is an OR evaluated
           // once, so a status that is both - Daggers_Demondash_Passive_Status is
           // typed Burn AND flagged - is multiplied exactly once.
+          //
+          // Build 27062809 keeps the test and the multiply and changes the
+          // value: its getStackFactor@3818 (ops 17-50) rounds it through the
+          // instigator's flattenAtbScaling first (up on a hero), and its
+          // getStepEffectVal@3820 calls it before the spread division (op 147).
+          // That rounding is the per-stack value's, priced in damage.mjs
+          // castOutput (`stackFlattened`); the count is still this flag's.
           //
           // The accepted build's Lethal Poison was the size of the gap: five
           // stacks of it were being priced as one. (Gash is the Rogue's

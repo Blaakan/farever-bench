@@ -4130,7 +4130,7 @@ export function createEngine({ game, assume = {}, fight = {}, quiet = false, cla
             + 'alone. So the share is priced as every authored heal of this model is: times your HealGivenMultiplier '
             + '(it was the bare share). NOT READ: the server\'s own dispatch of a Heal step (Unit.applyEffect@4912 is '
             + 'a server-only stub), which is the same unread step for every heal here; and a heal\'s own critical '
-            + 'roll - Unit.computeHeal@4955 crits a heal\'s hit (ops 7-12, after evalHeal@6125 op 114 rolls it) - '
+            + 'roll - Unit.computeHeal@4955 crits a heal\'s hit (ops 7-12, after evalHeal@6125 op 114 rolls it; op 122 of evalHeal@12023 on build 27062809) - '
             + 'which this model prices on no heal, a floor. NOT MEASURED: the probe logs damage, statuses and '
             + 'presses, and no heal. '
             + (rest.length

@@ -641,7 +641,10 @@ export async function createApi({ benchRoot, game = null, submitOff = null }) {
     // 48-62) - so the twelve sigils' "Grants the talent ::name::." names the
     // talent - or, when the item authors no desc, the skill's own Desc text
     // (ops 64-73, `$HText.skill@21936` kind Desc), which is how the five
-    // weapon formulas describe their enchant. Without this every sigil of a
+    // weapon formulas describe their enchant. (Build 27062809's $HText.item@4004
+    // takes the item's desc or else the skill's own, $HText.skillDesc@4029, at
+    // ops 52-58, and runs either through makeSkillText against the skill at
+    // op 62.) Without this every sigil of a
     // class was the same row: one name, no effect, one acquire line.
     const augmentDesc = (a) => {
       const own = a.raw?.texts?.desc ?? null;

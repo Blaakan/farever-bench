@@ -1345,7 +1345,7 @@ function ratingsOf(sheet) {
 // 26954612, the accepted build's program op for op) cuts a hit by the
 // TARGET's Resilience only when the hit's resolved attacker is a Hero (ops
 // 90-92) and is not the target (ops 93-97): a hero's hit, or its pet's. A
-// foe's hit on a hero takes no Resilience, so the 70 every hero carries
+// foe's hit on a hero takes no Resilience, so the 70 every hero carries (90 on build 27062809)
 // (BaseHero) is no mitigation in the survivability view; it read as 0.3 of
 // everything taken there.
 group('the survivability view takes no Resilience off what a hero takes from a foe');
@@ -1459,6 +1459,147 @@ if (on) await (async () => { try {
   const any = Number(priced(null)), damageOnly = Number(priced('Damage'));
   ok('...it takes the 1.5 where the ratio goes on any effect, and not where it goes on Damage alone',
     Number.isFinite(any) && Number.isFinite(damageOnly) && any > damageOnly * 1.4, `${any} vs ${damageOnly}`);
+} catch (e) { crashed(e); } })();
+
+// --- a stacking status's value is the install's getStackFactor's -------------
+// $HSkill.getStackFactor multiplies the value of every effect of a running
+// Status that is a DoT ($HSkill.isDoT), and of an effect flagged
+// ScaleWithStacks on any status, by the stacks; a dynVal effect never reaches
+// it. Builds 26297974 and 26954612 multiply the value as is
+// (getStackFactor@21965 ops 17-20 on the former), as the last call of
+// getStepEffectVal@21968 (op 168). Build 27062809's getStackFactor@3818 (ops
+// 17-50) puts it through the status's instigator's flattenAtbScaling first -
+// a ceiling on a hero (ent.Hero.flattenAtbScaling@13373), a floor on any
+// other unit (ent.GameObject.flattenAtbScaling@12557) - and its
+// getStepEffectVal@3820 calls it before the spread division (op 147, the
+// division at 149-166), so a spread status rounds its whole. Read per install
+// (codefacts.mjs). Where FAREVER_ACCEPTED_DIR names a copy of the build the
+// model is accepted on (model/accepted-build.json), that build's body is held
+// to the plain product as well.
+group('a stacking status\'s value is rounded before the stack multiply where the install\'s getStackFactor rounds it: up for the hero\'s, its whole before the spread');
+if (on) await (async () => { try {
+  const eng = createEngine({ quiet: true });
+  const rule = eng.ctx.consts.stackFlatten;
+  const PTR_27062809 = 'c1348bbf555eabb744290d7bdf094ff8151e462cd83017bb184768a8025db4d6';
+  const PTR_26954612 = '6799fd02f38e2d2f5bb82097f16c00e74f46d19c2e91d2293c4c0ec84b4582fa';
+  const PUBLIC_26297974 = '5133f32393ca94ba401e0396fc067eff5a6d2a63e16b66c5bf8658c75ab8fa3c';
+  ok('the rule is read off this install\'s code', rule?.read?.from === 'code'
+    && /^\$HSkill\.getStackFactor@\d+, called at op \d+ of \$HSkill\.getStepEffectVal@\d+/.test(rule.read.at), JSON.stringify(rule));
+  // The read by hand, off the canonical listings (which name a method call by
+  // its receiver's class, a native by its library): what getStackFactor
+  // calls, the native each override rounds with, and where getStepEffectVal
+  // calls it against its spread division.
+  const STACKS = /= Field \w+ stacks$/, MUL = /= Mul /, FLATTEN = /\.flattenAtbScaling\(/;
+  const listingOf = (code) => (name) => drift.bodyListing(code, [...code.fnNames].find(([, n]) => n === name)?.[0])?.lines ?? [];
+  const lastAt = (lines, re) => lines.reduce((at, l, i) => (re.test(l) ? i : at), -1);
+  const beforeSpread = (val) => lastAt(val, /call \$HSkill\.getStackFactor\(/) >= 0 && lastAt(val, /call \$HSkill\.getStackFactor\(/) < lastAt(val, /\.getExpectedTicks\(\)/);
+  const here = listingOf(readHlb(requireBoot([])));
+  const gsf = here('$HSkill.getStackFactor');
+  ok('premise: getStackFactor reads the stacks and multiplies', gsf.some((l) => STACKS.test(l)) && gsf.some((l) => MUL.test(l)), gsf.join(' | '));
+  const calls = gsf.some((l) => FLATTEN.test(l));
+  ok('...and the engine rounds exactly where its listing calls flattenAtbScaling', calls === (rule.flatten != null), `listing ${calls}, rule ${JSON.stringify(rule.flatten)}`);
+  ok('...and takes it before the spread division exactly where getStepEffectVal calls it ahead of getExpectedTicks',
+    beforeSpread(here('$HSkill.getStepEffectVal')) === rule.beforeSpread, JSON.stringify(rule));
+  if (calls) {
+    const native = (name) => /std\.math_(\w+) \[native\]/.exec(here(name).join('\n'))?.[1] ?? null;
+    ok('...with the natives the hero\'s and every other unit\'s override call',
+      rule.flatten.hero === native('ent.Hero.flattenAtbScaling') && rule.flatten.other === native('ent.GameObject.flattenAtbScaling'),
+      `${native('ent.Hero.flattenAtbScaling')} / ${native('ent.GameObject.flattenAtbScaling')}`);
+  }
+  if (eng.cdb.meta.bootSha === PTR_27062809) {
+    ok('build 27062809 rounds up on a hero and down on any other unit, before the spread division',
+      rule.flatten?.hero === 'ceil' && rule.flatten?.other === 'floor' && rule.beforeSpread === true, JSON.stringify(rule));
+  }
+  if (eng.cdb.meta.bootSha === PUBLIC_26297974 || eng.cdb.meta.bootSha === PTR_26954612) {
+    ok('builds 26297974 and 26954612 multiply the value as is, after the spread division',
+      rule.flatten === null && rule.beforeSpread === false, JSON.stringify(rule));
+  }
+  // PRICED: castOutput on a hand sheet against a bare target, under the rule
+  // as read and under the plain product (the same rule, its `flatten` taken
+  // away for that price). Everything after the value is linear in it, so the
+  // two prices stand in the ratio the rounding puts on the value.
+  const dummy = { name: 'dummy', level: 25, armor: 0, magicArmor: 0 };
+  const opts = { assume: { fervorScope: 'skills', mastery: true }, targets: 1 };
+  const sheet = new Map([['Dexterity', 110], ['Strength', 110], ['Faith', 110], ['Intellect', 110], ['WeaponPower', 185],
+    ['DamageModifier', 100], ['CritChance', 0], ['CritDamage', 150]]);
+  const price = (prof, plain = false) => {
+    const was = rule.flatten;
+    if (plain) rule.flatten = null;
+    try { return eng.combat.castOutput(prof, sheet, dummy, opts).damage; } finally { rule.flatten = was; }
+  };
+  const R = (x) => (rule.flatten ? Math[rule.flatten.hero](x) : x);
+  // Gash: DoT-typed, a spread loop of four ticks, 0.35 x Dexterity = 38.5 in
+  // all. Its whole rounds to 39 (9.75 a tick) where the rule runs before the
+  // division; rounded a tick it would be 4 x ceil(9.625) = 40.
+  const gash = eng.combat.profile('Daggers_DuplicatePoison_PassiveStatus', 3);
+  const ge = gash?.effects?.[0];
+  ok('premise: Gash is a DoT-typed status, one spread Damage effect of 0.35 x Dexterity over four ticks, not flagged',
+    gash?.isStatusTick && gash.statusDoT && gash.effects.length === 1 && ge.spread && ge.ticks === 4 && !ge.scaleWithStacks
+      && ge.scaling.length === 1 && ge.scaling[0].atb === 'Dexterity' && ge.scaling[0].ratio === 0.35, JSON.stringify(ge));
+  const whole = 0.35 * 110;
+  const want = rule.flatten ? (rule.beforeSpread ? R(whole) : R(whole / 4) * 4) / whole : 1;
+  near('a DoT\'s value is rounded as the rule says, its whole before a spread division (39 / 38.5 on build 27062809)',
+    price(gash) / price(gash, true), want, 1e-9);
+  // Energy Accumulation: a Buff, not a DoT, whose strike is flagged
+  // ScaleWithStacks: 0.05 x WeaponPower = 9.25 a stack, 10 rounded up.
+  const ea = eng.combat.profile('Katana_Hasaki_EnergyAccumulation', 3);
+  const ee = ea?.effects?.find((e) => e.kind === 'Damage');
+  ok('premise: Energy Accumulation is no DoT, and its strike is flagged ScaleWithStacks', ea?.isStatusTick && !ea.statusDoT && ee?.scaleWithStacks, JSON.stringify(ee));
+  near('a flagged effect of a status that is no DoT is rounded too (10 / 9.25 on build 27062809)', price(ea) / price(ea, true), R(9.25) / 9.25, 1e-9);
+  // ...a share of it folded into a cast is the share of the rounded strike;
+  // the same effect on a row that is not a status, and a dynVal one, are
+  // never rounded; nor is an unflagged effect of a status that is no DoT.
+  const folded = { ...ea, effects: [{ ...ee, baseVal: 0, scaling: ee.scaling.map((s) => ({ ...s, ratio: s.ratio * 0.3 })), eventShare: 0.3 }] };
+  near('...a share of it folded into a cast is that share of the rounded strike', price(folded) / price(folded, true), R(9.25) / 9.25, 1e-9);
+  near('...the same effect on a row that is not a status is not rounded', price({ ...ea, isStatusTick: false }) / price({ ...ea, isStatusTick: false }, true), 1, 1e-12);
+  const dyn = { ...gash, effects: [{ ...ge, dynVal: 1 }] };
+  near('...nor a dynVal effect, which getStepEffectVal returns before the stack rule', price(dyn) / price(dyn, true), 1, 1e-12);
+  const bare = eng.cdb.lines('skill').filter((s) => s.props?.status).map((s) => eng.combat.profile(s.id, 3))
+    .find((p) => p && !p.statusDoT && p.effects.some((e) => e.kind === 'Damage' && !e.scaleWithStacks && !e.dynVal && e.scaling.length)
+      && p.effects.every((e) => !e.scaleWithStacks));
+  ok('premise: a status that is no DoT carries an unflagged Damage effect', !!bare);
+  if (bare) near(`...nor an unflagged effect of a status that is no DoT (${bare.id})`, price(bare) / price(bare, true), 1, 1e-12);
+  // WHOSE ROUNDING: a status whose instigator is a unit other than a hero
+  // takes that unit's. Magic Burn Mark's script lays Spark Burn with the
+  // golem as addStatus's source, so the fight's dot of it is marked a
+  // unit's, and is floored where the rule floors other units (38 / 38.5).
+  const BURN = 'Mage_Talent_MagicBurnMark_Burn';
+  const burnScript = String(eng.cdb.byId('skill').get('Mage_Talent_MagicBurnMark')?.script ?? '');
+  ok('premise: Magic Burn Mark\'s script lays Spark Burn with the golem as the source',
+    new RegExp(`addStatus\\s*\\([^)]*Skill\\.${BURN}\\s*,[^,)]*,[^,)]*,\\s*golem\\s*\\)`).test(burnScript), /addStatus[^;]*/.exec(burnScript)?.[0]);
+  const mage = emptyLoadout(eng.cat, 'Mage', 35);
+  mage.gear.Slot_Weapon1 = { item: 'Staff_Magefrost', rarity: 'Rare', stars: 0 };
+  mage.talents = { Mage_Talent_SparkGolem: 1, Mage_Talent_MagicBurnMark: 1 };
+  eng.plan.pruneSelection(mage);
+  const burnDot = eng.plan.resolve(mage, 3).dots.find((d) => d.golemBurn && d.status === BURN);
+  ok('the fight\'s Spark Burn is the golem\'s, and its profile says the instigator is a unit', burnDot?.prof?.stackInstigator === 'unit',
+    JSON.stringify(burnDot ? { status: burnDot.status, stackInstigator: burnDot.prof?.stackInstigator } : null));
+  const unitGash = { ...gash, stackInstigator: 'unit' };
+  const RO = (x) => (rule.flatten ? Math[rule.flatten.other](x) : x);
+  near('a unit\'s status takes the other units\' rounding (38 / 38.5 on build 27062809)', price(unitGash) / price(unitGash, true),
+    (rule.beforeSpread || !rule.flatten ? RO(whole) : RO(whole / 4) * 4) / whole, 1e-9);
+
+  // THE ACCEPTED BUILD'S BODY, where a copy of it is named: the plain product,
+  // as the last call of getStepEffectVal.
+  const acceptedDir = process.env.FAREVER_ACCEPTED_DIR;
+  if (acceptedDir) {
+    const { stackFactorCodeFacts } = await import('../src/codefacts.mjs');
+    const acc = JSON.parse(readFileSync(new URL('../model/accepted-build.json', import.meta.url), 'utf8'));
+    const boot = join(acceptedDir, 'hlboot.dat');
+    const sha = submitHash('sha256').update(readFileSync(boot)).digest('hex');
+    ok('premise: FAREVER_ACCEPTED_DIR holds the hlboot.dat the model is accepted on', sha === acc.bootSha, `${sha} vs ${acc.bootSha}`);
+    if (sha === acc.bootSha) {
+      const there = listingOf(readHlb(boot));
+      const g = there('$HSkill.getStackFactor');
+      ok(`the accepted build's (${acc.steam?.build}) getStackFactor multiplies the value by the stacks as is`,
+        g.some((l) => STACKS.test(l)) && g.some((l) => MUL.test(l)) && !g.some((l) => FLATTEN.test(l)), g.join(' | '));
+      ok('...as the last call of its getStepEffectVal, after the spread division', !beforeSpread(there('$HSkill.getStepEffectVal')));
+      const f = stackFactorCodeFacts(acceptedDir);
+      ok('...and the reader says so of that copy', f.read && f.flatten === false && f.beforeSpread === false, JSON.stringify(f));
+    }
+  } else {
+    process.stdout.write('  (FAREVER_ACCEPTED_DIR names no copy of the accepted build: its plain product is held on its own run)\n');
+  }
 } catch (e) { crashed(e); } })();
 
 // --- rarity ----------------------------------------------------------------
@@ -12674,6 +12815,11 @@ if (on) await (async () => { try {
 //                 other; what Raw skips comes after them.
 //   the bracket   what a status on the TARGET adds to the hits it receives is
 //                 one more member of the attacker's rider bracket.
+//
+// Every status here is a DoT, so the install's getStackFactor rule takes its
+// value too: as is on builds 26297974 and 26954612, its whole rounded up (the
+// hero's) on 27062809 - the group on the install's getStackFactor holds that
+// rule, and the sums here are held to it (`rounded`).
 group('a status tick: what divides it, what scales it, what multiplies it');
 if (on) await (async () => { try {
   const eng = createEngine({ quiet: true });
@@ -12685,6 +12831,13 @@ if (on) await (async () => { try {
   const flatSheet = (dex) => mk({ Strength: 40, Dexterity: dex, Faith: 30, Intellect: 50, Fervor: 0, PhysicalMastery: 0, MagicMastery: 0, CritChance: 0, CritDamage: 150 });
   const opts = (extra = {}) => ({ assume: { ...eng.opts.assume }, targets: 1, ...extra });
   const whole = (id, sheet, extra = {}, foe = undefined) => eng.combat.castOutput(eng.combat.profile(id, 3), sheet, zero, opts(extra), foe);
+  // A DoT's declared whole as the install's stack rule pays it: the hero's
+  // rounding on the whole where it runs before the spread division, on the
+  // share a tick where it runs after, nothing where there is none.
+  const stackRule = eng.ctx.consts.stackFlatten;
+  const roundTo = (x) => (Math.abs(x - Math.round(x)) < 1e-9 ? Math.round(x) : Math[stackRule.flatten.hero](x));
+  const rounded = (total, e) => (!stackRule?.flatten ? total
+    : stackRule.beforeSpread || !e.spread ? roundTo(total) : roundTo(total / e.ticks) * e.ticks);
 
   // --- the divisor ---------------------------------------------------------------
   {
@@ -12713,7 +12866,7 @@ if (on) await (async () => { try {
       `${r.duration} / ${loop.props.loop.tick}`);
     ok('...it lands floor(duration / tick) ticks', e.ticks === Math.floor(r.duration / loop.props.loop.tick), String(e.ticks));
     const dex = 200;
-    near('...and they pay the declared total exactly once', whole(GASH, flatSheet(dex)).damage, e.scaling[0].ratio * dex, 1e-9);
+    near('...and they pay the declared total exactly once', whole(GASH, flatSheet(dex)).damage, rounded(e.scaling[0].ratio * dex, e), 1e-9);
     // Every spread loop a hero can own that is not an Area pays its total once;
     // an Area's spawn hit is one share on top of round(duration / tick) of them.
     let other = 0, areas = 0;
@@ -12746,8 +12899,8 @@ if (on) await (async () => { try {
     const dex = 200;
     const asWeapon = { tickScaling: { mixIds: new Set([GW]), flats } };
     near('a Raw tick a weapon granted takes the weapon\'s share of the item, like any other of its ticks',
-      whole(GW, flatSheet(dex), asWeapon).damage, e.scaling[0].ratio * ((1 - share) * dex + share * flats.get('Dexterity')), 1e-9);
-    near('...and the bare attribute when no item granted it', whole(GW, flatSheet(dex)).damage, e.scaling[0].ratio * dex, 1e-9);
+      whole(GW, flatSheet(dex), asWeapon).damage, rounded(e.scaling[0].ratio * ((1 - share) * dex + share * flats.get('Dexterity')), e), 1e-9);
+    near('...and the bare attribute when no item granted it', whole(GW, flatSheet(dex)).damage, rounded(e.scaling[0].ratio * dex, e), 1e-9);
     // The read: the item is handed on for a weapon-based row, for one whose
     // source skill is, or for a trinket's - and nothing on the way asks the
     // effect's affinity.
@@ -12791,7 +12944,7 @@ if (on) await (async () => { try {
     for (const x of ce.scaling) near(`the item's flat for ${x.atb} is the mean row of the aptitudes that equip, at the item's level`, at(25).get(x.atb), byHand(x.atb, 25), 1e-9);
     const priced = (sheet, level) => whole(CURSE, sheet, { tickScaling: { itemFlats: new Map([[CURSE, at(level)]]) } }).damage;
     near('the curse is its ratios on those flats, over its ticks',
-      priced(flatSheet(200), 25), ce.scaling.reduce((n, x) => n + x.ratio * at(25).get(x.atb), 0), 1e-9);
+      priced(flatSheet(200), 25), rounded(ce.scaling.reduce((n, x) => n + x.ratio * at(25).get(x.atb), 0), ce), 1e-9);
     near('...and the wearer\'s attributes do not move it', priced(flatSheet(900), 25), priced(flatSheet(50), 25), 1e-9);
     ok('...where the item\'s level does', priced(flatSheet(200), 20) < priced(flatSheet(200), 25));
     ok('it spreads over floor(duration / tick) ticks', ce.spread === true && ce.ticks === Math.floor(row(CURSE).duration / row(CURSE).steps.find((st) => st.props?.loop).props.loop.tick));
@@ -12806,7 +12959,7 @@ if (on) await (async () => { try {
       const ln = ev.throughput.lines.find((x) => x.id === CURSE);
       return ln ? ln.split.ncDamage / ln.split.ncHits : NaN;
     };
-    const perTick = ce.scaling.reduce((n, x) => n + x.ratio * at(25).get(x.atb), 0) / ce.ticks;
+    const perTick = rounded(ce.scaling.reduce((n, x) => n + x.ratio * at(25).get(x.atb), 0), ce) / ce.ticks;
     near('in a fight the curse ticks that, nothing else of the build in it', curseOf(l), perTick, 1e-9);
     const richer = JSON.parse(JSON.stringify(l));
     richer.gear.Slot_Weapon1.rarity = 'Legendary'; richer.gear.Slot_Weapon1.stars = 5;
@@ -12814,7 +12967,7 @@ if (on) await (async () => { try {
     const lower = JSON.parse(JSON.stringify(l));
     lower.gear.Slot_Trinket.level = 20;
     near('...and a level-20 instance of the trinket ticks the level-20 flats',
-      curseOf(lower), ce.scaling.reduce((n, x) => n + x.ratio * at(20).get(x.atb), 0) / ce.ticks, 1e-9);
+      curseOf(lower), rounded(ce.scaling.reduce((n, x) => n + x.ratio * at(20).get(x.atb), 0), ce) / ce.ticks, 1e-9);
     near('the instance\'s level is the one the catalog stands the item at', eng.cat.instanceLevel(item, { charLevel: 25, level: 20 }), 20, 1e-12);
   }
 
@@ -14674,7 +14827,7 @@ if (on) await (async () => { try {
 // texts.refs.ref names WRITES ($HText.skill ops 37-53), and else by its
 // automatic reference (ops 54-62) - which, for a row whose texts.refs.ref
 // names a row, is that same row: $DataCache.initSkills@21115 gives a row its
-// own first reference (ops 125-151; 121-147 on build 26297974). So the client never reads the ref of
+// own first reference (ops 125-151; 121-147 on build 26297974, 229-256 of $DataCache.initSkills@3346 on 27062809). So the client never reads the ref of
 // the ref, and the bench's reader (cdb.mjs), which went on down the chain, stops there.
 group('a row with no name is named by what its refs.ref row writes, and the reader goes no further, as the client');
 if (on) await (async () => { try {
@@ -14877,7 +15030,9 @@ if (on) await (async () => { try {
 // --- the stack counter ------------------------------------------------------
 // `getStackFactor@21771` runs as the last line of `getStepEffectVal@21774` and
 // multiplies a step effect by `Status.stacks` when the running skill is a
-// Status that is either a DoT or carries the ScaleWithStacks flag. The model
+// Status that is either a DoT or carries the ScaleWithStacks flag (build
+// 27062809's getStackFactor@3818 rounds the value first and runs before the spread
+// division: the group on the install's getStackFactor holds that). The model
 // tracked whether a status was up and never how many, so five stacks of Lethal
 // Poison were priced as one.
 group('the stack counter');
