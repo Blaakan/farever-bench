@@ -3208,6 +3208,37 @@ if (on) await (async () => { try {
   });
   ok('a recorded press of it is played with fewer than its count ready, not refused', sc.tally.notReady === 0 && line(replayed, 'Release')?.casts === 1
     && fired(replayed) >= 1 && fired(replayed) < 3, JSON.stringify({ tally: sc.tally, casts: line(replayed, 'Release')?.casts, prayers: fired(replayed) }));
+  // ...and nothing but a prayer readied hands the time back. Judgment's
+  // onRegUpdate reduces its cooldown once for each charged prayer gained;
+  // the gift's event was let through the cast hooks, where it fell to their
+  // last case and was a weapon skill's, so every weapon-skill cast handed it
+  // 2 s as well. Replayed: A readied at 0 and released at 1 (back at 13),
+  // four casts of a weapon skill that readies nothing at 2-5, B readied at 6
+  // (2 s: back at 11).
+  {
+    const rot2 = () => ({
+      active: [
+        { prof: Pr('Release', 12), source: 'class', applies: { self: [], target: [] }, releases: true },
+        { prof: Pr('WS1', 20, { type: 'WeaponSkill' }), source: 'Slot_Weapon1', applies: { self: [], target: [] } },
+        { prof: Pr('WS2', 25, { type: 'WeaponSkill' }), source: 'Slot_Weapon2', applies: { self: [], target: [] } },
+        { prof: Pr('WS3', 0.5, { type: 'WeaponSkill' }), source: 'Slot_Weapon3', applies: { self: [], target: [] } },
+      ],
+      filler: [{ prof: { ...Pr('Swing', 0), type: 'Attack', isFiller: true }, applies: { self: [], target: [] } }],
+      triggered: [['A', 'Slot_Weapon1'], ['B', 'Slot_Weapon2']].map(([x, s]) => ({ prof: Pr(x, 0), source: 't',
+        rule: { kind: 'per-parent-cast', parent: 'Release', chance: 1, divisor: 1, window: { opensOn: { sources: [s] }, duration: Infinity, charges: 1 } } })),
+      cdMutations: [{ host: 'Release', target: 'Release', on: 'prayer-ready', of: 'Release', per: 'event', chance: 1, critGated: false, kind: 'reduce', seconds: 2 }],
+      passive: [], dots: [], unmodelled: [], runes: [], rank: 3,
+    });
+    const play = (releaseAt) => {
+      const s = replaySchedule([{ t: 0, id: 'WS1' }, { t: 1, id: 'Release' }, ...[2, 3, 4, 5].map((t) => ({ t, id: 'WS3' })), { t: 6, id: 'WS2' }, { t: releaseAt, id: 'Release' }], { fight: 14 });
+      const r = simulate({ rotation: rot2(), cast: () => ({ damage: 1, heal: 0, shield: 0, hits: 1 }), dotOutput: () => ({ damage: 0, heal: 0 }), fight: 14, timedBuffs: [], policy: s.policy });
+      return { tally: s.tally, casts: line(r, 'Release')?.casts ?? 0, ws3: line(r, 'WS3')?.casts ?? 0 };
+    };
+    const early = play(7), due = play(11.1);
+    ok('...and nothing but a prayer readied hands it back: four weapon-skill casts that ready none leave the press at 7 s refused',
+      early.ws3 === 4 && early.tally.notReadyBy.Release === 1 && early.casts === 1, JSON.stringify(early));
+    ok('...where the prayer readied after them hands its 2 s: the press at 11.1 s is taken', due.tally.notReady === 0 && due.casts === 2, JSON.stringify(due));
+  }
 
   // SURGE OF FAITH: Blessing of Fervor's third rune takes a second off its
   // own cooldown for each prayer released (its onPrayerTrigger, raised once
@@ -11702,6 +11733,27 @@ if (on) await (async () => { try {
   ok('a press is thrown three times, each at least the cooldown after the one before', now.filter((t) => t < 20).length === 3
     && now.slice(1, 3).every((t, i) => t - now[i] >= 0.5 - 1e-9), JSON.stringify(now));
   ok('...and a fang still hovering when the counter ends is never thrown', late.filter((t) => t < 20).length === 0, JSON.stringify(late));
+  // The throws stand on the counter (getOverrideSkill: recast() is
+  // hasStatus(owner, Counter)), so a replay's rows that take it off close the
+  // window there and the key is the press's again: a death takes it off with
+  // the rest, and hands the press back its cooldown. Held to its 8 s, the
+  // window kept the key on the throws, and the press the game made after
+  // the death was refused.
+  ok('the throws\' window stands on the counter', thr?.recast?.heldBy === COUNTER, JSON.stringify(thr?.recast ?? null));
+  {
+    const sc = replaySchedule([{ t: 0, id: 'P' }, { t: 3, id: 'P' }], { fight: 6 });
+    simulate({
+      rotation: {
+        active: [{ prof: P('P', 20), source: 't', applies: { self: [], target: [] } },
+          { prof: { ...P('R', 0.5), type: 'WeaponSubSkill' }, source: 't', applies: { self: [], target: [] }, recast: { of: 'P', parent: 'P', sub: true, uses: 3, useCooldown: 0.5, window: 8, heldBy: 'Ctr' } }],
+        filler: [], triggered: [], passive: [], unmodelled: [], runes: [], rank: 3, dots: [],
+      },
+      cast: () => ({ damage: 1, heal: 0, shield: 0, hits: 1 }), dotOutput: () => ({ damage: 0, heal: 0 }), fight: 6, policy: sc.policy,
+      statusFeeds: [{ t: 0.05, status: 'Ctr', ev: 'on', stacks: 3 }, { t: 1, status: 'Ctr', ev: 'off' }],
+      foeSwaps: [{ at: 0, key: 'A', ready: true }, { at: 1, key: 'A', ready: true }],
+    });
+    ok('...so the rows taking it off at a death close the window, and the press after the death is the press\'s', sc.tally.notReady === 0 && sc.tally.replayed === 2, JSON.stringify(sc.tally));
+  }
   // The ledger holds a throw's damage under the row the log names it by.
   const r = compare({
     modelLines: [{ id: SHOOT, name: 'Void Fangs', hits: 10, total: { damage: 1000 }, dealtBy: VF }],
@@ -20611,6 +20663,67 @@ if (on) await (async () => { try {
     const size = shares.reduce((s, x) => s + Math.abs(x.share), 0) / shares.length;
     ok(`over 256 timelines against 1,000 rolled fights, the give-backs add under 0.5 points to the gap at 50, 60 and 70 frames a second, in size on average`,
       size < 0.5, `${size.toFixed(2)} points: ${shares.map((x) => `${x.fps} fps ${x.share >= 0 ? '+' : ''}${x.share.toFixed(2)} (with them ${x.d1.dps.toFixed(2)} / ${x.r1.dps.toFixed(2)}, without ${x.d0.dps.toFixed(2)} / ${x.r0.dps.toFixed(2)})`).join('; ')}`);
+  }
+} catch (e) { crashed(e); } })();
+
+// --- a replay reads a give-back's rolls off the press the game made ----------
+// A roll that hands seconds back is rolled where nothing says how it came out,
+// and a replay's timeline that rolled short of the game's luck refused a press
+// the game took. A recorded press found not ready by no more than what the
+// rolls on its running cooldown could still have handed it takes it: the press
+// says they came (sim.mjs `slackOn`). Emsey's Void Fangs on her PTR Crabgantua
+// window of 2026-11-28 is the case: Noxious Stratagem's half-seconds, on 30% of
+// Lethal Poison's damage instances, brought it back 16.4-19.9 s after a press
+// where it authors 20, and the replay refused 35 of them.
+group('a replay takes a press its own rolls could still have made ready: the press says they came, and one they could not have stays refused');
+if (on) await (async () => { try {
+  const P = (id, cooldown, type, extra = {}) => ({ id, name: id, cooldown, occupancy: 1, execOffset: 0, charges: 1, isCombo: false, isFiller: false, type, costs: [], ...extra });
+  const act = (id, cd, type) => ({ prof: P(id, cd, type), source: 't', applies: { self: [], target: [] } });
+  // W (a weapon skill), C (a class skill) and J (the signature), swings between.
+  const play = (presses, { muts = [], dots = [], fight = 30, ...extra } = {}) => {
+    const sc = replaySchedule(presses, { fight });
+    const r = simulate({
+      rotation: {
+        active: [act('W', 20, 'WeaponSkill'), act('C', 20, 'ClassSkill'), act('J', 12, 'SignatureSkill')],
+        filler: [{ prof: { ...P('Swing', 0, 'Attack'), isFiller: true }, applies: { self: [], target: [] } }],
+        triggered: [], passive: [], dots, unmodelled: [], runes: [], rank: 3, cdMutations: muts,
+      },
+      cast: () => ({ damage: 1, heal: 0, shield: 0, hits: 1 }),
+      dotOutput: (d) => ({ damage: d.status === 'D' ? 1 : 0, heal: 0 }), fight, policy: sc.policy, ...extra,
+    });
+    return { tally: sc.tally, casts: (id) => r.lines.find((x) => x.id === id)?.casts ?? 0 };
+  };
+  {
+    // A status's own (Noxious Stratagem's shape): D ticks every second from
+    // W's press, and 30% of its ticks hand every weapon skill half a second.
+    // At 17 s W is 3 s short of its 20 with 16 ticks behind it: 2.4 s at the
+    // rule's expectation, 8 s had every one of them come. Taken there, its
+    // next cooldown runs from 17, and the press at 36 finds it back.
+    const D = {
+      status: 'D', name: 'D', from: 'W', fromName: 'W', to: 'Target', on: 'weapon-skill', chance: 1, isDoT: true, duration: 60, tick: 1, stacks: 1,
+      types: ['Poison'], prof: P('D', 0, 'Passive'), cooldownRiders: [{ chance: 0.3, seconds: 0.5, from: 'R', name: 'R' }],
+    };
+    const presses = [{ t: 0, id: 'W' }, { t: 0.5, id: 'C' }, { t: 17, id: 'W' }, { t: 17.5, id: 'C' }, { t: 20, id: 'W' }, { t: 36, id: 'W' }];
+    const one = play(presses, { dots: [D], fight: 40 });
+    ok('a weapon skill pressed 3 s early, on 16 ticks of a status whose rolls could hand it 8 s, is taken: the press says they came',
+      one.casts('W') === 3 && one.tally.rollsReadBy.W >= 1 && one.tally.notReadyBy.W === 1, JSON.stringify({ W: one.casts('W'), tally: one.tally }));
+    ok('...and the press 3 s after it, which the 3 ticks between could not have paid for, stays refused, as does the class skill the rolls do not reach',
+      one.tally.notReadyBy.C === 1 && one.casts('C') === 1 && !one.tally.rollsReadBy.C, JSON.stringify(one.tally));
+    const lines = play(presses, { dots: [D], fight: 40, giveBackFights: 64 });
+    ok('...on every timeline of the give-back\'s die, whatever it rolled', lines.casts('W') === 3, String(lines.casts('W')));
+  }
+  {
+    // A cooldown mutation at a chance (Prosecutor's shape): 1 s off J on 15%
+    // of the critical swings. At 10 s J is 2 s short of its 12 after 9 swings
+    // at a crit chance of a half: 0.7 s at the rule's expectation, 9 s had
+    // every one of them crit and come.
+    const muts = [{ host: 'T', target: 'J', on: 'attack', per: 'instance', chance: 0.15, critGated: true, kind: 'reduce', seconds: 1 }];
+    const two = play([{ t: 0, id: 'J' }, { t: 10, id: 'J' }, { t: 11, id: 'J' }], { muts, critChance: 0.5 });
+    ok('a skill a mutation at a chance hands time back, pressed 2 s early after 9 swings it rolls on, is taken',
+      two.casts('J') === 2 && two.tally.rollsReadBy.J === 1, JSON.stringify({ J: two.casts('J'), tally: two.tally }));
+    ok('...and the press a second after it, with no swing between, stays refused', two.tally.notReadyBy.J === 1, JSON.stringify(two.tally));
+    const sure = play([{ t: 0, id: 'J' }, { t: 10, id: 'J' }], { muts: [{ ...muts[0], chance: 1, critGated: false, seconds: 0.1 }] });
+    ok('...where a give-back that comes every time is no roll, and its press reads nothing', sure.casts('J') === 1 && !sure.tally.rollsRead, JSON.stringify(sure.tally));
   }
 } catch (e) { crashed(e); } })();
 
@@ -46341,6 +46454,26 @@ if (on) await (async () => { try {
     b.instance === 'Dummy#2' && b.from === 20000 && Math.abs(b.seconds - 5) < 1e-9
       && b.presses.map((p) => `${p.t}:${p.id}`).join(',') === '0:GA_Other,0.5:GA_Skill', JSON.stringify(b));
   ok('...and one that opens none is dropped and counted', got.dropped === 1);
+  {
+    // THE OPENER: presses made before any instance was fought (unnamed, `T:`
+    // or `T:<unit>#-1`), carried into the stretch that opens within a break
+    // after them; one made more than a break before it is dropped.
+    const path2 = join(dir, 'opener.csv');
+    writeFileSync(path2, [
+      'ts_ms,event,source,target,skill_id,amount,crit,stacks,max_stacks,extra',
+      press(1000, 'GA_Early'),
+      '35000,press,Tester,T:Dummy#-1,GA_Open,,,,,kind=GA_Open',
+      hit(36000, 1), hit(40000, 1),
+      '',
+    ].join('\n'));
+    const cap2 = await aggregate(path2, { source: 'Tester', target: 'Dummy', groupBy: 'skill', follow: { isBaseAttack: (id) => /^GA_Base_Attack/.test(id) } });
+    ok('a press made before any instance was fought is filed to none of them, and kept',
+      (cap2.unfiled ?? []).map((p) => p.id).join(',') === 'GA_Early,GA_Open' && (cap2.fought[0]?.presses ?? []).length === 0, JSON.stringify({ unfiled: cap2.unfiled, fought: cap2.fought }));
+    const got2 = instanceFights(cap2.fought, { unfiled: cap2.unfiled });
+    ok('...and opens the first stretch when it falls within a break before its first row, the one made more than a break before it left out, and not as one filed to an instance',
+      got2.fights.length === 1 && got2.fights[0].from === 35000 && got2.fights[0].presses.map((p) => `${p.t}:${p.id}`).join(',') === '0:GA_Open'
+        && got2.carried === 1 && got2.before === 1 && got2.dropped === 0, JSON.stringify(got2));
+  }
   const t = addTallies([{ total: 3, replayed: 2, notReady: 1, cut: { voided: 1, kept: 0 }, notReadyBy: { X: 1 } }, { total: 2, replayed: 2, cut: { voided: 0, kept: 2 }, unknownBy: { Y: 4 } }]);
   const { BOSS_FIGHT } = await import('../src/verify.mjs');
   const { FLAGS } = await import('../src/flags.mjs');
@@ -47032,6 +47165,18 @@ if (on) await (async () => { try {
   };
   ok('a swap that stays on its foe and says ready hands the cooldowns back, and one that does not hands nothing',
     run([{ at: 0, key: 'A', ready: true }, { at: 1, key: 'A', ready: true }]) === 0 && run([{ at: 0, key: 'A', ready: true }]) === 1);
+  {
+    // S pressed at 0.9 in the rows, a death at 1.0, S again at 2: B, pressed
+    // at 0.6, holds the hero to 1.1, so the fight plays S after the death.
+    const sc = replaySchedule([{ t: 0.6, id: 'B' }, { t: 0.9, id: 'S' }, { t: 2, id: 'S' }], { fight: 4 });
+    simulate({
+      rotation: { active: [entry(P('S')), entry(P('B'))], filler: [], triggered: [], passive: [], dots: [], unmodelled: [], runes: [], rank: 3 },
+      cast: () => ({ damage: 1, heal: 0, shield: 0, hits: 1 }), dotOutput: () => ({ damage: 0, heal: 0 }), fight: 4, policy: sc.policy,
+      foeSwaps: [{ at: 0, key: 'A', ready: true }, { at: 1, key: 'A', ready: true }],
+    });
+    ok('...and a press the rows put before a death that the fight plays after it, held past the death\'s instant by a cast, keeps the death\'s hand-back',
+      sc.tally.notReady === 0 && sc.tally.replayed === 3, JSON.stringify(sc.tally));
+  }
   const src = readFileSync(fileURLToPath(new URL('../bin/bench.mjs', import.meta.url)), 'utf8');
   ok('a replayed window reads the hero\'s deaths off her own status rows and hands her cooldowns back at each',
     src.includes("const deaths = (wfFeeds ?? []).filter((f) => f.status === 'Dead' && f.ev === 'on').map((f) => f.t);")

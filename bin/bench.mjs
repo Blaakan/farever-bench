@@ -7759,7 +7759,7 @@ const commands = {
     const searchAsked = args.flags['search-rotation'] ?? (bossMode === 'search' ? true : undefined);
     const perInstanceAsked = bossMode === 'instances';
     if (perInstanceAsked && !args.flags.replay && !authoredPolicy && followInstance && pressed.size > 0 && (cap.fought?.length ?? 0) > 0) {
-      const { fights, dropped } = instanceFights(cap.fought);
+      const { fights, dropped, carried } = instanceFights(cap.fought, { unfiled: cap.unfiled ?? [] });
       // THE TARGET'S HEALTH. A clause of the build's that reads the target's
       // health (`<target>.healthRatio <op> vars.<x>` in a row the fight holds:
       // Demonic Bite's +25% and Bullying the Weak's, at or under 35%) was
@@ -7934,7 +7934,7 @@ const commands = {
       }
       const tally = addTallies(tallies);
       perInstance = {
-        instances: cap.fought.length, stretches: fights.length, seconds, presses: fights.reduce((n, x) => n + x.presses.length, 0), dropped, asked: bossAsked != null,
+        instances: cap.fought.length, stretches: fights.length, seconds, presses: fights.reduce((n, x) => n + x.presses.length, 0), dropped, carried, asked: bossAsked != null,
         // The window's link ends the chain was swung at, and the target's
         // health clauses with the share of the fights' time under their bar.
         swings: swung,
@@ -8845,6 +8845,7 @@ const commands = {
       console.log(f.dim(`  the window holds ${perInstance.instances} instance${perInstance.instances === 1 ? '' : 's'} of ${wantArchetype}: its ${perInstance.stretches} stretches of play are one fight of ${perInstance.seconds.toFixed(1)}s `
         + `whose target turns from one instance to the next, the hero's side carried and the target's started over on one she had not fought (her cooldowns ready on it), `
         + `its ${perInstance.presses.toLocaleString()} presses replayed where they were pressed`
+        + (perInstance.carried ? ` (${perInstance.carried.toLocaleString()} of them made before any instance was fought, each in the stretch that opened within a break after it)` : '')
         + (perInstance.dropped ? ` (${perInstance.dropped.toLocaleString()} presses filed to its instances that fall in no stretch of play are left out)` : '')
         + `; the chain is swung where the window's ${perInstance.swings.toLocaleString()} link hits on its instances say it was`
         + (perInstance.awayPresses || perInstance.awaySwings ? `; ${perInstance.awayPresses.toLocaleString()} presses and ${perInstance.awaySwings.toLocaleString()} link hits she made at its other units are played for her side alone, their damage and their statuses kept off the target` : '')
@@ -8914,6 +8915,9 @@ const commands = {
         .map(([id, n]) => `${ruleName(engine.cdb, id)} (${id}) x${n}`).join(', ');
       if (divergence.notReady) console.log(f.dim(`  refused as not ready: ${bySkill(divergence.notReadyBy)}`));
       if (divergence.unknown) console.log(f.dim(`  outside the model's rotation: ${bySkill(divergence.unknownBy)}`));
+      // ...and the replayed presses the fight took on cooldown that the rolls
+      // since it started could still have handed back (sim.mjs `slackOn`).
+      if (divergence.rollsRead) console.log(f.dim(`  taken before the replay's own rolls had the cooldown back, on rolls that could still have handed it back by then (the press says they came): ${bySkill(divergence.rollsReadBy)}`));
     }
     // WHERE THE HERO STOOD, for each area that follows her (`readReachOf`):
     // what its reach was read from, and how the read agrees with the area's

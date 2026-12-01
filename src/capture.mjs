@@ -1529,6 +1529,12 @@ export async function aggregate(path, {
   // against that one, and left its hit out. Waiting: the presses, oldest first.
   const unnamed = [];
   const homeOf = new Map();
+  // ...and the presses made while nothing was being fought (`fought` null:
+  // before the window's first instance, or after a session row), filed to
+  // no instance unless one of their own hits files them (`unfiled`):
+  // verify.mjs instanceFights carries each into the stretch it falls in or
+  // the next one that opens within a break.
+  const unfiled = [];
   // ...and every row of damage on a fought instance, the source's and other
   // players': instance -> [[ts, amount, 1 for the source's own]].
   const damageOn = new Map();
@@ -1602,7 +1608,7 @@ export async function aggregate(path, {
         (pressesOf.get(fought) ?? pressesOf.set(fought, []).get(fought)).push(p);
         if (p.named == null) homeOf.set(p, fought);
       }
-    }
+    } else unfiled.push(...momentPresses);
     momentPress = null; momentBase = []; pending = []; momentPresses = [];
   };
   // What a row says about the instance being fought, whatever the window and
@@ -1646,6 +1652,8 @@ export async function aggregate(path, {
           if (home != null || !momentPresses.includes(p)) {
             (pressesOf.get(r.target) ?? pressesOf.set(r.target, []).get(r.target)).push(p);
             homeOf.set(p, r.target);
+            const k = unfiled.indexOf(p);
+            if (k >= 0) unfiled.splice(k, 1);
           }
           p.refiled = true;
           momentPress = r.target;
@@ -1691,6 +1699,11 @@ export async function aggregate(path, {
     take(r);
   }, { marks, affinities, bounces });
   if (follow) settle();
+  // What a press filed to an instance is, as `fought` below hands it on.
+  const filedAs = (p) => (p.named == null
+    ? (p.elsewhere && !p.struckTarget ? { ...p, away: true, strayed: true, unit: p.elsewhere } : p)
+    : archetype(p.named) === target ? p
+    : ownIds(p.id).some((id) => (targetHits.get(id) ?? []).some((ts) => ts >= p.ts && ts <= p.ts + AWAY_STRUCK_MS)) ? { ...p, struck: true } : { ...p, away: true, unit: p.named });
 
   return {
     ...receipt,
@@ -1731,12 +1744,11 @@ export async function aggregate(path, {
     // target struck, as it was read - `unnamed` above - and is away where
     // its own hits in that time struck other units only.)
     fought: follow ? [...foughtSpans].map(([instance, spans]) => ({ instance, spans: spans.map((x) => [...x]),
-      presses: (pressesOf.get(instance) ?? []).map((p) => (p.named == null
-        ? (p.elsewhere && !p.struckTarget ? { ...p, away: true, strayed: true, unit: p.elsewhere } : p)
-        : archetype(p.named) === target ? p
-        : ownIds(p.id).some((id) => (targetHits.get(id) ?? []).some((ts) => ts >= p.ts && ts <= p.ts + AWAY_STRUCK_MS)) ? { ...p, struck: true } : { ...p, away: true, unit: p.named }))
-        .sort((a, b) => a.ts - b.ts) }))
+      presses: (pressesOf.get(instance) ?? []).map(filedAs).sort((a, b) => a.ts - b.ts) }))
       .sort((a, b) => a.spans[0][0] - b.spans[0][0]) : [],
+    // ...and the presses filed to none of them, made while nothing was being
+    // fought (`unfiled` above), read the same way, in time order.
+    unfiled: follow ? unfiled.map(filedAs).sort((a, b) => a.ts - b.ts) : [],
     // ...and the source's link hits on each instance, in time order
     // ({ instance: [ts] }; empty without `follow.isSwing`).
     swingHits: follow ? Object.fromEntries([...swingHits].map(([k, l]) => [k, l.sort((a, b) => a - b)])) : {},

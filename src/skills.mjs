@@ -10357,8 +10357,12 @@ export function buildSkillPlan(cdb, ctx, cat, combat, { classSkillSlots = CLASS_
           duration: sp.duration, costs: sp.costs ?? [], charges: 1, effects: fang, scripted: [], dealtBy: a.prof.id,
         },
         applies: a.applies,
+        // (`heldBy`: the counter the throws stand on - the parent's
+        // getOverrideSkill hands the slot to them only while the owner has
+        // it - so a window a replay's rows take it off before its life ends
+        // closes there: sim.mjs `heldRecasts`.)
         recast: {
-          of: a.prof.id, parent: a.prof.id, sub: true, uses: sh.perPress, useCooldown: sp.cooldown ?? 0, window: life,
+          of: a.prof.id, parent: a.prof.id, sub: true, uses: sh.perPress, useCooldown: sp.cooldown ?? 0, window: life, heldBy: sh.counter,
           why: `${sh.read}: each a press of its own inside the ${life}s ${skillName(cdb, sh.counter)} `
             + `stands, ${+(sp.cooldown ?? 0).toFixed(2)}s apart at the least, in the order the fight chooses`,
         },

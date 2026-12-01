@@ -650,7 +650,11 @@ export function replaySchedule(presses = [], { silence = 120, tail = 15, fight: 
   const tally = { total: seq.length, replayed: 0, notReady: 0, unknown: 0, pressedLate: 0, beyond, cut: { voided: 0, kept: 0, cast: 0 }, fights: 0,
     // ...and the same two counts by the skill pressed, so a refusal can be
     // traced to the row it fell on: { id: count }.
-    notReadyBy: {}, unknownBy: {} };
+    notReadyBy: {}, unknownBy: {},
+    // ...and of the replayed ones, those the fight took on cooldown its
+    // rolls could still have handed back by then (sim.mjs `slackOn`: the
+    // press says they came), by the skill pressed.
+    rollsRead: 0, rollsReadBy: {} };
   const bump = (by, id) => { by[id] = (by[id] ?? 0) + 1; };
   let cursor = 0;
   // The presses refused as not ready since the fight last asked: each was a
@@ -702,6 +706,8 @@ export function replaySchedule(presses = [], { silence = 120, tail = 15, fight: 
   // unit than the fight's foe (`away`, windowFight): the fight plays it for
   // the hero's side alone.
   policy.lastAway = () => cursor > 0 && seq[cursor - 1].away === true;
+  // ...and when it was pressed in the rows (sim.mjs `lastReadyAt`).
+  policy.lastAt = () => (cursor > 0 ? seq[cursor - 1].t : null);
   // ...and the unit it was made at, where the recording names one.
   policy.lastAwayUnit = () => (cursor > 0 && seq[cursor - 1].away === true ? seq[cursor - 1].unit ?? null : null);
   // Until when the fight stands still at its opening (see `opens`).
@@ -717,12 +723,15 @@ export function replaySchedule(presses = [], { silence = 120, tail = 15, fight: 
   // ...and the presses it refused since the last call, by index into the
   // fight's actives, each with its recorded time.
   policy.refusedSince = () => { const r = refused; refused = []; return r; };
+  // ...and a press the fight took on the rolls it says came (sim.mjs `slackOn`).
+  policy.rollsCame = (id) => { tally.rollsRead++; bump(tally.rollsReadBy, id); };
   policy.reset = () => {
     cursor = 0;
     refused = [];
     tally.replayed = 0; tally.notReady = 0; tally.unknown = 0; tally.pressedLate = 0;
     tally.cut = { voided: 0, kept: 0, cast: 0 };
     tally.notReadyBy = {}; tally.unknownBy = {};
+    tally.rollsRead = 0; tally.rollsReadBy = {};
     tally.fights++;
   };
   return { seq, fight, policy, tally };
@@ -1643,7 +1652,21 @@ export function nearestHold(tried = [], { unheld, want }) {
 // next one is - opens the next stretch of any instance that starts within a
 // break; else it is `dropped`. Returns the stretches in time order, each
 // with its presses in seconds from its opening, and the count dropped.
-export function instanceFights(fought = [], { breakMs = 30_000 } = {}) {
+// A PRESS MADE BEFORE ANY INSTANCE WAS FOUGHT (capture.mjs `unfiled`: one
+// that names no unit and whose own hit filed it nowhere, made before the
+// window's first row on an instance) goes to the stretch it falls in, or
+// opens the next one that starts within a break, as a press filed after its
+// instance's last row does; else it is left out (`before`). The bound is
+// the break that ends a stretch of play: a press within one of a stretch's
+// first row is of that play, the rule a press filed to an instance is held
+// to. Left out, Emsey's public Crabgantua window of 2026-11-29 (v16 boot 1)
+// lost the opener she made 1.7, 1.3 and 0.8 s before the first crab's first
+// row - a Void Fangs, Death Mark and Urge to Kill, all three pressed at a
+// unit not yet named (`T:Crabgantua#-1`) - and the replay refused the
+// throws and Infernal Plunges the Void Fangs made ready, and the Finishers
+// Urge to Kill's window made ready: 10 presses refused in its first 11 s,
+// where carried in it refuses none.
+export function instanceFights(fought = [], { breakMs = 30_000, unfiled = [] } = {}) {
   const parts = [];
   for (const f of fought) for (const [from, to] of f.spans ?? []) parts.push({ instance: f.instance, from, to, raw: [] });
   parts.sort((a, b) => a.from - b.from || (a.instance < b.instance ? -1 : 1));
@@ -1656,8 +1679,16 @@ export function instanceFights(fought = [], { breakMs = 30_000 } = {}) {
       if (home) home.raw.push(p); else dropped++;
     }
   }
+  // (`before`: the ones more than a break before any stretch - play of
+  // another kind before the window's fight, filed to none of its instances,
+  // so not among the ones `dropped`.)
+  let carried = 0, before = 0;
+  for (const p of unfiled) {
+    const home = parts.find((x) => p.ts >= x.from && p.ts <= x.to) ?? parts.find((x) => x.from >= p.ts && x.from - p.ts <= breakMs);
+    if (home) { home.raw.push(p); carried++; } else before++;
+  }
   return {
-    dropped,
+    dropped, carried, before,
     fights: parts.map((x) => {
       const start = Math.min(x.from, ...x.raw.map((p) => p.ts));
       return {
@@ -1798,11 +1829,11 @@ export function windowFight(fights = [], { swingHits = {}, awaySwings = [], slac
 
 // ...and the replay tallies of many fights (replaySchedule's `tally`), added.
 export function addTallies(tallies = []) {
-  const out = { total: 0, replayed: 0, notReady: 0, unknown: 0, pressedLate: 0, beyond: 0, cut: { voided: 0, kept: 0, cast: 0 }, fights: 0, notReadyBy: {}, unknownBy: {} };
+  const out = { total: 0, replayed: 0, notReady: 0, unknown: 0, pressedLate: 0, beyond: 0, cut: { voided: 0, kept: 0, cast: 0 }, fights: 0, notReadyBy: {}, unknownBy: {}, rollsRead: 0, rollsReadBy: {} };
   for (const t of tallies) {
-    for (const k of ['total', 'replayed', 'notReady', 'unknown', 'pressedLate', 'beyond', 'fights']) out[k] += t?.[k] ?? 0;
+    for (const k of ['total', 'replayed', 'notReady', 'unknown', 'pressedLate', 'beyond', 'fights', 'rollsRead']) out[k] += t?.[k] ?? 0;
     out.cut.voided += t?.cut?.voided ?? 0; out.cut.kept += t?.cut?.kept ?? 0; out.cut.cast += t?.cut?.cast ?? 0;
-    for (const k of ['notReadyBy', 'unknownBy']) for (const [id, n] of Object.entries(t?.[k] ?? {})) out[k][id] = (out[k][id] ?? 0) + n;
+    for (const k of ['notReadyBy', 'unknownBy', 'rollsReadBy']) for (const [id, n] of Object.entries(t?.[k] ?? {})) out[k][id] = (out[k][id] ?? 0) + n;
   }
   return out;
 }
