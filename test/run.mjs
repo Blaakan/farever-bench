@@ -1594,10 +1594,18 @@ if (on) await (async () => { try {
   // (170, the band's top, where the client holds the cap's body; its row's
   // 150 where generateWorldLootItem is a server-only stub and the top unread.)
   const capRead = eng.cat.sources().worldLoot?.cap != null;
+  // (...and at its top where the pick is read - build 27062809 on, no band:
+  // the level-15 necklace is superseded by none, so at your level.)
+  // (The pick's entry prices it at the level cap, where nothing supersedes it.)
+  const pickTop = eng.cat.sources().worldLoot?.pick ? eng.cat.maxInstanceLevel(necklace) : null;
+  const atCap = Math.round(eng.cat.effectiveLevel(necklace, { charLevel: eng.ctx.consts.maxLevel }) * 10);
   ok('...carrying what the capture logged and what the model prices, the second being the model\'s own figure',
-    /level=17;ilevel=170/.test(jewel?.why ?? '') && jewel.why.includes(`Necklace of Clarity at iLevel ${Math.round(eng.cat.effectiveLevel(necklace, { charLevel: L }) * 10)}`)
-      && Math.round(eng.cat.effectiveLevel(necklace, { charLevel: L }) * 10) === (capRead ? 170 : necklace.level * 10),
-    String(Math.round(eng.cat.effectiveLevel(necklace, { charLevel: L }) * 10)));
+    /level=17;ilevel=170/.test(jewel?.why ?? '') && (pickTop != null
+      ? jewel.why.includes(`Necklace of Clarity at iLevel ${atCap}`) && atCap === Math.max(necklace.level, Math.min(eng.ctx.consts.maxLevel, pickTop)) * 10
+        && Math.round(eng.cat.effectiveLevel(necklace, { charLevel: L }) * 10) === Math.max(necklace.level, Math.min(L, pickTop)) * 10
+      : jewel.why.includes(`Necklace of Clarity at iLevel ${Math.round(eng.cat.effectiveLevel(necklace, { charLevel: L }) * 10)}`)
+        && Math.round(eng.cat.effectiveLevel(necklace, { charLevel: L }) * 10) === (capRead ? 170 : necklace.level * 10)),
+    `${Math.round(eng.cat.effectiveLevel(necklace, { charLevel: L }) * 10)} ${atCap}`);
   ok('...the rows counted off the sheet, and what would settle it', (jewel?.why ?? '').includes(`${levelled.length} author a level`)
     && /WHAT SETTLES IT/.test(jewel.why) && /logged level=0/.test(jewel.why));
 
@@ -1646,6 +1654,59 @@ if (on) await (async () => { try {
   const flat = createEngine({ quiet: true, assume: { dropsScale: false } });
   const cat = eng.cat;
   const wl = cat.sources().worldLoot;
+  // BUILD 27062809 ON: no band in the data, and the pick is the client's -
+  // $HItem.getWorldLoot@3791 (HItem.hx:559-573): at level L the WorldLoot rows
+  // that are no Recipe and author a level at or below L, less each one a row
+  // of that table SUPERSEDES (a higher level, the same type and rarity, as
+  // many aptitudes, every one of its own among them). So a row stands from its
+  // own level to the level below the lowest row that supersedes it. The rule
+  // is restated here off the rows, not off the reader, and held to it.
+  if (!eng.cdb.has('constant', 'WorldLootLevel')) {
+    const pick = wl.pick;
+    ok('with no band in the data, the pick is read off $HItem.getWorldLoot by name', wl.band === null && pick?.rule === 'supersede'
+      && /^\$HItem\.getWorldLoot@\d+$/.test(pick.at ?? ''), JSON.stringify({ band: wl.band, cap: wl.cap, pick }));
+    const at = (id, C, e = eng) => e.cat.instanceLevel(e.cat.itemById.get(id), { charLevel: C });
+    const bit = eng.cdb.enumValues('item', 'flags').indexOf('WorldLoot');
+    const table = eng.cdb.lines('item').filter((r) => ((r.flags ?? 0) >> bit) & 1 && r.level != null && !cat.chain(r.type).includes('Recipe'));
+    const apts = (r) => (r.aptitudes ?? []).map((a) => a.ref);
+    const top = (i) => {
+      const over = table.filter((r) => r.level > i.level && r.type === i.type && r.rarity === i.rarity
+        && apts(r).length === apts(i).length && apts(i).every((a) => apts(r).includes(a))).map((r) => r.level);
+      return over.length ? Math.min(...over) - 1 : Infinity;
+    };
+    const looted = eng.cdb.lines('item').filter((i) => i.level != null && !cat.isCrafted(i.id)
+      && (cat.isArmorType(i.type) || cat.isJewelleryType(i.type))
+      && (cat.release(i).sources ?? []).length && cat.release(i).sources.every((x) => x.kind === 'world-loot'));
+    ok('premise: world-loot jewels and armour, some superseded by a later row of their kind and some by none',
+      looted.some((i) => cat.isJewelleryType(i.type)) && looted.some((i) => cat.isArmorType(i.type))
+        && looted.some((i) => top(i) !== Infinity) && looted.some((i) => top(i) === Infinity), String(looted.length));
+    const z1 = cat.itemById.get('Necklace_Z1_Ap'), z2 = cat.itemById.get('Necklace_Z2_Ap');
+    ok('the level-6 necklace stands at 6 to 14, below the level-15 necklace of its aptitude that supersedes it',
+      z1?.level === 6 && z2?.level === 15 && cat.maxInstanceLevel(z1) === 14 && at('Necklace_Z1_Ap', 25) === 14 && at('Necklace_Z1_Ap', 10) === 10,
+      `${cat.maxInstanceLevel(z1)} ${at('Necklace_Z1_Ap', 25)} ${at('Necklace_Z1_Ap', 10)}`);
+    ok('...the level-15 one, which nothing supersedes, at your level', cat.maxInstanceLevel(z2) === Infinity && at('Necklace_Z2_Ap', 25) === 25
+      && at('Necklace_Z2_Ap', 35) === 35, `${at('Necklace_Z2_Ap', 25)} ${at('Necklace_Z2_Ap', 35)}`);
+    ok('...and at its row under --drops authored', at('Necklace_Z2_Ap', 25, flat) === 15);
+    ok('every world-loot row is priced at your level, its own level a floor, up to the level below the row that supersedes it',
+      looted.every((i) => cat.maxInstanceLevel(i) === top(i) && [10, 25, 35].every((C) => at(i.id, C) === Math.max(i.level, Math.min(C, top(i))))),
+      looted.filter((i) => cat.maxInstanceLevel(i) !== top(i) || [10, 25, 35].some((C) => at(i.id, C) !== Math.max(i.level, Math.min(C, top(i)))))
+        .map((i) => `${i.id}:${at(i.id, 25)}/${Math.max(i.level, Math.min(25, top(i)))}`).slice(0, 6).join(' '));
+    ok('a crafted necklace keeps its row', at('Necklace_Z2RCraft', 25) === cat.itemById.get('Necklace_Z2RCraft').level);
+    const demon = cat.itemById.get('Waist_RDemon_FigCle');
+    ok('...while a faction drop authored level 1 still stands at yours', demon && at('Waist_RDemon_FigCle', 25) === 25 && cat.maxInstanceLevel(demon) === Infinity);
+    // The pick moved out from under the reader - the same data, the code read
+    // without it: the top is unjudged, and the reader falls back as before.
+    const { buildSources, readCodeLiterals } = await import('../src/sources.mjs');
+    const code = readCodeLiterals(eng.cdb.meta.game, { lootTable: new Set(eng.cdb.byId('lootTable').keys()), item: new Set(eng.cdb.byId('item').keys()) });
+    const src = buildSources(eng.cdb, { code: { ...code, worldLootPick: null } });
+    ok('...and with the pick unread, a world-loot row\'s top is unjudged', code.worldLootPick?.at === pick?.at && src.worldLoot.pick === null
+      && src.release('Necklace_Z2_Ap').ceiling === null && src.release('Necklace_Z1_Ap').ceiling === null);
+    const entry = eng.audit.find((a) => /stands where world loot can make it/.test(a.what));
+    ok('the audit entry reads the pick by name, and says the level it is handed is inferred', !!entry && entry.what.includes(`read (${pick?.at})`)
+      && /INFERRED, not read: that the server hands getWorldLoot the roll's level as it is/.test(entry.why)
+      && entry.why.includes('Necklace_Z1_Ap, 6) at 6 to 14'), entry?.what ?? '');
+    return;
+  }
   const band = eng.cdb.constantFloats('WorldLootLevel');
   ok('the band is the sheet\'s Const.Items.WorldLootLevel, and on this build it is [-2, +1]', JSON.stringify(wl.band) === JSON.stringify(band)
     && band[0] === -2 && band[1] === 1, JSON.stringify(wl.band));
@@ -1782,13 +1843,16 @@ if (on) await (async () => { try {
   const movedCat = buildCatalog(moved, eng.ctx);
   movedCat.setDropsScale(true);   // the engine's default, `--drops scaled`
   const rows = worldLoot(movedCat);
-  ok('premise: with no hlboot.dat beside the data the cap is unread and the band still read, over jewels and armour',
+  // (On a build with no band - 27062809 on - what goes with the bytecode is
+  // the pick, $HItem.getWorldLoot: read on the install, and unread here.)
+  ok('premise: with no hlboot.dat beside the data the cap is unread and the band still read (or, with none in the data, the pick unread), over jewels and armour',
     movedCat.sources().code.read === false && movedCat.sources().worldLoot.cap === null
-      && JSON.stringify(movedCat.sources().worldLoot.band) === JSON.stringify(cat.sources().worldLoot.band) && cat.sources().worldLoot.band != null
+      && JSON.stringify(movedCat.sources().worldLoot.band) === JSON.stringify(cat.sources().worldLoot.band)
+      && (cat.sources().worldLoot.band != null || (cat.sources().worldLoot.pick != null && movedCat.sources().worldLoot.pick === null))
       && rows.some((i) => movedCat.isJewelleryType(i.type)) && rows.some((i) => movedCat.isArmorType(i.type)), JSON.stringify(movedCat.sources().worldLoot));
   ok('...and every world-loot jewel keeps its row, world-loot armour rides your level, and no top is priced',
     rows.length > 0 && rows.every(fallsBack(movedCat)), off(movedCat, rows));
-  if (cat.sources().worldLoot.cap == null) {
+  if (cat.sources().worldLoot.cap == null && !cat.sources().worldLoot.pick) {
     const here = worldLoot(cat);
     ok('with the cap unread on this install, the same holds here', here.length > 0 && here.every(fallsBack(cat)), off(cat, here));
   }

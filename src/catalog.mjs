@@ -402,7 +402,10 @@ export function buildCatalog(cdb, ctx, { levelFiles = null } = {}) {
   // ever made within a band of its own level (sources.mjs worldLootCeiling -
   // ent.Hero.generateWorldLootItem@7947 as build 25959898 has it - a server-only
   // stub on build 26954612 - and Const.Items.WorldLootLevel), so a
-  // level-15 necklace exists at 14 to 17 and at nothing above. Infinity where a
+  // level-15 necklace exists at 14 to 17 and at nothing above. (Build 27062809
+  // holds no band: there the pick is the client's $HItem.getWorldLoot@3791,
+  // and a row stands from its own level to the level below the next row of
+  // its kind - sources.mjs worldLootPick.) Infinity where a
   // source makes it at any level; null where it could not be judged, or where
   // world loot's band or cap is unread on the build (sources.mjs worldLootTop).
   const levelCeilingCache = new Map();

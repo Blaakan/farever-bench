@@ -10077,7 +10077,10 @@ Common flags
                           only within a band of its row's level, so scaled it
                           stands at yours up to that band's top (a level-15
                           necklace at 17, as the capture logged; a level-2
-                          chest at 4; bench audit says what is inferred).
+                          chest at 4; from build 27062809, whose data holds
+                          no band, from its row's level to the level below
+                          the next row of its kind; bench audit says what is
+                          inferred).
                           Whatever is crafted keeps its row's level either way.
                           Only a weapon rolls its rarity
   --swing-floor <s>       the measured floor on a chain link's swing period

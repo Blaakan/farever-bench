@@ -3845,6 +3845,44 @@ export function createEngine({ game, assume = {}, fight = {}, quiet = false, cla
       const priced = necklace ? Math.round(cat.effectiveLevel(cat.itemById.get(necklace.id), { charLevel: ctx.consts.maxLevel }) * 10) : null;
       const byRow = [...new Set(looted.map((i) => i.level).filter((x) => x != null))].sort((a, b) => a - b)
         .map((row) => ({ row, at: cat.instanceLevel(cat.itemById.get(looted.find((i) => i.level === row).id), { charLevel: ctx.consts.maxLevel }) }));
+      // A BUILD WITH NO BAND, whose client carries the pick ($HItem.getWorldLoot
+      // - sources.mjs `worldLootPick`, build 27062809): read, by its own rule.
+      if (!band.length && wl.pick) {
+        const tops = looted.filter((i) => i.level != null).map((i) => ({ i, top: wl.top(i.id) }))
+          .sort((a, b) => a.i.level - b.i.level || String(a.i.id).localeCompare(String(b.i.id)));
+        const shown = (x) => `${x.i.texts?.name ?? x.i.id} (${x.i.id}, ${x.i.level}) ${x.top === Infinity ? `at ${x.i.level} and every level above` : `at ${x.i.level} to ${x.top}`}`;
+        const armourRows = cdb.lines('item').filter((i) => cat.isArmorType(i.type) && i.level != null && !cat.isCrafted(i.id)
+          && (cat.release(i).sources ?? []).some((x) => x.kind === 'world-loot'));
+        return {
+          severity: 'assumption',
+          what: 'a necklace, a ring or a world-loot piece of armour stands where world loot can make it - from its own level to the level below the next row of its kind, '
+            + `and at every level from its own where none comes after it - read (${wl.pick.at}); the level the server hands it is not`,
+          why: `READ on build 27062809, where Const.Items.WorldLootLevel is gone and the pick is the client's: ${wl.pick.at} `
+            + '(HItem.hx:559-573) builds one table for every level 0 to round(MaxLevel) - the WorldLoot rows that are no Recipe '
+            + 'and author a level at or below it, less each row a row of the same table supersedes: a higher level, the same type '
+            + 'and rarity, as many aptitudes and every one of its own among them - and answers a level clamped into it. So a row '
+            + 'stands from its own level to the level below the lowest row that supersedes it, and from its own level up where none '
+            + `does: ${tops.slice(0, 12).map(shown).join(', ')}${tops.length > 12 ? `, and ${tops.length - 12} more jewels` : ''}; `
+            + `the ${armourRows.length} world-loot armour rows ladder the same way. `
+            + `${looted.length === made.length ? 'Every necklace and ring' : `${looted.length} of the ${made.length} necklaces and rings`} `
+            + `that ${looted.length === made.length ? 'is' : 'are'} not crafted ${looted.length === made.length ? 'is' : 'are'} world loot `
+            + `(${looted.length} of the ${jewels.length} rows; ${levelled} author a level). `
+            + 'As on the build the band was read on, an item made from a loot record stands at the record\'s level '
+            + '(st.$Item.create hands its lootLevel to the Gear constructor, and Gear.updateInf writes it over the row\'s), so '
+            + '`--drops scaled` (the default) prices a world-loot piece at your level up to its top - at level '
+            + `${ctx.consts.maxLevel} the world-loot jewels authored ${byRow.map((x) => x.row).join(', ')} are priced at `
+            + `${byRow.map((x) => x.at).join(', ')}, Necklace of Clarity at iLevel ${priced}. `
+            + 'MEASURED 2026-10-13 (build 25959898, under the band): Necklace of Fracture (Necklace_Z2_Ap) and Necklace of Clarity '
+            + '(Necklace_Z2_Mp), both authored 15 and WorldLoot, logged level=17;ilevel=170 on level-25 characters - made at the '
+            + 'level they were rolled at, above their row; every crafted piece worn logged level=0, as the constructor says. '
+            + 'INFERRED, not read: that the server hands getWorldLoot the roll\'s level as it is - '
+            + 'ent.Hero.generateWorldLootItem, its caller, is a server-only stub here. A cap of the old kind (20 on build 25959898) '
+            + 'would leave every row authored above it dropping nowhere, where the table runs to round(MaxLevel) and the rows to 33; '
+            + 'and that the item is made at that level (the bridge the band read stood on). WHAT SETTLES IT: the level on the '
+            + 'tooltip of a world-loot piece picked up above its own level, and of one picked up above the level of the row '
+            + 'that supersedes it (which should not drop there).',
+        };
+      }
       // The band and the cap as this install states them - every number the
       // sentences print about them is built from these two reads.
       const read = band.length >= 2 && wl.cap != null;
