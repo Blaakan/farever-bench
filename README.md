@@ -662,9 +662,9 @@ each under AUGMENTS, and `--include-all` or a pin of the socket offers it.
 `--infusions learnable|all|none|<list>` says which infusions the search may
 hand out (the default leaves out the ones your install shows to be
 unobtainable), and `--tick-source instigator|carrier` switches whose Fervor,
-mastery and crit a status tick takes — the unit that applied it, which is
-what this build's code reads, or the unit wearing it, which is what the
-previous build measured.
+mastery and crit a status tick takes — the unit that applied it, the rule
+read on build 25782799 and measured on one foe-worn poison on 2026-10-13, or
+the unit wearing it, the 2026-08-11 build's rule.
 
 `--verbose` adds back everything that *explains* a number rather than being
 one: the search trace, the rotation and its reasoning, the cause of every

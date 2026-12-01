@@ -289,7 +289,8 @@ node tools/smoke.mjs                # all of them
 ```
 
 Each command runs in its own process against the installed build, with the
-network refused. A run fails on a crash, a template marker or the words
+network refused; `--list` names the runs (`bench sessions`, `bench shops`
+and its JSON record among them) and `--only <names>` picks some. A run fails on a crash, a template marker or the words
 `undefined`, `NaN` or `[object Object]` printed, a refusal that did not come
 or came where none was due, or a `--json` file that is not JSON. Its outputs
 carry the capture's rows: keep `--out` private.

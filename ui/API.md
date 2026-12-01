@@ -156,12 +156,14 @@ Static-per-session data, fetched once at startup.
   "targets": [ { "id": "boss", "label": "named boss (Ulserous…)" }, … ],
   "goals": ["dps","hps","sps","ehp","mixed"],
   "talents": { "Mage": {
-      "root": "Mage_Talent_Chaincast",
+      "root": "Mage_Talent_Chaincast",   // the first tree's, kept for an older reader
+      "trees": [ { "index": 0, "root": "Mage_Talent_Chaincast", "name": "…",
+                  "open": true, "gate": "…its release gate, as the reader says it" } ],
       "thresholds": [0,1,2,4,8],          // per tier, root included
       "displayCost": [0,0,1,3,7],         // what the game prints per row (t2..t4)
       "unlockLevel": 10,
       "nodes": [ { "id": "Mage_Talent_Chaincast", "name": "Chaincast",
-                   "tier": 0, "branch": "Root", "branchIndex": 0,
+                   "tree": 0, "tier": 0, "branch": "Root", "branchIndex": 0,
                    "maxPoints": 1, "icon": {…}, "desc": "filled desc",
                    "readable": true, "kind": "grants a skill" } ] } },
   // talent/rune `desc` are filled at rank 1. Bootstrap is class-wide and has
@@ -234,7 +236,7 @@ An augment's `effect` is its stat line when it has one. When it has none it is
 what the game prints for the item: its `texts.desc` filled against the ONE
 skill it carries, or that skill's own description — so the five weapon
 formulas describe their enchant and each sigil reads "Grants the talent
-<name>." All twelve sigils share one name ("Sigil of Bet'Hatesht"), so the
+<name>." Every sigil of a class shares one name ("Sigil of Bet'Hatesht"), so the
 talent cannot be guessed from the row: `grants` names the node of the
 `classGate` class's tree the sigil's skill is (null for every other augment),
 and the client reads that, never the strings.
@@ -275,7 +277,7 @@ Per-slot candidate lists for the picker (recomputed when class/level changes).
   // plus the reason (see below); a slot with none is absent
   "withheld": {
     "Slot_Chest": [ { …a row…,
-        "withheld": { "kind": "unreleased"|"level", "floor": null | 25,
+        "withheld": { "kind": "unreleased"|"dev"|"nameless"|"level", "floor": null | 25,
                       "why": "nothing in this install hands it out - loot table Phrixes_HM: no unit, item, loot table, level file, script or compiled function in this install names it" } } ]
   },
   "withheldNote": null | "<which store could not be read>, so no row could be shown to be unobtainable"
@@ -342,13 +344,15 @@ and `why` says what could not be judged) or `unreleased` (nothing hands it
 out).
 
 `slots` lists what the character is OFFERED, which is `cat.candidates`' list
-and therefore the optimizer's too. Two kinds of row are left out of it, and
+and therefore the optimizer's too. Four kinds of row are left out of it, and
 each comes back in `withheld` instead — the same row shape, plus
 `withheld: { kind, floor, why }`:
 
 | `kind` | the test (the catalog's) | `why` |
 |---|---|---|
 | `unreleased` | `cat.release(item).state === "unreleased"` — nothing in the install hands the row out | "nothing in this install hands it out - " + the reader's sentence |
+| `dev` | the row's id reads like a developer's dev or test row | "its id reads like a developer's dev/test row" |
+| `nameless` | the row has no name of its own (or a placeholder one, such as `TODO`) and nothing in the install names it | "it has no name of its own, and nothing in this install names it - ..." |
 | `level` | `cat.minInstanceLevel(item) > level` — every open source makes the row above the character | "a copy of it only exists at level N - every source of it makes it there (" + the reader's sentence + ")"; `floor` is N |
 
 Which rows those are on an install, `withheld` lists (and `bench audit` counts
@@ -1945,7 +1949,8 @@ accepts `atlas:<cellIndex>` as the path for `farever-atlas-icons.dds` cells
     infused - so `api.mjs` `checkPins` refuses that request before a worker
     exists; a new pin kind needs the same question asked of it.
     `buildEnvelope` is checked field for field against the CLI's writer.
-12. `pointsAt(level)`: 0 below 10, else 16. Sigil-granted node: rank 1 in
+12. `pointsAt(level)`: the client's rule, `level - UnlockLevel_Talents + 1`,
+    0 below the unlock level. Sigil-granted node: rank 1 in
     `loadout.talents`, zero cost, excluded from thresholds — recompute
     granted-ness from `augments` keys ending `/AugmentDemonSigil`.
 13. Gear rarity is authored (single row); ONLY weapons roll —

@@ -114,8 +114,11 @@ per-hit error went from 4.00% to 3.33% (`bench verify` prints each window's).
   computes the others again, and ranks a pair whose file could not be
   written, exiting 1. The help defines each flag once. The download and a
   fight's bundle share one zip writer, byte for byte as before.
-  `bin/capture.mjs sources` names its column TARGETS. Every link in the
-  documents leads to a file git tracks, and the suite holds it.
+  `bin/capture.mjs sources` names its column TARGETS, and
+  `tools/timing-audit.mjs` and `tools/hook-coverage.mjs` read only the
+  installed build's sessions of the probe's log unless `--all` is given.
+  Every link in the documents leads to a file git tracks, and the suite
+  holds it.
 - **The share of swings that land from behind is read off the swings
   themselves.** The daggers' upgrade perks pay a swing from behind (+20%
   on Emsey's pair), and where the hero stands is in no data. The fight
