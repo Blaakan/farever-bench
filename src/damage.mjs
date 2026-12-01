@@ -120,6 +120,21 @@ export function buildCombat(cdb, ctx, assume = {}) {
     }
     return false;
   }
+  // ...and the DoT flag alone, the test $HSkill.isDoT makes: hasStatusFlag
+  // over every type of the row and each one's parent chain
+  // ($HSkill.hasStatusFlag@3867 ops 19-48 on build 27062809). The bit is
+  // found by its name.
+  const DOT_FLAG = (() => {
+    try { const at = cdb.enumValues('statusType', 'flags').indexOf('DoT'); return at >= 0 ? 1 << at : 1; } catch { return 1; }
+  })();
+  function statusTypeDot(typeId) {
+    let cur = statusTypeById.get(typeId);
+    for (let hop = 0; cur && hop < 8; hop++) {
+      if ((cur.flags ?? 0) & DOT_FLAG) return true;
+      cur = cur.parent ? statusTypeById.get(cur.parent) : null;
+    }
+    return false;
+  }
   // WHICH statusTypes a script may name as crowd control, for the typed gate
   // in `runeDamage` (`hasStatusType(StatusType.Slow)`,
   // `getStatusTypeCount(StatusType.Slow) > 0`): the rows carrying the
@@ -1302,7 +1317,9 @@ export function buildCombat(cdb, ctx, assume = {}) {
         ticks = Math.max(0, ticks);
         // A SPREAD loop divides the declared TOTAL by the game's own divisor
         // ($HSkill.getStepEffectVal@21774 ops 121-138: v / max(1,
-        // step.getExpectedTicks())), and every EVENT pays a share, the spawn
+        // step.getExpectedTicks()); the same division at getStepEffectVal@3820
+        // ops 149-166 on build 27062809, which moves it after the damage roll
+        // and the stack rule - see `stackRule`), and every EVENT pays a share, the spawn
         // hit included. WHICH divisor is the step's class:
         //
         //   an instantiated Area   round(dur/tick), read at
@@ -2186,6 +2203,12 @@ export function buildCombat(cdb, ctx, assume = {}) {
           // Unless the injection itself was readable, in which case it is no
           // longer a gap and no longer belongs in the coverage report.
           hasDynVal: (e.dynVal ?? 0) !== 0 && !fill,
+          // ...and whether the value is a dynVal at all, read or not:
+          // getStepEffectVal returns such a value before it calls
+          // getStackFactor (getStepEffectVal@3820 ops 11-39 on build
+          // 27062809, the same ops of getStepEffectVal@21968 on 26297974), so no stack rule
+          // reaches it.
+          ...((e.dynVal ?? 0) !== 0 ? { dynVal: e.dynVal } : {}),
           scaleWithStacks: !!((e.flags ?? 0) & 1),
           // The effect knocks what it hits (`sideEffects.knockBack`). Worth
           // nothing to the hit itself; a script can ride the knock
@@ -2397,6 +2420,10 @@ export function buildCombat(cdb, ctx, assume = {}) {
       // and is priced in castOutput; this flag is only the type rule.
       tickCanCrit: !!s.props?.status
         && !(s.props.status.types ?? []).some((t) => statusTypeDotOrHot(t.type)),
+      // Whether the status is a DoT by $HSkill.isDoT (the DoT flag alone, no
+      // HoT): with an effect flagged ScaleWithStacks, what makes
+      // getStackFactor take every effect of it (see `stackRule`).
+      statusDoT: !!s.props?.status && (s.props.status.types ?? []).some((t) => statusTypeDot(t.type)),
       // Whether the unit WEARING the status is the build's own character: a
       // Buff, and not also a Debuff. Two things still read it - the
       // owner-carried script rider (`mods.ownStatusTick`, a hook on statuses
@@ -2588,7 +2615,8 @@ export function buildCombat(cdb, ctx, assume = {}) {
   // only, true = heroic only. The mode itself is `difficulty == 2`
   // (st.GameLayer.isHeroicMode@7661 ops 0-8, the index of Heroic in the
   // customType ActivityDifficulty), and the whole unit table is re-merged for
-  // it ($DataCache.reload@19820 op 16 hands the mode to initUnits). The
+  // it ($DataCache.reload@19820 op 16 hands the mode to initUnits; op 29 of
+  // $DataCache.reload@3326 on build 27062809). The
   // game's filter sits inside the inherit loop, so a unit with no parent
   // would keep every row; no unit that carries a heroic-keyed row is one (a
   // test holds that), so filtering every unit here is the same thing.
@@ -2668,7 +2696,8 @@ export function buildCombat(cdb, ctx, assume = {}) {
   // else falls to ent.GameObject.isCCImmune@4643, a constant false - on build
   // 26954612 ent.GameObject.isCCImmune@12666 asks hasAffix(this, 5), the
   // affix row CCImune, which only the Infusion_Swarowl_Tank_Shield status
-  // carries there, so no foe the bench prices is immune by it), and bits
+  // carries there - and so does ent.GameObject.isCCImmune@12634 on build 27062809, where row 5 and
+  // its one carrier are the same - so no foe the bench prices is immune by it), and bits
   // 4, 5 and 3 of `unit.flags` are Boss, Miniboss and Elite on this build.
   // They are found by NAME here, so a patch that reorders the column moves
   // the mask with it, and one that drops a name fails loudly instead of
@@ -3440,6 +3469,58 @@ export function buildCombat(cdb, ctx, assume = {}) {
     if (shareRule.wholeTypes.some((t) => chain.includes(t))) return 1;
     return 0;
   }
+  // A STACKING STATUS'S PER-STACK VALUE, as this install's getStackFactor
+  // takes it (codefacts.mjs `stackFactorCodeFacts`, held in
+  // ctx.consts.stackFlatten). It reaches every effect of a running Status
+  // that is a DoT ($HSkill.isDoT) and every effect flagged ScaleWithStacks
+  // on any other, a dynVal one excepted, and multiplies the value by the
+  // stacks:
+  //
+  //   26297974, 26954612  as is (getStackFactor@21965 ops 17-20 on the
+  //                       former), as the last call of getStepEffectVal
+  //                       (getStepEffectVal@21968 op 168), after the spread
+  //                       division
+  //   27062809            first through the INSTIGATOR's flattenAtbScaling
+  //                       (getStackFactor@3818 ops 17-50): a ceiling on a
+  //                       hero (ent.Hero.flattenAtbScaling@13373), a floor
+  //                       on any other unit
+  //                       (ent.GameObject.flattenAtbScaling@12557); as is
+  //                       only where the status has no instigator. And it is
+  //                       called BEFORE the spread division
+  //                       (getStepEffectVal@3820 op 147, the division at
+  //                       ops 149-166), so a spread status rounds its whole
+  //                       and pays a share of the rounded whole a tick.
+  //
+  // WHOSE ROUNDING. The instigator is whoever addStatus is handed as the
+  // source (script.SkillScript.addStatus@38985 ops 13-16: its own source
+  // unless one is named). For every status this bench prices that is the
+  // hero, whose rounding is taken, but for one: Magic Burn Mark's Spark Burn,
+  // which the talent's script lays with the golem as the source
+  // (`addStatus(dmg.target, Skill.Mage_Talent_MagicBurnMark_Burn, 1, null,
+  // golem)`) - a summoned unit, not a hero, so a floor; skills.mjs marks that
+  // profile `stackInstigator: 'unit'`. A foe's status on the hero, which
+  // would floor too, is priced nowhere. Taken to the integer the arithmetic
+  // lands on within 1e-9 first: the sheet is a float model of the game's,
+  // and an ulp over a whole number is not a point more. A rider folded into a
+  // cast at a share (`eventShare`, skills.mjs `foldRider`) is rounded at its
+  // whole value and then shared, as the game rounds the hit it lands at that
+  // rate.
+  const stackRule = ctx.consts.stackFlatten ?? { flatten: null, beforeSpread: false };
+  const ROUNDERS = { ceil: Math.ceil, floor: Math.floor, round: Math.round };
+  function stackFlattened(prof, e, v) {
+    const how = prof.stackInstigator === 'unit' ? stackRule.flatten?.other : stackRule.flatten?.hero;
+    if (!how || prof.isStatusTick !== true || e.dynVal || !(prof.statusDoT || e.scaleWithStacks)) return v;
+    const share = e.eventShare ?? 1;
+    if (!(share > 0) || !Number.isFinite(v)) return v;
+    // Where the flatten runs AFTER the spread division (no build so far), a
+    // spread loop rounds its share a tick: the whole over the expected ticks
+    // (`hitsOf`: hits = ticks / expected x projectiles).
+    const expected = e.spread && !stackRule.beforeSpread && e.hits > 0 && e.ticks > 0
+      ? e.ticks * (e.projectiles ?? 1) / e.hits : 1;
+    const x = v / share / expected;
+    const whole = Math.round(x);
+    return (Math.abs(x - whole) < 1e-9 ? whole : ROUNDERS[how](x)) * expected * share;
+  }
   // The two attribute flags this pricing turns on are tested by NAME on each
   // row below, so a row that really drops one follows the game. A flag CASE
   // that is renamed or removed is a different event and must not look like
@@ -3908,7 +3989,9 @@ export function buildCombat(cdb, ctx, assume = {}) {
       // standing weaponless primaries; that rule stood here until build 25782799's
       // rows refused it (45.0 priced, 37 logged).
       const itemFlats = !mixFlats ? (opts.tickScaling?.itemFlats?.get(prof.id) ?? null) : null;
-      const raw = (itemFlats
+      // The value getStepEffectVal hands the stack rule is this one, before
+      // the ticks multiply it (`stackFlattened`: rounded on build 27062809).
+      const raw = stackFlattened(prof, e, itemFlats
         ? amountOf(e, wpSheet, swing, itemFlats, 1, wpKeep)
         : amountOf(e, wpSheet, swing, mixFlats, itemRatio, wpKeep))
         * (e.hits ?? 1);
@@ -4852,7 +4935,8 @@ export function buildCombat(cdb, ctx, assume = {}) {
     // AMOUNT. The feeding script banks a share of a finished hit as stacks
     // (`addStatus(dmg.target, <status>, dmg.amount * vars.x)`), the status
     // row's `baseVal: 1` Damage effect ticks that count back out
-    // (getStackFactor@21771), and each tick then runs the same two stages
+    // (getStackFactor@21771; build 27062809's getStackFactor@3818 rounds the 1 first, to
+    // itself), and each tick then runs the same two stages
     // any other hit does - under the tick's OWN affinity:
     //
     //   the context bracket  getDamageScale@5238: 1 for Raw, else the
@@ -5332,8 +5416,8 @@ export function buildCombat(cdb, ctx, assume = {}) {
     // hit whose resolved attacker is a Hero (ops 90-92) and is not the target
     // (ops 93-97) - a hero's hit, or its pet's - on every build since the
     // accepted one (ent.Unit.computeDamage@12979 on build 26954612, the same
-    // program). The reference attacker here is a foe, so the 70 every hero
-    // carries is no mitigation.
+    // program). The reference attacker here is a foe, so the Resilience every
+    // hero carries (BaseHero: 70, 90 on build 27062809) is no mitigation.
     const takenPhys = Math.max(1e-6, (1 - phys) * dtm);
     const takenMagic = Math.max(1e-6, (1 - magic) * dtm);
     return {
@@ -6143,7 +6227,18 @@ export function buildCombat(cdb, ctx, assume = {}) {
            '(its statusType, or an ancestor of it through the parent chain, carries the DoT flag) OR ' +
            'carries the ScaleWithStacks effect flag. It is an OR evaluated once, so a status that is ' +
            'both - Daggers_Demondash_Passive_Status is typed Burn AND flagged - is multiplied exactly ' +
-           'once. The count is READ AT EVERY TICK, so the per-tick value snapshots and the multiplier ' +
+           'once. A dynVal effect never reaches it (getStepEffectVal returns that value first). ' +
+           'Build 27062809 changes what is multiplied: its getStackFactor@3818 (ops 17-50) puts the value ' +
+           'through the status\'s instigator\'s flattenAtbScaling first - a ceiling on a hero, a floor on ' +
+           'any other unit, the value as is where there is no instigator - and its getStepEffectVal@3820 ' +
+           'calls it before the spread division (op 147, the division at 149-166), so a spread status ' +
+           'rounds its whole and pays a share of it a tick. Every status the bench prices is the hero\'s, ' +
+           'so it is rounded up: at most a point a stack, more on a small per-tick value than on a large ' +
+           'whole. READ on that build, not measured: no capture is on it yet. ' +
+           (stackRule.read?.from === 'code'
+             ? `This install's ${stackRule.read.at} ${stackRule.flatten ? `rounds it (${stackRule.flatten.hero} on a hero, ${stackRule.flatten.other} on any other unit)${stackRule.beforeSpread ? ', before the spread division' : ', after the spread division'}` : 'multiplies it as is'}. `
+             : `This install's code could not be read (${stackRule.read?.why ?? 'not said'}), so it is multiplied as is, the live branch's rule of November 2026, unconfirmed. `) +
+           'The count is READ AT EVERY TICK, so the per-tick value snapshots and the multiplier ' +
            'does not. The cap comes off getMaxStacks@15831: props.status.maxStacks, DEFAULT 1 rather ' +
            'than unlimited, replaced by any props.rankOverride at or below the applying skill\'s rank. ' +
            'The game also asks the status\'s own script for the cap (getStatusMaxStacks) and the ' +
@@ -6277,7 +6372,8 @@ export function buildCombat(cdb, ctx, assume = {}) {
            'build 26954612, a loop flagged NoSpreadEffects, which pays its amount whole on every tick ' +
            '(SkillStep.isEffectSpreadOverTicks@48550 ops 13-43) - and the ' +
            'game divides it over the ticks: $HSkill.getStepEffectVal@21774 ops 121-138, v / max(1, ' +
-           'step.getExpectedTicks()). That count is the step class\'s own. SkillStep.initTicks@5985 ops ' +
+           'step.getExpectedTicks()) (getStepEffectVal@3820 ops 149-166 on build 27062809, the same division after the ' +
+           'roll and the stack rule). That count is the step class\'s own. SkillStep.initTicks@5985 ops ' +
            '31-35 store floor(duration / tick); AreaStep.getExpectedTicks@6076 answers round(duration / ' +
            'tick) instead, but only for an instantiated area, which only a step of type Area can be ' +
            '(AreaStep.init@48576 ops 0-9, build 26954612). The bench rounded for both, which is a ' +
@@ -7899,7 +7995,9 @@ export function buildCombat(cdb, ctx, assume = {}) {
            'Damage effects on skill types Attack..Attack4 - the combo finisher, weapon skills, class ' +
            'skills and status ticks all roll nothing, which is why the finisher read a constant 133 in ' +
            'game - and the band covers flat plus attribute ($HSkill.getStepEffectVal@21774 adds the ' +
-           'scaling first, ops 117-118, then rolls, getEffectRange and the draw at 147-166). Deterministic mode keeps the mean; --fights N rolls the swings. ' +
+           'scaling first, ops 117-118, then rolls, getEffectRange and the draw at 147-166; on build 27062809 ' +
+           'getStepEffectVal@3820 rolls at 126-145, ahead of the stack rule and the spread division, which takes the same ' +
+           'fraction of a spread value either way). Deterministic mode keeps the mean; --fights N rolls the swings. ' +
            'Measured again 2026-10-13 on build 25782799: Judgement\'s swings in one fixed buff state, priced ' +
            '112.3, logged every integer from 102 to 124 over 64 hits and nothing outside; its finisher 230 ' +
            'every plain time; the sword\'s finisher moved only with its stacks.' },

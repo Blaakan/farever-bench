@@ -37,6 +37,20 @@
 // 1463), on build 26954612 only for an effect of the kind it tests first, a
 // Damage one (L1468-1469).
 //
+// A stacking status's per-stack value is the fifth. $HSkill.getStackFactor
+// multiplies the value of an effect of a running Status that is a DoT, or
+// that carries the ScaleWithStacks flag, by the status's stacks: as is on
+// builds 26297974 and 26954612 (getStackFactor@21965 ops 17-20 on the
+// former, HSkill.hx L131), and on build 27062809 first through its
+// instigator's flattenAtbScaling - a ceiling on a hero
+// (ent.Hero.flattenAtbScaling@13373, Hero.hx L1607), a floor on any other
+// unit (ent.GameObject.flattenAtbScaling@12557, GameObject.hx L659) - and
+// as is only where the status has no instigator (getStackFactor@3818 ops
+// 17-50, HSkill.hx L136). The same build calls it before the spread
+// division where the earlier ones called it last ($HSkill.getStepEffectVal@3820
+// op 147, ahead of ops 149-166), so a spread status's whole is what is
+// rounded there.
+//
 // One parse per hlboot.dat in a process (keyed by its path, size and
 // modification time), and only the facts are kept: an engine built a hundred
 // times in one run reads the file once.
@@ -49,9 +63,12 @@ import { readHlb, fieldsRead, disasm } from './lib/hl.mjs';
 const cache = new Map();
 
 // Every fact this module reads, off one parse of the install's hlboot.dat:
-// {gear, scaling, unitMerge, tooltip}, each {read: true, ...} or {read: false, why}.
+// {gear, scaling, unitMerge, tooltip, stackFactor}, each {read: true, ...} or {read: false, why}.
 function factsOf(game) {
-  const none = (why) => ({ gear: { read: false, why }, scaling: { read: false, why }, unitMerge: { read: false, why }, tooltip: { read: false, why } });
+  const none = (why) => ({
+    gear: { read: false, why }, scaling: { read: false, why }, unitMerge: { read: false, why }, tooltip: { read: false, why },
+    stackFactor: { read: false, why },
+  });
   if (!game) return none('no install directory is known for this data');
   const boot = join(game, 'hlboot.dat');
   if (!existsSync(boot)) return none(`hlboot.dat is not in ${game}`);
@@ -70,6 +87,7 @@ function factsOf(game) {
       scaling: readScaling(code),
       unitMerge: readUnitMerge(code),
       tooltip: readTooltip(code),
+      stackFactor: readStackFactor(code),
     };
   } catch (e) {
     out = none(`hlboot.dat could not be parsed (${e.message})`);
@@ -196,6 +214,100 @@ function readTooltip(code) {
   if (affinityAt < 0) return none(`${name}@${f.findex} reads no effect affinity`);
   if (effectReg != null && kind == null) return none(`${name}@${f.findex} reads the effect kind before the affinity's root and tests it in a shape this reader does not take`);
   return { read: true, damageRatioKind: kind, at: `${name}@${f.findex}` };
+}
+
+// The class a register holds, through a ref, a null or a packed wrapper.
+function objTypeOf(code, tIdx) {
+  let t = code.types?.[tIdx];
+  while (t && (t.kind === 14 || t.kind === 19 || t.kind === 22)) t = code.types[t.type];
+  return t ?? null;
+}
+// A method a class answers to, by name: its own proto or the nearest
+// ancestor's, the override a call on an instance of that class runs.
+function methodOf(code, className, method) {
+  let t = code.types.find((x) => (x.kind === 11 || x.kind === 21) && x.name === className);
+  for (let hops = 0; t && hops < 16; hops++, t = t.super >= 0 ? code.types[t.super] : null) {
+    const p = (t.protos ?? []).find((x) => x.name === method);
+    if (p) return p;
+  }
+  return null;
+}
+// What a flattenAtbScaling body rounds with: 'ceil', 'floor' or 'round' by
+// the one native it calls, or null when it is not that shape.
+function roundingOf(code, findex) {
+  const f = code.byFindex.get(findex);
+  if (!f) return null;
+  const natives = new Map(code.natives.map((n) => [n.findex, `${n.lib}.${n.name}`]));
+  const called = f.ops.filter((o) => /^Call[0-4N]$/.test(o.op)).map((o) => natives.get(o.args[1]) ?? null);
+  if (called.length !== 1) return null;
+  return { 'std.math_ceil': 'ceil', 'std.math_floor': 'floor', 'std.math_round': 'round' }[called[0]] ?? null;
+}
+
+/**
+ * What this install's $HSkill.getStackFactor does to a stacking status's
+ * value before it multiplies it by the stacks, read off its ops (the
+ * function found by its NAME, the method by the name its receiver's class
+ * gives the slot):
+ *
+ *   flatten       false where the value is multiplied as is; true where it
+ *                 goes first through the instigator's flattenAtbScaling
+ *   hero, other   then what that method rounds with on a hero and on any
+ *                 other unit ('ceil', 'floor' or 'round'), each read off the
+ *                 override the class answers to
+ *   beforeSpread  whether $HSkill.getStepEffectVal calls getStackFactor
+ *                 before its spread division (the last getExpectedTicks
+ *                 call), so that a spread status's whole is what is rounded
+ *   at            the functions, name@findex on this build
+ */
+function readStackFactor(code) {
+  const none = (why) => ({ read: false, why });
+  const name = '$HSkill.getStackFactor';
+  const f = code.functions.find((x) => code.nameOf(x.findex) === name);
+  if (!f) return none(`the compiled code holds no function named ${name}`);
+  if (!fieldsRead(code, f.findex).has('stacks')) return none(`${name}@${f.findex} reads no stacks`);
+  const slotName = (o) => {
+    for (let t = objTypeOf(code, f.regs[o.extra[0]]), hops = 0; t && hops < 16; hops++, t = t.super >= 0 ? code.types[t.super] : null) {
+      const p = (t.protos ?? []).find((x) => x.pindex === o.args[1]);
+      if (p) return p.name;
+    }
+    return null;
+  };
+  const flatten = f.ops.some((o) => o.op === 'CallMethod' && slotName(o) === 'flattenAtbScaling');
+  const valName = '$HSkill.getStepEffectVal';
+  const v = code.functions.find((x) => code.nameOf(x.findex) === valName);
+  if (!v) return none(`the compiled code holds no function named ${valName}`);
+  const callAt = v.ops.findIndex((o) => /^Call[0-4N]$/.test(o.op) && o.args[1] === f.findex);
+  if (callAt < 0) return none(`${valName}@${v.findex} does not call ${name}@${f.findex}`);
+  let ticksAt = -1;
+  v.ops.forEach((o, i) => {
+    if (o.op !== 'CallMethod') return;
+    for (let t = objTypeOf(code, v.regs[o.extra[0]]), hops = 0; t && hops < 16; hops++, t = t.super >= 0 ? code.types[t.super] : null) {
+      const p = (t.protos ?? []).find((x) => x.pindex === o.args[1]);
+      if (p) { if (p.name === 'getExpectedTicks') ticksAt = i; break; }
+    }
+  });
+  const at = `${name}@${f.findex}, called at op ${callAt} of ${valName}@${v.findex}`;
+  if (!flatten) return { read: true, flatten: false, hero: null, other: null, beforeSpread: callAt < ticksAt, at };
+  const heroM = methodOf(code, 'ent.Hero', 'flattenAtbScaling');
+  const otherM = methodOf(code, 'ent.GameObject', 'flattenAtbScaling');
+  if (!heroM || !otherM) return none(`${name}@${f.findex} calls flattenAtbScaling, and ent.Hero or ent.GameObject answers to no method of that name`);
+  const hero = roundingOf(code, heroM.findex), other = roundingOf(code, otherM.findex);
+  if (!hero || !other) return none(`${name}@${f.findex} calls flattenAtbScaling, and ${code.nameOf(hero ? otherM.findex : heroM.findex)} is not one call to a rounding native`);
+  return {
+    read: true, flatten: true, hero, other, beforeSpread: callAt < ticksAt,
+    at: `${at}; ${code.nameOf(heroM.findex)}@${heroM.findex} (${hero}), ${code.nameOf(otherM.findex)}@${otherM.findex} (${other})`,
+  };
+}
+
+/**
+ * What this install's getStackFactor does to a stacking status's value
+ * before the stack multiply (see `readStackFactor`).
+ *
+ * @param game  the install directory (cdb.meta.game), or null
+ * @returns {read: true, flatten, hero, other, beforeSpread, at} | {read: false, why}
+ */
+export function stackFactorCodeFacts(game) {
+  return factsOf(game).stackFactor;
 }
 
 /**

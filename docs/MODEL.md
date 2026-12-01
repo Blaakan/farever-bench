@@ -1461,6 +1461,18 @@ Throughput is not a steady state any more. `sim.mjs` plays out a fight of
   It is an **OR evaluated once**: `Daggers_Demondash_Passive_Status` is typed
   `Burn` *and* flagged, and is multiplied exactly once.
 
+  Build 27062809 rounds the value before the multiply. Its
+  `getStackFactor@3818` (ops 17-50) puts it through the status's
+  **instigator's** `flattenAtbScaling` — a ceiling on a hero
+  (`ent.Hero.flattenAtbScaling@13373`), a floor on any other unit
+  (`ent.GameObject.flattenAtbScaling@12557`), the value as is where there is
+  no instigator — and its `getStepEffectVal@3820` calls it **before** the
+  spread division (op 147; the division at ops 149-166), so a spread status
+  rounds its whole and pays a share of the rounded whole each tick. Every
+  status the bench prices is the hero's own, so it is rounded up. Which rule
+  an install runs is read off its bytecode (`codefacts.mjs`), never its
+  build number; builds 26297974 and 26954612 multiply the value as is.
+
   The count is read **at every tick**, so the per-tick value snapshots at
   application and the multiplier does not.
 

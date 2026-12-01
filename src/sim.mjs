@@ -4872,7 +4872,10 @@ function runFight(spec) {
           // `Status.stacks` at every tick, downstream of everything else the
           // value went through - so the per-tick amount is the snapshot times
           // however many stacks are on the target RIGHT NOW. The value snapshots;
-          // the multiplier does not.
+          // the multiplier does not. (Build 27062809's getStackFactor@3818 rounds the value
+          // before the multiply and runs before the spread division, which only
+          // divides the product: the rounding is in the priced tick, damage.mjs
+          // `stackFlattened`, and the count is still a factor of it.)
           const k = d.scaleByStacks ? st.stacks : 1;
           // The count-scaled companion rider (Gash): +x per OTHER status the
           // owner has on the wearer AT TICK TIME. The count is this fight's

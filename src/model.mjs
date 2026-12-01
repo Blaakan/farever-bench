@@ -53,7 +53,7 @@
 //      stats: they are the stored layer, not the sheet.
 // ---------------------------------------------------------------------------
 
-import { gearCodeFacts, scalingCodeFacts, unitMergeCodeFacts, tooltipCodeFacts } from './codefacts.mjs';
+import { gearCodeFacts, scalingCodeFacts, unitMergeCodeFacts, tooltipCodeFacts, stackFactorCodeFacts } from './codefacts.mjs';
 
 export const STAT_GROUPS = ['primary', 'vitality', 'armor', 'ratings'];
 
@@ -213,7 +213,9 @@ function buildAffixRules(cdb) {
   /** Fold one multiplicative value into whatever is already there. */
   // MRatio and MRatioMin are TWO channels, not one fold: atbValModMul@4874
   // ops 36-46 aggregate kind 2 (product, from 1) and kind 3 (min, from 1)
-  // separately and MULTIPLY the two results. One order-dependent accumulator
+  // separately and MULTIPLY the two results (atbValModMul@12900 ops 16-21 on
+  // build 27062809, which hands getAfxVal the attribute alone as its
+  // context). One order-dependent accumulator
   // gets a mixed chain wrong - MRatio 1.2 then MRatioMin 0.5 is 0.6 in the
   // game and was 0.5 here. Every MRatioMin row today targets MoveSpeedFactor,
   // which nothing scores, so the pair costs nothing and is ready the day the
@@ -345,6 +347,24 @@ function tooltipRatioOf(cdb) {
   return { kind, read: { from: 'code', at: code.at } };
 }
 
+// What this install's getStackFactor does to a stacking status's value before
+// the stack multiply (codefacts.mjs `readStackFactor`): `flatten` null where
+// it multiplies the value as is (builds 26297974 and 26954612), else how the
+// instigator's flattenAtbScaling rounds it - `hero` on a hero, `other` on any
+// other unit (27062809: a ceiling and a floor) - and `beforeSpread`, whether
+// that runs before the spread division. Where the code cannot be read, the
+// live branch's rule of November 2026 (build 26297974), the plain product,
+// stands, said to be one.
+function stackFlattenOf(cdb) {
+  const code = stackFactorCodeFacts(cdb.meta?.game ?? null);
+  if (!code.read) return { flatten: null, beforeSpread: false, read: { from: 'data', why: code.why } };
+  return {
+    flatten: code.flatten ? { hero: code.hero, other: code.other } : null,
+    beforeSpread: code.beforeSpread,
+    read: { from: 'code', at: code.at },
+  };
+}
+
 // Constants that are null on a build where the rule they carry does not run.
 const MAY_BE_NULL = new Set(['biAptitudesScale']);
 
@@ -369,6 +389,9 @@ export function loadConstants(cdb) {
     // on (tooltipRatioOf): both read off the install's code.
     unitMerge: unitMergeOf(cdb),
     tooltipDamageRatio: tooltipRatioOf(cdb),
+    // ...and what getStackFactor does to a stacking status's value before
+    // the stack multiply (stackFlattenOf), read off the install's code too.
+    stackFlatten: stackFlattenOf(cdb),
     resistFormula: cdb.constantFloats('ResistanceScalableReductionFormula'),
     gearUpgradeILevelBonus: cdb.constant('Item_GearUpgradeILevelBonus'),
     flawlessILevelBonus: cdb.constant('Item_FlawlessILevelBonus'),

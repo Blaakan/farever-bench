@@ -191,7 +191,9 @@ export function loadCdb({ game, quiet = false } = {}) {
 //   Gift of Critical Chance.
 //
 //   The automatic references are $DataCache.initSkills@21115 (ops 120-243,
-//   with its closure fn@21319; ops 116-239 on build 26297974): walking the
+//   with its closure fn@21319; ops 116-239 on build 26297974, 228-352 of
+//   $DataCache.initSkills@3346 on 27062809, after a first pass that files
+//   the status types): walking the
 //   sheet in order, a row's first reference - texts.refs ref, ref2, ref3 when
 //   `ref` resolves, then each step's props.status.ref - is ITS automatic
 //   reference; and a row that names none takes the first row that names IT.
