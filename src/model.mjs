@@ -53,7 +53,7 @@
 //      stats: they are the stored layer, not the sheet.
 // ---------------------------------------------------------------------------
 
-import { gearCodeFacts, scalingCodeFacts } from './codefacts.mjs';
+import { gearCodeFacts, scalingCodeFacts, unitMergeCodeFacts } from './codefacts.mjs';
 
 export const STAT_GROUPS = ['primary', 'vitality', 'armor', 'ratings'];
 
@@ -320,6 +320,17 @@ function itemShareOf(cdb) {
   return { weaponTypes: ['MainhandWeapon'], wholeTypes: ['GearTrinket'], unheld: 'sheet', read: { from: 'data', why: code.why } };
 }
 
+// What the unit merge does with a modifier-only stub's levelMultiplier on
+// this install (codefacts.mjs `readUnitMerge`): 'fill' takes the stub's
+// only where the parent's row has none, 'replace' lets the stub's win. Where
+// the code cannot be read, the live branch's rule of November 2026 (build
+// 26297974), 'fill', stands, said to be one.
+function unitMergeOf(cdb) {
+  const code = unitMergeCodeFacts(cdb.meta?.game ?? null);
+  if (code.read) return { stubLevelMultiplier: code.stubLevelMultiplier, read: { from: 'code', at: code.at } };
+  return { stubLevelMultiplier: 'fill', read: { from: 'data', why: code.why } };
+}
+
 // Constants that are null on a build where the rule they carry does not run.
 const MAY_BE_NULL = new Set(['biAptitudesScale']);
 
@@ -339,6 +350,9 @@ export function loadConstants(cdb) {
     ...biAptitudesOf(cdb),
     // Which item types a skill's scaling shares with, and how (itemShareOf).
     itemShare: itemShareOf(cdb),
+    // How a unit's modifier-only stat stub merges its levelMultiplier
+    // (unitMergeOf), read off the install's code.
+    unitMerge: unitMergeOf(cdb),
     resistFormula: cdb.constantFloats('ResistanceScalableReductionFormula'),
     gearUpgradeILevelBonus: cdb.constant('Item_GearUpgradeILevelBonus'),
     flawlessILevelBonus: cdb.constant('Item_FlawlessILevelBonus'),

@@ -24,6 +24,13 @@
 // attributes at the whole ratio (L226, L246-248), where 26297974's reads the
 // sheet's own WeaponPower stat (L244-250).
 //
+// The unit merge is the third. $DataCache.initUnits merges a unit's stat
+// rows with its parents' through a closure, and where the child's row is a
+// modifier-only stub it takes the parent's row and multiplies the
+// multipliers. Build 26297974's closure then fills the copy's levelMultiplier
+// from the stub only where the parent's is null (DataCache.hx L347-348);
+// build 26954612's lets the stub's own replace it (L361-362).
+//
 // One parse per hlboot.dat in a process (keyed by its path, size and
 // modification time), and only the facts are kept: an engine built a hundred
 // times in one run reads the file once.
@@ -36,9 +43,9 @@ import { readHlb, fieldsRead, disasm } from './lib/hl.mjs';
 const cache = new Map();
 
 // Every fact this module reads, off one parse of the install's hlboot.dat:
-// {gear, scaling}, each {read: true, ...} or {read: false, why}.
+// {gear, scaling, unitMerge}, each {read: true, ...} or {read: false, why}.
 function factsOf(game) {
-  const none = (why) => ({ gear: { read: false, why }, scaling: { read: false, why } });
+  const none = (why) => ({ gear: { read: false, why }, scaling: { read: false, why }, unitMerge: { read: false, why } });
   if (!game) return none('no install directory is known for this data');
   const boot = join(game, 'hlboot.dat');
   if (!existsSync(boot)) return none(`hlboot.dat is not in ${game}`);
@@ -55,6 +62,7 @@ function factsOf(game) {
         ? { read: true, biAptitudes: fieldsRead(code, fn.findex).has('GearStats_BiAptitudesScale'), at: `$HItem.computeAtbScaling@${fn.findex}` }
         : { read: false, why: 'the compiled code holds no function named $HItem.computeAtbScaling' },
       scaling: readScaling(code),
+      unitMerge: readUnitMerge(code),
     };
   } catch (e) {
     out = none(`hlboot.dat could not be parsed (${e.message})`);
@@ -109,6 +117,51 @@ function readScaling(code) {
   const wholeTypes = tested.filter((t) => t.at > ratioAt && (flatAt < 0 || t.at < flatAt)).map((t) => t.type);
   if (!weaponTypes.length) return none(`${name}@${f.findex} tests no item type ahead of its weapon ratio`);
   return { read: true, weaponTypes, wholeTypes, unheld: asksActive ? 'activeWeapon' : 'sheet', at: `${name}@${f.findex}` };
+}
+
+/**
+ * How this install's $DataCache.initUnits merges a modifier-only stub's
+ * levelMultiplier, read off the merge closure it builds (the function found
+ * by its NAME, the closure by the one closure op in it):
+ *
+ *   stubLevelMultiplier  'fill' where the closure tests the COPY's
+ *                        levelMultiplier first and takes the stub's only
+ *                        where it is null; 'replace' where it reads the
+ *                        stub's first and writes it whenever it is set
+ *   at                   the function and its closure, on this build
+ *
+ * The branch is the one that writes the copy's multiplier (the product of
+ * the two); the first levelMultiplier read after that write is the test.
+ */
+function readUnitMerge(code) {
+  const none = (why) => ({ read: false, why });
+  const name = '$DataCache.initUnits';
+  const f = code.functions.find((x) => code.nameOf(x.findex) === name);
+  if (!f) return none(`the compiled code holds no function named ${name}`);
+  const closures = f.ops.filter((o) => o.op === 'InstanceClosure' || o.op === 'StaticClosure');
+  if (closures.length !== 1) return none(`${name}@${f.findex} builds ${closures.length} closures, not the one merge closure`);
+  const fi = closures[0].args[1];
+  let copy = null, rule = null;
+  for (const line of disasm(code, fi).split('\n')) {
+    const m = /^\s*\d+: (.*?)(?: ;|$)/.exec(line);
+    if (!m) continue;
+    let g;
+    if (copy == null && (g = /^r(\d+)\.multiplier = r\d+$/.exec(m[1]))) copy = g[1];
+    else if (copy != null && (g = /^r\d+ = r(\d+)\.levelMultiplier$/.exec(m[1]))) { rule = g[1] === copy ? 'fill' : 'replace'; break; }
+  }
+  if (!rule) return none(`the merge closure fn@${fi} of ${name}@${f.findex} writes no multiplier followed by a levelMultiplier read`);
+  return { read: true, stubLevelMultiplier: rule, at: `${name}@${f.findex}, closure fn@${fi}` };
+}
+
+/**
+ * What the unit merge's compiled closure does with a stub's levelMultiplier
+ * on this install (see `readUnitMerge`).
+ *
+ * @param game  the install directory (cdb.meta.game), or null
+ * @returns {read: true, stubLevelMultiplier: 'fill' | 'replace', at} | {read: false, why}
+ */
+export function unitMergeCodeFacts(game) {
+  return factsOf(game).unitMerge;
 }
 
 /**

@@ -2557,6 +2557,16 @@ export function buildCombat(cdb, ctx, assume = {}) {
   //   levelScaling, no specScaling - -> drop the stub, take the parent's
   //                                   row, and MULTIPLY the two
   //                                   multipliers together             (ops 163-204)
+  //                                   - the copy's levelMultiplier is
+  //                                   filled from the stub only where
+  //                                   the parent's is null (fn@19874
+  //                                   ops 198-203, and so on build
+  //                                   26297974); on build
+  //                                   26954612 the stub's replaces it
+  //                                   ($DataCache.initUnits@3338's
+  //                                   closure fn@3337 ops 197-200), the
+  //                                   rule read off each install's code
+  //                                   (ctx.consts.unitMerge)
   //   otherwise                    -> the child's row stands, except
   //                                   that a null multiplier or
   //                                   levelMultiplier is filled from
@@ -2610,7 +2620,8 @@ export function buildCombat(cdb, ctx, assume = {}) {
         if (isModifierOnly(existing)) {
           const copy = { ...ps };
           copy.multiplier = (ps.multiplier ?? 1) * (existing.multiplier ?? 1);
-          if (copy.levelMultiplier == null && existing.levelMultiplier != null) {
+          if (existing.levelMultiplier != null
+            && (copy.levelMultiplier == null || ctx.consts.unitMerge?.stubLevelMultiplier === 'replace')) {
             copy.levelMultiplier = existing.levelMultiplier;
           }
           out[at] = copy;

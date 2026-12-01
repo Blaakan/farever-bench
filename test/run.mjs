@@ -1362,6 +1362,45 @@ if (on) await (async () => { try {
     Math.abs(without.ehpPhysical - 1000 / (1 - without.physReduction)) < 1e-6, `${without.ehpPhysical} vs ${1000 / (1 - without.physReduction)}`);
 } catch (e) { crashed(e); } })();
 
+// --- a stub's levelMultiplier is the install's ------------------------------------
+// $DataCache.initUnits merges a unit's stat rows with its parents' through a
+// closure; where the child's row is a modifier-only stub it takes the parent's
+// row and multiplies the multipliers. Build 26297974's closure fills the
+// copy's levelMultiplier from the stub only where the parent's is null (as
+// the accepted fn@19874 ops 198-203 did); build 26954612's lets the stub's
+// replace it ($DataCache.initUnits@3338's closure fn@3337 ops 197-200).
+// D_Base_Elite's Vitality stub (9 to 30 by level) over D_Base's row, which
+// carries BaseMob's (1.1 to 2.5), is the row it decides on 26954612. Read per
+// install (codefacts.mjs); the damage model reads levelMultiplier on armour
+// rows only, and no armour stub carries one on either build.
+group('a unit stub\'s levelMultiplier merges as the install\'s initUnits closure says: filled where the parent has none, or the stub\'s');
+if (on) await (async () => { try {
+  const eng = createEngine({ quiet: true });
+  const rule = eng.ctx.consts.unitMerge;
+  const PTR_26954612 = '6799fd02f38e2d2f5bb82097f16c00e74f46d19c2e91d2293c4c0ec84b4582fa';
+  const PUBLIC_26297974 = '5133f32393ca94ba401e0396fc067eff5a6d2a63e16b66c5bf8658c75ab8fa3c';
+  ok('the rule is read off this install\'s code', rule?.read?.from === 'code' && /^\$DataCache\.initUnits@\d+, closure fn@\d+$/.test(rule.read.at), JSON.stringify(rule));
+  if (eng.cdb.meta.bootSha === PTR_26954612) ok('build 26954612 lets the stub\'s replace it', rule.stubLevelMultiplier === 'replace', JSON.stringify(rule));
+  if (eng.cdb.meta.bootSha === PUBLIC_26297974) ok('build 26297974 fills it only where the parent has none', rule.stubLevelMultiplier === 'fill', JSON.stringify(rule));
+  // Every unit whose own row of an attribute is a stub carrying a
+  // levelMultiplier, over a parent whose merged row carries one too.
+  const isStub = (r) => r.value == null && (r.levelScaling ?? []).length === 0 && r.specScaling == null;
+  let seen = 0;
+  for (const u of eng.cdb.lines('unit')) {
+    for (const s of (u.stats ?? []).filter((r) => r.heroic == null && r.levelMultiplier != null && isStub(r))) {
+      const parent = (u.inherit ?? []).filter((i) => i?.ref && !i.textOnly)
+        .map((i) => eng.combat.unitStats(i.ref).find((p) => p.attribute === s.attribute)).find(Boolean);
+      if (!parent?.levelMultiplier) continue;
+      seen++;
+      const got = eng.combat.unitStats(u.id).find((p) => p.attribute === s.attribute)?.levelMultiplier;
+      const want = rule.stubLevelMultiplier === 'replace' ? s.levelMultiplier : parent.levelMultiplier;
+      ok(`${u.id}'s ${s.attribute} takes the ${rule.stubLevelMultiplier === 'replace' ? 'stub\'s' : 'parent\'s'} levelMultiplier`,
+        JSON.stringify(got) === JSON.stringify(want), JSON.stringify(got));
+    }
+  }
+  if (eng.cdb.meta.bootSha === PTR_26954612) ok('build 26954612 has such a row (D_Base_Elite\'s Vitality)', seen > 0, String(seen));
+} catch (e) { crashed(e); } })();
+
 // --- a loop that pays whole on every tick ---------------------------------------
 // Build 26954612 adds NoSpreadEffects to skill@steps@props@loop.flags, and
 // st.skill.SkillStep.isEffectSpreadOverTicks@48550 ops 13-43 return false for
