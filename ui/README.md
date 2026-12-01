@@ -78,21 +78,31 @@ survive. Run it with `--setup` to pick a different install.
 
 ## Releasing
 
-`.github/workflows/release.yml` is run by hand from the Actions tab with
-`bump: patch|minor|major|none` (`none` cuts the version the manifests already
-carry), optional `notes`, and `unverified`. It runs `tools/release.mjs`, which
-moves both package.json files in lockstep, writes the version's CHANGELOG
-entry (the hand-written `## [Unreleased]` section when it has text, else the
-commits since the last tag) and builds the zip that carries `bench ui` and the
-CLI; the workflow then builds the portable exe, tags the version and publishes
-the release with the exe and the zip, and a second job adds the Linux
-AppImage. Building needs only Node and npm — never the game — which is why no
-runner can run the suite: it reads your own install. So `tools/release.mjs`
-refuses a tree the suite never passed on (`model/suite-pass.json`, which a
-full green run writes and which is committed with the tree it passed on);
-`node tools/release.mjs --check` says whether this tree may be released, and
-why. `unverified` releases anyway, and says so in the release notes and, when
-the version moves, in the changelog entry it writes (`none` writes no entry).
+The recipe, step by step, is the last step of
+[docs/PATCH-DAY.md](../docs/PATCH-DAY.md#7-release). In short: a release is
+cut from the Actions tab, from `master`, and the usual way is a version
+commit made by hand - both `package.json` files, the package's own two
+entries in `ui/package-lock.json`, the README's sample header line, and
+`## [Unreleased]` renamed to the version's heading in `CHANGELOG.md` - pushed
+without tags, then `.github/workflows/release.yml` run with `bump: none`,
+which cuts the version the manifests already carry and takes its notes from
+that changelog section.
+
+`bump: patch|minor|major` raises the version in the workflow instead:
+`tools/release.mjs` moves both package.json files in lockstep, writes the
+version's CHANGELOG entry (the hand-written `## [Unreleased]` text, moved
+under the new heading, else the commits since the last tag) and builds the
+zip that carries `bench ui` and the CLI. Either way the workflow builds the
+portable exe, tags the version and publishes the release with the exe and the
+zip, and a second job adds the Linux AppImage. Building needs only Node and
+npm — never the game — which is why no runner can run the suite: it reads
+your own install. So `tools/release.mjs` refuses a tree the suite never
+passed on (`model/suite-pass.json`, which a full green run writes and which
+is committed with the tree it passed on), and a model accepted with
+`--preview`; `node tools/release.mjs --check` says whether this tree may be
+released, and why. `unverified` releases a tree no stamp vouches for, and
+says so in the release notes and, when the version moves, in the changelog
+entry it writes (`none` writes no entry); it never releases a preview.
 
 ## Layout
 

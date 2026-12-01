@@ -961,7 +961,12 @@ off), `pinned.infusions` (the slots whose infusion was held),
 so `--build` and `/api/import` hold them again rather than searching them),
 `infusionSearch: { offered, stat }` (what the search could hand out and the
 roll policy; the CLI reads both back as defaults) and `infusions` (the
-engine's `{ sets, pieces }` for the build).
+engine's `{ sets, pieces }` for the build). Two more say what the search
+left out, in the CLI's order, and are empty where no search ran:
+`withheldSigils` (`[{ id, name, why }]`: the Demon sigils withheld from a
+socket it searched, each one's node in a tree the client shuts) and
+`talentTreesNotEntered` (`[{ index, root, name, status, why }]`: the talent
+trees it did not enter for their root's release gate).
 
 ## POST /api/import
 

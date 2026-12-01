@@ -1,7 +1,17 @@
 # ---------------------------------------------------------------------------
 # Release: check what can be checked, bump, build all three downloads, publish.
 #
-# Run it from the Actions tab (workflow_dispatch) and pick patch/minor/major.
+# Run it from the Actions tab (workflow_dispatch), on `master`. The usual
+# recipe is docs/PATCH-DAY.md's last step: a version commit made by hand
+# (both package.json files, the package's own two entries in
+# ui/package-lock.json, the README's sample header line, and `## [Unreleased]`
+# renamed to `## [x.y.z] - date` in CHANGELOG.md), pushed without tags, then
+# this workflow with `bump: none`, which cuts the version the manifests
+# already carry and takes the release notes from that changelog section.
+# `patch`/`minor`/`major` raise the version here instead, moving the
+# Unreleased text under the new heading; they leave the README's sample line
+# as it was. A model accepted with `--preview` is never released.
+#
 # It releases the branch it was dispatched FROM - `github.ref_name` - because
 # this repo works on `master` while pull requests target `main`, and a workflow
 # that hard-codes either one silently releases the wrong tree.
