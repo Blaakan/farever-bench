@@ -5296,11 +5296,15 @@ export function buildCombat(cdb, ctx, assume = {}) {
     });
     const phys = red('Armor', null, []);
     const magic = red('MagicArmor', null, ['MagicReduction']);
-    // Resilience multiplies what a hero takes from anyone but themselves -
-    // computeDamage@4920 ops 88-115 - and it was missing here.
-    const resil = 1 - (sheet.get('Resilience') ?? 0) / 100;
-    const takenPhys = Math.max(1e-6, (1 - phys) * dtm * resil);
-    const takenMagic = Math.max(1e-6, (1 - magic) * dtm * resil);
+    // Resilience does NOT cut what a hero takes from a foe:
+    // computeDamage@4920 ops 88-115 apply the target's Resilience only to a
+    // hit whose resolved attacker is a Hero (ops 90-92) and is not the target
+    // (ops 93-97) - a hero's hit, or its pet's - on every build since the
+    // accepted one (ent.Unit.computeDamage@12979 on build 26954612, the same
+    // program). The reference attacker here is a foe, so the 70 every hero
+    // carries is no mitigation.
+    const takenPhys = Math.max(1e-6, (1 - phys) * dtm);
+    const takenMagic = Math.max(1e-6, (1 - magic) * dtm);
     return {
       maxHealth: hp,
       physReduction: phys,

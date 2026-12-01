@@ -1340,6 +1340,28 @@ function ratingsOf(sheet) {
     .filter((r) => (sheet.get(r) ?? 0) > 0);
 }
 
+// --- what a hero takes from a foe ----------------------------------------------
+// Unit.computeDamage (ent.Unit.computeDamage@12979 ops 88-115 on build
+// 26954612, the accepted build's program op for op) cuts a hit by the
+// TARGET's Resilience only when the hit's resolved attacker is a Hero (ops
+// 90-92) and is not the target (ops 93-97): a hero's hit, or its pet's. A
+// foe's hit on a hero takes no Resilience, so the 70 every hero carries
+// (BaseHero) is no mitigation in the survivability view; it read as 0.3 of
+// everything taken there.
+group('the survivability view takes no Resilience off what a hero takes from a foe');
+if (on) await (async () => { try {
+  const eng = createEngine({ quiet: true });
+  const base = new Map([['MaxHealth', 1000], ['Armor', 40], ['MagicArmor', 25], ['DamageTakenModifier', 100]]);
+  const tgt = { level: 25 };
+  const without = eng.combat.survivability(base, tgt, 0.5);
+  const withRes = eng.combat.survivability(new Map([...base, ['Resilience', 70]]), tgt, 0.5);
+  ok('a sheet with Resilience 70 has the same effective health as one without',
+    withRes.ehp === without.ehp && withRes.ehpPhysical === without.ehpPhysical && withRes.ehpMagical === without.ehpMagical,
+    `${withRes.ehp} vs ${without.ehp}`);
+  ok('...which is health over what armour and the damage-taken modifier let through',
+    Math.abs(without.ehpPhysical - 1000 / (1 - without.physReduction)) < 1e-6, `${without.ehpPhysical} vs ${1000 / (1 - without.physReduction)}`);
+} catch (e) { crashed(e); } })();
+
 // --- rarity ----------------------------------------------------------------
 group('drop rarity');
 if (on) await (async () => { try {
@@ -24972,9 +24994,10 @@ if (on) await (async () => { try {
 } catch (e) { crashed(e); } })();
 
 // --- dmgMult riders sum, they do not compound --------------------------------
-// `computeDamage@4920` (Unit.hx:2000-2031) op 8 runs the hooks, op 14 seeds
-// `modMult` from `hitData.dmgMult` - one scalar that starts at 1 and that every
-// rider only ever `+=`s - and op 165 applies it once. The model multiplied a
+// `computeDamage@4920` op 5 runs the hooks, op 11 seeds `modMult` from
+// `hitData.dmgMult` - one scalar that starts at 1 and that every rider only
+// ever `+=`s - and ops 134-147 apply it once (ops 8, 14 and 165,
+// Unit.hx:2000-2031, on the 2026-08-11 build). The model multiplied a
 // line at a time: runeDamage, then damageByAffinity, then the basic-attack
 // proc. The v2 capture's one deterministic double-rider hit (Rage Strike 352
 // under Berserk AND Domination) fits 1 + 0.20 + 0.25 = 1.45 to -0.23%, where

@@ -836,7 +836,7 @@ one reader, typed gates and a target that can refuse - see
 hooks, op 11 seeds `modMult` from `hitData.dmgMult` — one scalar that starts at
 1 and that every rider only ever `+=`s — and ops 134-147 apply it once. (On
 the 2026-08-11 build the same three were read at ops 8, 14 and 165,
-`Unit.hx:2000-2031`; the function is 148 ops long now.) The model multiplied
+`Unit.hx:2000-2031`; the function is 149 ops long now, ops 0-148.) The model multiplied
 a line at a time: `runeDamage`, then `damageByAffinity`, then the basic-attack
 proc. Two +20% riders read ×1.44 where the game gives ×1.40.
 
