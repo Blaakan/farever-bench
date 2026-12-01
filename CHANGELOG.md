@@ -36,7 +36,57 @@ where a cast was cut short, which unit a press was made at, when the hero
 died - and pooled over the owner's six saved windows of build 26954612 the
 per-hit error went from 4.00% to 3.33% (`bench verify` prints each window's).
 
+The bench also reads build 27062809, the test branch's "Major Update
+Playable Preview" of 2026-12-01. Its talent, item and level numbers are its
+data's, read as they are. Every rule its code changed is read off that
+build's own code, so the live build prices as it did. Every function the
+bench cites that the preview changed or added is re-read, on the record, so
+the day it goes live `bench update` owes no re-read before it accepts it.
+None of it is measured yet: no fight has been logged on that build.
+
 ### Changed
+
+- **A stacking status's value is rounded where the build rounds it.** On
+  27062809 `getStackFactor` passes a status's value through its
+  instigator's `flattenAtbScaling` before the stack multiply and before the
+  spread division: up on the hero's own statuses, down on another unit's
+  (the Spark Golem's Spark Burn). Gash's ticks read 0.19% higher, and
+  Energy Accumulation strikes 10, 20, 30 a stack.
+- **A charge is spent whatever reset landed before its spend**, where the
+  build tests its flag only off the server's branch, as 27062809 does. So
+  Nova of Absolution hands back no Judgment whose own release enters
+  Ascendancy there, while an entry made by Crusader still does. That is a
+  reading of the code, not a measurement: the server's half is not shipped.
+- **Slam, on 27062809, rolls on a weapon skill's hits as well as a base
+  attack's**, never on a damage-over-time tick. Its third stack is spent on
+  its Empowered Slam strike (always critical, +0.5 damage), which replaces
+  the area row the build removed.
+- **Ascendancy's nodes, on 27062809.** Divine Aura's +5 to both masteries
+  stands exactly while the state does; it was also counted as a buff of
+  its own for the whole fight. Luminescent Cleave's chain reaches one more
+  target. Luminous Path hands back Radiant Verdict. Supremacy's debuff
+  ignores Armor on every hit while it stands, behind a melee main hand, and
+  MagicArmor on the chain's hits behind a ranged one; before, it was a flat
+  10-15% Armor ignore all fight.
+- **A buff put on you from a hook the fight never raises is refused, named
+  by the hook**: a foe dying (`onKill`, and `onKillParticipation` on
+  27062809) or you being hit. Anesthesia's +50 FervorRating, Stone of
+  Resist's armour, and the move speed of Lost Relic Found and Energizing
+  Weapon each stood for the whole fight. This holds on every build.
+- **The new trinkets and the Snowball enchant are priced.** Snowball plays
+  its Proc on every 4th weapon, class or signature use. Energized Talon
+  stacks only on a movement press. Ice Cream Cone stacks on the first hits
+  of a press, and its line says it is priced as never hit, a ceiling.
+  `Scepter_Storm`'s passive is read off its new `onInflictHitNewTarget` hook.
+- **World loot's level band, on 27062809**, is read off
+  `$HItem.getWorldLoot`, since the constant that held it is gone. A row
+  stands from its own level to the level below the next row of its kind. That
+  the server hands it the level uncapped is inferred, and the audit says so.
+- On 27062809 a stat's sources add up in a new place (`ent.AffixManager`) by
+  the same rule, so no number moves. The talent points are checked in a new
+  place by the same rules. A weapon bought from a vendor arrives at its shop
+  line's level, 35, whatever its row's level, and the Blade of the Four Winds
+  dummy session is written against the build as it is.
 
 - **A citation is found by its function's name, and held to the body the
   fingerprint recorded.** The number written beside it is only a hint, so
