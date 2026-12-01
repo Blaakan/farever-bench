@@ -3315,7 +3315,11 @@ export function buildSkillPlan(cdb, ctx, cat, combat, { classSkillSlots = CLASS_
   //                and the named skill's use, with the counter at its cap,
   //                consumes it and starts a skill of its own (Slam,
   //                Warrior_Talent_Slam.onSkillProc@40212: hasStatusMaxStacked, tryConsumeStatus,
-  //                startSkill).
+  //                startSkill). On build 27062809 the roll takes a weapon
+  //                skill's damage instances too (Warrior_Talent_Slam.onInflictDamage@40228, build 27062809, ops 14-21),
+  //                and the spend plays a step of the node's own instead of
+  //                starting a row (Warrior_Talent_Slam.onSkillProc@40229, build 27062809, ops 39-53) - the proc block
+  //                in `selfWindowOf` reads both.
   //   companions   a status held while it stands and the main hand is of an
   //                item type (Warrior_Talent_Two_Handed_Master.onRegUpdate@40225: `isType(
   //                ItemType.THWeapon) && hasStatus(...)` -> setStatus), whose
@@ -3742,29 +3746,59 @@ export function buildSkillPlan(cdb, ctx, cat, combat, { classSkillSlots = CLASS_
         const m = p ? new RegExp(`^if\\(${p}\\.kind==Skill\\.(\\w+)&&hasStatus\\(owner,Skill\\.${status}\\)&&checkProba\\(vars\\.(\\w+)\\)\\)\\{addAtb\\(owner,Attribute\\.(\\w+),vars\\.(\\w+)\\);\\}$`).exec(f.body) : null;
         if (m && v[m[2]] > 0 && v[m[4]] > 0) gains.push({ from: tid, fromName: nameOfRow(tid), atb: m[3], amount: v[m[4]], on: 'status', status: m[1], chance: v[m[2]], addAtb: true });
       }
-      // The proc on base-attack damage, and its spend.
+      // The proc on base-attack damage (and on weapon-skill damage, where the
+      // script says so), and its spend. Two shapes of Slam, both read:
+      //
+      //   build 26954612  `if (dmg.skill.isBaseAttack() && hasStatus(owner, <it>)) { ...roll... }`,
+      //                   the spend `startSkill(Skill.<a row of its own>)`
+      //                   (Warrior_Talent_Slam_SmashAoe, a 6 s ground);
+      //   build 27062809  `if (dmg.isDoT || dmg.skillId == kind) return;
+      //                   if ((dmg.skill.isBaseAttack() || dmg.isWeaponSkill) && hasStatus(owner, <it>)) { ...roll... }`
+      //                   (Warrior_Talent_Slam.onInflictDamage@40228: ops 0-13 the way out -
+      //                   $HSkill.isDoT@3871 on the hit's skill's row, the
+      //                   statusType DoT flag, then the hit's skill's kind
+      //                   against the talent's own; ops 14-21
+      //                   BaseSkill.isBaseAttack@12052 or BaseSkill.isWeaponSkill@12060;
+      //                   ops 22-33 hasStatus; the roll and its two calls at
+      //                   ops 34-83 as before), the spend `playStep(Steps.<a
+      //                   step of its own>, null, owner.position)`
+      //                   (Warrior_Talent_Slam.onSkillProc@40229 ops 39-53:
+      //                   EmpoweredSlam, an Area step at the hero; the row
+      //                   Warrior_Talent_Slam_SmashAoe is gone).
+      //
+      // The way out takes nothing from what the roll is on: a base attack's
+      // or a weapon skill's row carries no statusType, so none is a DoT, and
+      // Slam's own hits (its kind) are none of them either way. A spend that
+      // is a step of the talent's own row is a hit of that row: what a held
+      // companion writes on the row's hits (`skillId == Skill.<the row>`:
+      // Two-handed Master's crit damage) rides it too (sim.mjs).
       {
         const f = compactFn(c, 'onInflictDamage');
         const p = f?.param;
-        const m = p ? new RegExp(`^if\\(${p}\\.skill\\.isBaseAttack\\(\\)&&hasStatus\\(owner,Skill\\.${status}\\)\\)\\{var(\\w+)=vars\\.(\\w+);`
-          + 'var(\\w+)=getStatus\\(owner,Skill\\.(\\w+)\\);if\\(\\3!=null\\)\\1\\+=\\3\\.vars\\.(\\w+);'
-          + `if\\(checkProba\\(\\1\\)\\)\\{playStep\\(Steps\\.(\\w+),${p}\\.target\\);addStatus\\(owner,Skill\\.(\\w+)\\);\\}\\}$`).exec(f.body) : null;
+        const m = p ? new RegExp(`^(?<out>if\\(${p}\\.isDoT\\|\\|${p}\\.skillId==(?:kind|skill\\.kind)\\)\\{?return;\\}?)?`
+          + `if\\((?<on>${p}\\.skill\\.isBaseAttack\\(\\)|\\(${p}\\.skill\\.isBaseAttack\\(\\)\\|\\|${p}\\.isWeaponSkill\\))&&hasStatus\\(owner,Skill\\.${status}\\)\\)\\{var(?<ch>\\w+)=vars\\.(?<var>\\w+);`
+          + 'var(?<cm>\\w+)=getStatus\\(owner,Skill\\.(?<plus>\\w+)\\);if\\(\\k<cm>!=null\\)\\k<ch>\\+=\\k<cm>\\.vars\\.(?<plusVar>\\w+);'
+          + `if\\(checkProba\\(\\k<ch>\\)\\)\\{playStep\\(Steps\\.(?<step>\\w+),${p}\\.target\\);addStatus\\(owner,Skill\\.(?<stack>\\w+)\\);\\}\\}$`).exec(f.body)?.groups : null;
         const sp = compactFn(c, 'onSkillProc');
-        const sm = m && sp ? new RegExp(`^if\\(${sp.param}\\.skillId==Skill\\.(\\w+)\\)\\{if\\(hasStatusMaxStacked\\(owner,Skill\\.${m[7]}\\)\\)\\{`
-          + `owner\\.tryConsumeStatus\\(Skill\\.${m[7]},owner\\);startSkill\\(Skill\\.(\\w+)\\);\\}\\}$`).exec(sp.body) : null;
+        const sm = m && sp ? new RegExp(`^if\\(${sp.param}\\.skillId==Skill\\.(?<skill>\\w+)\\)\\{if\\(hasStatusMaxStacked\\(owner,Skill\\.${m.stack}\\)\\)\\{`
+          + `owner\\.tryConsumeStatus\\(Skill\\.${m.stack},owner\\);(?:startSkill\\(Skill\\.(?<row>\\w+)\\)|playStep\\(Steps\\.(?<step>\\w+),null,owner\\.position\\));\\}\\}$`).exec(sp.body)?.groups : null;
         const prof = m ? combat.profile(tid, pts) : null;
-        const step = prof ? (prof.scripted ?? []).find((st) => st.stepId === m[6]) : null;
-        const base = m ? v[m[2]] : null;
+        const step = prof ? (prof.scripted ?? []).find((st) => st.stepId === m.step) : null;
+        const base = m ? v[m.var] : null;
         if (m && step && (step.effects ?? []).some((e) => e.kind === 'Damage') && typeof base === 'number' && base > 0) {
-          const cap = maxStacksOf(m[7], pts);
-          const spendProf = sm ? combat.profile(sm[2], pts) : null;
+          const cap = maxStacksOf(m.stack, pts);
+          const ownStep = sm?.step ? (prof.scripted ?? []).find((st) => st.stepId === sm.step) : null;
+          const spendProf = sm?.row ? combat.profile(sm.row, pts) : ownStep ? riderProf(prof, ownStep) : null;
           proc = {
             from: tid, fromName: nameOfRow(tid), prof: riderProf(prof, step), chance: base,
+            // What it rolls on: every damage instance of a base attack, and
+            // of a weapon skill where the script asks for those too.
+            weaponSkills: /isWeaponSkill/.test(m.on),
             // The companion whose vars add to the roll, by its own var name.
-            plusFrom: m[4], plusVar: m[5],
-            stack: { status: m[7], name: nameOfRow(m[7]), cap: Number.isFinite(cap) ? cap : null, duration: lifeOf(m[7]) },
+            plusFrom: m.plus, plusVar: m.plusVar,
+            stack: { status: m.stack, name: nameOfRow(m.stack), cap: Number.isFinite(cap) ? cap : null, duration: lifeOf(m.stack) },
             spend: sm && spendProf?.effects?.some((e) => e.kind === 'Damage')
-              ? { skill: sm[1], skillName: nameOfRow(sm[1]), prof: spendProf } : null,
+              ? { skill: sm.skill, skillName: nameOfRow(sm.skill), prof: spendProf, ...(ownStep ? { step: sm.step } : {}) } : null,
             ...(sm ? {} : { spendUnread: true }),
           };
         }
@@ -4085,8 +4119,9 @@ export function buildSkillPlan(cdb, ctx, cat, combat, { classSkillSlots = CLASS_
       }
       if (w.proc && mine(w.proc)) {
         const p = w.proc;
-        labels.push(`${p.fromName} on ${pct(p.chance)} of base-attack hits while ${w.name}, its ${p.stack.cap}th ${p.stack.name} stack`
-          + (p.spend ? ` an area on the next ${p.spend.skillName}` : ' spent on nothing this reader takes'));
+        labels.push(`${p.fromName} on ${pct(p.chance)} of base-attack${p.weaponSkills ? ' and weapon-skill' : ''} hits while ${w.name}, its ${p.stack.cap}th ${p.stack.name} stack`
+          + (p.spend ? (p.spend.step ? ` its own ${p.spend.step} strike on the next ${p.spend.skillName}` : ` an area on the next ${p.spend.skillName}`)
+            : ' spent on nothing this reader takes'));
       }
       for (const c of w.companions.filter(mine)) {
         if (c.best) {
@@ -4736,7 +4771,11 @@ export function buildSkillPlan(cdb, ctx, cat, combat, { classSkillSlots = CLASS_
         for (const pid of wornCache.owned) {
           if (typeOf(pid) !== 'WeaponPassive') continue;
           const src = liveScript(skills.get(pid)?.script ?? '');
-          const ob = hookBody(src, 'onInflictHit');
+          // (Build 27062809 moved Power-driven Current's block to
+          // onInflictHitNewTarget - raised once per cast and target, on its
+          // first hit there, BaseSkill.onHit - so it lays on what each
+          // weapon-skill cast first strikes; the mark is laid all the same.)
+          const ob = hookBody(src, 'onInflictHit') || hookBody(src, 'onInflictHitNewTarget');
           const al = new Map([...src.matchAll(new RegExp(SKILL_ALIAS.source, 'g'))].map((x) => [x[1], x[2]]));
           if (!/^\s*if\s*\(\s*\w+\.isWeaponSkill\b/.test(ob)) continue;
           for (const am of ob.matchAll(/addStatus\s*\(\s*\w+\.target\s*,\s*(?:Skill\.)?(\w+)\b/g)) {
@@ -6706,6 +6745,9 @@ export function buildSkillPlan(cdb, ctx, cat, combat, { classSkillSlots = CLASS_
       // target's Magic reduction at 120.2; the reduction left out, 160.
       if (!talentModifiers(id, nodeRank).some((m) => m.field === 'armorIgnore' || m.field === 'magicArmorIgnore')) {
         for (const ai of combat.profile(id, nodeRank, runes)?.armorIgnores ?? []) {
+          // (...behind the main hand's kind where the guard asks it -
+          // Supremacy's ranged clause, build 27062809: `wield`.)
+          if (ai.wield && (ai.wield === 'ranged') !== wield.ranged) continue;
           if (ai.skill && ai.skill !== id) armorIgnores.push({ ...ai, from: id, name: nodeName });
         }
       }
@@ -6886,6 +6928,9 @@ export function buildSkillPlan(cdb, ctx, cat, combat, { classSkillSlots = CLASS_
     // Ascendant Blame, against the -8% Armor and +4% the rows write.
     for (const [tid, nodeRank] of Object.entries(loadout.talents ?? {})) {
       for (const hr of hitRidersOf(tid, nodeRank)) {
+        // (A lay behind the main hand's kind - Supremacy's melee debuff - is
+        // the build's only where its main hand is of that kind.)
+        if (hr.wield && (hr.wield === 'ranged') !== wield.ranged) continue;
         const lines = triggered.filter((x) => String(x.prof.id).split('#')[0] === hr.on);
         if (!lines.length) continue;
         if (hr.kind === 'lay') {
@@ -9276,7 +9321,12 @@ export function buildSkillPlan(cdb, ctx, cat, combat, { classSkillSlots = CLASS_
           const layer = stId && ownSource && onceACast && !open && conds.every(known)
             ? [...seen].find((sid) => {
               if (sid === hostId) return false;
-              const ob = hookBody(liveScript(skills.get(sid)?.script ?? ''), 'onInflictHit');
+              // (onInflictHit, or build 27062809's onInflictHitNewTarget: the
+              // first hit of a cast on a target. A cast's later hits there
+              // consume nothing either way - the mark is then its own - so it
+              // is one consumption a cast.)
+              const sSrc = liveScript(skills.get(sid)?.script ?? '');
+              const ob = hookBody(sSrc, 'onInflictHit') || hookBody(sSrc, 'onInflictHitNewTarget');
               const oa = aliasesOf(liveScript(skills.get(sid)?.script ?? ''));
               const is = (n) => (oa.get(n) ?? n) === stId;
               const cm = /consumeStatus\s*\(\s*(\w+)\.target\s*,\s*(?:Skill\.)?(\w+)\s*\)/.exec(ob);
@@ -10420,6 +10470,8 @@ export function buildSkillPlan(cdb, ctx, cat, combat, { classSkillSlots = CLASS_
     if (selfWindow?.proc) {
       accountedLate.add(selfWindow.proc.prof.id);
       accountedLate.add(selfWindow.proc.from);
+      // (...and a spend that is a step of the proc's own row.)
+      if (selfWindow.proc.spend?.step) accountedLate.add(selfWindow.proc.spend.prof.id);
     }
     // What a node of the window writes that the fight does not take is said,
     // the node's other clauses priced: a held companion's rider in a shape
@@ -10607,7 +10659,19 @@ export function buildSkillPlan(cdb, ctx, cat, combat, { classSkillSlots = CLASS_
   // `proj.skillContext.projectiles.length <= 1` - the last bolt of the four
   // - so once per cast. How many projectiles a cast has left is read only in
   // that spelling; any other count stays a refusal.
-  const RIDER_HOOKS = /^on(InflictHit|InflictDamage|InflictDamageEval|InflictStatusEval|Damage|DamageEval|FirstHit|Hit|Start|CastEnd|AreaElapsed|StartConduit|Proc|ProjectileEnd)$/;
+  //
+  // `onInflictHitNewTarget` is a hit of the owner's, raised once per cast and
+  // target, on the cast's first hit there (BaseSkill.onHit ops 18-78, the
+  // dose gate's hook in sim.mjs) - so, against the one target this fight has,
+  // once per cast that lands a hit, and the events its guard names are the
+  // cast's (`hit.isWeaponSkill`: every weapon skill pressed). Not per hit:
+  // `swingHookPerHit` takes only onInflictHit and onInflictDamage. Power-driven
+  // Current moved its block there on build 27062809
+  // (script.skills.Scepter_Storm_Passive.onInflictHitNewTarget@39744, build 27062809: the same
+  // 76 ops its onInflictHit had on build 26954612), and was refused as an
+  // event this fight does not produce. No other row plays a step from it on
+  // build 26297974 or 26954612.
+  const RIDER_HOOKS = /^on(InflictHit|InflictHitNewTarget|InflictDamage|InflictDamageEval|InflictStatusEval|Damage|DamageEval|FirstHit|Hit|Start|CastEnd|AreaElapsed|StartConduit|Proc|ProjectileEnd)$/;
   const OWN_CAST_HOOKS = /^on(Damage|DamageEval|FirstHit|Hit|Start|CastEnd|AreaElapsed|StartConduit|Proc|ProjectileEnd)$/;
 
   // A STEP NOTHING PLAYS. An `on: Code` step runs when a script calls
@@ -14508,6 +14572,22 @@ export function buildSkillPlan(cdb, ctx, cat, combat, { classSkillSlots = CLASS_
           onTarget.push({ ...entry, scriptTaken: v });
           continue;
         }
+        // ...and its armour twin: a status with no affixes whose script's one
+        // statement is `dmg.armorIgnore += vars.X` (or magicArmorIgnore) in
+        // onReceiveDamageEval, with no guard - every hit its wearer takes,
+        // from anyone, ignores X of that armour (getAffinityDamageReduction
+        // multiplies the pool by 1 - clamp(ignore, 0, 1); damage.mjs
+        // `targetState` adds it to the hit's ignore). Supremacy's debuff is
+        // the row, on build 27062809 alone
+        // (Priest_Talent_Supremacy_Status.onReceiveDamageEval@40545, build 27062809, ops 1-11),
+        // its X its instigator's rank's (0.10, 0.15 from rank 2).
+        const ign = /^\s*(\w+)\.(armorIgnore|magicArmorIgnore)\s*\+=\s*vars\.([A-Za-z0-9_]+)\s*;\s*$/.exec(recvBody);
+        const iv = ign ? (sp?.vars ?? stRow?.vars)?.[ign[3]] : null;
+        if (ign && !affixes.length && wearer === 'Target' && typeof iv === 'number' && iv > 0
+          && !/function\s+(?!onReceiveDamageEval\b)on\w+/.test(liveScript(stRow?.script ?? ''))) {
+          onTarget.push({ ...entry, scriptIgnore: { field: ign[2], root: ign[2] === 'armorIgnore' ? 'Physical' : 'Magic', amount: iv } });
+          continue;
+        }
       }
       // A status the TARGET wears whose own script cuts what its wearer
       // DEALS - `onInflictDamageEval(dmg) { dmg.dmgMult -= ... }` on a status
@@ -14608,6 +14688,16 @@ export function buildSkillPlan(cdb, ctx, cat, combat, { classSkillSlots = CLASS_
         });
         continue;
       }
+      // A buff a state's AURA lays on you (`companionsOf`, how 'aura') is that
+      // state's companion, which the fight holds with the state (engine.mjs) -
+      // not a buff of its own on every cast, which a node is never pressed
+      // for and which the walk then held for the whole fight. Divine Aura on
+      // build 27062809 is the case: its aura is played from onReceiveStatus on
+      // the state's entry (script.skills.Priest_Talent_DivineAura.onReceiveStatus@40592,
+      // build 27062809, ops 0-21: the state's kind, stopAreas, playStep of its Aura step)
+      // and stopped at its end, a hook this reader takes as an applier; on
+      // build 26954612 it was played from the Eval hook, which it does not.
+      if (wearer === 'Self' && isBuff && companionsOf(skillId, rank).some((c) => c.how === 'aura' && c.status === statusId)) continue;
       // A status the ENEMY wears is a debuff on them, not a stat on you. Merging
       // it into your own sheet would credit you with their armour reduction.
       if (wearer === 'Self' && isBuff) self.push(entry);
@@ -16149,7 +16239,16 @@ export function buildSkillPlan(cdb, ctx, cat, combat, { classSkillSlots = CLASS_
     // It is credited at full uptime. The applier is a physical critical strike
     // and the debuff lasts fifteen seconds, so on any build that crits at all
     // it is up essentially always; that is an assumption and it is in the audit.
+    //
+    // NOT a debuff the talent lays on ANOTHER ROW'S hits (`hitRidersOf`: a
+    // lay behind `dmg.skillId == Skill.X`). The fight lays that one where X's
+    // line fires, at X's rate, for its own life (the triggered riders'
+    // `lays`), and full uptime would hand it to every build whether X plays or
+    // not. Supremacy's debuff on build 27062809 is the case: laid by Luminescent
+    // Cleave's chain hits with a melee main hand alone, 4 s a time.
+    const laidOnRows = new Set(hitRidersOf(skillId, rank).filter((h) => h.kind === 'lay').map((h) => h.status));
     for (const statusId of statusesOf(skillId, { rank }).all) {
+      if (laidOnRows.has(statusId)) continue;
       const st = skills.get(statusId);
       if (!st?.script) continue;
       const sbody = liveScript(st.script);
@@ -18601,8 +18700,15 @@ export function buildSkillPlan(cdb, ctx, cat, combat, { classSkillSlots = CLASS_
    *       t seconds off every weapon skill each time X deals damage (Swift
    *       Justice; the owner of a status worn by the hero is the hero).
    *
+   * The lay may also ask the main hand: `&& [!]ownerHero.isRanged()`, compiled
+   * as Hero.getMoveSet()'s props.range (Priest_Talent_Supremacy.onInflictDamage@40543,
+   * build 27062809, ops 6-19) - what `wieldOf` reads - so the entry says
+   * `wield: 'ranged' | 'melee'` and the caller holds it to the build's main
+   * hand (Supremacy's debuff, laid on Luminescent Cleave's hits with a melee
+   * one, on build 27062809).
+   *
    * Returns [{ from, on: X, kind: 'lay' | 'weapon-cooldown', hook, status,
-   * chance, seconds }]. Any other guard or statement is not read.
+   * chance, seconds, wield }]. Any other guard or statement is not read.
    */
   function hitRidersOf(skillId, rank = 1) {
     const s = skills.get(skillId);
@@ -18616,12 +18722,13 @@ export function buildSkillPlan(cdb, ctx, cat, combat, { classSkillSlots = CLASS_
       if (!fn?.params[0]) continue;
       const p = fn.params[0];
       const t = fn.text.replace(/\s+/g, '');
-      const lay = new RegExp(`^if\\(${p}\\.skillId==((?:Skill\\.)?\\w+)(?:&&checkProba\\(vars\\.(\\w+)\\))?\\)\\{?addStatus\\(${p}\\.target,((?:Skill\\.)?\\w+)\\);\\}?$`).exec(t);
+      const lay = new RegExp(`^if\\(${p}\\.skillId==((?:Skill\\.)?\\w+)(?:&&checkProba\\(vars\\.(\\w+)\\))?(?:&&(!?)ownerHero\\.isRanged\\(\\))?\\)\\{?addStatus\\(${p}\\.target,((?:Skill\\.)?\\w+)\\);\\}?$`).exec(t);
       if (lay) {
-        const on = stateNamed(alias, lay[1]), status = stateNamed(alias, lay[3]);
+        const on = stateNamed(alias, lay[1]), status = stateNamed(alias, lay[4]);
         const chance = lay[2] ? vars[lay[2]] : 1;
+        const wield = lay[3] == null ? null : lay[3] === '!' ? 'melee' : 'ranged';
         if (on && status && typeof chance === 'number' && chance > 0 && chance <= 1) {
-          out.push({ from: skillId, on, kind: 'lay', hook, status, chance, seconds: null });
+          out.push({ from: skillId, on, kind: 'lay', hook, status, chance, seconds: null, wield });
         }
         continue;
       }
@@ -18716,11 +18823,18 @@ export function buildSkillPlan(cdb, ctx, cat, combat, { classSkillSlots = CLASS_
     const t = fn.text.replace(/\s+/g, '');
     const vars = varsOf(skillId, rank) ?? s.vars ?? {};
     const alias = stateAlias(body);
-    const val = (x) => { const m = /^vars\.(\w+)$/.exec(x ?? ''); return m ? vars[m[1]] : Number(x); };
+    // A var, a number, or a var and a whole number added to it: build
+    // 27062809's chain is cut to `vars.var1 + 1` (Priest_Talent_LuminescentCleave's
+    // script; the text now counts the enemy hit apart from "up to var1 other
+    // nearby enemies"), build 26954612's to `vars.var1`.
+    const val = (x) => {
+      const m = /^vars\.(\w+)(?:\+(\d+))?$/.exec(x ?? '');
+      return m ? (typeof vars[m[1]] === 'number' ? vars[m[1]] + Number(m[2] ?? 0) : null) : Number(x);
+    };
     const ev = new RegExp(`if\\(${p}\\.skillId==skill\\.kind\\|\\|${p}\\.isDoT\\|\\|\\(!${p}\\.isFinalCombo&&!${p}\\.isBaseAttack\\)\\)\\{?return;\\}?`);
     const up = /if\(!hasStatus\(owner,((?:Skill\.)?\w+)\)\)\{?return;\}?/.exec(t);
     const share = new RegExp(`setDynVal\\((\\d+),${p}\\.amount\\*vars\\.(\\w+)\\);`).exec(t);
-    const ch = new RegExp(`chainStep\\(Steps\\.(\\w+),\\w+,${p}\\.targetUnit,[^,]+,(vars\\.\\w+|[\\d.]+),(vars\\.\\w+|[\\d.]+)[,)]`).exec(t);
+    const ch = new RegExp(`chainStep\\(Steps\\.(\\w+),\\w+,${p}\\.targetUnit,[^,]+,(vars\\.\\w+|[\\d.]+),(vars\\.\\w+(?:\\+\\d+)?|[\\d.]+)[,)]`).exec(t);
     const state = up ? stateNamed(alias, up[1]) : null;
     if (!ev.test(t) || !state || !share || !ch) return null;
     // The base attack's roll, if the row reads another node's chance.

@@ -2667,15 +2667,25 @@ if (on) await (async () => { try {
   const code = readHlb(findBoot([]));
   const listing = (name) => { const f = [...code.fnNames].find(([, n]) => n === name)?.[0]; return f != null ? disasm(code, f) : ''; };
   const proc = listing('ent.hero.PriestComponent.divineInterventionProc');
+  // (The hook's slot is the script prototype's: proto100 on build 26954612,
+  // proto101 on build 27062809, which added a hook ahead of it - one slot,
+  // raised at both sites.)
+  const procProtos = [...proc.matchAll(/\.proto(\d+)\(/g)].map((m) => m[1]);
   ok('a release skips a prayer in cooldown and raises one hook per prayer it starts, on every skill and status of the hero',
-    /Skill\.isInCooldown@/.test(proc) && /BaseSkill\.rpcStart@/.test(proc) && (proc.match(/\.proto100\(/g) ?? []).length === 2, proc.slice(0, 400));
+    /Skill\.isInCooldown@/.test(proc) && /BaseSkill\.rpcStart@/.test(proc) && procProtos.length === 2 && new Set(procProtos).size === 1, proc.slice(0, 400));
   ok('"main weapon skill" is a skill of the item in weapon1', /get_weapon1@/.test(listing('script.SkillScript.isMainWeaponSkill')));
   // The Eval hook of a status received takes the application before its
   // stacks land - one script refuses an application there - so Divine Aura's
-  // hasStatus(the state) in it holds only when the state already stood.
+  // hasStatus(the state) in it holds only when the state already stood. On
+  // build 27062809 Divine Aura plays its aura from onReceiveStatus instead,
+  // which takes the status received (after it landed) - after stopping the
+  // aura it had out (stopAreas, then playStep).
+  const auraEval = /function\s+onReceiveStatusEval\b/.test(cdb.byId('skill').get('Priest_Talent_DivineAura')?.script ?? '');
   ok('onReceiveStatusEval takes the application\'s context, which a script can refuse before the stacks land',
-    /st\.StatusApplyContext/.test(listing('script.skills.Priest_Talent_DivineAura.onReceiveStatusEval'))
-      && /\.stackAmount = r\d+/.test(listing('script.skills.Mokshi_ChrysalisStatus.onReceiveStatusEval')));
+    /\.stackAmount = r\d+/.test(listing('script.skills.Mokshi_ChrysalisStatus.onReceiveStatusEval'))
+      && (auraEval ? /st\.StatusApplyContext/.test(listing('script.skills.Priest_Talent_DivineAura.onReceiveStatusEval'))
+        : /\(script\.skills\.Priest_Talent_DivineAura, st\.skill\.Status\) -> void/.test(listing('script.skills.Priest_Talent_DivineAura.onReceiveStatus'))
+          && /stopAreas@\d+[\s\S]*SkillScript\.playStep@/.test(listing('script.skills.Priest_Talent_DivineAura.onReceiveStatus'))));
   // chainStep plays its step first on the unit it is passed as `from`, then
   // takes it out of the list: a chain from the enemy a hit landed on hits it.
   const chainFn = listing('script.SkillScript.chainStep');
@@ -2744,18 +2754,31 @@ if (on) await (async () => { try {
   // Divine Aura is laid from the Eval hook behind hasStatus(the state): only
   // by an application that finds the state standing. The count enters it
   // fresh (it removes it first), so with the root alone it is never laid.
-  ok('Divine Aura\'s aura is read as laid in the Eval hook behind the state', eng.plan.companionsOf(ids.aura, 1).find((c) => c.how === 'aura')?.evalGated === true);
+  // On build 27062809 it is laid from onReceiveStatus, after the state lands,
+  // on every application - fresh or not - and taken down when it ends: so it
+  // stands exactly while the state does, the root alone puts it up, and its
+  // line says nothing of "laid only when".
+  const auraC = eng.plan.companionsOf(ids.aura, 1).find((c) => c.how === 'aura');
+  ok('Divine Aura\'s aura is read in the hook its script plays it from: behind the state in the Eval hook, or on the state received',
+    auraEval ? auraC?.evalGated === true : auraC?.evalGated === false && auraC.hook === 'onReceiveStatus', JSON.stringify(auraC));
   const aura = P({ [root]: 1, [ids.aura]: 1 });
   const auraGap = (e) => e.throughput.unmodelled.find((u) => u.id === ids.aura && u.kind === 'off in this build');
-  ok('...so with the root alone it is worth nothing, on no sheet, and said',
-    aura.throughput.dps === rooted.throughput.dps && ['PhysicalMastery', 'MagicMastery'].every((a) => aura.sheet.get(a) === rooted.sheet.get(a))
-      && /only when .* is added while it already stands/.test(auraGap(aura)?.why ?? ''),
-    `${rooted.throughput.dps.toFixed(2)} -> ${aura.throughput.dps.toFixed(2)}; ${auraGap(aura)?.why}`);
+  if (auraEval) {
+    ok('...so with the root alone it is worth nothing, on no sheet, and said',
+      aura.throughput.dps === rooted.throughput.dps && ['PhysicalMastery', 'MagicMastery'].every((a) => aura.sheet.get(a) === rooted.sheet.get(a))
+        && /only when .* is added while it already stands/.test(auraGap(aura)?.why ?? ''),
+      `${rooted.throughput.dps.toFixed(2)} -> ${aura.throughput.dps.toFixed(2)}; ${auraGap(aura)?.why}`);
+  } else {
+    ok('...so with the root alone it stands with the state: worth damage, on no sheet before the fight, and not said to be off',
+      aura.throughput.dps > rooted.throughput.dps && ['PhysicalMastery', 'MagicMastery'].every((a) => aura.sheet.get(a) === rooted.sheet.get(a)) && !auraGap(aura),
+      `${rooted.throughput.dps.toFixed(2)} -> ${aura.throughput.dps.toFixed(2)}; ${auraGap(aura)?.why}`);
+  }
   const crusAura = P({ [root]: 1, [ids.crusader]: 1, [ids.aura]: 1 });
   ok('...and with Ascendant Crusader, which can add it to a state that stands, it is not said to be off', !auraGap(crusAura),
     JSON.stringify(crusAura.throughput.unmodelled.filter((u) => u.id === ids.aura)));
-  ok('...and its line says when it is laid', /laid only when .* is added while it already stands/.test(eng.talents.readableValue(ids.aura, 1, { have: new Set([root, ids.aura]) }).kind),
-    eng.talents.readableValue(ids.aura, 1, { have: new Set([root, ids.aura]) }).kind);
+  const auraKind = eng.talents.readableValue(ids.aura, 1, { have: new Set([root, ids.aura]) }).kind;
+  ok('...and its line says when it is laid', auraEval ? /laid only when .* is added while it already stands/.test(auraKind)
+    : /while Ascendancy stands/.test(auraKind) && !/laid only when/.test(auraKind), auraKind);
   const awaken = eng.plan.companionsOf(ids.awaken, 2)[0];
   ok('Awaken Mind\'s Cooldown Reduction is its rank\'s row of the status it switches on', awaken.affixes.length === 1
     && awaken.affixes[0].target.attribute === 'CooldownReduction'
@@ -2772,12 +2795,27 @@ if (on) await (async () => { try {
     .reduce((s, a) => s + (e.throughput.lines.find((x) => x.id === a.prof.id)?.casts ?? 0), 0);
   ok('Transcendance hands the main hand\'s weapon skills back on each entry', mainCasts(main) > mainCasts(rooted), `${mainCasts(rooted)} -> ${mainCasts(main)}`);
   // A reset of one named skill this build does not press (Luminous Path's
-  // Faithful Winds, on this rig) is worth nothing, and said - not silently.
-  const pathId = tree.nodes.find((n) => eng.plan.gainRidersOf(n.skill).resets.some((r) => r.target && !rooted.rotation.active.some((a) => a.prof.id === r.target)))?.skill;
+  // Faithful Winds, on this rig, on build 26954612) is worth nothing, and said
+  // - not silently. On build 27062809 Luminous Path resets Radiant Verdict
+  // instead, which the rig presses: there it hands that skill back on each
+  // entry, as Nova of Absolution does Judgment.
+  const resetNode = (pressed) => tree.nodes.find((n) => eng.plan.gainRidersOf(n.skill).resets
+    .some((r) => r.target && TYPES[skills.get(r.target)?.type] !== 'SignatureSkill' && rooted.rotation.active.some((a) => a.prof.id === r.target) === pressed))?.skill;
+  const pathId = resetNode(false);
   const path = pathId ? P({ [root]: 1, [pathId]: 1 }) : null;
-  ok('a reset whose skill the build does not press is worth nothing, and said', !!path && path.throughput.dps === rooted.throughput.dps
-    && path.throughput.unmodelled.some((u) => u.id === pathId && u.kind === 'off in this build' && /this build presses no /.test(u.why)),
-    JSON.stringify(path?.throughput.unmodelled.filter((u) => u.id === pathId)));
+  if (pathId || !resetNode(true)) {
+    ok('a reset whose skill the build does not press is worth nothing, and said', !!path && path.throughput.dps === rooted.throughput.dps
+      && path.throughput.unmodelled.some((u) => u.id === pathId && u.kind === 'off in this build' && /this build presses no /.test(u.why)),
+      JSON.stringify(path?.throughput.unmodelled.filter((u) => u.id === pathId)));
+  } else {
+    const pressedId = resetNode(true);
+    const target = eng.plan.gainRidersOf(pressedId).resets.find((r) => r.target)?.target;
+    const casts = (e) => e.throughput.lines.find((x) => x.id === target)?.casts ?? 0;
+    const pressedPath = P({ [root]: 1, [pressedId]: 1 });
+    ok('a reset of a named skill the build presses hands it back on each entry: more of its casts, not said to be off',
+      casts(pressedPath) > casts(rooted) && !pressedPath.throughput.unmodelled.some((u) => u.id === pressedId && u.kind === 'off in this build'),
+      `${target}: ${casts(rooted)} -> ${casts(pressedPath)}`);
+  }
 
   const und = P({ [root]: 1, [ids.undying]: 2 });
   ok('Undying Will lengthens the state by its rank\'s time a finisher while it stands',
@@ -2844,9 +2882,14 @@ if (on) await (async () => { try {
   // (The chain is played now - see the group on the chain a finisher's hit
   // sets off - and its node is priced, with its reach and its share.)
   const chainV = eng.talents.readableValue(ids.chain, 1, { have: new Set([root, ids.chain]) });
+  // (The count is the script's: `vars.var1` on build 26954612, two more than
+  // the enemy hit; `vars.var1 + 1` on build 27062809, three more.)
+  const chainRead = eng.plan.swingChainOf(ids.chain, 1, {});
   ok('the chain is priced as what it is: a share of the finisher\'s hit while the state stands, on the enemy it hit and the ones in its reach',
-    chainV.readable && !chainV.said && /80% of each hit of your combo finisher while Ascendancy stands, as a Magic hit on the enemy hit and up to 2 more within 15/.test(chainV.kind),
-    JSON.stringify({ kind: chainV.kind, said: chainV.said }));
+    chainV.readable && !chainV.said && !!chainRead
+      && new RegExp(`80% of each hit of your combo finisher while Ascendancy stands, as a Magic hit on the enemy hit and up to ${chainRead.count - 1} more within ${chainRead.range}`).test(chainV.kind)
+      && chainRead.count === skills.get(ids.chain).vars.var1 + (/vars\.var1\s*\+\s*1\b/.test(skills.get(ids.chain).script) ? 1 : 0),
+    JSON.stringify({ kind: chainV.kind, said: chainV.said, count: chainRead?.count }));
   const unnamed = tree.nodes.filter((n) => !eng.talents.readableValue(n.skill, 1, { have: new Set([root, n.skill]) }).readable && !said(n.skill));
   ok('every node of the tree is priced or named', unnamed.length === 0, unnamed.map((n) => n.name).join(', '));
 
@@ -2884,8 +2927,11 @@ if (on) await (async () => { try {
   const lc = skills.get(LC), ra = skills.get(RA);
   const raAt2 = (ra.props?.rankOverride ?? []).find((o) => o.minRank === 2)?.vars?.chance;
   const held = eng.plan.swingChainOf(LC, 1, { [RA]: 2 });
+  // (The count is `vars.var1` on build 26954612 and `vars.var1 + 1` on build
+  // 27062809, as the script writes it.)
+  const countAdd = Number(/chainStep\s*\([^;]*vars\.var1\s*\+\s*(\d+)\s*,/.exec(lc.script ?? '')?.[1] ?? 0);
   ok('read: the share and the reach are the row\'s vars, the state is the one its guard names, and a base attack\'s chance is Radiant Annihilation\'s at its rank',
-    held?.share === lc.vars.damage && held.count === lc.vars.var1 && held.range === lc.vars.range
+    held?.share === lc.vars.damage && held.count === lc.vars.var1 + countAdd && held.range === lc.vars.range
       && held.while === 'Priest_Talent_Ascendancy_Status' && held.combo === 1 && held.attack === raAt2 && held.by === RA
       && held.stepId === 'Lightchain' && held.affinity === 'Magic', JSON.stringify(held));
   ok('...its rank-1 chance at rank 1, and none where Radiant Annihilation is not held',
@@ -3141,6 +3187,57 @@ if (on) await (async () => { try {
   const blame = P({ Priest_Talent_Ascendancy: 1, [LC]: 1, [BL]: 1 });
   ok('Ascendant Blame rides the chain\'s line at its roll, and is not said', rule(blame, `${LC}#Lightchain`)?.lays?.[0]?.trigger?.chance === skills.get(BL).vars.chance
     && !blame.throughput.unmodelled.some((u) => u.id === BL), JSON.stringify(rule(blame, `${LC}#Lightchain`)?.lays?.map((d) => d.trigger)));
+} catch (e) { crashed(e); } })();
+
+// Supremacy on build 27062809 asks the main hand. With a melee one, each hit of
+// Luminescent Cleave's chain lays its debuff (Priest_Talent_Supremacy_Status, 4 s),
+// whose own script makes every hit its wearer takes ignore a share of its
+// Armor; with a ranged one, the chain's own hits ignore a share of the
+// target's MagicArmor. Neither is a modifier on every hit for the whole fight
+// (the debuff reader's full uptime), and each half is the build's only with
+// the main hand it names (skills.mjs `hitRidersOf` and damage.mjs
+// `armourIgnoresOf`, `wield`; `targetState`, `scriptIgnore`).
+group('Supremacy reads by the main hand: a debuff Luminescent Cleave\'s hits lay with a melee one, its Armor ignored on every hit it takes, and MagicArmor ignored on the chain\'s hits with a ranged one');
+if (on) await (async () => { try {
+  const eng = createEngine({ quiet: true });
+  const skills = eng.cdb.byId('skill');
+  const SUP = 'Priest_Talent_Supremacy', LC = 'Priest_Talent_LuminescentCleave', ROOT = 'Priest_Talent_Ascendancy', ST = 'Priest_Talent_Supremacy_Status';
+  if (!skills.has(ST)) {
+    ok('(this build has no Supremacy debuff, and its talent lays none)', !eng.plan.hitRidersOf(SUP, 2).some((h) => h.kind === 'lay'));
+    return;
+  }
+  const at = (id, rank, key) => { let v = { ...(skills.get(id).vars ?? {}) }; for (const o of skills.get(id).props?.rankOverride ?? []) if ((o.minRank ?? 0) <= rank) v = { ...v, ...(o.vars ?? {}) }; return v[key]; };
+  const lay = eng.plan.hitRidersOf(SUP, 2).find((h) => h.kind === 'lay');
+  ok('read: the debuff is laid on each of Luminescent Cleave\'s hits, behind a melee main hand', lay?.on === LC && lay.status === ST && lay.wield === 'melee' && lay.chance === 1,
+    JSON.stringify(lay));
+  const deb = (eng.plan.statusesOf(SUP, { rank: 2 }).onTarget ?? []).find((d) => d.status === ST);
+  ok('...its payload its own script\'s Armor ignore on every hit its wearer takes, at its instigator\'s rank, for its row\'s life',
+    deb?.scriptIgnore?.root === 'Physical' && deb.scriptIgnore.amount === at(ST, 2, 'var1') && deb.duration === skills.get(ST).duration, JSON.stringify(deb));
+  const ai = eng.combat.profile(SUP, 2)?.armorIgnores ?? [];
+  ok('...and MagicArmor ignored on the chain\'s own hits behind a ranged one, at the node\'s rank', ai.length === 1 && ai[0].skill === LC
+    && ai[0].field === 'magicArmorIgnore' && ai[0].wield === 'ranged' && ai[0].amount === at(SUP, 2, 'var1'), JSON.stringify(ai));
+  ok('...and neither is a modifier on every hit for the whole fight', !eng.plan.talentModifiers(SUP, 2).some((m) => /rmorIgnore$/.test(m.field)),
+    JSON.stringify(eng.plan.talentModifiers(SUP, 2)));
+  const P = (main, talents) => {
+    const l = emptyLoadout(eng.cat, 'Priest', 35);
+    l.gear.Slot_Weapon1 = { item: main, rarity: 'Rare', stars: 3, level: 35 };
+    l.gear.Slot_Weapon2 = { item: main === 'Scepter_Flamie' ? 'Mace_Benediction' : 'Scepter_Flamie', rarity: 'Rare', stars: 3, level: 35 };
+    l.talents = talents;
+    return eng.evaluate(l, { target: eng.combat.foe('boss', 35), rank: 3 });
+  };
+  const per = (e, pred) => e.throughput.lines.find((x) => pred(String(x.id)))?.perCast.damage ?? null;
+  const fin = (id) => /_Combo$/.test(id), chain = (id) => id.startsWith(`${LC}#`);
+  const mB = P('Mace_Benediction', { [ROOT]: 1, [LC]: 1 }), mS = P('Mace_Benediction', { [ROOT]: 1, [LC]: 1, [SUP]: 2 });
+  ok('with a melee main hand the debuff rides the chain\'s line, and the finisher\'s hit is worth more under it', mS.rotation.triggered
+    .some((t) => chain(String(t.prof.id)) && (t.rule.lays ?? []).some((d) => d.status === ST)) && per(mS, fin) > per(mB, fin) + 1e-6,
+    JSON.stringify({ finisher: [per(mB, fin), per(mS, fin)] }));
+  const rB = P('Scepter_Flamie', { [ROOT]: 1, [LC]: 1 }), rS = P('Scepter_Flamie', { [ROOT]: 1, [LC]: 1, [SUP]: 2 });
+  ok('with a ranged one the chain\'s hit is worth more, no debuff is laid, and the finisher is as it was', per(rS, chain) > per(rB, chain) + 1e-6
+    && !rS.rotation.triggered.some((t) => (t.rule.lays ?? []).some((d) => d.status === ST)) && Math.abs(per(rS, fin) - per(rB, fin)) < 1e-9,
+    JSON.stringify({ chain: [per(rB, chain), per(rS, chain)], finisher: [per(rB, fin), per(rS, fin)] }));
+  const v = eng.talents.readableValue(SUP, 2, { have: new Set([ROOT, LC, SUP]) });
+  ok('...and its line says both halves and the main hand each needs', v.readable && /on the enemy Luminescent Cleave hits, with a melee main hand/.test(v.kind)
+    && /MagicArmor ignored on Luminescent Cleave's hits, with a ranged main hand/.test(v.kind), v.kind);
 } catch (e) { crashed(e); } })();
 
 // Judgment's Alacrity gives it 2 s back for each prayer readied - its
@@ -5460,6 +5557,27 @@ if (on) try {
     const got = fx == null ? null : drift.bodyShape(code, fx)?.shape;
     ok(`${name} is the body src/talents.mjs transcribes`, got === shape,
       fx == null ? 'not in this hlboot.dat - the rule has to be found again' : `its shape is ${got}, the one read was ${shape} - re-read it before trusting the talent rule`);
+  }
+  // Build 27062809 moved the one-point edit's checks out of implSetTalentRank
+  // into setTalentRankReason, which it calls with the committed allocation:
+  // where the edit hands them on, that function is the body the transcription
+  // reads now (read on build 27062809: build 26954612's implSetTalentRank's
+  // checks, op for op, on the map it is handed), and src/talents.mjs cites it.
+  {
+    const MOVED = { 'st.player.HeroSpecialization.setTalentRankReason': '3a695a3b6071' };
+    const edit = findexOf('st.player.HeroSpecialization.implSetTalentRank') != null
+      ? disasm(code, findexOf('st.player.HeroSpecialization.implSetTalentRank')) : '';
+    const handsOn = /HeroSpecialization\.setTalentRankReason@\d+\(/.test(edit);
+    for (const [name, shape] of Object.entries(MOVED)) {
+      const fx = findexOf(name);
+      if (!handsOn) {
+        ok(`${name}: the one-point edit does not hand its checks to it on this build, so implSetTalentRank holds them`, !/setTalentRankReason/.test(edit));
+        continue;
+      }
+      const got = fx == null ? null : drift.bodyShape(code, fx)?.shape;
+      ok(`${name}, which implSetTalentRank hands its checks to, is the body src/talents.mjs transcribes, and it cites it`, got === shape && citesIt(name),
+        `its shape is ${got}, the one read was ${shape}; cited ${citesIt(name)}`);
+    }
   }
   // ...and what the points rest on, said by the ops: the level, less
   // Const.Hero.UnlockLevel_Talents, plus one.
@@ -11073,7 +11191,9 @@ if (on) await (async () => { try {
   }
   {
     const ru = at('Rogue_Talent_Ramping_Up');
-    ok('Ramping Up opens its Cooldown Reduction on a throw of five, and only there', /Ramping Up: [\d.]+ throws of 5 or more/.test(line(ru, SHOT).why)
+    // (Five on build 26954612, three on build 27062809: the row's vars.var1.)
+    ok('Ramping Up opens its Cooldown Reduction on a throw of its vars.var1, and only there',
+      new RegExp(`Ramping Up: [\\d.]+ throws of ${skill('Rogue_Talent_Ramping_Up').vars.var1} or more`).test(line(ru, SHOT).why)
       && ru.sheet.get('CooldownReduction') === root.sheet.get('CooldownReduction'), line(ru, SHOT).why);
     const ow = at('Rogue_Talent_Overwhelming_Shadows');
     ok('Overwhelming Shadows resets Shadowstep on one', (line(ow, 'Rogue_Shadowstep')?.casts ?? 0) >= (line(root, 'Rogue_Shadowstep')?.casts ?? 0)
@@ -22461,11 +22581,31 @@ if (on) await (async () => { try {
     flurry?.chance === varsAt('Warrior_Talent_Flurry_Of_Fury', 2).chance && rot.chainStrike?.status === ENR && rot.chainStrike.finisher
       && rot.chainStrike.amount === varsAt('Warrior_Talent_Flurry_Of_Fury', 2).damage, JSON.stringify({ flurry, cs: rot.chainStrike }));
   const p = w.proc;
-  ok('Slam: vars.chance a base-attack hit, plus Two-handed Master\'s rank-2 chance with a two-handed main hand, its crit damage on Slam\'s own hits',
+  // What Slam's spend is, by its own script on this build: a row it starts
+  // (build 26954612: Warrior_Talent_Slam_SmashAoe) or a step of its own it
+  // plays at the hero (build 27062809: EmpoweredSlam) - and whether its roll
+  // takes weapon skills' hits too.
+  const slamScript = sk.get('Warrior_Talent_Slam').script;
+  const spendRow = /startSkill\s*\(\s*Skill\.(\w+)\s*\)/.exec(slamScript)?.[1] ?? null;
+  const spendStep = /playStep\s*\(\s*Steps\.(\w+)\s*,\s*null\s*,\s*owner\.position\s*\)/.exec(slamScript)?.[1] ?? null;
+  const spendId = spendRow ?? (spendStep ? `Warrior_Talent_Slam#${spendStep}` : null);
+  const onWs = /\|\|\s*dmg\.isWeaponSkill\b/.test(slamScript);
+  ok('premise: Slam\'s spend is a row it starts or a step of its own, and the row it starts is on this build', !!spendId !== !!(spendRow && spendStep)
+    && (!spendRow || sk.has(spendRow)), JSON.stringify({ spendRow, spendStep }));
+  ok('Slam: vars.chance a base-attack hit (and a weapon skill\'s where its script says so), plus Two-handed Master\'s rank-2 chance with a two-handed main hand, its crit damage on Slam\'s own hits',
     p?.chance === sk.get('Warrior_Talent_Slam').vars.chance && p.plus === varsAt('Warrior_Talent_Two_Handed_Master_Status', 2).chance
       && p.riders?.length === 1 && p.riders[0].field === 'critDmgMult' && p.riders[0].amount === varsAt('Warrior_Talent_Two_Handed_Master_Status', 2).damage
       && p.stack.cap === sk.get('Warrior_Talent_Slam_Stack').props.status.maxStacks && p.spend?.skill === 'Warrior_Rage_Strike'
-      && p.spend.prof?.id === 'Warrior_Talent_Slam_SmashAoe', JSON.stringify({ ...p, prof: p?.prof?.id, spend: p?.spend && { ...p.spend, prof: p.spend.prof?.id } }));
+      && p.spend.prof?.id === spendId && (p.spend.step ?? null) === spendStep && p.weaponSkills === onWs,
+    JSON.stringify({ ...p, prof: p?.prof?.id, spend: p?.spend && { ...p.spend, prof: p.spend.prof?.id } }));
+  if (spendStep) {
+    // Its own step's hits: `hit.stepId == Steps.<it>` in its onDamageEval adds
+    // vars.damage to the hit's dmgMult and sets its crit chance to 1.
+    const rd = p.spend.prof.runeDamage ?? [];
+    ok('the empowered strike is the row\'s own step, always a crit and vars.damage more damage on that step alone',
+      rd.some((r) => r.forced && r.stepId === spendStep) && rd.some((r) => r.field === 'dmgMult' && r.stepId === spendStep && r.amount === sk.get('Warrior_Talent_Slam').vars.damage)
+        && !(p.prof.effects ?? []).some((e) => e.stepId === spendStep), JSON.stringify(rd));
+  }
   const sci = w.companions.find((c) => c.best);
   ok('Combat Science: the pairs of its four attributes, each its status\'s rank-2 affixes', sci?.best.among.length === 4 && sci.best.pairs.length === 6
     && sci.best.pairs.every((x) => x.affixes.length === 2 && x.affixes.every((a) => a.val === 0.04)), JSON.stringify(sci?.best.pairs.map((x) => x.status)));
@@ -22511,9 +22651,35 @@ if (on) await (async () => { try {
     && sw.ticks <= sw.applied + sw.upSeconds + 1e-6 && sw.tickPaid <= sw.ticks + 1e-9, JSON.stringify({ ticks: sw.ticks, applied: sw.applied, up: sw.upSeconds }));
   ok('it is stretched by finishers and stacks, and Fueled by Anger and Flurry of Fury pay Rage', sw.extended > 0 && Math.abs(sw.extendedBy - sw.extended * um) < 1e-6
     && sw.gainPaid.some((g) => g.from === 'Warrior_Talent_Fueled_By_Anger' && g.paid > 0), JSON.stringify({ ext: sw.extended, by: sw.extendedBy, gains: sw.gainPaid }));
-  const slam = line('Warrior_Talent_Slam#SlamDamage'), smash = line('Warrior_Talent_Slam_SmashAoe');
-  ok('Slam and its area are lines of the fight, the area spent once per three plays at most', slam?.total.damage > 0 && smash?.total.damage > 0
+  const slam = line('Warrior_Talent_Slam#SlamDamage'), smash = line(spendId);
+  ok('Slam and its spend are lines of the fight, the spend once per three plays at most', slam?.total.damage > 0 && smash?.total.damage > 0
     && Math.abs(slam.hits - sw.procs) < 1e-6 && sw.spends <= sw.procs / 3 + 1e-6, JSON.stringify({ slam: slam?.hits, smash: smash?.hits, procs: sw.procs, spends: sw.spends }));
+  // Build 27062809's shape, held to fixtures of itself: the roll on weapon
+  // skills' hits too (respelled to base attacks alone, it plays less), and the
+  // empowered strike's own writes (its crit taken out, it is worth less;
+  // Two-handed Master's crit damage on the row's hits rides it).
+  if (onWs) {
+    const f = createEngine({ quiet: true });
+    const row = f.cdb.byId('skill').get('Warrior_Talent_Slam');
+    row.script = row.script.replace(/\(\s*dmg\.skill\.isBaseAttack\(\)\s*\|\|\s*dmg\.isWeaponSkill\s*\)/, 'dmg.skill.isBaseAttack()');
+    const pw = f.plan.resolve(build(f, 'Katana_Hasaki'), 3).selfWindow?.proc;
+    const fsw = f.evaluate(build(f, 'Katana_Hasaki'), { target, rank: 3 }).throughput.selfWindow;
+    ok('Slam respelled to roll on base attacks alone: read so, and it plays less', pw && pw.weaponSkills === false && fsw.procs > 0 && fsw.procs < sw.procs - 1,
+      JSON.stringify({ weaponSkills: pw?.weaponSkills, procs: [fsw?.procs, sw.procs] }));
+  }
+  if (spendStep) {
+    const f = createEngine({ quiet: true });
+    const row = f.cdb.byId('skill').get('Warrior_Talent_Slam');
+    row.script = row.script.replace(/hit\.critChance\s*=\s*1\s*;/, '');
+    const noCrit = f.evaluate(build(f, 'Katana_Hasaki'), { target, rank: 3 }).throughput.lines.find((x) => x.id === spendId);
+    ok('(the fixture took the empowered strike\'s crit out)', !/critChance/.test(row.script));
+    ok('...and without it the strike is worth less a hit', noCrit?.perCast.damage > 0 && smash.perCast.damage > noCrit.perCast.damage * 1.1,
+      JSON.stringify({ with: smash.perCast.damage, without: noCrit?.perCast.damage }));
+    const k0 = e.evaluate(build(e, 'Katana_Hasaki', Object.fromEntries(Object.entries(held).filter(([k]) => k !== 'Warrior_Talent_Two_Handed_Master'))), { target, rank: 3 })
+      .throughput.lines.find((x) => x.id === spendId);
+    ok('...and Two-handed Master\'s crit damage on Slam\'s hits rides the strike, a hit of Slam\'s own row', k0?.perCast.damage > 0 && smash.perCast.damage > k0.perCast.damage + 1e-6
+      && /crit damage \(Two-handed Master\)/.test(smash.why), JSON.stringify({ with: smash.perCast.damage, without: k0?.perCast.damage, why: smash.why }));
+  }
   ok('Havoc Reaper fires, Unbroken Streak is spent by finishers, Combat Focus hands back time', (ev.throughput.wsRiders ?? []).some((x) => x.status === 'Warrior_Talent_Havoc_Reaper_Status' && x.fires > 0)
     && ev.throughput.finisherBanks.some((b) => b.spent > 0) && ev.throughput.spendBanks.some((b) => b.fires > 0 && b.given > 0),
     JSON.stringify({ ws: ev.throughput.wsRiders, fb: ev.throughput.finisherBanks, sb: ev.throughput.spendBanks }));
@@ -57863,8 +58029,11 @@ if (on) await (async () => { try {
   const END = /\n\}\s*$/;
   const shipped = readOf(PDC, null);
   const blast = (r) => JSON.stringify(r.riders.filter((x) => x.step === 'Blast'));
-  ok(`premise: ${name}'s script is one onInflictHit whose weapon-skill block plays the Blast, and the Blast is priced as a rider`,
-    (src.match(/\bfunction\s+\w+/g) ?? []).length === 1 && /\bfunction\s+onInflictHit\s*\(\s*hit\s*\)/.test(src)
+  // (onInflictHit on build 26954612, onInflictHitNewTarget on build 27062809:
+  // the block and the Blast are the same, and a weapon skill's press is the
+  // event either way.)
+  ok(`premise: ${name}'s script is one hit hook whose weapon-skill block plays the Blast, and the Blast is priced as a rider`,
+    (src.match(/\bfunction\s+\w+/g) ?? []).length === 1 && /\bfunction\s+onInflictHit(?:NewTarget)?\s*\(\s*hit\s*\)/.test(src)
       && PLAY.test(src) && OUTER.test(src) && LAST.test(src) && END.test(src)
       && shipped.riders.filter((x) => x.step === 'Blast').length === 1 && !shipped.refused.length, JSON.stringify(shipped));
   const decl = (s) => `var lastKind = null;\n${s}`;

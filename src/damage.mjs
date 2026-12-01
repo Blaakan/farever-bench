@@ -648,18 +648,28 @@ export function buildCombat(cdb, ctx, assume = {}) {
     // someone else's hits, and each has, or needs, a reader of its own. A
     // census of every `critChance = <literal>` / `armorIgnore = <literal>` in
     // the sheet finds this guard on those two rows and nowhere else.
-    for (const m of body.matchAll(/if\s*\(\s*(\w+)\.skillId\s*==\s*skill\.kind\s*&&\s*\1\.stepId\s*==\s*Steps\.(\w+)\s*\)\s*(\{[^{}]*\}|[^;{}]*;)/g)) {
+    //
+    // ...and, in the row's OWN onDamageEval, the step test alone: that hook is
+    // the row's own hits already (evalDamage, below), so `<hit>.stepId ==
+    // Steps.<Step>` there says the same thing. Slam's empowered strike is the
+    // one row written so, on build 27062809 alone:
+    // Warrior_Talent_Slam.onDamageEval@40230 (build 27062809) ops 1-8 test
+    // the step's kind against "EmpoweredSlam", ops 9-19 `hit.dmgMult +=
+    // vars.damage`, ops 20-21 `hit.critChance = 1`. The census of public
+    // build 26297974 and of build 26954612 finds none, so nothing there moves.
+    for (const m of body.matchAll(/if\s*\(\s*(?:(\w+)\.skillId\s*==\s*skill\.kind\s*&&\s*)?(\w+)\.stepId\s*==\s*Steps\.(\w+)\s*\)\s*(\{[^{}]*\}|[^;{}]*;)/g)) {
       const hook = /function\s+(\w+)\s*\([^)]*\)\s*\{\s*$/.exec(body.slice(0, m.index))?.[1] ?? null;
-      if (hook !== 'onInflictDamageEval' && hook !== 'onDamageEval') continue;
-      for (const w of m[3].matchAll(/(\w+)\.(critChance|armorIgnore|magicArmorIgnore)\s*=\s*(\d*\.?\d+)\s*;/g)) {
-        if (w[1] !== m[1]) continue;
+      if (m[1] != null ? m[1] !== m[2] || (hook !== 'onInflictDamageEval' && hook !== 'onDamageEval')
+        : hook !== 'onDamageEval' || !(s.steps ?? []).some((x) => x.id === m[3])) continue;
+      for (const w of m[4].matchAll(/(\w+)\.(critChance|armorIgnore|magicArmorIgnore)\s*=\s*(\d*\.?\d+)\s*;/g)) {
+        if (w[1] !== m[2]) continue;
         const v = Number(w[3]);
         if (w[2] === 'critChance') {
           // Only the certain one. A literal below 1 would REPLACE the sheet's
           // chance for the step, which no row does and nothing here prices.
-          if (v >= 1) hit.push({ field: 'critChance', amount: 1, forced: true, stepId: m[2], set: true, gate: null, targetHealth: null, singleTarget: false });
+          if (v >= 1) hit.push({ field: 'critChance', amount: 1, forced: true, stepId: m[3], set: true, gate: null, targetHealth: null, singleTarget: false });
         } else if (v > 0) {
-          hit.push({ field: w[2], amount: Math.min(1, v), stepId: m[2], set: true, gate: null, targetHealth: null, singleTarget: false });
+          hit.push({ field: w[2], amount: Math.min(1, v), stepId: m[3], set: true, gate: null, targetHealth: null, singleTarget: false });
         }
       }
     }
@@ -1076,24 +1086,38 @@ export function buildCombat(cdb, ctx, assume = {}) {
             : r[1] === '==' ? rank === n : rank !== n);
       }
       if (!rankOk) continue;
-      const NAMED = new RegExp(`\\b${head[2]}\\.skillId\\s*==\\s*(?:Skill\\.(\\w+)|skill\\.kind)`);
+      // The skill named by its id, or by a name the script gives it (`var
+      // Cleave = Skill.Priest_Talent_LuminescentCleave;` - Supremacy, build
+      // 27062809).
+      const aliases = new Map([...body.matchAll(/\bvar\s+(\w+)\s*=\s*Skill\.(\w+)\s*;/g)].map((x) => [x[1], x[2]]));
+      const NAMED = new RegExp(`\\b${head[2]}\\.skillId\\s*==\\s*(?:Skill\\.(\\w+)|skill\\.kind${aliases.size ? `|(${[...aliases.keys()].join('|')})\\b` : ''})`);
       const named = NAMED.exec(line);
-      const skill = named ? (named[1] ?? s.id) : head[1] === 'onDamageEval' ? s.id : null;
+      const skill = named ? (named[1] ?? (named[2] ? aliases.get(named[2]) : s.id)) : head[1] === 'onDamageEval' ? s.id : null;
       if (!skill) continue;
-      // Whatever the guard says beyond a rank, a rune and the skill it names
-      // is a condition this cannot answer; `||` and `!` go with it, since
-      // neither a rank nor a skill test inside one of those is THE gate.
+      // ...and the main hand's kind, where the guard asks it in a plain
+      // conjunction: `ownerHero.isRanged()` is Hero.getMoveSet()'s props.range
+      // (Priest_Talent_Supremacy.onInflictDamageEval@40542, build 27062809, ops 6-19),
+      // the field the bench's `wieldOf` reads - carried as `wield` for the
+      // build to answer.
+      const WIELD = /(!\s*)?\bownerHero\s*\.\s*isRanged\s*\(\s*\)/;
+      const wm = /\|\|/.test(line) ? null : WIELD.exec(line);
+      const wield = wm ? (wm[1] ? 'melee' : 'ranged') : null;
+      // Whatever the guard says beyond a rank, a rune, the skill it names and
+      // the main hand's kind is a condition this cannot answer; `||` and `!`
+      // go with it, since neither a rank nor a skill test inside one of those
+      // is THE gate.
       const rest = line.slice(head[0].length)
         .replace(/hasMastery\s*\([^)]*\)/g, ' ')
         .replace(/\brank\s*(?:>=|<=|==|!=|>|<)\s*\d+/g, ' ')
         .replace(NAMED, ' ')
+        .replace(wm ? WIELD : /(?!)/, ' ')
         .replace(new RegExp(WRITE.source, 'g'), ' ')
         .replace(new RegExp(`\\b(?:if|${head[2]})\\b`, 'g'), ' ')
         .replace(/[\s{}()&;]/g, '');
       if (rest.length) continue;
       out.push({
         field: m[1], root: m[1] === 'armorIgnore' ? 'Physical' : 'Magic',
-        amount, set: m[2] === '=', skill,
+        amount, set: m[2] === '=', skill, ...(wield ? { wield } : {}),
       });
     }
     return out;
@@ -3600,6 +3624,7 @@ export function buildCombat(cdb, ctx, assume = {}) {
     const add = { Armor: 0, MagicArmor: 0, DamageTakenModifier: 0 };
     const mul = { Armor: 1, MagicArmor: 1, DamageTakenModifier: 1 };
     let scriptAdd = 0;
+    let ignore = null;
     for (const d of active) {
       for (const a of d.affixes ?? []) {
         const atb = a.target?.attribute;
@@ -3630,6 +3655,11 @@ export function buildCombat(cdb, ctx, assume = {}) {
       // under Powerful Toxins (+0.2) 44 and 49 (1.35 / 1.2). Alone on a hit
       // it is the plain x1.15: Gaping Wound 172 -> 197.
       if (d.scriptTaken) scriptAdd += d.scriptTaken * (d.stacks ?? 1);
+      // ...and its armour twin (`scriptIgnore`, statusesOf: Supremacy's debuff
+      // on build 27062809, `dmg.armorIgnore += vars.var1` in its wearer's
+      // onReceiveDamageEval): one more `+=` into the hit's own ignore field,
+      // which `mitigate` sums with the attacker's and clamps as the game does.
+      if (d.scriptIgnore) (ignore ??= { Physical: 0, Magic: 0 })[d.scriptIgnore.root] += d.scriptIgnore.amount * (d.stacks ?? 1);
     }
     // A composed multiplier may be a {mul,min} pair once an MRatioMin row
     // has entered the chain - resolve to its product either way.
@@ -3639,6 +3669,7 @@ export function buildCombat(cdb, ctx, assume = {}) {
       magicArmor: Math.max(0, (1 + add.MagicArmor) * rm(mul.MagicArmor)),
       taken: Math.max(0, (1 + add.DamageTakenModifier) * rm(mul.DamageTakenModifier)),
       scriptAdd,
+      ...(ignore ? { ignore } : {}),
     };
   }
 
@@ -3674,7 +3705,7 @@ export function buildCombat(cdb, ctx, assume = {}) {
     // `armourIgnoresOf`): a `+=` joins the category riders, an `=` sets the
     // field, and which of two hooks wrote last is not read - the larger
     // stands. The game clamps the field to [0, 1] where it reads it.
-    let ignoreRatio = mods.armorIgnore?.[aff.root] ?? 0;
+    let ignoreRatio = (mods.armorIgnore?.[aff.root] ?? 0) + (foe.ignore?.[aff.root] ?? 0);
     {
       const own = skillIgnore?.[aff.root];
       if (own) ignoreRatio = Math.max(ignoreRatio + (own.add ?? 0), own.set ?? 0);
@@ -6365,7 +6396,7 @@ export function buildCombat(cdb, ctx, assume = {}) {
            'it goes Strength-Faith, Strength-Dexterity instead - 7 and 6 in that snapshot\'s rows, 11.4 and 10.9 in the model\'s fight; ' +
            'Strength-Intellect 9 of 9 with GM_Winter (the fight: all 34), Strength-Dexterity 23 of 23 with Katana_Hasaki (the fight: all ' +
            '60). The first pair of both sittings that opened on Mace_Ice and Shield_Avalanche was Strength-Faith, the one the listed order gives. ' +
-           'OPEN, no rule found: Slam\'s area (Warrior_Talent_Slam_SmashAoe, 0.25 x Strength a ' +
+           'OPEN on build 26954612, no rule found: Slam\'s area (Warrior_Talent_Slam_SmashAoe, 0.25 x Strength a ' +
            'tick, a tick a second for 6 s) reads 7-25 points further below the game than the window\'s other lines on its ordinary hits ' +
            '(43.0 against 52.8 on 33 hits in a 51-55 range with GM_Winter, -17.7% where its base attacks read -8..-13% and Slam -12.7%; ' +
            '-25.5% with Mace_Ice, -35.8% overall with Katana_Hasaki), and its row carries a var1 = 1 that no script and no step reads. ' +
@@ -6374,6 +6405,15 @@ export function buildCombat(cdb, ctx, assume = {}) {
            '(564.5 against 511.8) and +15% on Mace_Ice_Skill1 (352.3 against 305.7). Raging Smash reads +11.6% above the game on that ' +
            'window, every pair carrying Strength; it read +3.8% there before the tree was priced, against a -8..-15% common shortfall, ' +
            'so most of that overshoot is older than this tree.' },
+    { severity: 'assumption', what: 'Slam on build 27062809: its roll takes weapon skills\' hits too, and its third stack is a strike of its own - read, not measured',
+      why: 'Build 27062809 has no Warrior_Talent_Slam_SmashAoe row. Slam rolls on a weapon skill\'s damage instances as well as a base ' +
+           'attack\'s (Warrior_Talent_Slam.onInflictDamage@40228 ops 14-21 on build 27062809, BaseSkill.isWeaponSkill@12060 on build 27062809: types 7 and 8), ' +
+           'after a way out for a DoT\'s hit and its own (ops 0-13, $HSkill.isDoT@3871 on build 27062809: a statusType flag no base attack or weapon skill ' +
+           'row carries); its third Slam Fury stack is spent on the next Raging Smash by a step of its own, EmpoweredSlam, an Area at the hero ' +
+           '(Warrior_Talent_Slam.onSkillProc@40229 ops 39-53 on build 27062809), 0.8 x Strength, always a crit and vars.damage more in its ' +
+           'dmgMult (Warrior_Talent_Slam.onDamageEval@40230 ops 1-21 on build 27062809). It is a hit of Slam\'s own row, so Two-handed Master\'s ' +
+           'crit damage on Slam\'s hits rides it, as it rides Slam\'s. NOT MEASURED: no capture of that build holds Slam; and the weapon-skill ' +
+           'hits it rolls on are the ones the fight counts for a press and a sub-skill\'s use (the weapon-skill hit event\'s count), a floor.' },
     { severity: 'assumption', what: 'Blade of the Four Winds: Steel Storm is a press of its own in Steel Thrust\'s slot, its tornado bounces in Electrified Ground, and Energy Accumulation strikes on its own clock - read and measured; how often a bouncing tornado passes its target, that you stand on the ground, and the passive\'s knock-ups are assumed',
       why: 'READ, and held to Emsai\'s 2026-11-28 rows (snapshot 18, Katana_Hasaki in the arsenal at rank 3). ' +
            '(1) STEEL STORM: Steel Thrust\'s first hit lays Katana_Hasaki_Skill1_Status and at its cap (one from rank 2) the proc status whose ' +

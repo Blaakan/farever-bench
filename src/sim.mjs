@@ -2426,8 +2426,14 @@ function runFight(spec) {
   }));
   // Its damage lines, booked as a trigger's are.
   const swProcLine = swProc ? { prof: swProcProf, source: swProc.from, fires: 0, damage: 0, heal: 0, shield: 0, hits: 0, split: null } : null;
-  const swSpendLine = swProc?.spend?.prof
-    ? { prof: swProc.spend.prof, source: swProc.from, fires: 0, damage: 0, heal: 0, shield: 0, hits: 0, split: null } : null;
+  // The spend: a row of its own (build 26954612's Slam area), or a step of
+  // the proc's own row (build 27062809's empowered Slam) - a hit of that row,
+  // which takes what a companion writes on the row's hits as the proc does.
+  const swSpendProf = swProc?.spend?.prof && swProc.spend.step && swProc.riders?.length
+    ? { ...swProc.spend.prof, runeDamage: [...(swProc.spend.prof.runeDamage ?? []), ...swProc.riders.map((r) => ({ field: r.field, amount: r.amount, from: r.from }))] }
+    : swProc?.spend?.prof ?? null;
+  const swSpendLine = swSpendProf
+    ? { prof: swSpendProf, source: swProc.from, fires: 0, damage: 0, heal: 0, shield: 0, hits: 0, split: null } : null;
   const swLines = [swProcLine, swSpendLine].filter(Boolean);
   // The finisher's banks a named cast arms (Unbroken Streak), and the
   // cooldown handed back every so many points spent (Combat Focus).
@@ -3947,15 +3953,20 @@ function runFight(spec) {
     };
     // AN AURA LAID ONLY ON A STATE THAT ALREADY STANDS (engine.mjs: a
     // companion its script plays in onReceiveStatusEval behind
-    // hasStatus(the state) - Divine Aura). That hook takes the application's
-    // context before the stacks land (on build 26954612
-    // script.skills.Priest_Talent_DivineAura.onReceiveStatusEval@40571 takes an st.StatusApplyContext, and
-    // Mokshi_ChrysalisStatus.onReceiveStatusEval@41006 refuses one by writing
-    // its stackAmount to 0), as the attempt hook does (THE GATE CONVERTS,
-    // below): so hasStatus holds only when the state stood before. A fresh
-    // entry - the root removes the state, which ends the aura (onStatusEnd
-    // stops its areas), and adds it - lays none; an application to a state
-    // that stands lays it, and it then lasts as long as the state does.
+    // hasStatus(the state) - Divine Aura on build 26954612, whose Eval hook
+    // takes the application's context, an st.StatusApplyContext, before the
+    // stacks land, and Mokshi_ChrysalisStatus.onReceiveStatusEval@41006 (build 26954612)
+    // refuses one by writing its stackAmount to 0), as the attempt hook does
+    // (THE GATE CONVERTS, below): so hasStatus holds only when the state stood
+    // before. A fresh entry - the root removes the state, which ends the aura
+    // (onStatusEnd stops its areas), and adds it - lays none; an application
+    // to a state that stands lays it, and it then lasts as long as the state
+    // does. Build 27062809's Divine Aura is no such aura: it plays it from
+    // onReceiveStatus, which takes the status received (an st.skill.Status,
+    // after it landed), with no test in front - stopAreas then playStep
+    // (script.skills.Priest_Talent_DivineAura.onReceiveStatus@40592, build 27062809, ops 0-21) -
+    // so it stands exactly while the state does, its rows the state's own
+    // (engine.mjs), and nothing here lays it.
     const stAuras = stateBuffs?.auras ?? [];
     const auraSync = (host, at) => {
       for (const a of stAuras) {
@@ -4257,16 +4268,18 @@ function runFight(spec) {
         }
       }
       // The named skill's use with the counter at its cap: the counter goes,
-      // and the area its script starts is played, priced as it stands now.
+      // and the area its script starts (or the step it plays) is played,
+      // priced as it stands now.
       const sp = swProc?.spend;
       if (sp && prof.id === sp.skill && swProc.stack.cap && at < sw.stacksUntil && sw.stacks >= swProc.stack.cap) {
         sw.stacks = 0; sw.stacksUntil = -Infinity; sw.spends++;
-        swBook(swSpendLine, hit(sp.prof, refresh(at)), at);
+        swBook(swSpendLine, hit(swSpendLine.prof, refresh(at)), at);
       }
     };
     // The damage instances of a base attack, at `at`: the proc rolls on each
     // while the window stands, and each play lays a stack of its counter -
-    // which is a status received, and what waits on that runs.
+    // which is a status received, and what waits on that runs. (A weapon
+    // skill's too, where the proc's script asks for them: `swSkillHits`.)
     const swAttackHits = (at, n) => {
       if (!swProc || !swUp(at) || !(n > 0)) return;
       const p = Math.min(1, swProc.chance + (swProc.plus ?? 0));
@@ -4289,6 +4302,12 @@ function runFight(spec) {
         }
       }
     };
+    // A weapon skill's damage instances, where the proc rolls on those too
+    // (build 27062809's Slam: `dmg.skill.isBaseAttack() || dmg.isWeaponSkill`,
+    // BaseSkill.isWeaponSkill@12060: types 7 and 8). Raised where the fight
+    // raises the weapon-skill-hit event (a press, a sub-skill's use), on the
+    // hits that event counts: a floor like that event's.
+    const swSkillHits = (at, n) => { if (swProc?.weaponSkills) swAttackHits(at, n); };
     // A weapon skill's first hit, while the window stands.
     const swFirstHit = (at) => {
       if (!swUp(at)) return;
@@ -6441,10 +6460,10 @@ function runFight(spec) {
       for (const u of subUses.splice(0)) {
         subSkillUses++;
         // (A use for the window, and a weapon skill's first hit while it
-        // stands, as a press is - `swSpec`.)
+        // stands, as a press is - `swSpec` - and its hits for the proc.)
         if (sw) {
           swUse({ id: u.id, type: u.type }, at);
-          if (u.hits > 0) swFirstHit(at);
+          if (u.hits > 0) { swFirstHit(at); swSkillHits(at, u.hits); }
         }
         applyDots(u.id, at, { weaponSkill: true, hits: u.hits, crits: u.crits ?? 0, subUse: true, landed: u.hits > 0, magic: u.magic === true });
       }
@@ -7831,8 +7850,12 @@ function runFight(spec) {
           prayerReadied(g, t, was);
         }
         // A weapon skill's first hit, while the window stands (Fueled by
-        // Anger: `hit.isFirstHit && hit.isWeaponSkill`, at the hit).
-        if (sw && weaponSkillIds.has(a.prof.id) && a.prof.isStatusTick !== true && (out.hits ?? 0) > 0) swFirstHit(t + execOffset);
+        // Anger: `hit.isFirstHit && hit.isWeaponSkill`, at the hit), and its
+        // hits for a proc that rolls on them (Slam, build 27062809).
+        if (sw && weaponSkillIds.has(a.prof.id) && a.prof.isStatusTick !== true && (out.hits ?? 0) > 0) {
+          swFirstHit(t + execOffset);
+          swSkillHits(t + execOffset, out.hits);
+        }
         applyDots(a.prof.id, t, {
           cast: true,
           weaponSkill: weaponSkillIds.has(a.prof.id),
@@ -10140,9 +10163,10 @@ function runFight(spec) {
         hits: e.hits / rolls,
         ...splitOf(l, e.damage / rolls, fightsRolled),
         why: isSpend
-          ? `started by ${proc.spend.skillName} when ${proc.stack.name} stands at ${proc.stack.cap} stacks, which it consumes - `
+          ? `${proc.spend.step ? 'played' : 'started'} by ${proc.spend.skillName} when ${proc.stack.name} stands at ${proc.stack.cap} stacks, which it consumes - `
             + `${per(sw?.spends ?? 0)} times in this fight, from the ${per(sw?.procs ?? 0)} ${proc.fromName} plays that laid a stack`
-          : `played on ${Math.round((proc.chance + (proc.plus ?? 0)) * 100)}% of the damage instances of your base attacks and finishers `
+            + (proc.spend.step ? (proc.riders ?? []).map((r) => `, each hit at +${+(r.amount * 100).toFixed(2)}% ${r.field === 'critDmgMult' ? 'crit damage' : r.field === 'critChance' ? 'crit chance' : 'damage'} (${r.fromName})`).join('') : '')
+          : `played on ${Math.round((proc.chance + (proc.plus ?? 0)) * 100)}% of the damage instances of your base attacks and finishers${proc.weaponSkills ? ' and of your weapon skills' : ''} `
             + `while ${swSpec.name} stands (${Math.round(proc.chance * 100)}%`
             + (proc.plus > 0 ? ` and ${Math.round(proc.plus * 100)}% more while ${proc.plusName} stands with it` : '')
             + `), each a stack of ${proc.stack.name}`
