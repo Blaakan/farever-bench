@@ -3891,8 +3891,8 @@ export function buildCombat(cdb, ctx, assume = {}) {
       // level (`itemBudgets`). The spread over the ticks is the ordinary one:
       // a SelfEffect loop spreads (SkillStep.isEffectSpreadOverTicks@6044 ops
       // 15-19) unless, from build 26954612 on, its loop carries the
-      // NoSpreadEffects flag (isEffectSpreadOverTicks@48550 ops 13-43 return
-      // false first; Warrior_Talent_Enrage_Status's is the one that does).
+      // NoSpreadEffects flag (SkillStep.isEffectSpreadOverTicks@48550 ops 13-43
+      // return false first; Warrior_Talent_Enrage_Status's is the one that does).
       // MEASURED 2026-10-13 (Rogue, level-25 Finger of Sukuna'Maatata): the
       // curse - 0.2 x each of the four main attributes, Raw, three ticks -
       // logs 37 on every plain tick and 56 on a critical one over the whole
@@ -6269,7 +6269,7 @@ export function buildCombat(cdb, ctx, assume = {}) {
       measured: [{ ...CAPTURE_2026_10, capture: 'the 2026-10-13 capture: a Rogue\'s stack on the level-1 Dummy', quote: 'MEASURED 2026-10-13 (Rogue, Dexterity 175' }],
       why: 'A loop flagged SpreadEffects, and every SelfEffect loop, declares the TOTAL it deals - except, on ' +
            'build 26954612, a loop flagged NoSpreadEffects, which pays its amount whole on every tick ' +
-           '(isEffectSpreadOverTicks@48550 ops 13-43) - and the ' +
+           '(SkillStep.isEffectSpreadOverTicks@48550 ops 13-43) - and the ' +
            'game divides it over the ticks: $HSkill.getStepEffectVal@21774 ops 121-138, v / max(1, ' +
            'step.getExpectedTicks()). That count is the step class\'s own. SkillStep.initTicks@5985 ops ' +
            '31-35 store floor(duration / tick); AreaStep.getExpectedTicks@6076 answers round(duration / ' +
