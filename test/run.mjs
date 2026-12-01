@@ -1425,6 +1425,39 @@ if (on) await (async () => { try {
   }
 } catch (e) { crashed(e); } })();
 
+// --- the tooltip's damage ratio is the install's ------------------------------
+// $HText.skillEffectValText puts the hero's damage ratio of the effect's root
+// affinity on its amount: on build 26297974 for any effect that carries an
+// affinity (HText.hx L1462-1463), on build 26954612 for a Damage effect alone
+// ($HText.skillEffectValText@4084 ops 41-44 test the kind first). The UI's
+// pricer reads which off the install's code (codefacts.mjs).
+group('the tooltip puts the damage ratio on the effects the install\'s skillEffectValText does');
+if (on) await (async () => { try {
+  const eng = createEngine({ quiet: true });
+  const rule = eng.ctx.consts.tooltipDamageRatio;
+  const PTR_26954612 = '6799fd02f38e2d2f5bb82097f16c00e74f46d19c2e91d2293c4c0ec84b4582fa';
+  const PUBLIC_26297974 = '5133f32393ca94ba401e0396fc067eff5a6d2a63e16b66c5bf8658c75ab8fa3c';
+  ok('the rule is read off this install\'s code', rule?.read?.from === 'code' && /^\$HText\.skillEffectValText@\d+$/.test(rule.read.at), JSON.stringify(rule));
+  if (eng.cdb.meta.bootSha === PTR_26954612) ok('build 26954612 puts it on a Damage effect alone', rule.kind === 'Damage', JSON.stringify(rule));
+  if (eng.cdb.meta.bootSha === PUBLIC_26297974) ok('build 26297974 puts it on any effect with an affinity', rule.kind === null, JSON.stringify(rule));
+  // A Heal that carries an affinity, priced with a DamageModifier of 150:
+  // the ratio rides it only where the rule says.
+  const { createPricer } = await import('../ui/api.mjs');
+  const effName = (e) => eng.cdb.enumName('skill@steps@effects', 'effect', e.effect);
+  const row = eng.cdb.lines('skill').find((r) => (r.steps ?? []).some((st) => (st.effects ?? []).some((e) => effName(e) === 'Heal' && e.affinity != null
+    && typeof e.baseVal === 'number' && Math.abs(e.baseVal) > 1 && !(e.scaling ?? []).length)));
+  ok('a Heal with an affinity and a plain amount exists to price', !!row);
+  const sheet = new Map([['DamageModifier', 150], ['HealGivenMultiplier', 100]]);
+  const priced = (kind) => {
+    const was = eng.ctx.consts.tooltipDamageRatio;
+    eng.ctx.consts.tooltipDamageRatio = { ...was, kind };
+    try { return createPricer(eng, { loadout: null, sheet, rank: 1 })(row, { kind: 'heal', index: 0 }); } finally { eng.ctx.consts.tooltipDamageRatio = was; }
+  };
+  const any = Number(priced(null)), damageOnly = Number(priced('Damage'));
+  ok('...it takes the 1.5 where the ratio goes on any effect, and not where it goes on Damage alone',
+    Number.isFinite(any) && Number.isFinite(damageOnly) && any > damageOnly * 1.4, `${any} vs ${damageOnly}`);
+} catch (e) { crashed(e); } })();
+
 // --- rarity ----------------------------------------------------------------
 group('drop rarity');
 if (on) await (async () => { try {

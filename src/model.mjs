@@ -53,7 +53,7 @@
 //      stats: they are the stored layer, not the sheet.
 // ---------------------------------------------------------------------------
 
-import { gearCodeFacts, scalingCodeFacts, unitMergeCodeFacts } from './codefacts.mjs';
+import { gearCodeFacts, scalingCodeFacts, unitMergeCodeFacts, tooltipCodeFacts } from './codefacts.mjs';
 
 export const STAT_GROUPS = ['primary', 'vitality', 'armor', 'ratings'];
 
@@ -331,6 +331,20 @@ function unitMergeOf(cdb) {
   return { stubLevelMultiplier: 'fill', read: { from: 'data', why: code.why } };
 }
 
+// Which effect kind this install's tooltip puts the damage ratio on
+// (codefacts.mjs `readTooltip`), by NAME: null for every effect that
+// carries an affinity (build 26297974), 'Damage' where the function tests
+// for that kind first (26954612). Where the code cannot be read, the live
+// branch's rule stands, said to be one.
+function tooltipRatioOf(cdb) {
+  const code = tooltipCodeFacts(cdb.meta?.game ?? null);
+  if (!code.read) return { kind: null, read: { from: 'data', why: code.why } };
+  let names = [];
+  try { names = cdb.enumValues('skill@steps@effects', 'effect'); } catch { /* no such column: the index stands unnamed */ }
+  const kind = code.damageRatioKind == null ? null : (names[code.damageRatioKind] ?? `#${code.damageRatioKind}`);
+  return { kind, read: { from: 'code', at: code.at } };
+}
+
 // Constants that are null on a build where the rule they carry does not run.
 const MAY_BE_NULL = new Set(['biAptitudesScale']);
 
@@ -351,8 +365,10 @@ export function loadConstants(cdb) {
     // Which item types a skill's scaling shares with, and how (itemShareOf).
     itemShare: itemShareOf(cdb),
     // How a unit's modifier-only stat stub merges its levelMultiplier
-    // (unitMergeOf), read off the install's code.
+    // (unitMergeOf), and which effect kind the tooltip's damage ratio is put
+    // on (tooltipRatioOf): both read off the install's code.
     unitMerge: unitMergeOf(cdb),
+    tooltipDamageRatio: tooltipRatioOf(cdb),
     resistFormula: cdb.constantFloats('ResistanceScalableReductionFormula'),
     gearUpgradeILevelBonus: cdb.constant('Item_GearUpgradeILevelBonus'),
     flawlessILevelBonus: cdb.constant('Item_FlawlessILevelBonus'),
