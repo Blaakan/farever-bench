@@ -1440,14 +1440,17 @@ if (on) await (async () => { try {
   ok('the rule is read off this install\'s code', rule?.read?.from === 'code' && /^\$HText\.skillEffectValText@\d+$/.test(rule.read.at), JSON.stringify(rule));
   if (eng.cdb.meta.bootSha === PTR_26954612) ok('build 26954612 puts it on a Damage effect alone', rule.kind === 'Damage', JSON.stringify(rule));
   if (eng.cdb.meta.bootSha === PUBLIC_26297974) ok('build 26297974 puts it on any effect with an affinity', rule.kind === null, JSON.stringify(rule));
-  // A Heal that carries an affinity, priced with a DamageModifier of 150:
-  // the ratio rides it only where the rule says.
+  // A Heal that carries an affinity and scales on one main attribute, priced
+  // with 1000 of it and a DamageModifier of 150: the ratio rides it only
+  // where the rule says.
   const { createPricer } = await import('../ui/api.mjs');
   const effName = (e) => eng.cdb.enumName('skill@steps@effects', 'effect', e.effect);
-  const row = eng.cdb.lines('skill').find((r) => (r.steps ?? []).some((st) => (st.effects ?? []).some((e) => effName(e) === 'Heal' && e.affinity != null
-    && typeof e.baseVal === 'number' && Math.abs(e.baseVal) > 1 && !(e.scaling ?? []).length)));
-  ok('a Heal with an affinity and a plain amount exists to price', !!row);
-  const sheet = new Map([['DamageModifier', 150], ['HealGivenMultiplier', 100]]);
+  const MAIN = new Set(['Strength', 'Dexterity', 'Faith', 'Intellect']);
+  const healOf = (r) => (r.steps ?? []).flatMap((st) => st.effects ?? []).find((e) => effName(e) === 'Heal' && e.affinity != null
+    && (e.scaling ?? []).length === 1 && MAIN.has(e.scaling[0].atb) && !e.dynVal);
+  const row = eng.cdb.lines('skill').find((r) => healOf(r));
+  ok('a Heal with an affinity, scaling on one main attribute, exists to price', !!row);
+  const sheet = new Map([['DamageModifier', 150], ['HealGivenMultiplier', 100], [healOf(row).scaling[0].atb, 1000]]);
   const priced = (kind) => {
     const was = eng.ctx.consts.tooltipDamageRatio;
     eng.ctx.consts.tooltipDamageRatio = { ...was, kind };
