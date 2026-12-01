@@ -8400,7 +8400,15 @@ if (on) await (async () => { try {
         .map((effects) => effects.filter((e) => e.scaling.length === 1 && e.scaling[0].atb === 'AllAttributes' && !e.baseVal))
         .filter((effects) => effects.length);
       for (const effects of packs) {
-        const out = (sh) => amount(eng.combat.castOutput({ ...p, effects }, sh, zero, A));
+        // Priced with the stack rounding off: build 27062809 rounds a stacked
+        // status's value (`stackFlatten`, its own group), and no mean is
+        // linear through a rounding - what is held here is the mean alone.
+        const stackRule = eng.ctx.consts.stackFlatten;
+        const out = (sh) => {
+          const was = stackRule?.flatten;
+          if (stackRule) stackRule.flatten = null;
+          try { return amount(eng.combat.castOutput({ ...p, effects }, sh, zero, A)); } finally { if (stackRule) stackRule.flatten = was; }
+        };
         const a = out(sheet);
         if (!(a > 0)) { off.push(`${s.id}@${rank}: priced ${a}`); continue; }
         priced++;
@@ -11271,7 +11279,13 @@ if (on) await (async () => { try {
     const share = (eng.cdb.row('constant', 'WeaponPowerRatio').v.group.find((g) => g.id === 'MainhandWeaponSkill')).v.float;
     const atb = oe.scaling[0].atb;
     const mixed = (1 - share) * (both.sheet.get(atb) ?? 0) + share * eng.combat.attributeBudgets(both.level ?? 25).get(atb);
-    const ownTick = oe.scaling[0].ratio * mixed / oe.ticks;
+    // (Where the install rounds a stacked status's value - build 27062809's
+    // getStackFactor, `stackFlatten` - a hero's rounds up, its whole before
+    // the spread division where the install divides after it.)
+    const stackRule = eng.ctx.consts.stackFlatten;
+    const R = (x) => (stackRule?.flatten ? Math[stackRule.flatten.hero](x) : x);
+    const ownTick = stackRule?.flatten && stackRule.beforeSpread
+      ? R(oe.scaling[0].ratio * mixed) / oe.ticks : R(oe.scaling[0].ratio * mixed / oe.ticks);
     const ownLine = both.throughput.lines.find((x) => x.id === `${GW}_Status`);
     ok('its own Raw bleed names itself as a grantee', own?.critFrom?.includes(`${GW}_Status`));
     near('...an ordinary tick is the row\'s ratio on the weapon\'s mix of the attribute, over its ticks',
@@ -26291,8 +26305,18 @@ if (on) await (async () => { try {
   // makes it within [-2, +1] of a roll's level, so it exists at 8 at most.
   // (Where the client holds generateWorldLootItem only as a server-only stub
   // the band's top is unread, and the bench prices it at its row: 60.)
+  // (Build 27062809 reads the pick off $HItem.getWorldLoot instead: a row
+  // stands up to the level below the next row of its type, rarity and
+  // aptitudes - Necklace_Z2_Cri, at 15, for this one.)
   if (cat.sources().worldLoot?.cap != null) near('the level-6 necklace prices at 80, the top of its world-loot band, not 260', iLevel('Necklace_Z1_Cri'), 80, 1e-9);
-  else near('the level-6 necklace prices at 60, its row, where the top of its world-loot band is unread - not 260', iLevel('Necklace_Z1_Cri'), 60, 1e-9);
+  else if (cat.sources().worldLoot?.pick != null) {
+    const nk = cat.itemById.get('Necklace_Z1_Cri');
+    const next = [...cat.itemById.values()].filter((i) => i.type === nk.type && i.rarity === nk.rarity
+      && JSON.stringify(i.aptitudes) === JSON.stringify(nk.aptitudes) && i.level > nk.level).sort((a, b) => a.level - b.level)[0];
+    ok('premise: a later row of the necklace\'s type, rarity and aptitudes stands above it', !!next, nk.id);
+    if (next) near('the level-6 necklace prices at the level below the next row of its kind, where the build reads the pick - not 260',
+      iLevel('Necklace_Z1_Cri'), (next.level - 1) * 10, 1e-9);
+  } else near('the level-6 necklace prices at 60, its row, where the top of its world-loot band is unread - not 260', iLevel('Necklace_Z1_Cri'), 60, 1e-9);
   // A weapon still scales - authored level 4, generated at the character's.
   near('a weapon still generates at the source level', iLevel('GA_Craft'), 260, 1e-9);
   // Gear with NO authored level has nothing to keep, so it takes yours.
