@@ -14,6 +14,7 @@
 import { loadCdb, skillName, skillNameOf, skillNameOrNull } from './cdb.mjs';
 import { CAPTURE_2026_10, CAPTURE_2026_08, BY_HAND_2026_07, CAPTURE_2026_11_PTR } from './claims.mjs';
 import { buildContext, baseStats, auditModel } from './model.mjs';
+import { chargeCodeFacts } from './codefacts.mjs';
 import { buildCatalog } from './catalog.mjs';
 import { buildCombat } from './damage.mjs';
 import { LANDER_WAYS, GIVE_BACK_FIGHTS } from './sim.mjs';
@@ -1122,6 +1123,12 @@ export function createEngine({ game, assume = {}, fight = {}, quiet = false, cla
     const stateHeld = new Map();
     const stateBuffs = { routes: [], gains: [], resets: [], extends: [], auras: [] };
     const stateGaps = [];
+    // Whether a reset that lands between a press and its charge spend keeps
+    // the charge, as this install's Skill.doConsumeCharge decides
+    // (codefacts.mjs `readChargeSpend`); where the code cannot be read, the
+    // live branch's rule of November 2026 (build 26297974: it does) stands.
+    const chargeSpend = chargeCodeFacts(cdb.meta?.game ?? null);
+    const resetKeepsCharge = chargeSpend.read ? (chargeSpend.flag != null && !chargeSpend.serverSpends) : true;
     const heldState = (b) => {
       let x = stateHeld.get(b.status);
       if (!x) stateHeld.set(b.status, (x = { ...b, affixes: [...(b.affixes ?? [])], stacks: 1, riders: [] }));
@@ -1135,7 +1142,13 @@ export function createEngine({ game, assume = {}, fight = {}, quiet = false, cla
       const rc = plan.releaseCounterOf(id, rank);
       if (!rc) continue;
       const releasers = (rot.active ?? []).filter((a) => a.releases);
-      for (const a of releasers) stateBuffs.routes.push({ cast: a.prof.id, buff: heldState(rc), trigger: rc.trigger, from: id });
+      // (`beforeSpend`: the release is the onStep of the step that spends
+      // the releaser's charge - Judgment's ProcDelay, its execution step - so
+      // what the entry hands back reaches it before that spend.)
+      for (const a of releasers) {
+        stateBuffs.routes.push({ cast: a.prof.id, buff: heldState(rc), trigger: rc.trigger, from: id,
+          beforeSpend: a.releaseStep != null && a.releaseStep === a.prof.execStep });
+      }
       if (!releasers.length) {
         stateGaps.push({ id, kind: 'off in this build', why: `${rowName(id)} enters ${stName(rc.status)} on a release of ${rc.trigger.readyPrayers.n} prayers at once, and nothing in this build releases prayers` });
       }
@@ -1281,8 +1294,33 @@ export function createEngine({ game, assume = {}, fight = {}, quiet = false, cla
           const targets = r.mainWeapon
             ? (rot.active ?? []).filter((a) => a.source === 'Slot_Weapon1' && a.prof.cooldown > 0).map((a) => a.prof.id)
             : [r.target].filter((t) => pressedIds.has(t));
-          if (targets.length) stateBuffs.resets.push({ of: r.on, targets, from: id });
-          else {
+          if (targets.length) {
+            // A RESET THE PRESS SPENDS ALL THE SAME. Where the entry is a
+            // release of the very skill it hands back, made before that
+            // skill's charge is spent (`beforeSpend`), the reset lands on the
+            // charges the press has not yet paid. Build 26954612's
+            // Skill.doConsumeCharge@16747 (ops 8-14) then keeps the charge
+            // (resetCD, set by Skill.resetCooldown@16729); build 27062809's
+            // Skill.doConsumeCharge@16722 tests its flag only off the simulatingServer branch (ops
+            // 8-16) and the server's half spends it whatever landed
+            // (codefacts.mjs `chargeCodeFacts`), so a skill that held all its
+            // charges at the press gets nothing back from its own entry
+            // (sim.mjs `stEntered`). Nova of Absolution's Judgment is the
+            // case: entered by Judgment's release, it hands nothing back;
+            // entered by another press (Crusader's), it does.
+            const ownSpent = resetKeepsCharge ? []
+              : targets.filter((t) => stateBuffs.routes.some((x) => x.cast === t && x.buff.status === r.on && x.beforeSpend));
+            stateBuffs.resets.push({ of: r.on, targets, from: id, ...(ownSpent.length ? { ownEntrySpent: ownSpent } : {}) });
+            for (const t of ownSpent) {
+              const onlyOwn = stateBuffs.routes.filter((x) => x.buff.status === r.on).every((x) => x.cast === t && x.beforeSpend);
+              const charges = (rot.active ?? []).find((a) => a.prof.id === t)?.prof.charges ?? 1;
+              if (onlyOwn && charges <= 1) {
+                stateGaps.push({ id, kind: 'off in this build', why: `${rowName(id)} hands back ${rowName(t)} on entering ${stName(r.on)}, and in this build only `
+                  + `${rowName(t)}'s own release enters it, before ${rowName(t)} spends its charge - which this game build spends whatever reset came `
+                  + `before it, so nothing comes back` });
+              }
+            }
+          } else {
             stateGaps.push({ id, kind: 'off in this build', why: `${rowName(id)} hands back ${what} on entering ${stName(r.on)}, and this build presses `
               + (r.mainWeapon ? 'no main-hand weapon skill with a cooldown' : `no ${what}`) });
           }
@@ -3492,7 +3530,8 @@ export function createEngine({ game, assume = {}, fight = {}, quiet = false, cla
            'first press puts a status up, once, and its second press carries `if (!firstCast) ' +
            'hit.dmgMult += vars.var1` (+100%). Both enter the fight as a second entry of the same row ' +
            'that only the first press opens. NOT READ: what the second press does to the cooldown - ' +
-           'doConsumeCharge@9633 is max(0, charges - 1) after onTriggerCD@9634, and the recharge is ' +
+           'doConsumeCharge@9633 is max(0, charges - 1) after onTriggerCD@9634 (on build 27062809, Skill.doConsumeCharge@16722 ops ' +
+           '17-26, taken on the server\'s branch whatever its cooldownChanged test says), and the recharge is ' +
            'server-side - so the cooldown is taken to restart at the second press, the slower reading. ' +
            'Also not priced: Hiveborn\'s rank-2 `magicArmorIgnore += 1` on the second press (named), and ' +
            'a recast written another way (Chaotic Distorsion, Blink) is named as unread. MEASURE: presses ' +
@@ -3695,7 +3734,13 @@ export function createEngine({ game, assume = {}, fight = {}, quiet = false, cla
            'when the state does; the prayers of the entering release, and Smite\'s area after it, are priced as ' +
            'before the state. With Nova of Absolution held, EVERY Judgment waits for three ready prayers, not only ' +
            'the one Nova hands back (a policy of the fight\'s, not the game\'s: on the 2026-11-28 rig Nova reads ' +
-           '+7.23 dps over the root so, +6.29 held only after a reset). The state is on no sheet before the fight ' +
+           '+7.23 dps over the root so, +6.29 held only after a reset). READ on build 27062809, not measured: ' +
+           'Judgment\'s release is the onStep of ProcDelay, the step that spends its charge after it ' +
+           '(Skill.onStartStep@16719 ops 0-10), and that spend (Skill.doConsumeCharge@16722 ops 8-26) tests ' +
+           'cooldownChanged only off the simulatingServer branch - the server\'s half, as every such guard is read ' +
+           '- so the entry its own release makes hands it nothing back there, where 26954612\'s resetCD kept the ' +
+           'charge; Nova then hands Judgment back only on an entry Crusader makes, and Judgment is not held for ' +
+           'it. The state is on no sheet before the fight ' +
            'puts it up, so survivability does not count its -10%. NOT PLAYED, and named on each node: Luminescent ' +
            'Cleave\'s chain (an amount its script sets from the hit, which the fight does not compute) and its riders ' +
            '(Supremacy, Ascendant Blame, Radiant Annihilation), the prayer stacks a finisher, a weapon skill or a hit ' +
@@ -3922,7 +3967,8 @@ export function createEngine({ game, assume = {}, fight = {}, quiet = false, cla
            'does run, and L2067-2071 (ops 226-271) then trims the result to the single NEAREST object; on build ' +
            '26954612 (st.skill.AreaStep.areaHit@48586) the trim keeps hitCount objects by priority - the owner, then the ' +
            'locked and the auto target where the camera constants LockAreaPrio and TargetAutoAreaPrio say so, then the ' +
-           'nearest - after applyHitStrategy, so still one. A Mono step ' +
+           'nearest - after applyHitStrategy, so still one; build 27062809 (st.skill.AreaStep.areaHit@48642) keeps both, the return at ops ' +
+           '117-125 and the trim at ops 262-431, its shape query moved into a closure. A Mono step ' +
            'IS an AreaStep at runtime (isAreaStep@6066 returns true for type 0) and does run the ' +
            'swept-shape routine, which is why the cone matters: it decides WHICH enemy and whether you ' +
            'connect at all, never how many. The only override is the step-level props.hitCount, and ' +

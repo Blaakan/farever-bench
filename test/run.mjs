@@ -69,6 +69,7 @@ import { fromSnapshot } from '../src/inventory.mjs';
 import { mkdtempSync, writeFileSync, rmSync, readdirSync, readFileSync, existsSync } from 'node:fs';
 import { readHlb } from '../src/lib/hl.mjs';
 import { requireBoot } from '../src/lib/game.mjs';
+import { chargeCodeFacts } from '../src/codefacts.mjs';
 import {
   buildFingerprint, diffFingerprints, diffSchema, resolveCitations, scanCitations, workList, SHEETS, clusters,
   addedItemsByKind, stripCosmetic, hooksOf, citationRoots, captureChain, acceptedBuild,
@@ -2905,9 +2906,22 @@ if (on) await (async () => { try {
   ok('...and is worth damage while the state stands', aw.throughput.dps > rooted.throughput.dps, `${rooted.throughput.dps.toFixed(2)} -> ${aw.throughput.dps.toFixed(2)}`);
 
   const nova = P({ [root]: 1, [ids.nova]: 1 });
-  ok('Nova of Absolution hands Judgment back on each entry: more Judgments, more entries, more damage',
-    judgment(nova) > judgment(rooted) && up(nova).casts > up(rooted).casts && nova.throughput.dps > rooted.throughput.dps,
-    `${judgment(rooted)} -> ${judgment(nova)} Judgments, ${up(rooted).casts} -> ${up(nova).casts} entries, ${rooted.throughput.dps.toFixed(2)} -> ${nova.throughput.dps.toFixed(2)}`);
+  // (Where this install's charge spend keeps the charge a reset handed back
+  // before it - build 26954612's resetCD - Judgment's own entry hands it
+  // back; where the server's half spends it all the same - 27062809 - it
+  // does not: the group on a charge spent whatever reset the press saw.)
+  const spendKeeps = (() => { const s = chargeCodeFacts(eng.cdb.meta?.game ?? null); return !s.read || (s.flag != null && !s.serverSpends); })();
+  if (spendKeeps) {
+    ok('Nova of Absolution hands Judgment back on each entry: more Judgments, more entries, more damage',
+      judgment(nova) > judgment(rooted) && up(nova).casts > up(rooted).casts && nova.throughput.dps > rooted.throughput.dps,
+      `${judgment(rooted)} -> ${judgment(nova)} Judgments, ${up(rooted).casts} -> ${up(nova).casts} entries, ${rooted.throughput.dps.toFixed(2)} -> ${nova.throughput.dps.toFixed(2)}`);
+  } else {
+    ok('Nova of Absolution hands back nothing where only Judgment\'s own release enters the state, which spends its charge all the same, and says so',
+      judgment(nova) === judgment(rooted) && nova.throughput.dps === rooted.throughput.dps
+        && nova.throughput.unmodelled.some((u) => u.id === ids.nova && u.kind === 'off in this build' && /spends whatever reset came before it/.test(u.why)),
+      `${judgment(rooted)} -> ${judgment(nova)} Judgments, ${rooted.throughput.dps.toFixed(2)} -> ${nova.throughput.dps.toFixed(2)}; `
+        + JSON.stringify(nova.throughput.unmodelled.filter((u) => u.id === ids.nova)));
+  }
   const main = P({ [root]: 1, [ids.main]: 1 });
   const mainCasts = (e) => e.rotation.active.filter((a) => a.source === 'Slot_Weapon1' && a.prof.cooldown > 0)
     .reduce((s, a) => s + (e.throughput.lines.find((x) => x.id === a.prof.id)?.casts ?? 0), 0);
@@ -3102,6 +3116,106 @@ if (on) await (async () => { try {
   const raV = eng.talents.readableValue(RA, 2, { have: new Set([root, LC, RA]) });
   ok('Radiant Annihilation held with the chain reads as its roll', raV.readable && !raV.said
     && new RegExp(`${raAt2 * 100}% of your base attacks set off Luminescent Cleave's chain while Ascendancy stands`).test(raV.kind), raV.kind);
+} catch (e) { crashed(e); } })();
+
+// --- a charge spent whatever reset the press saw ------------------------------------
+// st.skill.Skill.doConsumeCharge takes a charge off after onTriggerCD unless a
+// flag says the cooldown was handed back since the press began. Builds
+// 26297974 and 26954612 test resetCD, set by resetCooldown, on every path;
+// 27062809 renames it cooldownChanged, sets it from reduceCooldown too (only
+// below the cap), clears it again as Skill.start ends BaseSkill.start, and
+// tests it only off the simulatingServer branch - which the bench reads as the
+// server's half, so there a reset that lands before the spend keeps nothing.
+// Judgment's release enters Ascendancy in the onStep of the step that spends
+// its charge: Nova of Absolution's reset of Judgment is that case.
+group('a charge is spent whatever reset the press saw where the install\'s charge spend tests its flag only off the server\'s branch: Nova of Absolution on Judgment\'s own release');
+if (on) await (async () => { try {
+  const { disasm } = await import('../src/lib/hl.mjs');
+  const { findBoot } = await import('../src/lib/game.mjs');
+  const code = readHlb(findBoot([]));
+  const listing = (name) => { const f = [...code.fnNames].find(([, n]) => n === name)?.[0]; return f != null ? disasm(code, f) : ''; };
+  const eng = createEngine({ quiet: true });
+  const facts = chargeCodeFacts(eng.cdb.meta?.game ?? null);
+  // The test's own reading of the listing: the charges read set_charges
+  // writes back one less, and the branches that land on it.
+  const spendFn = listing('st.skill.Skill.doConsumeCharge');
+  const spendAt = [...spendFn.matchAll(/^\s*(\d+): r\d+ = this\.charges\b/gm)].map((m) => m[1])
+    .find((at) => new RegExp(`^\\s*${at}:[\\s\\S]*?set_charges@`, 'm').test(spendFn));
+  const jumpsTo = (field, neg) => new RegExp(`r(\\d+) = this\\.${field} [^\\n]*\\n\\s*\\d+: if ${neg ? '!' : ''}r\\1 -> ${spendAt}\\b`).test(spendFn);
+  ok('the charge spend is read off the install: the flag that skips it, and whether the server\'s branch spends whatever it says',
+    facts.read && spendAt != null && facts.at.startsWith('st.skill.Skill.doConsumeCharge@'), JSON.stringify(facts));
+  ok('...the flag named is the one the listing tests, false, to the spend', facts.flag != null && jumpsTo(facts.flag, true), `${facts.flag}\n${spendFn.slice(0, 900)}`);
+  ok('...and the server spends exactly where simulatingServer, true, jumps to it', facts.serverSpends === jumpsTo('simulatingServer', false), spendFn.slice(0, 900));
+  if (facts.serverSpends) {
+    // What sets and clears that flag on such a build, as its re-reads say.
+    const reduce = listing('st.skill.Skill.reduceCooldown'), start = listing('st.skill.Skill.start');
+    const capJump = /^\s*\d+: r(\d+) = this\.charges[^\n]*\n\s*\d+: r(\d+) = this\.maxCharges[^\n]*\n\s*\d+: ToSFloat (\d+), \2[^\n]*\n\s*\d+: if !\(r\1 < r\3\) -> (\d+)/m.exec(reduce);
+    ok('reduceCooldown returns at once where the skill holds all its charges, before it reads the cooldown',
+      !!capJump && new RegExp(`^\\s*${capJump[4]}: ret\\b`, 'm').test(reduce) && reduce.indexOf('getCooldown@') > reduce.indexOf('this.maxCharges'), reduce.slice(0, 600));
+    ok('...and below the cap sets the flag after the charges it writes', new RegExp(`set_charges@[\\s\\S]*this\\.${facts.flag} = r`).test(reduce), reduce.slice(0, 900));
+    ok('Skill.start clears the flag between BaseSkill.start and the charge it may spend',
+      new RegExp(`BaseSkill\\.start@[^\\n]*\\n(?:[^\\n]*\\n){0,2}[^\\n]*this\\.${facts.flag} = r\\d+[^\\n]*\\n(?:[^\\n]*\\n){0,2}[^\\n]*Skill\\.tryConsumeCharge@`).test(start), start.slice(0, 500));
+  }
+
+  // Judgment's release is the onStep of its execution step, which spends its
+  // charge after it (Skill.onStartStep: the step's onStep, then the spend).
+  const P = (talents, edit = () => {}) => {
+    const l = emptyLoadout(eng.cat, 'Priest', 35);
+    l.gear.Slot_Weapon1 = { item: 'Scepter_Flamie', rarity: 'Rare', stars: 3, level: 35 };
+    l.gear.Slot_Weapon2 = { item: 'Mace_Benediction', rarity: 'Rare', stars: 3, level: 35 };
+    l.talents = talents;
+    edit(l);
+    return eng.evaluate(l, { target: eng.combat.foe('none', 35), rank: 3 });
+  };
+  const root = 'Priest_Talent_Ascendancy', nova = 'Priest_Talent_NovaOfAbsolution', crusader = 'Priest_Talent_AscendantCrusader';
+  const JUDGMENT = 'Priest_Sig_DivineIntervention';
+  ok('premise: the root, Nova of Absolution and Ascendant Crusader are rows of this install, and Nova hands Judgment back on entering the state',
+    [root, nova, crusader].every((id) => eng.cdb.byId('skill').has(id))
+      && eng.plan.gainRidersOf(nova).resets.some((r) => r.target === JUDGMENT));
+  const rooted = P({ [root]: 1 });
+  const rel = rooted.rotation.active.find((a) => a.prof.id === JUDGMENT);
+  ok('Judgment releases in the step that spends its charge', !!rel?.releaseStep && rel.releaseStep === rel.prof.execStep && rel.prof.execAnchor === 'exec-step',
+    JSON.stringify({ releaseStep: rel?.releaseStep, execStep: rel?.prof.execStep, anchor: rel?.prof.execAnchor }));
+  const judgments = (e) => e.throughput.lines.find((x) => x.id === JUDGMENT)?.casts ?? 0;
+  const novaAlone = P({ [root]: 1, [nova]: 1 });
+  const crus = P({ [root]: 1, [crusader]: 1 }), crusNova = P({ [root]: 1, [crusader]: 1, [nova]: 1 });
+  if (facts.serverSpends) {
+    ok('Nova of Absolution entered only by Judgment\'s own release hands nothing back, and is said to be off',
+      judgments(novaAlone) === judgments(rooted) && novaAlone.throughput.dps === rooted.throughput.dps
+        && novaAlone.throughput.unmodelled.some((u) => u.id === nova && u.kind === 'off in this build'),
+      `${judgments(rooted)} -> ${judgments(novaAlone)} Judgments; ` + JSON.stringify(novaAlone.throughput.unmodelled.filter((u) => u.id === nova)));
+    ok('...and with Ascendant Crusader, whose Crusader enters the state too, Crusader\'s entries hand Judgment back',
+      judgments(crusNova) > judgments(crus) && !crusNova.throughput.unmodelled.some((u) => u.id === nova && u.kind === 'off in this build'),
+      `${judgments(crus)} -> ${judgments(crusNova)} Judgments`);
+  } else {
+    ok('Nova of Absolution hands Judgment back on its own release\'s entry, as the charge it was about to spend is kept',
+      judgments(novaAlone) > judgments(rooted), `${judgments(rooted)} -> ${judgments(novaAlone)} Judgments`);
+  }
+
+  // On a controlled schedule, the fight's own rule: a releaser on a 10 s
+  // cooldown that enters a state on every press, whose entry resets it. The
+  // reset is spent by the press it lands in where `ownEntrySpent` says so and
+  // the route's release lands before the spend; otherwise it comes back.
+  const Pr = (id, cooldown, extra = {}) => ({ id, name: id, cooldown, occupancy: 1, charges: 1, isCombo: false, type: 'ClassSkill', ...extra });
+  const rot = {
+    active: [{ prof: Pr('Release', 10), source: 'class', applies: { self: [], target: [] } }],
+    filler: [{ prof: { ...Pr('Swing', 0), type: 'Attack', isFiller: true }, applies: { self: [], target: [] } }],
+    triggered: [], passive: [], dots: [], unmodelled: [], runes: [], rank: 3,
+  };
+  const cast = () => ({ damage: 1, heal: 0, shield: 0, hits: 1 });
+  const state = { status: 'State', duration: 5, affixes: [], stacks: 1 };
+  const runWith = (beforeSpend, spent) => simulate({
+    rotation: rot, cast, dotOutput: () => ({ damage: 0, heal: 0 }), fight: 100, timedBuffs: [],
+    stateBuffs: { routes: [{ cast: 'Release', buff: state, trigger: {}, beforeSpend }], gains: [], extends: [], auras: [],
+      resets: [{ of: 'State', targets: ['Release'], from: 'node', ...(spent ? { ownEntrySpent: ['Release'] } : {}) }] },
+  });
+  const presses = (r) => r.lines.find((x) => x.id === 'Release').casts;
+  const kept = runWith(true, false), spentRun = runWith(true, true), after = runWith(false, true);
+  const none = simulate({ rotation: rot, cast, dotOutput: () => ({ damage: 0, heal: 0 }), fight: 100, timedBuffs: [], stateBuffs: { routes: [], gains: [], resets: [], extends: [], auras: [] } });
+  ok('on the schedule: a reset its own entry hands it is a press again at once where the spend keeps it',
+    presses(kept) > presses(none) * 2, `${presses(none)} -> ${presses(kept)}`);
+  ok('...nothing where the press spends its one charge after it all the same', presses(spentRun) === presses(none), `${presses(none)} -> ${presses(spentRun)}`);
+  ok('...and comes back where the release lands after the spend', presses(after) === presses(kept), `${presses(kept)} vs ${presses(after)}`);
 } catch (e) { crashed(e); } })();
 
 // --- Sunlight is worn when something puts it up, and spent when it fires ------------

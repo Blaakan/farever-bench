@@ -1191,7 +1191,8 @@ function runFight(spec) {
   // up like any cast) and holds the answer as a scale on the resting period.
   // A press's OWN status is not up yet when its cooldown starts here: read
   // for a cast with no execution step (Mystic Empowerment - its charge is
-  // consumed in Skill.start@9625 ops 1-2, before any step runs, and the step
+  // consumed in Skill.start@9625 ops 1-2 (ops 3-4 of Skill.start@16714 on build 27062809,
+  // after it clears cooldownChanged), before any step runs, and the step
   // that hands the status out waits 0.25 s), an assumption and a floor for
   // the rest. A skill holding several charges is latched again by EACH of its
   // presses, and the charge already on its way goes on at the new length
@@ -2018,7 +2019,10 @@ function runFight(spec) {
     const k = r.trigger?.every ? r.trigger?.readyPrayers?.n : null;
     const i = actives.findIndex((a) => a.prof.id === r.cast && a.releases);
     if (!(k > 1) || i < 0) continue;
-    if (!(stateBuffs.resets ?? []).some((rs) => rs.of === r.buff.status && rs.targets.includes(r.cast))
+    // (A reset its own entry hands it is no reason to wait where the press
+    // spends its one charge after it all the same: `stEntered`.)
+    if (!(stateBuffs.resets ?? []).some((rs) => rs.of === r.buff.status && rs.targets.includes(r.cast)
+      && !(r.beforeSpend && rs.ownEntrySpent?.includes(r.cast) && actives[i].maxCharges <= 1))
       && !(rotation.cdMutations ?? []).some((m) => m.on === 'prayer-ready' && m.of === r.cast)) continue;
     const rows = new Set(triggers.filter((g) => g.on === 'parent' && g.parent === r.cast && g.window?.charges).map((g) => g.row));
     if (rows.size >= k) holdReady.set(i, Math.max(holdReady.get(i) ?? 0, k));
@@ -3923,7 +3927,12 @@ function runFight(spec) {
       if (!stRoutes.has(r.cast)) stRoutes.set(r.cast, []);
       stRoutes.get(r.cast).push({ r, n: 0, until: -Infinity });
     }
-    const stEntered = (status, at) => {
+    // `by`: the press whose route entered it, and `ownSpent` where that press
+    // still holds the charge it is about to spend whatever lands first -
+    // its release is the onStep of its spending step and it held all its
+    // charges at the press - which a reset of its own on a build that spends
+    // regardless (engine.mjs, `ownEntrySpent`) leaves as it is: nothing back.
+    const stEntered = (status, at, by = null) => {
       for (const g of stateBuffs?.gains ?? []) {
         if (g.of !== status) continue;
         upSelf.set(g.buff, at + lifeOf(g.buff));
@@ -3937,7 +3946,9 @@ function runFight(spec) {
           if (i < 0) continue;
           const tl = stateResets.get(rs.from) ?? { entries: 0, given: 0 };
           tl.entries++;
-          if (state[i].charges < actives[i].maxCharges) {
+          if (by?.ownSpent && id === by.cast && rs.ownEntrySpent?.includes(id)) {
+            tl.spentAnyway = (tl.spentAnyway ?? 0) + 1;
+          } else if (state[i].charges < actives[i].maxCharges) {
             if (state[i].nextCharge > at) state[i].nextCharge = at;
             tl.given++;
           }
@@ -3982,7 +3993,7 @@ function runFight(spec) {
         selfSpan(a.buff, at);
       }
     };
-    const stateUp = (castId, at, ready, readyRows = null) => {
+    const stateUp = (castId, at, ready, readyRows = null, heldAll = false) => {
       for (const x of stRoutes.get(castId) ?? []) {
         const { r } = x;
         if (!readyAllows(r, ready)) continue;
@@ -4004,7 +4015,7 @@ function runFight(spec) {
         stateDirty = true;
         selfSpan(r.buff, at);
         if (!fresh && standing) auraLay(r.buff, at);
-        stEntered(r.buff.status, at);
+        stEntered(r.buff.status, at, { cast: castId, ownSpent: !!r.beforeSpend && heldAll });
       }
     };
     // What a cast puts up. Only the TIMED buffs: the permanent ones are already
@@ -5088,7 +5099,8 @@ function runFight(spec) {
     // 37 sends the useSkill RPC (GameObject.useSkill@4736), whose body
     // (GameObject.useSkill__impl@4652 op 28) runs Hero.doUseSkill@7817 ->
     // GameObject.doUseSkill@4651, and op 18 there starts the skill (Skill.start@9625),
-    // which reaches tryConsumeCharge@9631 (op 2, or Skill.onStartStep@9630 op 10
+    // which reaches tryConsumeCharge@9631 (op 2 - op 4 of Skill.start@16714 on build
+    // 27062809 - or Skill.onStartStep@9630 op 10
     // for a skill with an execution step) - no skill-type gate on the way.
     // MEASURED 2026-10-13: the probe's press row is that client funnel, and
     // Void Fangs' recast came through it 14 times; on two other Mages' rows
@@ -7229,6 +7241,10 @@ function runFight(spec) {
 
       if (pressed >= 0) {
         const a = actives[pressed], st = state[pressed];
+        // (Whether it held all its charges as it was pressed: a reset landing
+        // before its spend then hands it nothing where the spend comes all
+        // the same - `stEntered`.)
+        const heldAll = st.charges >= a.maxCharges;
         // (A press made at another unit: the hero's side alone, `awayBag`.)
         const awayFrom = policy?.lastAway?.() ? awayBag(policy.lastAwayUnit?.() ?? null, t) : null;
         // AN INSTANT CAST: a reset that came with the status this skill's
@@ -7263,7 +7279,9 @@ function runFight(spec) {
         } else if (a.recast) {
           // The second press: it spends itself, and the cooldown is the first
           // press's - restarted from here, and one charge poorer if a reset
-          // had handed one back (doConsumeCharge@9633: max(0, charges - 1)).
+          // had handed one back (doConsumeCharge@9633: max(0, charges - 1);
+          // on build 27062809, Skill.doConsumeCharge@16722, the server's branch takes it whatever
+          // reset came first).
           st.charges = 0;
           st.openUntil = -Infinity;
           const pi = recastParent.get(pressed);
@@ -7742,7 +7760,7 @@ function runFight(spec) {
         const readyNow = readyRows ? readyRows.size : null;
         if (readyNow > 0 && releaseGifts.length) prayersReleased(readyNow);
         setUp(a.applies, t, readyNow, out.hits ?? 1);
-        if (stRoutes.size) stateUp(a.prof.id, t, readyNow, readyRows);
+        if (stRoutes.size) stateUp(a.prof.id, t, readyNow, readyRows, heldAll);
         // (Where its row says the step that lands it plays, else at its hit.)
         ccLand(a.prof.id, hitAt, 1, t, isInstant);
         // ...and a control it lands only where one of a named type already

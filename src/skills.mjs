@@ -2607,6 +2607,18 @@ export function buildSkillPlan(cdb, ctx, cat, combat, { classSkillSlots = CLASS_
   // answers, whatever a rune would hang on the press.
   const refusesEmptyPress = (id) => /function\s+checkEnabled\b[\s\S]*?getChargedPrayerCount\s*\(\s*\)\s*==\s*0\s*\)\s*\{?\s*return\s+Reason\.(?!Ok\b)\w+/
     .test(liveScript(cdb.byId('skill').get(id)?.script ?? ''));
+  // ...and the step whose start releases them: `onStep(s) { if (s.kind ==
+  // Steps.X) { .. divineInterventionProc(); } }` - Judgment's ProcDelay, its
+  // one step. A skill's onStep is raised as each step starts
+  // (BaseSkill.onStartStep@12137 op 4 on build 27062809), so what the release
+  // sets off lands before an execution step's charge spend, which comes after
+  // it (Skill.onStartStep@16719 ops 0-10). Null where the call stands in any
+  // other shape.
+  const releaseStepOf = (id) => {
+    const m = /function\s+onStep\s*\(\s*(\w+)\s*\)\s*\{\s*if\s*\(\s*\1\.kind\s*==\s*Steps\.(\w+)\s*\)\s*\{[^}]*?\bdivineInterventionProc\s*\(/
+      .exec(liveScript(cdb.byId('skill').get(id)?.script ?? ''));
+    return m ? m[2] : null;
+  };
   const statusTypes = cdb.byId('statusType');
   const statusFlagNames = cdb.enumValues('statusType', 'flags');
   // The crowd-control gate reads this one flag by NAME (it is the flag
@@ -5415,6 +5427,7 @@ export function buildSkillPlan(cdb, ctx, cat, combat, { classSkillSlots = CLASS_
             applies: { self: st.self, target: st.onTarget },
             releases: true,
             needsReady: refusesEmptyPress(id),
+            releaseStep: releaseStepOf(id),
           });
           // Its runes are still a choice nothing here ranks, and still said.
           const before = unmodelled.length;
@@ -12414,7 +12427,8 @@ export function buildSkillPlan(cdb, ctx, cat, combat, { classSkillSlots = CLASS_
    * (SkillScript.reduceCooldown@6844) and Skill.reduceCooldown@9609 adds
    * t / getCooldown() to its charges,
    * capped at the maximum - t seconds off what is left of the recharge, and
-   * nothing for a skill that is ready. One roll gives it to all of them. Two
+   * nothing for a skill that is ready (build 27062809's Skill.reduceCooldown@16698 returns at
+   * once there, ops 0-3). One roll gives it to all of them. Two
    * Mage talents are written so (build 25959898), on two events:
    *
    *   Nimble Fingers        onSkillProc(ctx) { if (ctx.skill.isBaseAttack())
@@ -16223,7 +16237,9 @@ export function buildSkillPlan(cdb, ctx, cat, combat, { classSkillSlots = CLASS_
    *
    * NOT READ: that the second press restarts the cooldown. The press consumes
    * a charge through doConsumeCharge@9633 (`charges = max(0, charges - 1)`
-   * after onTriggerCD@9634 restates the duration), and what the recharge does
+   * after onTriggerCD@9634 restates the duration; on build 27062809, Skill.doConsumeCharge@16722,
+   * the server's branch takes it whatever its cooldownChanged test says),
+   * and what the recharge does
    * with a charge count already at zero is server-side. Taken as a restart -
    * the cooldown runs from the LAST press - which is the slower reading.
    */
