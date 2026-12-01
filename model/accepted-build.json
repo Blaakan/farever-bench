@@ -1,5 +1,21 @@
 {
- "at": "2026-10-17T11:10:55.474Z",
- "cdbSha": "bc7ee48e6b3fcaf4769e943356063e341fae752a8546dcdb4d218124bb5d131d",
- "bootSha": "c7173926f28c2419dc71662012e8c8c30acf32b9e7b4dfa351482d9041d57cd4"
+ "at": "2026-12-01T02:38:50.396Z",
+ "cdbSha": "f218c38a596ba023150e1fd08077201ae01983bbecb68d5b8a59d093d3aec14e",
+ "bootSha": "5133f32393ca94ba401e0396fc067eff5a6d2a63e16b66c5bf8658c75ab8fa3c",
+ "levelsSha": "d8def5fb54b38b769ab1aa6f8ec6c0c215def34bf447689f0fe1298b7b3c6a91",
+ "levelsRecipe": 3,
+ "steam": {
+  "build": "26297974",
+  "branch": "public",
+  "verdict": "live",
+  "live": "26297974",
+  "manifest": "1546933623725261372",
+  "source": "custody"
+ },
+ "owed": {
+  "in-game": 51,
+  "sheet": 1,
+  "model": 52,
+  "server": 42
+ }
 }
