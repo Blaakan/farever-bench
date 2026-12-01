@@ -2038,8 +2038,11 @@ function thirdArgOf(body, from, call, vars = null) {
 // The two hooks build 25782799 added for damage dealt by a hero's PROXIES -
 // its summons. `BaseSkill.evalDamage@6124` ops 9-70 raise onProxyDamageEval
 // (slot 29) on the proxy-resolved owner's skills and statuses when the
-// hitting unit is not its own proxy, and BaseSkill.onInflictDamageEval@6126 ops 5-16
-// send the summon's own rows through the same slot - so the owner's
+// hitting unit is not its own proxy, and
+// BaseSkill.onInflictDamageEval@6126 (build 25782799) ops 5-16 send the
+// summon's own rows through the same slot (on build 26954612
+// evalDamage@12047 ops 69-124 hand the summon's own rows onInflictDamageEval
+// itself, after the owner's proxy hook) - so the owner's
 // onInflictDamageEval never sees a pet's hit, and a clause in a proxy hook
 // never sees the owner's. onProxyDamage (slot 30) is the post-damage twin;
 // its dispatcher is server-side and not in this client.
@@ -2630,7 +2633,9 @@ export function buildSkillPlan(cdb, ctx, cat, combat, { classSkillSlots = CLASS_
     return out;
   };
   // Does a guard naming status type `guardType` cover a status typed
-  // `types`? Status.isType@15821 walks each type's `parent` chain, so a
+  // `types`? Status.isType@15821 walks each type's `parent` chain (on build
+  // 26954612 Status.isType@12256 reads $DataCache.STATUS_TYPES, which
+  // $DataCache.initSkills@3341 fills at load walking the same chains), so a
   // Bleed guard covers a Hemorage status and a Poison guard does NOT cover a
   // Poison_Dose one (that row authors no parent).
   const typeCovers = (guardType, types) => (types ?? []).some((t) => {
@@ -7544,7 +7549,17 @@ export function buildSkillPlan(cdb, ctx, cat, combat, { classSkillSlots = CLASS_
       // op37, synchronously, after a `playStep` deferred to the next frame:
       // this instance has summoned nothing yet, and the bees still in the air
       // carry the PREVIOUS instance as their `summonSourceSkill`. The set it
-      // extends is empty. Crediting it stretched a 15-second bee to 16.75 and
+      // extends is empty - on build 26297974, as on the accepted 25959898.
+      // On build 26954612 extendSummonDuration@39011 extends the `summons`
+      // of `this.skill.getSummonSkill()`, which for a status is the skill
+      // that applied it (Status.getSourceSkill@12267), and the summon step
+      // files every bee under that same skill (SkillStep.doApply@48499 ops
+      // 1179 and 1311 - the client's copy, run when it simulates the
+      // server; GM_MassGrab_Passive_Status.onStacksChange@39621 calls the
+      // extend at op 35): there it reaches every bee of an earlier cycle
+      // still out whose Buzzing the same skill applied, and this refusal is
+      // a FLOOR on that build, not a statement that nothing is extended.
+      // Crediting it stretched a 15-second bee to 16.75 and
       // the fight's dps with it, which is the flattering direction on a rider
       // the runtime does not appear to deliver. The capture would settle it -
       // lifetimes clustered at 15s confirm, 18s or more refute - and no
@@ -7558,7 +7573,9 @@ export function buildSkillPlan(cdb, ctx, cat, combat, { classSkillSlots = CLASS_
         limit: Number(st.props.summon.limit) > 0 ? Number(st.props.summon.limit) : null,
         // `proxied`: this profile is a SUMMON's, and a summon's hit is not its
         // owner's - evalDamage@6124 ops 9-70 send it to the owner's
-        // onProxyDamageEval and to nobody's onInflictDamageEval, so the
+        // onProxyDamageEval and to nobody's onInflictDamageEval (on build
+        // 26954612 to the summon's own rows' onInflictDamageEval, ops 69-124
+        // of evalDamage@12047, and still none of the owner's), so the
         // owner-wide riders above do not ride it.
         duration: dur, period, petProf: { ...auto, proxied: true }, trigger,
         // Nothing in this data extends a live pet in a way the runtime
@@ -9106,7 +9123,11 @@ export function buildSkillPlan(cdb, ctx, cat, combat, { classSkillSlots = CLASS_
         // returns when no conduit can trigger (ops 48-52), else plays the
         // conduits (proto 92, ops 55-73) and then calls onConduitTriggers
         // (proto 91) on every skill and status of the hero (ops 74-131), once
-        // a trigger. Rekindle is the row: `if (hasMastery(Mage_ChronoReset_M2))
+        // a trigger. (That is the accepted and the public body. On build
+        // 26954612 triggerAllConduits@21170 only gathers the conduits and
+        // hands them to MageComponent.triggerConduits@21171, a server-only
+        // stub: the once-a-trigger raise is carried over there unread.)
+        // Rekindle is the row: `if (hasMastery(Mage_ChronoReset_M2))
         // reduceCooldown(kind, vars.time)` - a second off Chrono Reset each
         // trigger (Mage_ChronoReset.onConduitTriggers@45432).
         // The build tests the scope lost or cannot read (`lostBuildGates`: a
@@ -10962,7 +10983,12 @@ export function buildSkillPlan(cdb, ctx, cat, combat, { classSkillSlots = CLASS_
         // A FAN: the site sits in `for (x in <list>)` where the list is
         // `getInflictedStatuses(Skill.S)` - every S the owner has put on
         // anyone (SkillScript.getInflictedStatuses@6873 filters the unit's
-        // instigatedStatuses by kind). Heat Emission is the shape:
+        // instigatedStatuses by kind; on build 26954612
+        // SkillScript.getInflictedStatuses@38957 takes the unit
+        // to ask - the owner when none is named - and hands it to
+        // ent.Unit.getInflictedStatuses, which walks that unit's `combat` list
+        // and keeps each one's status of the kind from this source: one per
+        // wearer, the same fan). Heat Emission is the shape:
         //
         //   var flamies = getInflictedStatuses(Skill.Scepter_Flamie_Flamie);
         //   for (flamie in flamies) {
@@ -12204,9 +12230,11 @@ export function buildSkillPlan(cdb, ctx, cat, combat, { classSkillSlots = CLASS_
   //                vars.k * stacks); stop(); } }` - Improved Mixture
   //                (Rogue_Talent_ImprovedMixture.onInflictStatus@45272, and the bank's own
   //                Rogue_Talent_ImprovedMixture_Status.onSkillProc@45274): a bank on the owner, one stack per
-  //                status of type T it STARTS (the hook's one raise site is
-  //                Status.start@15819 through onApplyStatus@4602, so a dose
-  //                already on the target banks nothing), spent by the next
+  //                status of type T it STARTS (the hook's one raise site on
+  //                build 25959898 is Status.start@15819 through
+  //                onApplyStatus@4602, so a dose already on the target banks
+  //                nothing; on build 26954612 the raise is no longer in the
+  //                client and the rule is carried over), spent by the next
   //                finisher.
   //   companion    a hook that puts one more status on the target whenever S
   //                (or a status of some type) lands - Crippling Poison,
@@ -14982,9 +15010,12 @@ export function buildSkillPlan(cdb, ctx, cat, combat, { classSkillSlots = CLASS_
   function refusalOf(statusId, tgt) {
     const types = (skills.get(statusId)?.props?.status?.types ?? []).map((t) => t.type);
     if (tgt?.ccImmune === true && types.some((t) => statusTypeFlagsDeep(t).has('CrowdControl'))) return 'crowd control';
-    // The walk is the function's own (ops 41-51: the type's id against the
-    // string op 7 loads, then its parent). damage.mjs names that string as
-    // the statusType row "Stun" and fails loudly when the row is gone.
+    // On build 25959898 the walk is the function's own (ops 41-51: the type's
+    // id against the string op 7 loads, then its parent); on build 26954612
+    // ent.Unit.canReceiveStatus@12983 looks the type up in the lists
+    // $DataCache.initSkills@3341 builds at load walking the same parents.
+    // damage.mjs names that string as the statusType row "Stun" and fails
+    // loudly when the row is gone.
     const isStun = (typeId) => {
       for (let cur = typeId, hops = 0; cur != null && hops < 8; hops++) {
         if (cur === 'Stun') return true;
@@ -17003,7 +17034,9 @@ export function buildSkillPlan(cdb, ctx, cat, combat, { classSkillSlots = CLASS_
 
   /**
    * The Spark a row hands back when the conduits trigger: `onConduitTriggers`
-   * - raised once per trigger EVENT, not per conduit (triggerAllConduits@30806)
+   * - raised once per trigger EVENT, not per conduit (triggerAllConduits@30806;
+   * on build 26954612 behind triggerConduits@21171, a server-only stub, and
+   * carried over unread)
    * - rolling `vars.<chance>` for `addResource(Attribute.Spark, vars.<n>)`.
    * Conduit Residues is the row. The fight carries it on the gauge as an
    * expectation (`sparkGauge.residues`), and the talent table asks here

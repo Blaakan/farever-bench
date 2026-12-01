@@ -119,7 +119,13 @@ export { termName as resolveTerm, fillLinks } from '../src/cdb.mjs';
 // WHAT it prints is `$HText.skillEffectValText@21951` (HText.hx:1443):
 //
 //   raw    = baseVal + SUM(ratio x attribute)
-//   raw   *= getDamageRatio(root)   // (1 + mastery + Fervor) x DamageModifier
+//   raw   *= getDamageRatio(root)   // (1 + mastery + Fervor) x DamageModifier,
+//                                   // on any effect with an affinity on build
+//                                   // 26297974, on a Damage effect alone on
+//                                   // 26954612 (skillEffectValText@4084 ops
+//                                   // 41-44 test the kind first), read off
+//                                   // each install's code
+//                                   // (ctx.consts.tooltipDamageRatio)
 //   amount = ceil(raw)              // ent.Hero.flattenAtbScaling@7829 is ceil
 //   range  = WeaponAttack_RandomRange x amount, and ZERO unless the row's type
 //            is Attack..Attack4 (getEffectRange@21778) - so a weapon skill, a
@@ -171,7 +177,7 @@ function priceable(e) {
  * A pricer bound to one character. `sheet` is the RESTING sheet - what the
  * game shows you standing still - because that is what its tooltip reads.
  */
-function createPricer(engine, { loadout, sheet, rank = 1, mixIds = null }) {
+export function createPricer(engine, { loadout, sheet, rank = 1, mixIds = null }) {
   const { cat, cdb, ctx, combat } = engine;
   const effectNames = cdb.enumValues('skill@steps@effects', 'effect');
   const typeNames = cdb.enumValues('skill', 'type');
@@ -263,7 +269,8 @@ function createPricer(engine, { loadout, sheet, rank = 1, mixIds = null }) {
     let x = amountOf(row, e);
     if (!Number.isFinite(x)) return null;
     const root = e.affinity ? combat.affinityOf(e.affinity).root : null;
-    if (root) x *= (1 + masteryOf(root) + fervor) * dmgMod;
+    const ratioKind = ctx.consts.tooltipDamageRatio?.kind ?? null;
+    if (root && (ratioKind == null || kind === ratioKind)) x *= (1 + masteryOf(root) + fervor) * dmgMod;
     const amount = Math.ceil(x);
     const band = (kind === 'Damage' && BASIC_SWING.has(typeNames[row?.type ?? -1]))
       ? (ctx.consts.weaponAttackRandomRange ?? 0.1) : 0;

@@ -53,7 +53,7 @@
 //      stats: they are the stored layer, not the sheet.
 // ---------------------------------------------------------------------------
 
-import { gearCodeFacts, scalingCodeFacts } from './codefacts.mjs';
+import { gearCodeFacts, scalingCodeFacts, unitMergeCodeFacts, tooltipCodeFacts } from './codefacts.mjs';
 
 export const STAT_GROUPS = ['primary', 'vitality', 'armor', 'ratings'];
 
@@ -320,6 +320,31 @@ function itemShareOf(cdb) {
   return { weaponTypes: ['MainhandWeapon'], wholeTypes: ['GearTrinket'], unheld: 'sheet', read: { from: 'data', why: code.why } };
 }
 
+// What the unit merge does with a modifier-only stub's levelMultiplier on
+// this install (codefacts.mjs `readUnitMerge`): 'fill' takes the stub's
+// only where the parent's row has none, 'replace' lets the stub's win. Where
+// the code cannot be read, the live branch's rule of November 2026 (build
+// 26297974), 'fill', stands, said to be one.
+function unitMergeOf(cdb) {
+  const code = unitMergeCodeFacts(cdb.meta?.game ?? null);
+  if (code.read) return { stubLevelMultiplier: code.stubLevelMultiplier, read: { from: 'code', at: code.at } };
+  return { stubLevelMultiplier: 'fill', read: { from: 'data', why: code.why } };
+}
+
+// Which effect kind this install's tooltip puts the damage ratio on
+// (codefacts.mjs `readTooltip`), by NAME: null for every effect that
+// carries an affinity (build 26297974), 'Damage' where the function tests
+// for that kind first (26954612). Where the code cannot be read, the live
+// branch's rule stands, said to be one.
+function tooltipRatioOf(cdb) {
+  const code = tooltipCodeFacts(cdb.meta?.game ?? null);
+  if (!code.read) return { kind: null, read: { from: 'data', why: code.why } };
+  let names = [];
+  try { names = cdb.enumValues('skill@steps@effects', 'effect'); } catch { /* no such column: the index stands unnamed */ }
+  const kind = code.damageRatioKind == null ? null : (names[code.damageRatioKind] ?? `#${code.damageRatioKind}`);
+  return { kind, read: { from: 'code', at: code.at } };
+}
+
 // Constants that are null on a build where the rule they carry does not run.
 const MAY_BE_NULL = new Set(['biAptitudesScale']);
 
@@ -339,6 +364,11 @@ export function loadConstants(cdb) {
     ...biAptitudesOf(cdb),
     // Which item types a skill's scaling shares with, and how (itemShareOf).
     itemShare: itemShareOf(cdb),
+    // How a unit's modifier-only stat stub merges its levelMultiplier
+    // (unitMergeOf), and which effect kind the tooltip's damage ratio is put
+    // on (tooltipRatioOf): both read off the install's code.
+    unitMerge: unitMergeOf(cdb),
+    tooltipDamageRatio: tooltipRatioOf(cdb),
     resistFormula: cdb.constantFloats('ResistanceScalableReductionFormula'),
     gearUpgradeILevelBonus: cdb.constant('Item_GearUpgradeILevelBonus'),
     flawlessILevelBonus: cdb.constant('Item_FlawlessILevelBonus'),

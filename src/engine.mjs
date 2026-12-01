@@ -570,8 +570,10 @@ export function createEngine({ game, assume = {}, fight = {}, quiet = false, cla
         }
         return out.size ? out : null;
       })(),
-      // The mix has NO slot gate - getStepEffectItemScaling@21779 checks only
-      // isWeaponBased on the skill type - so the arsenal's weapon skills mix
+      // The mix has NO slot gate - $HSkill.getStepEffectVal@21774 ops 64-106
+      // check only isWeaponBased on the skill type (or its source skill's, or
+      // a GearTrinket item) before handing the scaling the item - so the
+      // arsenal's weapon skills mix
       // exactly like the mainhand's. Class skills (type 9) stay pure
       // attribute, read straight off BaseSkill.isWeaponBased@6164's set.
       // The item-scaling channel follows the granting item's TYPE CHAIN, per
@@ -784,7 +786,7 @@ export function createEngine({ game, assume = {}, fight = {}, quiet = false, cla
     // bare Strength while the finisher it belongs to took the mix, and the
     // suite's own pin of that step (priced with the finisher's id, mix on)
     // contradicted the fight. The channel is decided by the skill ROW's type
-    // (getStepEffectItemScaling@21779 via BaseSkill.isWeaponBased@6164), and the row is
+    // ($HSkill.getStepEffectVal@21774 ops 64-106 via BaseSkill.isWeaponBased@6164), and the row is
     // the host's. The same goes for a rider that lives inside a window a
     // weapon skill opens: it is that weapon's status, and a status with no
     // type of its own is asked through the skill that applied it
@@ -3564,9 +3566,11 @@ export function createEngine({ game, assume = {}, fight = {}, quiet = false, cla
            'MEASURED 2026-11-28 (Emsay: Winterwaker, Wizard, in the hand; Stalagmite Ripper, Assassin and Wizard, ' +
            'in the arsenal; Intellect 259, Dexterity 93): Snow Dance\'s critical hit read 676.2 off Intellect alone ' +
            'and 547.9 off the mean, logged 547.9 (n 15); Snow Dance 3 a critical hit 1347.7 against 1351.8 (n 12), ' +
-           'a plain Snowball 86.1 (86.6 with the ceiling\'s half point) against the 87 most of them logged. A shield or another off-hand piece takes the ' +
-           'other branch (an item ratio of 0: no flat, the active weapon\'s attributes at the whole ratio) and is not ' +
-           'read here.',
+           'a plain Snowball 86.1 (86.6 with the ceiling\'s half point) against the 87 most of them logged. A shield takes this branch too on ' +
+           'this build - its chain reaches OffhandWeapon, which getStepEffectScaling@3850 ops 9-16 give the weapon ratio - and is ' +
+           'priced off its own flat and aptitudes; only an item whose share is 0 takes the other branch (no flat, the active ' +
+           'weapon\'s attributes at the whole ratio, ops 56-78 and 219-237), and on build 26297974 a shield is such an item ' +
+           'and reads the sheet\'s own WeaponPower stat instead.',
     },
     {
       severity: 'assumption',
@@ -3915,7 +3919,10 @@ export function createEngine({ game, assume = {}, fight = {}, quiet = false, cla
            'unlimited, `if (inf.type == Mono) hitCount = 1`, and the priority hit DECREMENTS it before ' +
            'the `if (hitCount == 0) return null` at L2034-2035 (ops 84-87) - so the GameLayer.find shape query at op 154 ' +
            'is never reached and props.area is dead for that cast. With no priority target the sweep ' +
-           'does run, and L2067-2071 (ops 226-271) then trims the result to the single NEAREST object. A Mono step ' +
+           'does run, and L2067-2071 (ops 226-271) then trims the result to the single NEAREST object; on build ' +
+           '26954612 (st.skill.AreaStep.areaHit@48586) the trim keeps hitCount objects by priority - the owner, then the ' +
+           'locked and the auto target where the camera constants LockAreaPrio and TargetAutoAreaPrio say so, then the ' +
+           'nearest - after applyHitStrategy, so still one. A Mono step ' +
            'IS an AreaStep at runtime (isAreaStep@6066 returns true for type 0) and does run the ' +
            'swept-shape routine, which is why the cone matters: it decides WHICH enemy and whether you ' +
            'connect at all, never how many. The only override is the step-level props.hitCount, and ' +
@@ -4602,10 +4609,13 @@ export function createEngine({ game, assume = {}, fight = {}, quiet = false, cla
                 const ep = r.fight.eventProcs[0];
                 return `${r.name} at its top rank: ${ep.why}. READ: the counter is a status the passive adds in `
                   + 'onInflictStatusEval behind a test that the status applied is the one it counts, once per '
-                  + 'application (GameObject.addStacks@4637); at its cap its own script hands over a second status whose '
-                  + 'props.status.skillOverride names a slot of the bar; client.UnitController.updateSkillInput@13207 '
-                  + 'ops 29-36 swap the pressed slot\'s skill for ent.Hero.getSkillOverride@7980 and ops 54-71 check '
-                  + 'and request THAT skill - its own cooldown, cost and checkEnabled, so the skill the slot held '
+                  + 'application (GameObject.addStacks@4637, build 25959898); at its cap its own script hands over a second status whose '
+                  + 'props.status.skillOverride names a slot of the bar; on build 25959898 client.UnitController.updateSkillInput@13207 '
+                  + 'ops 29-36 swap the pressed slot\'s skill for ent.Hero.getSkillOverride@7980 (build 25959898) and ops 54-71 check '
+                  + 'and request THAT skill; on build 26954612 updateSkillInput@5650 swaps it while it looks the pressed skill up '
+                  + '(op 14, ent.GameObject.getActiveSkillByType@12681, for an override aimed at a skill type; op 17, '
+                  + 'Skill.getEffectiveSkill@16759, for one aimed at the slot\'s skill) and ops 39-56 check and request it - '
+                  + 'its own cooldown, cost and checkEnabled, so the skill the slot held '
                   + 'is not spent. ent.GameObject.doUseSkill@4651 ops 0-10 stop the running skill unless the '
                   + 'pressed row is flagged NonInterupting, which this one is, and since build 25959898 ops 20-32 no longer '
                   + 'put the hero in the Skill state for such a row either (set_goState is skipped). PRICED after the fight, one cast per '

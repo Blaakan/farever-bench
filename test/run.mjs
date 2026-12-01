@@ -1340,6 +1340,127 @@ function ratingsOf(sheet) {
     .filter((r) => (sheet.get(r) ?? 0) > 0);
 }
 
+// --- what a hero takes from a foe ----------------------------------------------
+// Unit.computeDamage (ent.Unit.computeDamage@12979 ops 88-115 on build
+// 26954612, the accepted build's program op for op) cuts a hit by the
+// TARGET's Resilience only when the hit's resolved attacker is a Hero (ops
+// 90-92) and is not the target (ops 93-97): a hero's hit, or its pet's. A
+// foe's hit on a hero takes no Resilience, so the 70 every hero carries
+// (BaseHero) is no mitigation in the survivability view; it read as 0.3 of
+// everything taken there.
+group('the survivability view takes no Resilience off what a hero takes from a foe');
+if (on) await (async () => { try {
+  const eng = createEngine({ quiet: true });
+  const base = new Map([['MaxHealth', 1000], ['Armor', 40], ['MagicArmor', 25], ['DamageTakenModifier', 100]]);
+  const tgt = { level: 25 };
+  const without = eng.combat.survivability(base, tgt, 0.5);
+  const withRes = eng.combat.survivability(new Map([...base, ['Resilience', 70]]), tgt, 0.5);
+  ok('a sheet with Resilience 70 has the same effective health as one without',
+    withRes.ehp === without.ehp && withRes.ehpPhysical === without.ehpPhysical && withRes.ehpMagical === without.ehpMagical,
+    `${withRes.ehp} vs ${without.ehp}`);
+  ok('...which is health over what armour and the damage-taken modifier let through',
+    Math.abs(without.ehpPhysical - 1000 / (1 - without.physReduction)) < 1e-6, `${without.ehpPhysical} vs ${1000 / (1 - without.physReduction)}`);
+} catch (e) { crashed(e); } })();
+
+// --- a stub's levelMultiplier is the install's ------------------------------------
+// $DataCache.initUnits merges a unit's stat rows with its parents' through a
+// closure; where the child's row is a modifier-only stub it takes the parent's
+// row and multiplies the multipliers. Build 26297974's closure fills the
+// copy's levelMultiplier from the stub only where the parent's is null (as
+// the accepted fn@19874 ops 198-203 did); build 26954612's lets the stub's
+// replace it ($DataCache.initUnits@3338's closure fn@3337 ops 197-200).
+// D_Base_Elite's Vitality stub (9 to 30 by level) over D_Base's row, which
+// carries BaseMob's (1.1 to 2.5), is the row it decides on 26954612. Read per
+// install (codefacts.mjs); the damage model reads levelMultiplier on armour
+// rows only, and no armour stub carries one on either build.
+group('a unit stub\'s levelMultiplier merges as the install\'s initUnits closure says: filled where the parent has none, or the stub\'s');
+if (on) await (async () => { try {
+  const eng = createEngine({ quiet: true });
+  const rule = eng.ctx.consts.unitMerge;
+  const PTR_26954612 = '6799fd02f38e2d2f5bb82097f16c00e74f46d19c2e91d2293c4c0ec84b4582fa';
+  const PUBLIC_26297974 = '5133f32393ca94ba401e0396fc067eff5a6d2a63e16b66c5bf8658c75ab8fa3c';
+  ok('the rule is read off this install\'s code', rule?.read?.from === 'code' && /^\$DataCache\.initUnits@\d+, closure fn@\d+$/.test(rule.read.at), JSON.stringify(rule));
+  if (eng.cdb.meta.bootSha === PTR_26954612) ok('build 26954612 lets the stub\'s replace it', rule.stubLevelMultiplier === 'replace', JSON.stringify(rule));
+  if (eng.cdb.meta.bootSha === PUBLIC_26297974) ok('build 26297974 fills it only where the parent has none', rule.stubLevelMultiplier === 'fill', JSON.stringify(rule));
+  // Every unit whose own row of an attribute is a stub carrying a
+  // levelMultiplier, over a parent whose merged row carries one too.
+  const isStub = (r) => r.value == null && (r.levelScaling ?? []).length === 0 && r.specScaling == null;
+  let seen = 0;
+  for (const u of eng.cdb.lines('unit')) {
+    for (const s of (u.stats ?? []).filter((r) => r.heroic == null && r.levelMultiplier != null && isStub(r))) {
+      const parent = (u.inherit ?? []).filter((i) => i?.ref && !i.textOnly)
+        .map((i) => eng.combat.unitStats(i.ref).find((p) => p.attribute === s.attribute)).find(Boolean);
+      if (!parent?.levelMultiplier) continue;
+      seen++;
+      const got = eng.combat.unitStats(u.id).find((p) => p.attribute === s.attribute)?.levelMultiplier;
+      const want = rule.stubLevelMultiplier === 'replace' ? s.levelMultiplier : parent.levelMultiplier;
+      ok(`${u.id}'s ${s.attribute} takes the ${rule.stubLevelMultiplier === 'replace' ? 'stub\'s' : 'parent\'s'} levelMultiplier`,
+        JSON.stringify(got) === JSON.stringify(want), JSON.stringify(got));
+    }
+  }
+  if (eng.cdb.meta.bootSha === PTR_26954612) ok('build 26954612 has such a row (D_Base_Elite\'s Vitality)', seen > 0, String(seen));
+} catch (e) { crashed(e); } })();
+
+// --- a loop that pays whole on every tick ---------------------------------------
+// Build 26954612 adds NoSpreadEffects to skill@steps@props@loop.flags, and
+// st.skill.SkillStep.isEffectSpreadOverTicks@48550 ops 13-43 return false for
+// a loop carrying it before the SelfEffect and SpreadEffects tests: the
+// step's amount is paid whole on every tick. Warrior_Talent_Enrage_Status
+// (Enraged: 1 Rage every dur1) carries it on its SelfEffect loop, which every
+// earlier build spreads.
+group('a loop flagged NoSpreadEffects pays its amount whole on every tick, SelfEffect or not');
+if (on) await (async () => { try {
+  const eng = createEngine({ quiet: true });
+  let flags = [];
+  try { flags = eng.cdb.enumValues('skill@steps@props@loop', 'flags'); } catch { /* no such column */ }
+  const bit = flags.indexOf('NoSpreadEffects');
+  const rows = bit < 0 ? [] : eng.cdb.lines('skill').filter((r) => (r.steps ?? []).some((st) => ((st.props?.loop?.flags ?? 0) >> bit) & 1));
+  const PTR_26954612 = '6799fd02f38e2d2f5bb82097f16c00e74f46d19c2e91d2293c4c0ec84b4582fa';
+  if (eng.cdb.meta.bootSha === PTR_26954612) ok('build 26954612 flags Warrior_Talent_Enrage_Status\'s loop', rows.some((r) => r.id === 'Warrior_Talent_Enrage_Status'), rows.map((r) => r.id).join(', '));
+  if (bit < 0) ok('a build whose column has no such flag carries none', rows.length === 0);
+  for (const r of rows) {
+    const effs = (eng.combat.profile(r.id, 1)?.effects ?? []).filter((e) => (e.ticks ?? 1) > 1 || e.spread != null);
+    ok(`${r.id}: every effect of its flagged loop is paid whole, not spread`, effs.length > 0 && effs.every((e) => e.spread === false),
+      JSON.stringify(effs.map((e) => ({ step: e.stepId, kind: e.kind, spread: e.spread, ticks: e.ticks }))));
+  }
+} catch (e) { crashed(e); } })();
+
+// --- the tooltip's damage ratio is the install's ------------------------------
+// $HText.skillEffectValText puts the hero's damage ratio of the effect's root
+// affinity on its amount: on build 26297974 for any effect that carries an
+// affinity (HText.hx L1462-1463), on build 26954612 for a Damage effect alone
+// ($HText.skillEffectValText@4084 ops 41-44 test the kind first). The UI's
+// pricer reads which off the install's code (codefacts.mjs).
+group('the tooltip puts the damage ratio on the effects the install\'s skillEffectValText does');
+if (on) await (async () => { try {
+  const eng = createEngine({ quiet: true });
+  const rule = eng.ctx.consts.tooltipDamageRatio;
+  const PTR_26954612 = '6799fd02f38e2d2f5bb82097f16c00e74f46d19c2e91d2293c4c0ec84b4582fa';
+  const PUBLIC_26297974 = '5133f32393ca94ba401e0396fc067eff5a6d2a63e16b66c5bf8658c75ab8fa3c';
+  ok('the rule is read off this install\'s code', rule?.read?.from === 'code' && /^\$HText\.skillEffectValText@\d+$/.test(rule.read.at), JSON.stringify(rule));
+  if (eng.cdb.meta.bootSha === PTR_26954612) ok('build 26954612 puts it on a Damage effect alone', rule.kind === 'Damage', JSON.stringify(rule));
+  if (eng.cdb.meta.bootSha === PUBLIC_26297974) ok('build 26297974 puts it on any effect with an affinity', rule.kind === null, JSON.stringify(rule));
+  // A Heal that carries an affinity and scales on one main attribute, priced
+  // with 1000 of it and a DamageModifier of 150: the ratio rides it only
+  // where the rule says.
+  const { createPricer } = await import('../ui/api.mjs');
+  const effName = (e) => eng.cdb.enumName('skill@steps@effects', 'effect', e.effect);
+  const MAIN = new Set(['Strength', 'Dexterity', 'Faith', 'Intellect']);
+  const healOf = (r) => (r.steps ?? []).flatMap((st) => st.effects ?? []).find((e) => effName(e) === 'Heal' && e.affinity != null
+    && (e.scaling ?? []).length === 1 && MAIN.has(e.scaling[0].atb) && !e.dynVal);
+  const row = eng.cdb.lines('skill').find((r) => healOf(r));
+  ok('a Heal with an affinity, scaling on one main attribute, exists to price', !!row);
+  const sheet = new Map([['DamageModifier', 150], ['HealGivenMultiplier', 100], [healOf(row).scaling[0].atb, 1000]]);
+  const priced = (kind) => {
+    const was = eng.ctx.consts.tooltipDamageRatio;
+    eng.ctx.consts.tooltipDamageRatio = { ...was, kind };
+    try { return createPricer(eng, { loadout: null, sheet, rank: 1 })(row, { kind: 'heal', index: 0 }); } finally { eng.ctx.consts.tooltipDamageRatio = was; }
+  };
+  const any = Number(priced(null)), damageOnly = Number(priced('Damage'));
+  ok('...it takes the 1.5 where the ratio goes on any effect, and not where it goes on Damage alone',
+    Number.isFinite(any) && Number.isFinite(damageOnly) && any > damageOnly * 1.4, `${any} vs ${damageOnly}`);
+} catch (e) { crashed(e); } })();
+
 // --- rarity ----------------------------------------------------------------
 group('drop rarity');
 if (on) await (async () => { try {
@@ -6939,7 +7060,7 @@ if (on) await (async () => { try {
 // was wrong was older and the retune tripled it: the FIGHT priced that step on
 // bare Strength while the finisher it belongs to took the weapon mix, and the
 // suite's own pin of the step priced it with the mix on. The step is the same
-// row's, so it takes the same channel (getStepEffectItemScaling@21779 asks
+// row's, so it takes the same channel ($HSkill.getStepEffectVal@21774 asks
 // BaseSkill.isWeaponBased@6164 of the SKILL, not of the step).
 group('a script-played step of a weapon skill is priced like the skill');
 if (on) await (async () => { try {
@@ -24975,9 +25096,10 @@ if (on) await (async () => { try {
 } catch (e) { crashed(e); } })();
 
 // --- dmgMult riders sum, they do not compound --------------------------------
-// `computeDamage@4920` (Unit.hx:2000-2031) op 8 runs the hooks, op 14 seeds
-// `modMult` from `hitData.dmgMult` - one scalar that starts at 1 and that every
-// rider only ever `+=`s - and op 165 applies it once. The model multiplied a
+// `computeDamage@4920` op 5 runs the hooks, op 11 seeds `modMult` from
+// `hitData.dmgMult` - one scalar that starts at 1 and that every rider only
+// ever `+=`s - and ops 134-147 apply it once (ops 8, 14 and 165,
+// Unit.hx:2000-2031, on the 2026-08-11 build). The model multiplied a
 // line at a time: runeDamage, then damageByAffinity, then the basic-attack
 // proc. The v2 capture's one deterministic double-rider hit (Rage Strike 352
 // under Berserk AND Domination) fits 1 + 0.20 + 0.25 = 1.45 to -0.23%, where
@@ -31767,7 +31889,10 @@ if (on) await (async () => { try {
 // --- crowd-control immunity ---------------------------------------------------
 // ent.Foe.isCCImmune@7071 is `inf.flags & 16 || inf.flags & 32 || inf.flags & 8`
 // (ops 3, 10, 17) and nothing else; ent.GameObject.isCCImmune@4643 is a
-// constant false. An immune unit refuses every status flagged CrowdControl
+// constant false (on build 26954612 ent.GameObject.isCCImmune@12666 asks
+// hasAffix(this, 5), the affix
+// CCImune, which only a player infusion's status carries). An immune unit
+// refuses every status flagged CrowdControl
 // that someone else applies (ent.GameObject.canReceiveStatus@4634). The
 // riders that depend on it read `foe.ccImmune`; this pins the flag itself.
 group('crowd-control immunity is the unit\'s flags');
@@ -54876,9 +55001,11 @@ if (on) await (async () => { try {
 // Build 25782799 split "damage I deal" in two. BaseSkill.evalDamage@6124 ops
 // 9-13 test `instigator != instigator.resolveProxy()`; for such a hit ops
 // 14-70 raise onProxyDamageEval (script slot 29) on every skill and status of
-// the proxy-resolved OWNER, and BaseSkill.onInflictDamageEval@6126 ops 5-16 send the
+// the proxy-resolved OWNER, and BaseSkill.onInflictDamageEval@6126 (build 25782799) ops 5-16 send the
 // summon's own rows through slot 29 as well. So a pet's hit is evaluated by
-// its owner's onProxyDamageEval and by nobody's onInflictDamageEval - and
+// its owner's onProxyDamageEval and by nobody's onInflictDamageEval (on build
+// 26954612 evalDamage@12047 ops 69-124 hand the summon's own rows
+// onInflictDamageEval, and still none of the owner's) - and
 // three kits were re-authored onto the new hooks, each breaking a reader in
 // silence:
 //

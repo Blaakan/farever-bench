@@ -2802,7 +2802,8 @@ function runFight(spec) {
     // every other dot still running, every debuff window still open, each
     // dose held, a mark a reset is waiting for, a fed counter.
     //
-    // WHOSE a status is, is the script's own test:
+    // WHOSE a status is, is the script's own test: on build 26297974 (as on
+    // the accepted 25959898)
     // `s.getSourceSkill().owner == owner`. A status a script adds with
     // addStatus carries that script's skill as its source
     // (SkillScript.addStatus@6879 ops 13-16), so it is the owner's. The
@@ -2810,7 +2811,13 @@ function runFight(spec) {
     // enforceStatusCount@6887 passes a null source skill (op 16, handed to
     // addStatus at op 27), Status.getSourceSkill@15829 then falls back to the
     // status itself, and a status's owner is whoever wears it - the target.
-    // So the doses count and the marker does not.
+    // So there the doses count and the marker does not. On build 26954612
+    // the test is `s.getSourceObject() == owner`, the status's instigator,
+    // which enforceStatusCount@38977 sets to the owner (ops 17-28; the null
+    // source skill is still op 16), so the marker counts too (`perOtherBy`
+    // 'object', below); that build's Status.getSourceSkill@12267 answers
+    // null, not the status, for a status with no source skill, and the loop
+    // no longer asks it.
     // MEASURED 2026-10-13 (five stacks, the +10 penetration of the passive
     // up, nothing else on the dummy): Lethal Poison alone 82, with the Chaos
     // Mark 90, with one dose and its marker 97, with two doses 104, and a
@@ -4973,7 +4980,8 @@ function runFight(spec) {
         }
       }
       // ConduitResidues: +Spark at a chance, once per trigger EVENT (its
-      // hook is onConduitTriggers, raised once by triggerAllConduits@30806).
+      // hook is onConduitTriggers, raised once by triggerAllConduits@30806;
+      // on build 26954612 behind triggerConduits@21171, a stub, see above).
       if (gauge?.residues > 0 && conduitTriggers.length) earn(gauge.atb, gauge.residues, false);
       // ...and a cooldown handed back on that same hook, once a trigger
       // (`on: 'conduit'`: Rekindle, a second off Chrono Reset).
@@ -5905,11 +5913,15 @@ function runFight(spec) {
             // site on build 25959898 (a server-only stub on 26954612): GameObject.onApplyStatus@4602 ops 15-19,
             // called by Status.start@15819 op 3, called by
             // Status.postInit@15818 op 15 - once per Status object that
-            // starts. Re-dosing a held category starts none: the dose is
+            // starts (on build 26954612 Status.start@12254 calls
+            // BaseSkill.start alone and Status.postInit@12253 raises no
+            // onApplyStatus either: the raise is the server's, and this rule
+            // is carried over to that build unread). Re-dosing a held category starts none: the dose is
             // found by getStackableStatus@4629 (Status.stacksWith@15830:
             // same kind, both without a duration, same instigator) and goes
-            // to GameObject.addStacks@4637, which raises onInflictStatusEval (ops 46,
-            // 76), the receiver's hooks (ops 99, 128, 157) and a refresh
+            // to GameObject.addStacks@4637 (build 25959898), which raises
+            // onInflictStatusEval (ops 46, 76), the receiver's hooks (ops 99,
+            // 128, 157) and a refresh
             // (op 156), never onInflictStatus. That the found status skips
             // Status.create was read in GameObject.addStatus on the
             // 2026-08-11 build, and that a running status is not started

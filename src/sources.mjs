@@ -1186,6 +1186,10 @@ export function buildSources(cdb, { server = 'live', levelFiles = null, code: co
   //   unit.props.heroicLootTable   dropBossLoot@28748 drops it only in heroic
   //                                mode (ops 56-87, and op 163 for a bonus
   //                                drop), so it needs heroicOf(unit)
+  //                                (on build 26954612 dropBossLoot@46354
+  //                                reads it at op 62 and hands it on only
+  //                                in heroic mode, per player at op 87 and
+  //                                in the bonus drops at op 163)
   //   unit.props.(boss)lootTable   the kill itself
   //   item.props.gainItem          a container: alive when the container is
   //   a prefab row                 alive when placed and its own releaseStatus

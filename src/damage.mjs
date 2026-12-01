@@ -164,7 +164,12 @@ export function buildCombat(cdb, ctx, assume = {}) {
   // 84-87; source lines of build 25959898) before the shape query runs. With no
   // priority target the sweep runs and is then trimmed to the single nearest
   // object (L2067-2071, ops 226-271, the farthest removed while more than
-  // hitCount remain). Mono IS an AreaStep at
+  // hitCount remain). On build 26954612 (st.skill.AreaStep.areaHit@48586) the
+  // priority hit and the return are ops 99-107, and the trim keeps hitCount
+  // objects by priority instead - the owner, then the locked and the auto
+  // target where the camera constants LockAreaPrio and TargetAutoAreaPrio say
+  // so, then the nearest - after applyHitStrategy has run: one all the same.
+  // Mono IS an AreaStep at
   // runtime - isAreaStep@6066 is true for type 0 - so the cone is real; it
   // decides WHICH enemy, never how many. See the audit for the full read.
   //
@@ -1174,6 +1179,17 @@ export function buildCombat(cdb, ctx, assume = {}) {
   // Loop flags, from `skill@steps@props@loop.flags`.
   const LOOP_SPREAD = 1;      // the declared amount is the TOTAL, divided over the ticks
   const LOOP_DIRECT_START = 2; // the first tick lands at t=0 rather than after one interval
+  // NoSpreadEffects, a flag build 26954612 adds to the column: the step's
+  // amount is paid WHOLE on every tick, whatever else holds -
+  // st.skill.SkillStep.isEffectSpreadOverTicks@48550 ops 13-43 return false
+  // for it before the SelfEffect and SpreadEffects tests. Found by NAME, so a
+  // build whose column has no such flag (26297974) tests nothing.
+  const LOOP_NO_SPREAD = (() => {
+    try {
+      const at = cdb.enumValues('skill@steps@props@loop', 'flags').indexOf('NoSpreadEffects');
+      return at >= 0 ? 1 << at : 0;
+    } catch { return 0; }
+  })();
 
   // How many times one step's effects land on a single target, per cast.
   //
@@ -1250,7 +1266,8 @@ export function buildCombat(cdb, ctx, assume = {}) {
     // How many of `ticks` are the spawn hit (0 or 1).
     let spawnHits = 0;
     if (loop && (loop.tick != null)) {
-      spread = !!((loop.flags ?? 0) & LOOP_SPREAD) || stepTypeName === 'SelfEffect';
+      spread = !((loop.flags ?? 0) & LOOP_NO_SPREAD)
+        && (!!((loop.flags ?? 0) & LOOP_SPREAD) || stepTypeName === 'SelfEffect');
       const tick = skillVal(loop.tick, skill, 0.5); // the column's own default
       let span = skillVal(step.duration, skill, 0);
       // -1 means "until the owner ends", which for a status is its lifetime.
@@ -1546,7 +1563,9 @@ export function buildCombat(cdb, ctx, assume = {}) {
   // BaseSkill.rpcStart@6143, whose client half, clientStart__impl@6144
   // op 25, is BaseSkill.start alone), an AutoPassive row (Skill.update@9639
   // ops 37-54, rpcStart), a conduit (MageComponent.triggerAllConduits@30806
-  // runs it from the conduit's own script), a passive or a talent (owned,
+  // runs it from the conduit's own script; on build 26954612 that part sits
+  // in MageComponent.triggerConduits@21171, a server-only stub), a passive
+  // or a talent (owned,
   // never used: their hooks run on the owner's events), a poison (a
   // mechanic that fires on an event, `MECHANIC_TYPES` in skills.mjs) and a
   // status (put up by addStatus, never used).
@@ -2148,6 +2167,11 @@ export function buildCombat(cdb, ctx, assume = {}) {
             // exists - SuperEliteDemon_Bomb, Proportion(0.3) - so no player
             // number moves; it belongs beside maxTargets because it is the same
             // kind of cap and the next patch may put one on a player skill.
+            // Build 26954612 adds a second case, Random(), which keeps hitCount
+            // of them at random (st.skill.AreaStep.applyHitStrategy@48589 ops
+            // 53-70), and authors it on Katana_Hasaki_EnergyAccumulation's Mono
+            // Proc step: one target, chosen at random instead of by priority,
+            // so no number moves there either.
             hitStrategy: area?.hitStrategy
               ? cdb.custom('AreaHitStrategy', area.hitStrategy) : null,
             // A splash that explicitly skips the enemy you hit. At one target
@@ -2251,13 +2275,16 @@ export function buildCombat(cdb, ctx, assume = {}) {
       // remain and the last step once - so the loop step fires pulses-1 times
       // and the last exactly once. The last pulse can also carry a rider:
       //   var ctx = playStep(Steps.Last); if (rank >= R) ctx.dmgMult += N
-      // and that += lands on the SkillContext's dmgMult, the SAME scalar
-      // SkillContext.initVars@5241 seeds with its source's (1 + fervor + mastery) - the
-      // orb is worn by the character who applied it, so carrier and
-      // instigator are one unit here and the build change is moot - the
-      // live final/plain ratio across 297 players sits at 1.77-2.0, the
-      // signature of +1 diluting inside that bracket, not a clean x2. The
-      // rider rides `ctxDmgAdd` into castOutput's bracket for that reason.
+      // and that += lands on the SkillContext's dmgMult - the one additive
+      // scalar every hook rider adds to, set to 1 by
+      // st.skill.$BaseSkillContext.__constructor__@48164 (ops 26-27 on build
+      // 26954612) and copied into each hit; SkillContext.initVars@5241 seeds
+      // the separate physical and magic brackets with the source's damage
+      // ratios, not this one (ops 49-52 on build 26297974,
+      // 51-54 on 26954612) - the live final/plain ratio across 297 players
+      // sits at 1.77-2.0, the signature of +1 diluting inside that rider
+      // bracket, not a clean x2. The rider rides `ctxDmgAdd` into
+      // castOutput's rider bracket for that reason.
       const sc = String(s.script ?? '');
       const split = new RegExp(
         'if\\s*\\(\\s*hasStatus\\s*\\(\\s*owner\\s*,\\s*(?:Skill\\.)?' + s.id
@@ -2535,6 +2562,16 @@ export function buildCombat(cdb, ctx, assume = {}) {
   //   levelScaling, no specScaling - -> drop the stub, take the parent's
   //                                   row, and MULTIPLY the two
   //                                   multipliers together             (ops 162-203)
+  //                                   - the copy's levelMultiplier is
+  //                                   filled from the stub only where
+  //                                   the parent's is null (ops
+  //                                   197-202 on build 26297974); on
+  //                                   build 26954612 the stub's
+  //                                   replaces it
+  //                                   ($DataCache.initUnits@3338's
+  //                                   closure fn@3337 ops 197-200), the
+  //                                   rule read off each install's code
+  //                                   (ctx.consts.unitMerge)
   //   otherwise                    -> the child's row stands, except
   //                                   that a null multiplier or
   //                                   levelMultiplier is filled from
@@ -2588,7 +2625,8 @@ export function buildCombat(cdb, ctx, assume = {}) {
         if (isModifierOnly(existing)) {
           const copy = { ...ps };
           copy.multiplier = (ps.multiplier ?? 1) * (existing.multiplier ?? 1);
-          if (copy.levelMultiplier == null && existing.levelMultiplier != null) {
+          if (existing.levelMultiplier != null
+            && (copy.levelMultiplier == null || ctx.consts.unitMerge?.stubLevelMultiplier === 'replace')) {
             copy.levelMultiplier = existing.levelMultiplier;
           }
           out[at] = copy;
@@ -2627,7 +2665,10 @@ export function buildCombat(cdb, ctx, assume = {}) {
 
   // Crowd-control immunity is three unit flags. `ent.Foe.isCCImmune@7071` is
   // `inf.flags & 16 || inf.flags & 32 || inf.flags & 8` (ops 0-22; anything
-  // else falls to ent.GameObject.isCCImmune@4643, a constant false), and bits
+  // else falls to ent.GameObject.isCCImmune@4643, a constant false - on build
+  // 26954612 ent.GameObject.isCCImmune@12666 asks hasAffix(this, 5), the
+  // affix row CCImune, which only the Infusion_Swarowl_Tank_Shield status
+  // carries there, so no foe the bench prices is immune by it), and bits
   // 4, 5 and 3 of `unit.flags` are Boss, Miniboss and Elite on this build.
   // They are found by NAME here, so a patch that reorders the column moves
   // the mask with it, and one that drops a name fails loudly instead of
@@ -2665,6 +2706,12 @@ export function buildCombat(cdb, ctx, assume = {}) {
   //              else, the status type carries the statusType flag
   //              CrowdControl ($HSkill.hasStatusFlag@21820, bit 1, parents
   //              walked) and isCCImmune() (proto 154)    -> refused
+  //
+  //   On build 26954612 (ent.Unit.canReceiveStatus@12983) a status row whose
+  //   id is "CinematicStun" is admitted first, on every unit (ops 0-5; only a
+  //   unit script applies it); the four tests above follow at ops 6-50 (the
+  //   "Stun" type looked up in the lists $DataCache.initSkills@3341 builds at
+  //   load walking the same parents), 51-57, 58-69 and op 70.
   //
   // So a unit that is none of Elite / Boss / Miniboss can still be one no
   // stun stands on - and that is the common case for the heavy trash: most
@@ -3847,8 +3894,10 @@ export function buildCombat(cdb, ctx, assume = {}) {
       // item-scaled attribute keeps clamp01(1 - 1) = 0 of the wearer's sheet
       // (ops 92-118) and arrives as the item's own flat at the instance's
       // level (`itemBudgets`). The spread over the ticks is the ordinary one:
-      // a SelfEffect loop always spreads (SkillStep.isEffectSpreadOverTicks@6044 ops
-      // 15-19).
+      // a SelfEffect loop spreads (SkillStep.isEffectSpreadOverTicks@6044 ops
+      // 15-19) unless, from build 26954612 on, its loop carries the
+      // NoSpreadEffects flag (SkillStep.isEffectSpreadOverTicks@48550 ops 13-43
+      // return false first; Warrior_Talent_Enrage_Status's is the one that does).
       // MEASURED 2026-10-13 (Rogue, level-25 Finger of Sukuna'Maatata): the
       // curse - 0.2 x each of the four main attributes, Raw, three ticks -
       // logs 37 on every plain tick and 56 on a critical one over the whole
@@ -3869,7 +3918,9 @@ export function buildCombat(cdb, ctx, assume = {}) {
       // you hit out of the count, so at one target such a step lands on nobody.
       // The caps compose in the game's own order: the shape's own hitCount
       // first, then the proportion strategy over what the sweep kept, then the
-      // main target is taken out of the count.
+      // main target is taken out of the count. (Build 26954612's areaHit
+      // hands the strategy the whole sweep and trims to hitCount after it; no
+      // row of either build carries both caps, so the order moves no number.)
       let targets = 1;
       if (e.area) {
         let n = Math.min(wantTargets, e.area.maxTargets ?? Infinity);
@@ -5276,11 +5327,15 @@ export function buildCombat(cdb, ctx, assume = {}) {
     });
     const phys = red('Armor', null, []);
     const magic = red('MagicArmor', null, ['MagicReduction']);
-    // Resilience multiplies what a hero takes from anyone but themselves -
-    // computeDamage@4920 ops 88-115 - and it was missing here.
-    const resil = 1 - (sheet.get('Resilience') ?? 0) / 100;
-    const takenPhys = Math.max(1e-6, (1 - phys) * dtm * resil);
-    const takenMagic = Math.max(1e-6, (1 - magic) * dtm * resil);
+    // Resilience does NOT cut what a hero takes from a foe:
+    // computeDamage@4920 ops 88-115 apply the target's Resilience only to a
+    // hit whose resolved attacker is a Hero (ops 90-92) and is not the target
+    // (ops 93-97) - a hero's hit, or its pet's - on every build since the
+    // accepted one (ent.Unit.computeDamage@12979 on build 26954612, the same
+    // program). The reference attacker here is a foe, so the 70 every hero
+    // carries is no mitigation.
+    const takenPhys = Math.max(1e-6, (1 - phys) * dtm);
+    const takenMagic = Math.max(1e-6, (1 - magic) * dtm);
     return {
       maxHealth: hp,
       physReduction: phys,
@@ -5936,7 +5991,7 @@ export function buildCombat(cdb, ctx, assume = {}) {
            'over the item\'s aptitude primaries (ratio / count, ops 51-55); and the flat is ' +
            'getStepEffectItemScaling@21779 through its closure fn@21783, which multiplies each ' +
            'primary\'s budget by the ratio, by itemRatio and by 1 / count. itemRatio is ' +
-           `WeaponPowerRatio.MainhandWeaponSkill (${shown(itemRatio)}); every weapon type inherits MainhandWeapon; no ` +
+           `WeaponPowerRatio.MainhandWeaponSkill (${shown(itemRatio)}); every weapon a base attack comes from inherits MainhandWeapon (a shield, Shield > OffhandWeapon > Weapon, takes the same ratio on build 26954612: getStepEffectScaling@3850 ops 9-16); no ` +
            'handedness factor exists anywhere in the damage path; rarity, stars and iLevel bonuses ' +
            'never enter the flat; the level is the WEAPON\'s own (fn@21783 ops 12-14 read item.level and ' +
            'ops 150-152 hand it to the budget curve), priced here at the character\'s, a weapon being ' +
@@ -6154,7 +6209,9 @@ export function buildCombat(cdb, ctx, assume = {}) {
            '(a) IMPROVED MIXTURE banks one stack per NEW dose and the next Final Combo Attack ' +
            'spends them inside its additive bracket. Its script listens on onInflictStatus, raised ' +
            'only when a Status starts (GameObject.onApplyStatus@4602 ops 15-19, from ' +
-           'Status.start@15819 op 3), so a cast of a category that is ALREADY dosed banks nothing. ' +
+           'Status.start@15819 op 3, on build 25959898; on build 26954612 Status.start@12254 is BaseSkill.start alone ' +
+           'and onApplyStatus a server-only stub, so the rule is carried over there unread), so a cast of a ' +
+           'category that is ALREADY dosed banks nothing. ' +
            'MEASURED: 262 stacks gained, each in the millisecond of a dose row, against 262 dose rows ' +
            'in all (a dose laid on a second target banks too); a combo against a target that already ' +
            'holds the Final-Combo dose leaves the bank empty; all 138 spends fall in the millisecond ' +
@@ -6216,7 +6273,9 @@ export function buildCombat(cdb, ctx, assume = {}) {
     { severity: 'verified', what: 'a spread loop is divided by the ticks its STEP expects: floor(duration / tick), and round only for an instantiated area',
       key: 'spread-loop-ticks',
       measured: [{ ...CAPTURE_2026_10, capture: 'the 2026-10-13 capture: a Rogue\'s stack on the level-1 Dummy', quote: 'MEASURED 2026-10-13 (Rogue, Dexterity 175' }],
-      why: 'A loop flagged SpreadEffects, and every SelfEffect loop, declares the TOTAL it deals and the ' +
+      why: 'A loop flagged SpreadEffects, and every SelfEffect loop, declares the TOTAL it deals - except, on ' +
+           'build 26954612, a loop flagged NoSpreadEffects, which pays its amount whole on every tick ' +
+           '(SkillStep.isEffectSpreadOverTicks@48550 ops 13-43) - and the ' +
            'game divides it over the ticks: $HSkill.getStepEffectVal@21774 ops 121-138, v / max(1, ' +
            'step.getExpectedTicks()). That count is the step class\'s own. SkillStep.initTicks@5985 ops ' +
            '31-35 store floor(duration / tick); AreaStep.getExpectedTicks@6076 answers round(duration / ' +
@@ -6565,7 +6624,9 @@ export function buildCombat(cdb, ctx, assume = {}) {
            'Alignment adds forAllClassSkills(owner, s -> if (s.kind != skill.kind) reduceCooldown(s.kind, vars.dur1)) ' +
            '(its other closure: fn@45591 on build 26297974, fn@40611 on build 26954612; 15 s, the rune\'s vars); Rekindle takes vars.time (1 s) off its own cooldown in onConduitTriggers, ' +
            'which ent.hero.MageComponent.triggerAllConduits@30806 calls on every skill once a trigger (ops 74-131, after ' +
-           'the conduits, and only when one could trigger: ops 48-52). The fight plays all three (sim.mjs, \'host\' ' +
+           'the conduits, and only when one could trigger: ops 48-52 - the accepted and the public body; on build 26954612 ' +
+           'triggerAllConduits@21170 only gathers the conduits and hands them to triggerConduits@21171 (build 26954612), a server-only stub, ' +
+           'and the raise is carried over unread, as the conduit-volley row says). The fight plays all three (sim.mjs, \'host\' ' +
            'mutations at the press, `atPress`, which its lookahead sees too; \'conduit\' ones in fireConduits). When a ' +
            'player presses it is the press policy\'s. No captured character slotted it. WHAT SETTLES IT, on the Mage at ' +
            'a dummy: press two weapon skills, then Chrono Reset inside their cooldowns - their ready markers should ' +
@@ -7128,8 +7189,11 @@ export function buildCombat(cdb, ctx, assume = {}) {
            '(+50%) in Mad Buzz\'s own onProxyDamageEval, for a bee wearing the status Brood Leap\'s ' +
            'rank-2 area puts on a bee standing in it (the status carried it as a x1.5 DamageModifier ' +
            'affix on build 24452851, and carries no affix on build 25632706) - which is a position this fight does not have; and the rank-3 extension, which extendSummonDuration@6916 scopes to one Status ' +
-           'INSTANCE (BaseSkill.getSummons@6247 filters summonSourceSkill == this) while every cycle consumes and ' +
-           'rebuilds that instance, so the set it extends is empty. THE CAPTURE CHECKS WHAT IT CAN, on ' +
+           'INSTANCE (BaseSkill.getSummons@6247, build 25959898, filters summonSourceSkill == this) while every cycle consumes and ' +
+           'rebuilds that instance, so the set it extends is empty (build 26297974; on build 26954612 ' +
+           'extendSummonDuration@39011 extends every summon filed under the skill that applied the status, and ' +
+           'SkillStep.doApply@48499 files the bees there, so the extension reaches the bees of earlier cycles still ' +
+           'out and refusing it is a floor on that build). THE CAPTURE CHECKS WHAT IT CAN, on ' +
            'other players\' Pocket Hives: 190 distinct Buzzing owners, 3,470 applications against 3,374 ' +
            'removals, and 9,616 Summon_Bee bolts. Two readings come straight out of it. The bee\'s ' +
            'cadence: 9,063 gaps between consecutive bolts from one bee, median 2.066s, against the 2.0 ' +
@@ -7149,7 +7213,9 @@ export function buildCombat(cdb, ctx, assume = {}) {
            '`instigator != instigator.resolveProxy()`, and for such a hit ops 14-70 raise onProxyDamageEval ' +
            '(script slot 29) on every skill and status of the proxy-resolved OWNER, while ' +
            'BaseSkill.onInflictDamageEval@6126 ops 5-16 send the summon\'s own rows through slot 29 as well - so a ' +
-           'pet\'s hit is evaluated by its owner\'s onProxyDamageEval and by nobody\'s onInflictDamageEval, ' +
+           'pet\'s hit is evaluated by its owner\'s onProxyDamageEval and by nobody\'s onInflictDamageEval (on build ' +
+           '26954612 evalDamage@12047 ops 69-124 hand onInflictDamageEval to the summon\'s own skills and statuses, ' +
+           'and still none of the owner\'s), ' +
            'and a clause in a proxy hook never touches what the owner casts. `hit.sourceUnit` is the OWNER ' +
            'on such a hit (ScriptHitData.get_source@6294 resolves the proxy); the pet is ' +
            '`hit.instigatorUnit` or `hit.skill.ownerUnit`. Three kits moved onto the hooks and are read ' +
@@ -7832,8 +7898,8 @@ export function buildCombat(cdb, ctx, assume = {}) {
       why: 'Read from getEffectRange@21778 (HSkill.hx:193-202): WeaponAttack_RandomRange (0.1) applies only to ' +
            'Damage effects on skill types Attack..Attack4 - the combo finisher, weapon skills, class ' +
            'skills and status ticks all roll nothing, which is why the finisher read a constant 133 in ' +
-           'game - and the band covers flat plus attribute (getStepEffectItemScaling@21779 adds the ' +
-           'scaling first, then rolls). Deterministic mode keeps the mean; --fights N rolls the swings. ' +
+           'game - and the band covers flat plus attribute ($HSkill.getStepEffectVal@21774 adds the ' +
+           'scaling first, ops 117-118, then rolls, getEffectRange and the draw at 147-166). Deterministic mode keeps the mean; --fights N rolls the swings. ' +
            'Measured again 2026-10-13 on build 25782799: Judgement\'s swings in one fixed buff state, priced ' +
            '112.3, logged every integer from 102 to 124 over 64 hits and nothing outside; its finisher 230 ' +
            'every plain time; the sword\'s finisher moved only with its stacks.' },
