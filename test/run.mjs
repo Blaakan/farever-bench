@@ -1543,16 +1543,23 @@ if (on) await (async () => { try {
     price(gash) / price(gash, true), want, 1e-9);
   // Energy Accumulation: a Buff, not a DoT, whose strike is flagged
   // ScaleWithStacks: 0.05 x WeaponPower = 9.25 a stack, 10 rounded up.
+  // (The Blade of the Four Winds and its status ship with the level-35 builds
+  // alone: on build 26297974 there is no such row to price.)
   const ea = eng.combat.profile('Katana_Hasaki_EnergyAccumulation', 3);
   const ee = ea?.effects?.find((e) => e.kind === 'Damage');
-  ok('premise: Energy Accumulation is no DoT, and its strike is flagged ScaleWithStacks', ea?.isStatusTick && !ea.statusDoT && ee?.scaleWithStacks, JSON.stringify(ee));
-  near('a flagged effect of a status that is no DoT is rounded too (10 / 9.25 on build 27062809)', price(ea) / price(ea, true), R(9.25) / 9.25, 1e-9);
-  // ...a share of it folded into a cast is the share of the rounded strike;
-  // the same effect on a row that is not a status, and a dynVal one, are
-  // never rounded; nor is an unflagged effect of a status that is no DoT.
-  const folded = { ...ea, effects: [{ ...ee, baseVal: 0, scaling: ee.scaling.map((s) => ({ ...s, ratio: s.ratio * 0.3 })), eventShare: 0.3 }] };
-  near('...a share of it folded into a cast is that share of the rounded strike', price(folded) / price(folded, true), R(9.25) / 9.25, 1e-9);
-  near('...the same effect on a row that is not a status is not rounded', price({ ...ea, isStatusTick: false }) / price({ ...ea, isStatusTick: false }, true), 1, 1e-12);
+  if (ea) {
+    ok('premise: Energy Accumulation is no DoT, and its strike is flagged ScaleWithStacks', ea.isStatusTick && !ea.statusDoT && ee?.scaleWithStacks, JSON.stringify(ee));
+    near('a flagged effect of a status that is no DoT is rounded too (10 / 9.25 on build 27062809)', price(ea) / price(ea, true), R(9.25) / 9.25, 1e-9);
+    // ...a share of it folded into a cast is the share of the rounded strike;
+    // the same effect on a row that is not a status is never rounded.
+    const folded = { ...ea, effects: [{ ...ee, baseVal: 0, scaling: ee.scaling.map((s) => ({ ...s, ratio: s.ratio * 0.3 })), eventShare: 0.3 }] };
+    near('...a share of it folded into a cast is that share of the rounded strike', price(folded) / price(folded, true), R(9.25) / 9.25, 1e-9);
+    near('...the same effect on a row that is not a status is not rounded', price({ ...ea, isStatusTick: false }) / price({ ...ea, isStatusTick: false }, true), 1, 1e-12);
+  } else {
+    process.stdout.write('  (this build has no Katana_Hasaki_EnergyAccumulation: the flagged status that is no DoT is held on a build that has it)\n');
+  }
+  // A dynVal effect is never rounded; nor is an unflagged effect of a status
+  // that is no DoT.
   const dyn = { ...gash, effects: [{ ...ge, dynVal: 1 }] };
   near('...nor a dynVal effect, which getStepEffectVal returns before the stack rule', price(dyn) / price(dyn, true), 1, 1e-12);
   const bare = eng.cdb.lines('skill').filter((s) => s.props?.status).map((s) => eng.combat.profile(s.id, 3))
@@ -1564,17 +1571,23 @@ if (on) await (async () => { try {
   // takes that unit's. Magic Burn Mark's script lays Spark Burn with the
   // golem as addStatus's source, so the fight's dot of it is marked a
   // unit's, and is floored where the rule floors other units (38 / 38.5).
+  // (Magic Burn Mark is a node of the level-35 Mage tree: build 26297974 has
+  // no such talent.)
   const BURN = 'Mage_Talent_MagicBurnMark_Burn';
-  const burnScript = String(eng.cdb.byId('skill').get('Mage_Talent_MagicBurnMark')?.script ?? '');
-  ok('premise: Magic Burn Mark\'s script lays Spark Burn with the golem as the source',
-    new RegExp(`addStatus\\s*\\([^)]*Skill\\.${BURN}\\s*,[^,)]*,[^,)]*,\\s*golem\\s*\\)`).test(burnScript), /addStatus[^;]*/.exec(burnScript)?.[0]);
-  const mage = emptyLoadout(eng.cat, 'Mage', 35);
-  mage.gear.Slot_Weapon1 = { item: 'Staff_Magefrost', rarity: 'Rare', stars: 0 };
-  mage.talents = { Mage_Talent_SparkGolem: 1, Mage_Talent_MagicBurnMark: 1 };
-  eng.plan.pruneSelection(mage);
-  const burnDot = eng.plan.resolve(mage, 3).dots.find((d) => d.golemBurn && d.status === BURN);
-  ok('the fight\'s Spark Burn is the golem\'s, and its profile says the instigator is a unit', burnDot?.prof?.stackInstigator === 'unit',
-    JSON.stringify(burnDot ? { status: burnDot.status, stackInstigator: burnDot.prof?.stackInstigator } : null));
+  if (eng.cdb.byId('skill').has('Mage_Talent_MagicBurnMark')) {
+    const burnScript = String(eng.cdb.byId('skill').get('Mage_Talent_MagicBurnMark')?.script ?? '');
+    ok('premise: Magic Burn Mark\'s script lays Spark Burn with the golem as the source',
+      new RegExp(`addStatus\\s*\\([^)]*Skill\\.${BURN}\\s*,[^,)]*,[^,)]*,\\s*golem\\s*\\)`).test(burnScript), /addStatus[^;]*/.exec(burnScript)?.[0]);
+    const mage = emptyLoadout(eng.cat, 'Mage', 35);
+    mage.gear.Slot_Weapon1 = { item: 'Staff_Magefrost', rarity: 'Rare', stars: 0 };
+    mage.talents = { Mage_Talent_SparkGolem: 1, Mage_Talent_MagicBurnMark: 1 };
+    eng.plan.pruneSelection(mage);
+    const burnDot = eng.plan.resolve(mage, 3).dots.find((d) => d.golemBurn && d.status === BURN);
+    ok('the fight\'s Spark Burn is the golem\'s, and its profile says the instigator is a unit', burnDot?.prof?.stackInstigator === 'unit',
+      JSON.stringify(burnDot ? { status: burnDot.status, stackInstigator: burnDot.prof?.stackInstigator } : null));
+  } else {
+    process.stdout.write('  (this build has no Magic Burn Mark: whose rounding Spark Burn takes is held on a build that has it)\n');
+  }
   const unitGash = { ...gash, stackInstigator: 'unit' };
   const RO = (x) => (rule.flatten ? Math[rule.flatten.other](x) : x);
   near('a unit\'s status takes the other units\' rounding (38 / 38.5 on build 27062809)', price(unitGash) / price(unitGash, true),
