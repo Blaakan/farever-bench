@@ -152,12 +152,22 @@ function bumped(version, kind) {
 // npm ci does not care about the lockfile's own version field, but a lock
 // claiming 0.1.0 next to a package claiming 0.2.0 is a lie somebody will
 // eventually read. Best effort: only rewritten when it still says the old one.
+// Only the lock's own two version fields - its top one and its root package's
+// (packages[""]) - are the project's: a dependency at the same number
+// (node_modules/source-map is 0.6.1) is not, and a rewrite of every
+// "version" equal to the old one moved it too.
 function syncLock(file, from, to) {
   if (!existsSync(file)) return;
   const src = readFileSync(file, 'utf8');
-  const next = src.replace(new RegExp(`("version"\\s*:\\s*")${from.replace(/\./g, '\\.')}(")`, 'g'),
-    `$1${to}$2`);
-  if (next !== src) writeFileSync(file, next);
+  let lock;
+  try { lock = JSON.parse(src); } catch { return; }
+  let moved = false;
+  if (lock.version === from) { lock.version = to; moved = true; }
+  if (lock.packages?.['']?.version === from) { lock.packages[''].version = to; moved = true; }
+  if (!moved) return;
+  // npm writes it two-space indented, with a closing newline, in this order.
+  const eol = src.includes('\r\n') ? '\r\n' : '\n';
+  writeFileSync(file, JSON.stringify(lock, null, 2).replace(/\n/g, eol) + eol);
 }
 
 // --- the commit list --------------------------------------------------------
