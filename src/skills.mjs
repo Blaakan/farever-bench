@@ -9019,7 +9019,7 @@ export function buildSkillPlan(cdb, ctx, cat, combat, { classSkillSlots = CLASS_
         const rollRefused = () => {
           if (!roll.unread && !helped.left.length) return false;
           sayClause({
-            id: hostId, name: hs.texts?.name ?? hostId, kind: 'conditional',
+            id: hostId, name: skillName(cdb, hostId), kind: 'conditional',
             why: `its script ${call === 'resetCooldown' ? 'resets' : 'shortens'} ${targetName}'s `
               + (roll.unread ? `cooldown behind a roll written ${roll.unread}, which this reader cannot evaluate`
                 : `cooldown, but only while ${helped.left[0]}() holds - a function of its own this reader does not follow`),
@@ -9033,7 +9033,7 @@ export function buildSkillPlan(cdb, ctx, cat, combat, { classSkillSlots = CLASS_
         const countRefused = () => {
           if (!counted.unread) return false;
           sayClause({
-            id: hostId, name: hs.texts?.name ?? hostId, kind: 'conditional',
+            id: hostId, name: skillName(cdb, hostId), kind: 'conditional',
             why: `its script ${call === 'resetCooldown' ? 'resets' : 'shortens'} ${targetName}'s cooldown behind a test of the `
               + `first hit written \`${counted.unread}\`, which this reader cannot count - not priced`,
           });
@@ -9055,7 +9055,7 @@ export function buildSkillPlan(cdb, ctx, cat, combat, { classSkillSlots = CLASS_
           if (!g.fires && !g.unread) continue;
           if (g.unread) {
             sayClause({
-              id: hostId, name: hs.texts?.name ?? hostId, kind: 'conditional',
+              id: hostId, name: skillName(cdb, hostId), kind: 'conditional',
               why: `its script resets ${targetName}'s cooldown when it is pressed, behind \`${g.unread}\`, which this reader does not answer`,
             });
             continue;
@@ -9179,7 +9179,7 @@ export function buildSkillPlan(cdb, ctx, cat, combat, { classSkillSlots = CLASS_
           if (!g.fires && !g.unread) continue;
           if (g.unread) {
             sayClause({
-              id: hostId, name: hs.texts?.name ?? hostId, kind: 'conditional',
+              id: hostId, name: skillName(cdb, hostId), kind: 'conditional',
               why: `its script shortens ${targetId === hostId ? 'its own' : `${targetName}'s`} cooldown on each prayer released behind \`${g.unread}\`, `
                 + 'which this reader does not answer',
             });
@@ -9191,7 +9191,7 @@ export function buildSkillPlan(cdb, ctx, cat, combat, { classSkillSlots = CLASS_
             host: hostId, target: targetId, on: 'prayer-release', per: 'event', supply: null, mark: null,
             chance: roll.chance, critGated: false, kind: 'reduce', seconds,
             alt: null, via: null, instant: null,
-            why: `${hs.texts?.name ?? hostId} gives back ${seconds}s of ${targetId === hostId ? 'its own cooldown' : `${targetName}'s cooldown`} `
+            why: `${skillName(cdb, hostId)} gives back ${seconds}s of ${targetId === hostId ? 'its own cooldown' : `${targetName}'s cooldown`} `
               + 'for each prayer released' + rollSaid(roll.chance, roll.floor),
           });
           continue;
@@ -9202,7 +9202,7 @@ export function buildSkillPlan(cdb, ctx, cat, combat, { classSkillSlots = CLASS_
           if (!lost.unread && !g.fires) continue;
           if (lost.unread || g.unread) {
             sayClause({
-              id: hostId, name: hs.texts?.name ?? hostId, kind: 'conditional',
+              id: hostId, name: skillName(cdb, hostId), kind: 'conditional',
               why: `its script ${call === 'resetCooldown' ? 'resets' : 'shortens'} ${targetId === hostId ? 'its own' : `${targetName}'s`} cooldown `
                 + `on each conduit trigger behind \`${lost.unread ?? g.unread}\`, which this reader does not answer`,
             });
