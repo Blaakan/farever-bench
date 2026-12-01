@@ -2028,17 +2028,28 @@ if (on) await (async () => { try {
   const TYPES = eng.cdb.enumValues('skill@steps', 'type');
   const bases = eng.cdb.byId('projectile');
   const stepOf = (id, sid) => (skills.get(id)?.steps ?? []).find((s) => s.id === sid);
-  const bolt = stepOf('Staff_Magefrost_Combo', 'MainProjectiles');
-  const homing = bases.get(bolt?.props?.projectile?.base);
-  ok('premise: Blizzard\'s bolts are a Projectile step with its own Damage effect, four generated, on a base that follows its target and ignores the rest',
-    TYPES[bolt?.type] === 'Projectile' && (bolt.effects ?? []).length > 0 && bolt.props.projectile.generation.count === 4
-      && homing?.props?.followTime === -1 && eng.cdb.flagNames('projectile', 'flags', homing.flags ?? 0).includes('IgnoreNonTarget'),
-    JSON.stringify({ gen: bolt?.props?.projectile?.generation, base: homing }));
-  const eff = (id, sid) => eng.combat.profile(id, 3).effects.find((e) => e.stepId === sid);
-  ok('...so its bolt lands four times a cast', eff('Staff_Magefrost_Combo', 'MainProjectiles')?.hits === 4, JSON.stringify(eff('Staff_Magefrost_Combo', 'MainProjectiles')));
-  const kunai = stepOf('Thrown_Thunderlink_Skill2', 'Projectile');
-  ok('Blades Maelstrom\'s fifteen kunais fly straight, and land once on the one target', bases.get(kunai?.props?.projectile?.base)?.props?.followTime == null
-    && kunai.props.projectile.generation.count === 15 && eff('Thrown_Thunderlink_Skill2', 'Projectile')?.hits === 1);
+  const eff = (id, sid) => eng.combat.profile(id, 3)?.effects.find((e) => e.stepId === sid);
+  // (Blizzard's staff and Blades Maelstrom's thrown weapon ship with the
+  // level-35 builds alone: build 26297974 has neither row, and holds the
+  // ProjectileHit count below.)
+  if (skills.has('Staff_Magefrost_Combo')) {
+    const bolt = stepOf('Staff_Magefrost_Combo', 'MainProjectiles');
+    const homing = bases.get(bolt?.props?.projectile?.base);
+    ok('premise: Blizzard\'s bolts are a Projectile step with its own Damage effect, four generated, on a base that follows its target and ignores the rest',
+      TYPES[bolt?.type] === 'Projectile' && (bolt.effects ?? []).length > 0 && bolt.props.projectile.generation.count === 4
+        && homing?.props?.followTime === -1 && eng.cdb.flagNames('projectile', 'flags', homing.flags ?? 0).includes('IgnoreNonTarget'),
+      JSON.stringify({ gen: bolt?.props?.projectile?.generation, base: homing }));
+    ok('...so its bolt lands four times a cast', eff('Staff_Magefrost_Combo', 'MainProjectiles')?.hits === 4, JSON.stringify(eff('Staff_Magefrost_Combo', 'MainProjectiles')));
+  } else {
+    process.stdout.write('  (this build has no Staff_Magefrost_Combo: Blizzard\'s bolts are held on a build that has it)\n');
+  }
+  if (skills.has('Thrown_Thunderlink_Skill2')) {
+    const kunai = stepOf('Thrown_Thunderlink_Skill2', 'Projectile');
+    ok('Blades Maelstrom\'s fifteen kunais fly straight, and land once on the one target', bases.get(kunai?.props?.projectile?.base)?.props?.followTime == null
+      && kunai.props.projectile.generation.count === 15 && eff('Thrown_Thunderlink_Skill2', 'Projectile')?.hits === 1);
+  } else {
+    process.stdout.write('  (this build has no Thrown_Thunderlink_Skill2: the straight-flying kunais are held on a build that has it)\n');
+  }
   ok('...and a ProjectileHit step still counts the projectiles its row generates', eff('Staff_Censer_Combo', 'Hit')?.hits === 4);
 } catch (e) { crashed(e); } })();
 
