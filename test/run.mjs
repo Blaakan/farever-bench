@@ -7780,8 +7780,13 @@ if (on) await (async () => { try {
       && /\$HSkill\.getStepEffectScaling@/.test(listing('$HSkill.getStepEffectVal')), String(sourceSlot));
   ok('...which is the skill\'s originItem', /this\.originItem/.test(listing('st.skill.BaseSkill.getSourceItem')));
   ok('...set to the weapon that grants it', /set_originItem@/.test(listing('st.item.Weapon.applySkills')));
+  // (Build 27062809 sets it through BaseSkill.setOriginItem, which sets a
+  // clone where the skill owns its item and the item itself otherwise: the
+  // same stats either way.)
+  const statusCtor = listing('st.skill.$Status.__constructor__');
   ok('...and copied by a status from the skill that laid it',
-    /\.originItem/.test(listing('st.skill.$Status.__constructor__')) && /set_originItem@/.test(listing('st.skill.$Status.__constructor__')));
+    /\.originItem/.test(statusCtor) && (/set_originItem@/.test(statusCtor)
+      || (/setOriginItem@/.test(statusCtor) && /set_originItem@/.test(listing('st.skill.BaseSkill.setOriginItem')))), statusCtor.split('\n').filter((l) => /originItem/i.test(l)).join(' | '));
   ok('...and the attribute half is the mean over THAT item\'s aptitudes',
     /\.aptitudes/.test(listing('$HSkill.convertWeaponPowerScaling')) && /\.aptitudes/.test(listing('$HSkill.getStepEffectItemScaling')));
 
@@ -44131,8 +44136,10 @@ if (on) await (async () => { try {
     [...PINNED.filter((n) => fnText(n).length <= 40), ...HASHED.filter((n) => fnIn(driftText, n).length <= 40)].join(', ') + ` / ${consts}`);
   // (Recipe 3: the code reads level files in JSON text and walks custom-type
   // and dynamic columns, and recipe 2's code was measured writing another
-  // record of builds 25632706, 26297974 and 26954612 than this one.)
-  const RECIPE_CODE = { recipe: 3, code: '71b921078cf9' };
+  // record of builds 25632706, 26297974 and 26954612 than this one. The
+  // world-loot pick readCodeLiterals reads since build 27062809 changed its
+  // text, not the record: prefabRecord takes only its paks.)
+  const RECIPE_CODE = { recipe: 3, code: '20c2aa26525e' };
   ok(`PREFAB_RECIPE ${PREFAB_RECIPE} is the recipe of the code that writes the record and hashes it, as it stands (its text hashes ${hash})`,
     PREFAB_RECIPE === RECIPE_CODE.recipe && hash === RECIPE_CODE.code,
     `the code that writes the level-file record or hashes it changed - ${PINNED.join(', ')} or the constants STATUS_COLS and short in src/sources.mjs, or ${HASHED.join(', ')} in src/drift.mjs: `
