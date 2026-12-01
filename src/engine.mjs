@@ -3566,8 +3566,8 @@ export function createEngine({ game, assume = {}, fight = {}, quiet = false, cla
            'MEASURED 2026-11-28 (Emsay: Winterwaker, Wizard, in the hand; Stalagmite Ripper, Assassin and Wizard, ' +
            'in the arsenal; Intellect 259, Dexterity 93): Snow Dance\'s critical hit read 676.2 off Intellect alone ' +
            'and 547.9 off the mean, logged 547.9 (n 15); Snow Dance 3 a critical hit 1347.7 against 1351.8 (n 12), ' +
-           'a plain Snowball 86.1 (86.6 with the ceiling\'s half point) against the 87 most of them logged. A shield takes this branch too on ' +
-           'this build - its chain reaches OffhandWeapon, which getStepEffectScaling@3850 ops 9-16 give the weapon ratio - and is ' +
+           'a plain Snowball 86.1 (86.6 with the ceiling\'s half point) against the 87 most of them logged. On build 26954612 a shield ' +
+           'takes this branch too - its chain reaches OffhandWeapon, which getStepEffectScaling@3850 ops 9-16 give the weapon ratio - and is ' +
            'priced off its own flat and aptitudes; only an item whose share is 0 takes the other branch (no flat, the active ' +
            'weapon\'s attributes at the whole ratio, ops 56-78 and 219-237), and on build 26297974 a shield is such an item ' +
            'and reads the sheet\'s own WeaponPower stat instead.',

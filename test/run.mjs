@@ -31001,8 +31001,10 @@ if (on) await (async () => { try {
   ]) {
     const flag = a.find((x) => x.startsWith('--') && !['--class', '--slot'].includes(x));
     const r = bench(cmd, ...a);
+    // (`bench sessions` reads --capture too: the capture its plan starts from.)
+    const readers = flag === '--capture' ? '`bench verify` and `bench sessions`' : '`bench verify`';
     ok(`bench ${cmd} ${flag} is refused with a sentence that names bench verify, and runs nothing`, r.status !== 0 && r.stdout === ''
-      && r.stderr.startsWith(`${flag} is read by \`bench verify\` only, and \`bench ${cmd}\` would ignore it`), `${r.status}: ${r.stderr.trim()}`);
+      && r.stderr.startsWith(`${flag} is read by ${readers} only, and \`bench ${cmd}\` would ignore it`), `${r.status}: ${r.stderr.trim()}`);
   }
 } catch (e) { crashed(e); } })();
 
@@ -31102,10 +31104,10 @@ if (on) await (async () => { try {
     const back = bench('sheet', '--build', talentsOut);
     ok('a report read as a build is refused naming the commands that write builds, and that a report is not one', talents.status === 0 && back.status !== 0
       && /A build file is either the envelope --json writes on sheet, rank, optimize, rotation or layouts, or a bare loadout/.test(back.stderr)
-      && /what audit, talents, verify, import and update write is a report, not a build/.test(back.stderr), back.stderr.trim());
+      && /what audit, talents, verify, import, update and sessions write is a report, not a build/.test(back.stderr), back.stderr.trim());
     const help = bench('--help').stdout;
     ok('the common --json line says which commands write a build --build reads back, and which write a report', !/read it back with\s+--build to reproduce the run exactly/.test(help)
-      && /What\s+sheet, rank, optimize, rotation and layouts write\s+is a build --build reads back to reproduce the\s+run; audit, talents, verify, import and update\s+write a report, not a build/.test(help));
+      && /What\s+sheet, rank, optimize, rotation and layouts write\s+is a build --build reads back to reproduce the\s+run; audit, talents, verify, import, update and\s+sessions write a report, not a build/.test(help));
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }

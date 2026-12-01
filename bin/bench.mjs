@@ -824,7 +824,7 @@ function readBuildFile(args) {
     die(`${args.flags.build}: no "class" in the build file` +
       (isEnvelope ? ' (its "build" object has no class either)' : '') +
       '\nA build file is either the envelope --json writes on sheet, rank, optimize, rotation or layouts, or a bare loadout '
-      + '{class, level, gear, augments} - what audit, talents, verify, import and update write is a report, not a build.');
+      + '{class, level, gear, augments} - what audit, talents, verify, import, update and sessions write is a report, not a build.');
   }
   return { envelope: isEnvelope ? raw : null, loadout, path: args.flags.build };
 }
