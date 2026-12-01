@@ -652,16 +652,16 @@ rule the model carries on the new build was READ - from `data.cdb`, the
 scripts and the bytecode - and nothing was measured, because the capture
 chain did not load: the HLX loader's vendored HashLink stopped at bytecode
 v5 and the build ships v6. The loader and the probe were rebuilt (bench-probe
-v10, 15 of 15 hooks installed) and two driven sessions were recorded on the
+v10, 15 of 15 hooks installed) and two sessions were recorded on the
 training dummies in Tyrna.
 
 **Where it is.** `hlx/logs/bench-probe.csv` in the install, about 56 MB. The
-two driven sessions are its first 618,799 lines: two `session` rows
+two sessions are its first 618,799 lines: two `session` rows
 (2026-10-13 00:20:49 and 02:12:35 local time), the last row of the second
 at 03:33:45 (`ts_ms` 1791855225136), each session row carrying
 `probe=v10;boot_bytes=14789204;boot_mtime_ms=1791451286000` - the size and
 time of this build's `hlboot.dat`, which is what makes a row evidence about
-THIS build (`bench update` prints it on its CAPTURE line). The driver's
+THIS build (`bench update` prints it on its CAPTURE line). The session
 journal names every recorded block with its start, its end and the keys
 pressed (156 blocks; the last ends 03:33:09). Columns and row kinds are in
 `src/capture.mjs`. The file grows at every login: as this is written it
@@ -885,7 +885,7 @@ OF THE SAME BRANCH.
 
 **Point by point**, in the order they were spent. The talent names are the
 game's; what each tooltip promises is paraphrased, with its numbers, and the
-verbatim text is in the driver's journal:
+verbatim text is in the session journal:
 
 | # | talent | what the rows did |
 |---|---|---|

@@ -96,7 +96,7 @@ what it calls a contradiction was the window, not the model. Each of
 those ledgers held a whole snapshot span - for the Warrior eleven
 stretches of play, five that pressed something and six that pressed
 nothing - against one model fight that pressed everything the span
-pressed anywhere. Cut by the driver's journal into its blocks, the same
+pressed anywhere. Cut by the session journal into its blocks, the same
 rows said something else.
 
 What the blocks confirmed. The dummy's armour is the level-1 pool of its
@@ -210,7 +210,7 @@ For five days every rule the model carried on the new build was a
 reading. The capture chain was dead where the September entry left it:
 the HLX loader's vendored HashLink stopped at bytecode v5 and the build
 ships v6. The loader and the probe were rebuilt - bench-probe v10, 15 of
-15 hooks installed - and two driven sessions were recorded on the
+15 hooks installed - and two sessions were recorded on the
 training dummies in Tyrna with four level-25 characters. Each session
 row carries the size and time of the hlboot.dat it ran against
 (14789204 bytes), which is what makes a row evidence about this build
@@ -2836,7 +2836,7 @@ Priest 300.2 -> 298.4. Suite 707.
 
 ## 2026-08-02 - Four stars on the hilt, three in the ledger
 
-The agent shipped a residual rather than tune around it: the data's
+The work shipped a residual rather than tune around it: the data's
 GreatAxe_Upgrade ladder says +4 at four stars, the player's sheet
 arithmetic wanted +3. The screenshot rules: Judgement prints "Critical
 Chance increased by 3%" on the very item whose bake row proves four

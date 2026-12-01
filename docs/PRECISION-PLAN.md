@@ -1,7 +1,11 @@
 # The precision plan — SimulationCraft-grade results for Farever
 
-2026-08-03. The strategic layer above `ROADMAP.md` (which holds the live work
-order). Target: the confidence SimC earns for WoW — a player pastes a build,
+2026-08-03. A plan of that date: its table predates `bench update`, the
+patch-day pipeline and the verify bar (`bench verify`'s THE BAR, a
+provisional per-hit band the owner sets), and [TODO.md](TODO.md) is the live
+list; [PATCH-DAY.md](PATCH-DAY.md) is how a patch day runs now. It was
+written as the strategic layer above `ROADMAP.md` (which then held the live
+work order). Target: the confidence SimC earns for WoW — a player pastes a build,
 the number that comes out survives contact with a damage meter, and a patch
 day costs hours, not weeks. Farever is ~10× simpler than WoW; the bar is
 therefore reachable by a small system if the system is honest.

@@ -503,9 +503,9 @@ parent is declared in `props.subskills` (below). READ on build 25782799:
 `BaseSkill.isWeaponSkill@6161` ops 5-11 are `type == 7 || type == 8`
 (WeaponSkill or WeaponSubSkill - it tested 7 alone on the previous build), so
 a guard written `dmg.isWeaponSkill` holds on a sub-skill's hits and the
-modifier scope `weaponSkill` is routed to both types. Five rows are type 8:
-Anger Release, Hidden Power, Expulse, Void Fangs and Blind Breakthrough's
-recast. What follows per USE - a recast raising one weapon-skill event - is
+modifier scope `weaponSkill` is routed to both types. On that build five
+rows were type 8 - Anger Release, Hidden Power, Expulse, Void Fangs and
+Blind Breakthrough's recast; `bench audit` counts them on your install. What follows per USE - a recast raising one weapon-skill event - is
 ASSUMED on a bridge (`tryConsumeCharge@9631` has no skill-type gate), and the
 audit names the one Spark-gauge reading that settles it.
 
@@ -1151,8 +1151,8 @@ and helper rows those skills apply, which run at their instigator's rank
 the row's type, which is the thing to get right before pricing a `minRank`:
 
 - **weapon mastery** on weapon skills, combos and weapon passives - `--rank`;
-- **talent points** on a `Talent` - capped at `props.talent.maxPoints` (2 on
-  48 of the 88 nodes). Resolving a talent at the weapon's rank asks a
+- **talent points** on a `Talent` - capped at `props.talent.maxPoints` (1 or
+  2; `bench talents` counts the two-point nodes on your install). Resolving a talent at the weapon's rank asks a
   two-point node whether it is at rank 3, and every `minRank: 2` rider on it
   passes for free; the talent pass uses the node's own rank;
 - **the infusion set rank** on an `InfusionPassive` - how many of
@@ -1540,7 +1540,9 @@ Throughput is not a steady state any more. `sim.mjs` plays out a fight of
   line that used to read *"billed per finisher, not as its 15%-per-attack
   rider… the wrong schedule is kept knowingly rather than half-read"*.
 
-  **Build 25782799 retuned the row and the rule held without a code change.**
+  **The row was retuned by the September 30 update (it is on build 25632706
+  of 2026-09-30, where 24452851 carried the old one), and the rule held
+  without a code change.**
   READ off the row: the `Attack` step is `0.9 × Strength`, the guard is
   `rank >= 3 && hit.isFinalCombo`, and `vars.chance` is 0.25 — a quarter of
   finishers strike a second time for 0.63 of the first, where it was 15% of
@@ -2273,8 +2275,16 @@ active". It is answered rather than refused, because the loadout knows: a
 whole-sheet index says who applies each status, and where **every** applier is a
 talent node the allocation is the complete list. Anything else stays unknown and
 is left alone — `Priest_Talent_PotentFortitude` waits on the Shield prayer, which
-is not a node, so it keeps its credit. Four nodes across three trees have this
-shape.
+is not a node, so it keeps its credit. Four nodes across three trees had this
+shape when it was read.
+
+The guard is read as an expression, not as a list of the names it mentions: a
+`||` waits on no single status (Crippling Poison's guard ends `||
+isType(Poison_Dose)`, so it does not wait on Lethal Poison), and a `!` or an
+early exit turns the test round. And a node whose Status step its script
+plays only behind a status the allocation cannot put up is priced at
+nothing, as Hold the Line is without Rage Shield: Divine Aura without the
+Ascendancy tree is the same shape across two trees.
 
 `dmg.isStatusType(Bleed)` is **not** the live-state question the refusal list is
 aimed at. It says which damage event this is, exactly the way `isBaseAttack`
@@ -2426,7 +2436,9 @@ display; Raging Smash is the discriminator, since rounding would show 54.
 Every class declares **six** `ClassSkill` rows, at levels 3, 5, 10, 15, 20 and
 30 — so at the level-25 cap you have learned five, and **four fit on the bar**.
 Confirmed in game. That count is not in the data; it is `CLASS_SKILL_SLOTS` with
-a `--class-skills` override, the same treatment the 16 talent points get.
+a `--class-skills` override. (The talent points were the same kind of
+number until the client's own rule was read: `level - UnlockLevel_Talents +
+1`, every term from the data.)
 
 Handing out all five was a free cooldown. The pool is now a decision the search
 makes and prints, exactly like which two weapon skills to slot.
@@ -3199,7 +3211,7 @@ boss ledger under the law: Reblochonk, 100% coverage, 3 match / 9 close /
 
 ## The September 30 update (build 25782799)
 
-The game's "September 30" update is the live build 25782799 since 2026-10-08:
+The game's "September 30" update was the live build 25782799 from 2026-10-08:
 HashLink bytecode v6, 48047 functions, and against the build the model was
 accepted on (2026-08-11) `bench update` counts +141 / -4 / ~243 skill rows,
 +167 / ~48 items, +38 / -12 / ~6 constants, +18 / -4 / ~39 units, +2 / ~7
@@ -3735,16 +3747,19 @@ A row in the item sheet is not an item you can have. `src/sources.mjs` reads
    (`$HItem.getFactionLootTable@21743`);
 2. **the prefabs in the paks** - the `element`, `activity` and `spawner`
    sheets are empty in `data.cdb` because their rows live in the level
-   files. Every `*.pak` of the game directory is opened (4,597 prefabs on
-   this build) and its `$cdbtype` rows read through the cdb's own schema with
-   the HBSON reader in `src/lib/hbson.mjs`: a merchant's shop list, a chest,
+   files. Every `*.pak` of the game directory is opened and its `$cdbtype`
+   rows read through the cdb's own schema, as the client reads a level file:
+   with the HBSON reader in `src/lib/hbson.mjs` where it starts with `H`, as
+   JSON text otherwise (build 26954612 ships text): a merchant's shop list, a chest,
    a dialog reward, a dungeon's release status;
 3. **literals in compiled code** - a loot table or an item id that a
    function loads as a string. Eight loot tables are named nowhere else.
 
 **Gates are judged by name or not at all.** A release status is resolved
 through the column that carries it and is open only for the case named
-Release (`$HData.checkStatus@21563` refuses Disabled, Development and Beta);
+Release (`$HData.checkStatus@21563` refuses Disabled and Development, and
+Beta on the live server alone - the bench judges for live unless `bench
+shops --branch` names another);
 a heroic loot table needs its boss's dungeon to have Heroic released; a loot
 line's difficulty bound is read the game's way (index of min ≤ run difficulty
 ≤ index of max). An enum case the reader cannot name, a table only compiled
@@ -3770,14 +3785,34 @@ Crimson Barracks, and the reader followed the level files with no change of
 code.
 
 `--include-all` re-admits the rows, `--infusions all` the infusions, and a
-pin always can. There is no default exclusion by id any more (`/^GM_/` had
-been hiding Pocket Hive, which is a real weapon).
+pin always can. No id is excluded by a pattern of its own (`/^GM_/` had been
+hiding Pocket Hive, which is a real weapon); what is held back by its id is
+a row whose id reads like a dev or test row, and a row with no name (or a
+placeholder such as `TODO`) that nothing names, each with its reason.
 
 ASSUMED: the release status is the CLIENT's copy. A server that opened those
 heroics anyway would make both lists too long; opening one lobby at level 25
-settles it. And the fingerprint does not see the prefab-side facts this
-reader depends on - a status flip in a level file is invisible to
-`bench update` today.
+settles it. The fingerprint records the level-file facts this reader
+depends on - each release gate, each merchant's list and level - and every
+way the install hands an item out, so `bench update` judges a status flip in
+a level file; the acceptance of 25959898 predates that record, so the first
+update after it compares them against a kept copy of a build instead
+(`--acquisition-from`, `--against`).
+
+**A merchant's line is read as the client reads it.** The item, the price
+the line states or else the game's default price (the item's sell price,
+the merchant's multiplier, the currency the client names), the reputation
+and release conditions, whether the item is Unique, and the level the piece
+arrives at - the line's own level where it names one, else the item row's. A
+merchant's later line for an item it already sells is shadowed: the purchase
+takes its first. The premium currency, and anything bought with money, is
+marked premium and never `spendable`, and nothing that plans from the record
+budgets it. Every place the data and the level files name an item or a loot
+table - any sheet, any column, any level-file structure - is one acquisition
+record, keyed by the shape of its path; a shape not in `src/sources.mjs`'s
+reviewed set is read by a rule nobody has checked against the client, and
+`bench update` routes it as model work on every run until it is listed.
+`bench shops` prints the record, and `--json` writes it whole.
 
 ### A summon's hit reaches its owner through the proxy hooks
 
@@ -4032,54 +4067,82 @@ of this file meets:
 
 **A citation has a state, and the suite gates on it.** Every `name@findex`
 in `src/`, `bin/`, `tools/`, `ui/`, the suite's comments and the living
-documents is resolved against the installed bytecode:
+documents (both READMEs among them) is found by its function's NAME and held
+to the BODY the fingerprint recorded for it; the number written beside the
+name is a hint. So one set of citations stands on two builds whose functions
+are numbered otherwise - the live build and a test branch's are read side by
+side - and a function that only moved is no fault:
 
 | state | means | what clears it |
 |---|---|---|
 | OK | the name is at that number | - |
-| MOVED | the function exists at another number | `bench update --reanchor --write`, mechanical |
-| STUB | the function is a server-only `throw` on this build: the body the sentence read is gone | a person rewords the sentence to say which build the read dates from; `--accept` then records the stub |
+| MOVED | the function exists at another number | nothing; `bench update --reanchor --write` rewrites the number |
+| body CHANGED | the body is not the one recorded | a re-read of the formula, recorded: `bench update --reread <function> --note "..."` |
+| never recorded | cited after the last `--accept`, and read on another build | a re-read recorded the same way, or `--accept --with-unread-citations`, which keeps it owed on the record |
+| RECOMPILED | the same program compiled otherwise | nothing; the report says what differs |
+| STUB | the function is a server-only `throw` on this build: the body the sentence read is gone | the sentence says it is server-only, or names the build its read dates from |
+| ELSEWHERE | the lines that cite it name the build their read dates from, and it is another | nothing here; it is judged on the build it names |
 | MISSING | no function has that name (a renamed accessor, or a debug-local's name) | a person |
+| SUSPECT | a bare name resolved far from its neighbours' shift | qualifying the name |
+| AMBIGUOUS | a bare name several functions answer to, placed by its neighbours' shift | qualifying the name (`--reanchor` writes it in full) |
 | ANON | a bare number or a closure with no name: nothing but the number identifies it | a person names it, or `--accept` records its body |
-| SUSPECT | an ambiguous name resolved off the predicted findex | qualifying the name |
 
-Beside the state, a recorded citation carries a BODY verdict - SAME,
-CHANGED, STRIPPED to a stub, or UNHASHED - from a name-resolved shape hash,
-so MOVED says where a function is and CHANGED says its contents moved. That
-verdict is exactly what would have caught the WeaponPower closure, and it
-could not catch it this time: the 2026-08-11 fingerprint predates body
-hashes, so every body reads "not comparable" until the next `--accept`. A LEANS line names an intact function that calls a
-server-only stub.
+A CHANGED body says what moved, lines out and in against the accepted body,
+where that body is on hand: an older install given to `--against`, or the
+listings `--accept` keeps in `.cache/`; `bench update --fn <function>` prints
+one in full. A LEANS line names an intact function that calls a server-only
+stub. The 2026-08-11 fingerprint predated body hashes, so on the first
+hotfix day every body read "not comparable"; the acceptance of 25959898
+recorded them.
 
 **`--reanchor` never forges a re-read.** It rewrites only a number whose name
-still resolves to one function; a STUB, a MISSING and an ANON are listed as
-MANUAL with the file and line, because a fresh number on a sentence nobody
-re-read would claim a read that did not happen.
+still resolves to one function, and writes in full a bare name several
+functions answer to; a STUB, a MISSING and an ANON are listed as MANUAL with
+the file and line, because a fresh number on a sentence nobody re-read would
+claim a read that did not happen.
 
-**`--accept` is gated.** It refuses on any stale citation, on unreadable
-bytecode and on a SUSPECT pick; `--with-stale-citations` defers the named
-ones, and a deferral is printed as DEFERRED on every later run and keeps the
-suite's gate red. Accepting writes the fingerprint and
-`model/accepted-build.json`, the stamp every command header and the UI read
-to say "this install is not the build the model was accepted on". A release
-is gated on a suite pass recorded against that stamp
-(`tools/release.mjs --check`).
+**`--accept` is gated.** It refuses a build Steam does not list as the live
+branch's (`--preview` accepts it, recorded as a preview), an install Steam is
+still at work on, unreadable bytecode, a citation that cannot be placed
+(MISSING, SUSPECT, AMBIGUOUS, a stale ANON - `--with-stale-citations` defers
+the named ones, printed as DEFERRED on every later run), a CHANGED or
+never-recorded body with no re-read on the record for the body it has now,
+and level files it cannot read where the accepted build's could be.
+Accepting writes the fingerprint, `model/accepted-build.json` - the stamp
+every command header and the UI read to say "this install is not the build
+the model was accepted on", which now also records the Steam build, branch
+and verdict and what was left owed - and the ledger `model/worklog.json`, as
+one. The ledger keeps every work item still open, and every server-only rule
+the build cites, keyed by what it was raised on; every later run prints it,
+and an item is settled only on the record (`--settle`, with `--evidence` for
+an in-game one). A release is gated on a suite pass recorded against that
+stamp, and never on a preview acceptance (`tools/release.mjs --check`).
+[PATCH-DAY.md](PATCH-DAY.md) is the order of work.
 
 **Drift is routed.** A row hash that decodes enums by NAME (a renumbered enum
-is not a changed row), a third hash that ignores flags, the schema, each
-script's hooks, the talent trees, and the classes and methods of the code the
-model cites. `--row <sheet>:<id>` prints what changed inside one row,
-script included; `--against <older data.cdb>` diffs against an old copy for
-what the stored fingerprint predates.
+is not a changed row) and that hashes what a row holds (a key order or an
+empty list is no change), a third hash that ignores flags, the schema of
+every sheet (a new column, a retyped one, a new top-level key or sheet is a
+work item), each script's hooks, the talent trees, the level files (each
+release gate, each merchant's list and level), every way the install hands
+an item out (`bench shops`), and the classes and methods of the code the
+model cites. A unit is routed by what it is: the player base to a SHEET
+check, a player's summon and the targets the model prices to the game -
+each priced target by what the bench's target reader reads off it - and a
+unit no priced target is or is built on to a note. `--row <sheet>:<id>`
+prints what changed inside one row, script included, and an added or a
+removed row whole; `--against <older data.cdb or install>` diffs against an
+old copy for what the stored fingerprint predates.
 
 **The CAPTURE line is evidence, not a version check.** It says whether a
 probe log holds rows after a `session` row whose boot size and time match
-this `hlboot.dat`, counting every session recorded on that boot, so a last
-launch that wrote nothing does not read as a build nobody measured. Until
-2026-10-13 it said nothing had been captured on build 25782799, and 160
-in-game and 170 sheet-check work items had nothing to be checked against. On
-build 25959898 it says so again: the loader has not run on that build, and
-the capture is of the one before it.
+this `hlboot.dat` (from probe v15 on, the boot's hash, Steam build and
+branch), counting every session recorded on that boot, so a last launch that
+wrote nothing does not read as a build nobody measured; and it judges the
+loader by what it exports. Until 2026-10-13 it said nothing had been
+captured on build 25782799, and 160 in-game and 170 sheet-check work items
+had nothing to be checked against; on build 25959898 it said so again,
+since the capture was of the build before it.
 
 **The first hotfix day.** On build 25959898 `--reanchor` proposed 1,121
 rewrites of citations whose function only moved (998 in the code and the
@@ -4093,17 +4156,18 @@ moved (`SkillStep.hitEntity`, `GameObject.doUseSkill`; see
 is the body verdict's job; it was done by hand because the stored fingerprint
 predates body hashes.
 
-What the pipeline still cannot see, stated: a fact that lives only in a
-level prefab; a class the patch added, on the first patch after body and
-class tables are recorded; and whether the recorded body shape survives a
-recompile. The hotfixes were that second build, with no body hash recorded to
+What the pipeline could not see on that day, stated: a fact that lives only
+in a level prefab (the level files are recorded since); a class the patch
+added, on the first patch after body and class tables are recorded; and
+whether the recorded body shape survives a recompile (RECOMPILED says so
+since). The hotfixes were that second build, with no body hash recorded to
 test: by hand, the cited bodies that moved compare equal but for their
 indexes, which is what a shape that names its references has to survive.
 
 ### What the capture settled (2026-10-13)
 
 The probe was rebuilt for bytecode v6 (bench-probe v10, 15 of 15 hooks) and
-two driven sessions were recorded on the training dummies in Tyrna with four
+two sessions were recorded on the training dummies in Tyrna with four
 level-25 characters: Emsai (Warrior), Emsay (Mage), Emsei (Priest), Emsey
 (Rogue). The full record, with the command that reproduces each number, is
 in [GROUND-TRUTH.md](GROUND-TRUTH.md#measured-on-build-25782799--2026-10-13).
