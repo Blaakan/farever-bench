@@ -36932,6 +36932,18 @@ if (on) try {
   try {
     for (const d of ['src', 'bin', 'model']) cpSync(join(repoRoot, d), join(box, d), { recursive: true });
     cpSync(join(repoRoot, 'package.json'), join(box, 'package.json'));
+    // The repository's ledger may hold re-reads no acceptance has stood on
+    // yet (the ones a patch's re-read records for the next acceptance): the
+    // copy starts without them, so the refusal and the re-read below are this
+    // run's own whatever the ledger holds. What earlier acceptances recorded
+    // stays.
+    {
+      const held = drift.loadWorklog(box);
+      if (!held.error && held.rereads.some((r) => !r.accepted)) {
+        held.rereads = held.rereads.filter((r) => r.accepted);
+        drift.saveWorklog(box, held);
+      }
+    }
     mkdirSync(join(box, 'tools'), { recursive: true });
     cpSync(join(repoRoot, 'tools', 'release.mjs'), join(box, 'tools', 'release.mjs'));
     const env = { ...process.env, NO_COLOR: '1', FAREVER_BENCH_UPLOAD_LINK: 'none', FAREVER_DIR: cdb.meta.game };
