@@ -1708,13 +1708,13 @@ export function buildCombat(cdb, ctx, assume = {}) {
       exec = st;
       break;
     }
-    if (!exec) return { offset: 0, anchor: 'press' };
+    if (!exec) return { offset: 0, anchor: 'press', step: null };
     const delay = Math.max(0, skillVal(exec.delay, skill, 0));
     if ((exec.on ?? 0) === onCastEnd) {
       // The offset is the cast bar itself plus the exec step's own delay.
-      return { offset: castEndOf(skill, staticOk, instant) + delay, anchor: 'cast-end' };
+      return { offset: castEndOf(skill, staticOk, instant) + delay, anchor: 'cast-end', step: exec.id ?? null };
     }
-    return { offset: delay, anchor: 'exec-step' };
+    return { offset: delay, anchor: 'exec-step', step: exec.id ?? null };
   }
   // `parts`, when given, is told the span without the Visuals floor and the
   // floor itself, for the profile's `visualsHold` and the audit's census.
@@ -2357,7 +2357,10 @@ export function buildCombat(cdb, ctx, assume = {}) {
       visualsHold: held.visuals > held.span + 1e-9 ? { from: held.span, to: held.visuals } : null,
       // The cooldown/cost anchor - see execOffsetOf. The press-to-press cycle
       // of a cooldown skill is execOffset + cooldown, never cooldown alone.
-      ...(() => { const e = execOffsetOf(sv, staticOk); return { execOffset: e.offset, execAnchor: e.anchor }; })(),
+      // `execStep` is that step's id: the step whose start spends the charge
+      // (Skill.onStartStep@16719 ops 0-10 on build 27062809, after the step's
+      // own onStep), null where Skill.start spends it.
+      ...(() => { const e = execOffsetOf(sv, staticOk); return { execOffset: e.offset, execAnchor: e.anchor, execStep: e.step }; })(),
       // Where its cast bar ends, from the press (`castEndOf`): when a step it
       // plays on CastEnd goes off - what `crowdControlOf` times a control by.
       castEnd: castEndOf(sv, staticOk),
@@ -6593,7 +6596,8 @@ export function buildCombat(cdb, ctx, assume = {}) {
            'each a use - tryConsumeCharge@9631 ops 67-121), vars.chance (7%, 15% at two points), then ' +
            'forAllWeaponSkills(owner, s -> reduceCooldown(s.kind, vars.time)): SkillScript.forAllWeaponSkills@6870 ' +
            'walks the skills BaseSkill.isWeaponSkill@6161 passes, and Skill.reduceCooldown@9609 adds time / getCooldown() to the ' +
-           'charges, capped - 0.5 s off what is left of every weapon skill\'s recharge, on ONE roll. TEMPORAL ' +
+           'charges, capped (on build 27062809, @16698 ops 0-3, it returns at once where they are at the cap - the same ' +
+           'number - and below it also sets cooldownChanged, ops 15-16) - 0.5 s off what is left of every weapon skill\'s recharge, on ONE roll. TEMPORAL ' +
            'COMPRESSION: the same closure, 1 s, from onOwnerConsumeResource - Unit.addResource@4885 raises it ' +
            '(proto 67) with post - prev whenever a pool fell, so the roll is vars.chance (2%, 4%) times what the Spark ' +
            'pool LOST, checkProba@6619 being random() < chance (certain from 25 points at two); the press that paid ' +
@@ -6620,7 +6624,8 @@ export function buildCombat(cdb, ctx, assume = {}) {
            'its closure fn@45590 on build 26297974, fn@40610 on build 26954612 -> SkillScript.resetCooldown@6849), and a skill runs its script\'s onStart as it starts, ' +
            'where it simulates the server (BaseSkill.start@6145 ops 32-36, proto 5) - the press; Skill.resetCooldown@9615 ' +
            'sets the charges to min(maxCharges, floor(charges + 1)): one charge back, what had recharged of the next ' +
-           'dropped, nothing for a skill already ready. Its GainAtb step is MaxSpark into Spark (the pool filled). ' +
+           'dropped, nothing for a skill already ready (the same on build 27062809, @16704 ops 0-13, whose flag is ' +
+           'cooldownChanged where 26954612\'s was resetCD). Its GainAtb step is MaxSpark into Spark (the pool filled). ' +
            'Alignment adds forAllClassSkills(owner, s -> if (s.kind != skill.kind) reduceCooldown(s.kind, vars.dur1)) ' +
            '(its other closure: fn@45591 on build 26297974, fn@40611 on build 26954612; 15 s, the rune\'s vars); Rekindle takes vars.time (1 s) off its own cooldown in onConduitTriggers, ' +
            'which ent.hero.MageComponent.triggerAllConduits@30806 calls on every skill once a trigger (ops 74-131, after ' +
@@ -7328,7 +7333,7 @@ export function buildCombat(cdb, ctx, assume = {}) {
            'end: a recast is started like any press - client.UnitController.tryUseSkill@13211 op 37 sends ' +
            'the useSkill RPC (GameObject.useSkill@4736), whose body (GameObject.useSkill__impl@4652 op 28) runs ' +
            'Hero.doUseSkill@7817 op 145 -> GameObject.doUseSkill@4651, op 18 of which starts the skill ' +
-           '(Skill.start@9625), and that reaches tryConsumeCharge@9631 (op 2, or Skill.onStartStep@9630 op 10 for ' +
+           '(Skill.start@9625), and that reaches tryConsumeCharge@9631 (op 2 - op 4 of @16714 on build 27062809 - or Skill.onStartStep@9630 op 10 for ' +
            'a skill with an execution step) - which has no skill-type gate (ops 0-9 test triggeredCD, the ' +
            'cooldown style and simulatingServer) and raises onPreSkillProc (ops 10-66) and onSkillProc (ops ' +
            '67-121) on every script of the owner and then the used skill\'s own onProc (op 124), the only site ' +
@@ -7678,7 +7683,8 @@ export function buildCombat(cdb, ctx, assume = {}) {
            'charge on its way going on at the new length. What a cooldown is worth in Spark follows the ' +
            'same latch (getSparkCost reads the field onTriggerCD has just written). ASSUMED: a press\'s ' +
            'OWN status is not up when its own cooldown starts. That is read for Mystic Empowerment - its ' +
-           'row has no execution step, so its charge is consumed in Skill.start@9625 ops 1-2 before any ' +
+           'row has no execution step, so its charge is consumed in Skill.start@9625 ops 1-2 (ops 3-4 of @16714 on ' +
+           'build 27062809, after it clears cooldownChanged) before any ' +
            'step runs, and the step that hands the status out waits 0.25 s (the status row follows the ' +
            'press by 0.28 to 0.36 s in the capture) - and it is an assumption, and a floor, for a cast ' +
            'whose status goes on with the press. WHAT IT MOVES: every build that holds such a status - ' +

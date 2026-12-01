@@ -37,6 +37,18 @@
 // 1463), on build 26954612 only for an effect of the kind it tests first, a
 // Damage one (L1468-1469).
 //
+// A charge's spend is the fifth. st.skill.Skill.doConsumeCharge takes one
+// charge off after onTriggerCD, unless a flag says the cooldown was handed
+// back since the press started. On builds 26297974 and 26954612 the flag is
+// resetCD (Skill.hx L687), set by resetCooldown alone, and its test stands
+// on every path: a reset that lands between a press and its spend keeps the
+// charge. Build 27062809 renames it cooldownChanged, sets it from
+// reduceCooldown too, and tests it only off the simulatingServer branch
+// (L691): the server's half - which is how the bench reads every guard on
+// that field, the source's isServer (build 24452851 still compiled it as
+// `simulatingServer || Config.server`, in all 492 functions that read the
+// field) - spends the charge whatever landed.
+//
 // One parse per hlboot.dat in a process (keyed by its path, size and
 // modification time), and only the facts are kept: an engine built a hundred
 // times in one run reads the file once.
@@ -49,9 +61,9 @@ import { readHlb, fieldsRead, disasm } from './lib/hl.mjs';
 const cache = new Map();
 
 // Every fact this module reads, off one parse of the install's hlboot.dat:
-// {gear, scaling, unitMerge, tooltip}, each {read: true, ...} or {read: false, why}.
+// {gear, scaling, unitMerge, tooltip, charge}, each {read: true, ...} or {read: false, why}.
 function factsOf(game) {
-  const none = (why) => ({ gear: { read: false, why }, scaling: { read: false, why }, unitMerge: { read: false, why }, tooltip: { read: false, why } });
+  const none = (why) => ({ gear: { read: false, why }, scaling: { read: false, why }, unitMerge: { read: false, why }, tooltip: { read: false, why }, charge: { read: false, why } });
   if (!game) return none('no install directory is known for this data');
   const boot = join(game, 'hlboot.dat');
   if (!existsSync(boot)) return none(`hlboot.dat is not in ${game}`);
@@ -70,6 +82,7 @@ function factsOf(game) {
       scaling: readScaling(code),
       unitMerge: readUnitMerge(code),
       tooltip: readTooltip(code),
+      charge: readChargeSpend(code),
     };
   } catch (e) {
     out = none(`hlboot.dat could not be parsed (${e.message})`);
@@ -199,6 +212,50 @@ function readTooltip(code) {
 }
 
 /**
+ * When this install's st.skill.Skill.doConsumeCharge keeps the charge a
+ * press would spend, read off its listing (the function found by its NAME):
+ *
+ *   flag          the field whose test skips the spend - a branch on it,
+ *                 false, to the charges read that starts the spend - or null
+ *                 where nothing skips it
+ *   serverSpends  a branch on simulatingServer, true, to that same read: the
+ *                 server's half spends the charge whatever the flag says
+ *   at            the function, name@findex on this build
+ *
+ * So a reset that lands between a press and its spend keeps the charge on
+ * the server where `flag && !serverSpends` (builds 26297974 and 26954612,
+ * resetCD), and never where serverSpends (build 27062809, cooldownChanged).
+ */
+function readChargeSpend(code) {
+  const none = (why) => ({ read: false, why });
+  const name = 'st.skill.Skill.doConsumeCharge';
+  const f = code.functions.find((x) => code.nameOf(x.findex) === name);
+  if (!f) return none(`the compiled code holds no function named ${name}`);
+  const ops = [];
+  for (const line of disasm(code, f.findex).split('\n')) {
+    const m = /^\s*(\d+): (.*?)(?: ;|$)/.exec(line);
+    if (m) ops.push({ at: Number(m[1]), op: m[2] });
+  }
+  // The spend: the charges read that set_charges writes back, one less.
+  const write = ops.find((o) => /= st\.skill\.Skill\.set_charges@\d+\(r0, r\d+\)$/.test(o.op));
+  const spend = write ? ops.filter((o) => o.at < write.at && /^r\d+ = this\.charges$/.test(o.op)).pop() : null;
+  if (!spend) return none(`${name}@${f.findex} writes no charges it read`);
+  const held = new Map();
+  let flag = null, serverSpends = false;
+  for (const { at, op } of ops) {
+    if (at >= spend.at) break;
+    let g;
+    if ((g = /^r(\d+) = this\.(\w+)$/.exec(op))) held.set(g[1], g[2]);
+    else if ((g = /^if (!?)r(\d+) -> (\d+)$/.exec(op)) && Number(g[3]) === spend.at) {
+      const field = held.get(g[2]);
+      if (field === 'simulatingServer' && !g[1]) serverSpends = true;
+      else if (field && field !== 'simulatingServer' && g[1]) flag = field;
+    }
+  }
+  return { read: true, flag, serverSpends, at: `${name}@${f.findex}` };
+}
+
+/**
  * What the unit merge's compiled closure does with a stub's levelMultiplier
  * on this install (see `readUnitMerge`).
  *
@@ -242,4 +299,15 @@ export function gearCodeFacts(game) {
  */
 export function scalingCodeFacts(game) {
   return factsOf(game).scaling;
+}
+
+/**
+ * When this install's charge spend keeps the charge a reset handed back
+ * during the press (see `readChargeSpend`).
+ *
+ * @param game  the install directory (cdb.meta.game), or null
+ * @returns {read: true, flag: string | null, serverSpends: boolean, at} | {read: false, why}
+ */
+export function chargeCodeFacts(game) {
+  return factsOf(game).charge;
 }
