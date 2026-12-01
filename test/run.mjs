@@ -29202,13 +29202,21 @@ if (on) await (async () => { try {
   // (`dmgMult += ...` behind the same step test) does not.
   const stepRiders = (s) => (combat.profile(s.id, 3)?.runeDamage ?? []).filter((rd) => rd.stepId);
   const scoped = cdb.lines('skill').filter((s) => stepRiders(s).some((rd) => rd.set)).map((s) => s.id);
-  ok('the step-scoped literal reader reaches the two set passives and nothing else',
-    scoped.length === 2 && scoped.includes(seals) && scoped.includes(bombs), scoped.join(', '));
+  // Build 27062809's Slam writes both kinds behind one step test of its own
+  // onDamageEval - `hit.dmgMult += vars.damage; hit.critChance = 1` for its
+  // Empowered Slam: an additive and a forced crit on the one step. Held to
+  // its script, so no other row may carry both.
+  const slamScript = String(skills.get('Warrior_Talent_Slam')?.script ?? '');
+  const both = /function onDamageEval\(hit\)\s*\{\s*if\s*\(hit\.stepId == Steps\.EmpoweredSlam\)\s*\{\s*hit\.dmgMult \+= vars\.damage;\s*hit\.critChance = 1;\s*\}/.test(slamScript)
+    ? ['Warrior_Talent_Slam'] : [];
+  ok('the step-scoped literal reader reaches the two set passives and nothing else - and Slam where its script forces its Empowered Slam\'s crit',
+    scoped.length === 2 + both.length && scoped.includes(seals) && scoped.includes(bombs) && both.every((id) => scoped.includes(id)), scoped.join(', '));
   {
     const additive = cdb.lines('skill').filter((s) => stepRiders(s).some((rd) => !rd.set));
-    ok('...and an additive rider narrowed to one step is not taken for a literal: no row carries both kinds, and none is an assignment',
-      additive.length > 0 && additive.every((s) => !scoped.includes(s.id)
-        && stepRiders(s).every((rd) => !rd.set && !rd.forced && rd.field !== 'armorIgnore' && rd.field !== 'magicArmorIgnore')),
+    const fair = (s, rd) => (rd.set ? both.includes(s.id) && rd.field === 'critChance' && rd.forced
+      : !rd.forced && rd.field !== 'armorIgnore' && rd.field !== 'magicArmorIgnore');
+    ok('...and an additive rider narrowed to one step is not taken for a literal: no row but that Slam carries both kinds, and none is an assignment',
+      additive.length > 0 && additive.every((s) => (!scoped.includes(s.id) || both.includes(s.id)) && stepRiders(s).every((rd) => fair(s, rd))),
       additive.map((s) => s.id).join(', '));
   }
 
