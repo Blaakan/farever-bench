@@ -201,6 +201,21 @@ atb = (stored + scaling + flat) * (modAdd * modMul)
 Then the `RoundUp` flag ceils, and anything without `NegativeAllowed` is floored
 at zero.
 
+Each of `flat`, `modAdd - 1` and the two halves of `modMul` (`TAttribute_MRatio`
+times `TAttribute_MRatioMin`) is one fold over the applications that target
+that attribute, by the row's `AffixStacking`: a sum from 0, a product from 1,
+the smallest or the largest from the row's own `base`. The fold is one program
+on every build the bench prices:
+`ent.AffixManager.aggregateAfxVals@7225` on build 26297974 and
+`ent.AffixManager.aggregateAfxVals@19463` on build 27062809 (ops 0-16 the
+start, 34-50 the fold). Build 27062809 changed only how the list is gathered.
+`ent.GameObject.getAfxVal@4577` on build 26297974 matches every application's
+context against the query's on each read (ops 72-85).
+`ent.AffixManager.getAfxVal@19468` on build 27062809 reads a fold cached per
+kind and target index, refreshed whenever an application is added or removed
+(see src/model.mjs). An attribute's value is the fold of the applications that
+target it on both.
+
 **Nothing ever writes a computed value back into storage.** `initAttributes`
 writes only `attribute.defVal` and `unit.inf.stats[].value`; all 30 callers of
 `set` are resource/damage/heal mutations. That is why the promoted
