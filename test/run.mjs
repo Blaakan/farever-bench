@@ -10022,10 +10022,11 @@ if (on) await (async () => { try {
   near('MRatio compounds', A.composeMul('TAttribute_MRatio', 1, 0.6), 0.6);
   near('MRatio compounds twice', A.composeMul('TAttribute_MRatio', 0.6, 0.5), 0.3);
   // Min(base 1) takes the strongest and does NOT compound: two 30% slows are a
-  // 30% slow. And it is its own CHANNEL - atbValModMul@4874 aggregates the
-  // Mul product and the Min separately and multiplies the results - so a Min
-  // entering a chain turns the accumulator into a {mul,min} pair that
-  // resolveMul settles.
+  // 30% slow. And it is its own CHANNEL - atbValModMul@4874 (build 26297974)
+  // aggregates the Mul product and the Min separately and multiplies the
+  // results, as ent.Unit.atbValModMul@12900 does at ops 13-21 on build
+  // 27062809 - so a Min entering a chain turns the accumulator into a
+  // {mul,min} pair that resolveMul settles.
   near('MRatioMin takes the strongest', A.resolveMul(A.composeMul('TAttribute_MRatioMin', 1, 0.7)), 0.7);
   near('MRatioMin does not compound',
     A.resolveMul(A.composeMul('TAttribute_MRatioMin', A.composeMul('TAttribute_MRatioMin', 1, 0.7), 0.7)), 0.7);
@@ -10043,6 +10044,157 @@ if (on) await (async () => { try {
   near('a flat affix scales directly', A.scaleValue('TAttribute_Flat', 20, 0.4), 8);
   near('a multiplier blends toward 1', A.scaleValue('TAttribute_MRatio', 0.6, 0.4), 0.84);
   near('...and at full weight is itself', A.scaleValue('TAttribute_MRatio', 0.6, 1), 0.6);
+} catch (e) { crashed(e); } })();
+
+// The fold the stacking above implements, read off this install's own code,
+// and how the install gathers what it folds. The fold is one program on every
+// build the bench prices: ent.AffixManager.aggregateAfxVals@7225 on build
+// 26297974, ent.AffixManager.aggregateAfxVals@19463 on build 27062809, its
+// start at ops 0-16 and its fold at ops 34-50. Build 27062809 moved the
+// gathering. ent.GameObject.getAfxVal@12544 on build 27062809 (ops 10-14)
+// hands the target's index plus one to
+// ent.AffixManager.getAfxVal@19468 on build 27062809, which reads a fold
+// cached per kind and target; the slot is filled (ops 0-7) by
+// ent.AffixManager.refreshValTargetCache@19466 on build 27062809 from the
+// applications ent.AffixManager.getAffectingApps@19476 on build 27062809
+// keeps by their target index (ops 27-34), and adding or removing one
+// refreshes its slot (ent.AffixManager.addRawApplication@19472 op 96 and
+// ent.AffixManager.removeByUID@19473 op 50, on build 27062809).
+// ent.GameObject.getAfxVal@4577 on build 26297974 gathered on every read
+// (ops 72-85). Either way an attribute's value folds exactly the applications
+// that target it (src/model.mjs, WHERE THE GAME FOLDS THEM).
+if (on) await (async () => { try {
+  const { disasm } = await import('../src/lib/hl.mjs');
+  const code = readHlb(requireBoot([]));
+  const fnOf = (name) => [...code.fnNames].find(([, n]) => n === name)?.[0] ?? null;
+  // A function's ops as `{at, op}`, the listing's own notes stripped.
+  const opsOf = (name) => {
+    const fi = fnOf(name);
+    if (fi == null) return null;
+    return disasm(code, fi).split('\n')
+      .map((l) => /^\s*(\d+): (.*?)(?: ;|$)/.exec(l)).filter(Boolean)
+      .map((m) => ({ at: Number(m[1]), op: m[2].replace(/\s*\/\/.*$/, '').trim() }));
+  };
+  const callsTo = (ops, callee) => ops.filter((o) => o.op.includes(`${callee}@`));
+
+  // The fold: the first switch on the row's stacking sets the start, the
+  // second (in the loop) folds each application's baseVal in.
+  const agg = opsOf('ent.AffixManager.aggregateAfxVals');
+  ok('premise: the install carries ent.AffixManager.aggregateAfxVals', !!agg);
+  const switches = (agg ?? []).filter((o) => /^switch r\d+ \[/.test(o.op));
+  ok('...with a switch for the start and one for the fold', switches.length === 2, String(switches.length));
+  const byAt = new Map((agg ?? []).map((o) => [o.at, o.op]));
+  const casesOf = (o) => [...o.op.matchAll(/(\d+):(\d+)/g)].map((m) => [Number(m[1]), Number(m[2])]);
+  const vReg = (agg ?? []).map((o) => /^r(\d+) = r\d+\.baseVal$/.exec(o.op)).find(Boolean)?.[1] ?? null;
+  const read = {};
+  if (switches.length === 2) {
+    for (const [k, t] of casesOf(switches[0])) {
+      const op = byAt.get(t) ?? '';
+      const g = /^r\d+ = (-?\d+)$/.exec(op);
+      (read[k] ??= {}).start = g ? Number(g[1]) : /^EnumField \d+, \d+, \d+, 0$/.test(op) ? 'base' : op;
+    }
+    for (const [k, t] of casesOf(switches[1])) {
+      const op = byAt.get(t) ?? '';
+      let g;
+      (read[k] ??= {}).fold = (g = /^r\d+ = r\d+ ([+*]) r\d+$/.exec(op)) ? (g[1] === '+' ? 'sum' : 'product')
+        : (g = /^if !\(r(\d+) < r(\d+)\) -> \d+$/.exec(op)) ? (g[1] === vReg ? 'min' : g[2] === vReg ? 'max' : op)
+        : op;
+    }
+  }
+  // Each case by the name the data gives it (AffixStacking's constructors).
+  const WANT = { Additive: { start: 0, fold: 'sum' }, Multiplicative: { start: 1, fold: 'product' },
+    Min: { start: 'base', fold: 'min' }, Max: { start: 'base', fold: 'max' } };
+  const named = Object.fromEntries(Object.entries(read).map(([k, v]) => [cdb.custom('AffixStacking', Number(k) < 2 ? [Number(k)] : [Number(k), 1])?.case ?? `#${k}`, v]));
+  ok('the install folds each stacking as the model does: a sum from 0, a product from 1, the min and the max from the row\'s base',
+    JSON.stringify(named) === JSON.stringify(WANT), JSON.stringify(named));
+  // ...and the model's Min channel starts at the row's base: a value above it
+  // leaves the channel where it starts.
+  const base = ctx.affix.stacking.get('TAttribute_MRatioMin')?.args?.base;
+  near('a MRatioMin value above its base leaves the channel at the base',
+    ctx.affix.resolveMul(ctx.affix.composeMul('TAttribute_MRatioMin', 1, (base ?? 1) + 0.3)), base ?? NaN);
+
+  // A row with no `stack` stacks Additive: $HAffixes.reloadAfxCache falls
+  // back to the constant $AffixStackingBuilder.build returns for case 0.
+  const reload = opsOf('$HAffixes.reloadAfxCache') ?? [];
+  const fallback = reload.map((o) => /^r\d+ = global@(\d+) :AffixStacking$/.exec(o.op)).find(Boolean)?.[1] ?? null;
+  const builder = opsOf('$AffixStackingBuilder.build') ?? [];
+  const bSwitch = builder.find((o) => /^switch r\d+ \[/.test(o.op));
+  const case0 = bSwitch ? casesOf(bSwitch).find(([k]) => k === 0)?.[1] : null;
+  const case0Global = /^r\d+ = global@(\d+) :AffixStacking$/.exec(builder.find((o) => o.at === case0)?.op ?? '')?.[1] ?? null;
+  ok('a row with no stack column stacks as AffixStacking\'s first case',
+    fallback != null && fallback === case0Global && cdb.custom('AffixStacking', [0])?.case === 'Additive', `${fallback} vs ${case0Global}`);
+  ok('...which is how the model reads the flat and the additive-ratio rows',
+    ctx.affix.stacking.get('TAttribute_Flat') == null && ctx.affix.stacking.get('TAttribute_ARatio') == null
+      && ctx.affix.kindOf('TAttribute_Flat') === 'flat' && ctx.affix.kindOf('TAttribute_ARatio') === 'addRatio');
+
+  // The kinds the attribute reads ask for, by the row index the data gives
+  // them: flat 0, modAdd 1 + kind 1, modMul kind 2 times kind 3.
+  const ids = cdb.lines('affix').map((a) => a.id);
+  ok('premise: affix rows 0-3 are the four attribute kinds',
+    ids.slice(0, 4).join() === 'TAttribute_Flat,TAttribute_ARatio,TAttribute_MRatio,TAttribute_MRatioMin', ids.slice(0, 4).join());
+  const kindsAsked = (name) => {
+    const ints = new Map(), out = [];
+    for (const o of opsOf(name) ?? []) {
+      let g;
+      if ((g = /^r(\d+) = (-?\d+)$/.exec(o.op))) ints.set(g[1], Number(g[2]));
+      else if ((g = /^r(\d+) = ent\.GameObject\.getAfxVal@\d+\(r\d+, r(\d+)/.exec(o.op))) out.push({ reg: g[1], kind: ints.get(g[2]) ?? null });
+      else if ((g = /^r(\d+) = r(\d+) ([+*]) r(\d+)$/.exec(o.op))) out.push({ op: g[3], a: g[2], b: g[4], one: ints.get(g[2]) === 1 || ints.get(g[4]) === 1 });
+    }
+    return out;
+  };
+  const flatK = kindsAsked('ent.Unit.atbValFlat');
+  ok('the flat is kind 0', flatK.length === 1 && flatK[0].kind === 0, JSON.stringify(flatK));
+  const addK = kindsAsked('ent.Unit.atbValModAdd');
+  ok('modAdd is 1 + kind 1', addK.length === 2 && addK[0].kind === 1 && addK[1].op === '+' && addK[1].one, JSON.stringify(addK));
+  const mulK = kindsAsked('ent.Unit.atbValModMul');
+  const [m2, m3, prod] = mulK;
+  ok('modMul multiplies the kind-2 fold by the kind-3 fold',
+    m2?.kind === 2 && m3?.kind === 3 && prod?.op === '*' && [prod.a, prod.b].sort().join() === [m2.reg, m3.reg].sort().join(), JSON.stringify(mulK.slice(0, 3)));
+
+  // How the list is gathered, on whichever rule this install runs.
+  const goGet = opsOf('ent.GameObject.getAfxVal') ?? [];
+  if (fnOf('ent.AffixManager.getAfxVal') != null) {
+    // Build 27062809's: a cache per kind and target index.
+    const ints = new Map(), sums = new Map();
+    let handOff = null;
+    for (const o of goGet) {
+      let g;
+      if ((g = /^r(\d+) = (-?\d+)$/.exec(o.op))) ints.set(g[1], Number(g[2]));
+      else if ((g = /^r(\d+) = r(\d+) \+ r(\d+)$/.exec(o.op))) sums.set(g[1], ints.get(g[3]) === 1 || ints.get(g[2]) === 1);
+      else if ((g = /= ent\.AffixManager\.getAfxVal@\d+\(r\d+, r1, r(\d+)\)$/.exec(o.op))) handOff = g[1];
+    }
+    ok('GameObject.getAfxVal hands the kind and the target index plus one to the manager', handOff != null && sums.get(handOff) === true, String(handOff));
+    const refresh = opsOf('ent.AffixManager.refreshValTargetCache') ?? [];
+    const gat = callsTo(refresh, 'ent.AffixManager.getAffectingApps')[0]?.at;
+    const fold = callsTo(refresh, 'ent.AffixManager.aggregateAfxVals')[0]?.at;
+    ok('the cache slot is the fold of the applications the manager keeps for that target', gat != null && fold != null && gat < fold, `${gat} ${fold}`);
+    const keep = opsOf('ent.AffixManager.getAffectingApps') ?? [];
+    const tReg = keep.map((o) => /^r(\d+) = r\d+\.targetIndex$/.exec(o.op)).find(Boolean)?.[1];
+    ok('...those whose target index is the one asked',
+      tReg != null && keep.some((o) => new RegExp(`^if (r${tReg} == r2|r2 == r${tReg}) -> \\d+$`).test(o.op)), String(tReg));
+    for (const f of ['ent.AffixManager.addRawApplication', 'ent.AffixManager.removeByUID']) {
+      ok(`${f} refreshes the slot it touches`, callsTo(opsOf(f) ?? [], 'ent.AffixManager.refreshValTargetCache').length === 1);
+    }
+    ok('a rebuild refreshes every kind', callsTo(opsOf('ent.AffixManager.rebuildCache') ?? [], 'ent.AffixManager.refreshValCache').length >= 1);
+  } else {
+    // Build 26297974's: matched against the query's context on every read.
+    const gat = callsTo(goGet, 'ent.GameObject.getAffectingAfxApps')[0]?.at;
+    const fold = callsTo(goGet, 'ent.AffixManager.aggregateAfxVals')[0]?.at;
+    ok('GameObject.getAfxVal folds the applications whose context matches the query', gat != null && fold != null && gat < fold, `${gat} ${fold}`);
+  }
+  // Every attribute kind's row, and every application the data authors of one,
+  // targets an attribute: a target index or a context, the same applications.
+  const affixRows = cdb.lines('affix');
+  const targetKinds = cdb.enumValues('affix', 'target');
+  ok('the four attribute rows target an attribute', affixRows.slice(0, 4).every((a) => targetKinds[a.target] === 'Attribute'),
+    affixRows.slice(0, 4).map((a) => targetKinds[a.target]).join());
+  const off = [];
+  for (const sheet of ['skill', 'item']) {
+    for (const r of cdb.lines(sheet)) {
+      for (const a of r.affixes ?? []) if (/^TAttribute_/.test(a.ref) && !a.target?.attribute) off.push(`${r.id}:${a.ref}`);
+    }
+  }
+  ok('...and so does every attribute affix a skill or an item authors', off.length === 0, off.slice(0, 6).join(', '));
 } catch (e) { crashed(e); } })();
 
 // --- what the game says a status IS ----------------------------------------

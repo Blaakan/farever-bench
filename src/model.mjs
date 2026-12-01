@@ -44,7 +44,8 @@
 //      not as a number. Interpolating the authored Armor columns instead is
 //      wrong at every level except 1 and 50.
 //
-//   4. Composition (ent.Unit.atb@4875, src/ent/Unit.hx:1344):
+//   4. Composition (ent.Unit.atb@4875, src/ent/Unit.hx:1344; the same program
+//      as ent.Unit.atb@12901 on build 27062809, Unit.hx:1548):
 //
 //         atb = (stored + scaling + flat) * (modAdd * modMul)
 //
@@ -193,6 +194,38 @@ function buildAttributeTable(cdb) {
  * multiplicative affix and every MRatioMin row targets MoveSpeedFactor, which
  * nothing here scores - so this changes no number. It stops the day one is
  * authored from being a silent factor-of-two.
+ *
+ * WHERE THE GAME FOLDS THEM. One function folds every application of a kind
+ * into one number, and it is one program on every build the bench prices
+ * (one body shape): ent.AffixManager.aggregateAfxVals@7225 on build 26297974,
+ * ent.AffixManager.aggregateAfxVals@19463 on build 27062809. Ops 0-16 start
+ * the fold by the row's AffixStacking - Additive at 0, Multiplicative at 1,
+ * Min and Max at their own `base` - and ops 34-50 fold each application's
+ * value in: the sum, the product, the smaller, the larger. An empty list is
+ * that start, the kind's default.
+ *
+ * What build 27062809 moved is what gathers the list, not the fold. On build
+ * 26297974 the read gathers it every time: ent.GameObject.getAfxVal@4577
+ * (build 26297974) ops 72-85 hand it the applications that
+ * ent.AffixManager.getAffectingApps@7234 (build 26297974) ops 31-193 keep -
+ * those whose context matches the query's on every field the query sets -
+ * and an attribute's query sets only its target, the Attribute kind and the
+ * attribute's index, leaving source and second target all ones
+ * (_HAffixes.$AfxContext_Impl_.reload@21792 ops 0-89, build 26297974).
+ * On build 27062809 ent.GameObject.getAfxVal@12544 (build 27062809) ops 10-14
+ * pass the kind and the target's index plus one to
+ * ent.AffixManager.getAfxVal@19468 (build 27062809), which returns the value
+ * cached for that kind and target (ops 0-21), else the kind's default
+ * (ops 22-25). ent.AffixManager.refreshValTargetCache@19466 (build 27062809)
+ * fills the slot (ops 0-7) with the fold of the applications
+ * ent.AffixManager.getAffectingApps@19476 (build 27062809) keeps, those whose
+ * target index is the one asked (ops 27-34), and
+ * ent.AffixManager.addRawApplication@19472 (build 27062809) op 96 and
+ * ent.AffixManager.removeByUID@19473 (build 27062809) op 50 refresh the slot
+ * of the application they add or remove. An application's target index is
+ * its target row's index plus one. Every TAttribute row targets an
+ * attribute, so on both builds an attribute's value is the fold of exactly
+ * the applications that target it, whatever their source: the same rule.
  */
 function buildAffixRules(cdb) {
   const stacking = new Map();
@@ -201,8 +234,9 @@ function buildAffixRules(cdb) {
   }
 
   // Which of the three modifier accumulators a row feeds. Only these four of
-  // the twelve `affix` rows target an attribute at all; the rest are inventory
-  // size, craft chances and internal markers.
+  // the `affix` rows (twelve on build 26297974, thirteen since build 26954612
+  // added CCImune) target an attribute at all; the rest are invulnerability,
+  // crowd-control immunity, inventory size, craft chances and internal markers.
   const KIND = {
     TAttribute_Flat: 'flat',
     TAttribute_ARatio: 'addRatio',
@@ -212,16 +246,21 @@ function buildAffixRules(cdb) {
 
   /** Fold one multiplicative value into whatever is already there. */
   // MRatio and MRatioMin are TWO channels, not one fold: atbValModMul@4874
-  // ops 36-46 aggregate kind 2 (product, from 1) and kind 3 (min, from 1)
-  // separately and MULTIPLY the two results. One order-dependent accumulator
-  // gets a mixed chain wrong - MRatio 1.2 then MRatioMin 0.5 is 0.6 in the
-  // game and was 0.5 here. Every MRatioMin row today targets MoveSpeedFactor,
-  // which nothing scores, so the pair costs nothing and is ready the day the
-  // channels meet on a scored stat. A pure-Mul chain stays a plain number.
+  // ops 36-46 (build 26297974) aggregate kind 2 (product, from 1) and kind 3
+  // (min, from its base) separately and MULTIPLY the two results; on build
+  // 27062809 ent.Unit.atbValModMul@12900 does the same at ops 13-21 (kind 2
+  // read at op 16, kind 3 at op 20, their product at op 21), each kind's
+  // value read from the per-target cache above rather than gathered there.
+  // One order-dependent accumulator gets a mixed chain wrong - MRatio 1.2
+  // then MRatioMin 0.5 is 0.6 in the game and was 0.5 here. Every MRatioMin
+  // row today targets MoveSpeedFactor, which nothing scores, so the pair
+  // costs nothing and is ready the day the channels meet on a scored stat. A
+  // pure-Mul chain stays a plain number. The Min channel starts at the row's
+  // own `base` (aggregateAfxVals ops 12-16), 1 on every row today.
   function composeMul(ref, current, value) {
     const st = stacking.get(ref);
     if (st?.case === 'Min') {
-      const p = typeof current === 'number' ? { mul: current, min: 1 } : { ...current };
+      const p = typeof current === 'number' ? { mul: current, min: st.args?.base ?? 1 } : { ...current };
       p.min = Math.min(p.min, value);
       return p;
     }
