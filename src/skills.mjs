@@ -12420,7 +12420,7 @@ export function buildSkillPlan(cdb, ctx, cat, combat, { classSkillSlots = CLASS_
    * (SkillScript.reduceCooldown@6844) and Skill.reduceCooldown@9609 adds
    * t / getCooldown() to its charges,
    * capped at the maximum - t seconds off what is left of the recharge, and
-   * nothing for a skill that is ready (build 27062809's @16698 returns at
+   * nothing for a skill that is ready (build 27062809's Skill.reduceCooldown@16698 returns at
    * once there, ops 0-3). One roll gives it to all of them. Two
    * Mage talents are written so (build 25959898), on two events:
    *
@@ -16223,7 +16223,7 @@ export function buildSkillPlan(cdb, ctx, cat, combat, { classSkillSlots = CLASS_
    *
    * NOT READ: that the second press restarts the cooldown. The press consumes
    * a charge through doConsumeCharge@9633 (`charges = max(0, charges - 1)`
-   * after onTriggerCD@9634 restates the duration; on build 27062809, @16722,
+   * after onTriggerCD@9634 restates the duration; on build 27062809, Skill.doConsumeCharge@16722,
    * the server's branch takes it whatever its cooldownChanged test says),
    * and what the recharge does
    * with a charge count already at zero is server-side. Taken as a restart -

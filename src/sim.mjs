@@ -1191,7 +1191,7 @@ function runFight(spec) {
   // up like any cast) and holds the answer as a scale on the resting period.
   // A press's OWN status is not up yet when its cooldown starts here: read
   // for a cast with no execution step (Mystic Empowerment - its charge is
-  // consumed in Skill.start@9625 ops 1-2 (ops 3-4 of @16714 on build 27062809,
+  // consumed in Skill.start@9625 ops 1-2 (ops 3-4 of Skill.start@16714 on build 27062809,
   // after it clears cooldownChanged), before any step runs, and the step
   // that hands the status out waits 0.25 s), an assumption and a floor for
   // the rest. A skill holding several charges is latched again by EACH of its
@@ -5096,7 +5096,7 @@ function runFight(spec) {
     // 37 sends the useSkill RPC (GameObject.useSkill@4736), whose body
     // (GameObject.useSkill__impl@4652 op 28) runs Hero.doUseSkill@7817 ->
     // GameObject.doUseSkill@4651, and op 18 there starts the skill (Skill.start@9625),
-    // which reaches tryConsumeCharge@9631 (op 2 - op 4 of @16714 on build
+    // which reaches tryConsumeCharge@9631 (op 2 - op 4 of Skill.start@16714 on build
     // 27062809 - or Skill.onStartStep@9630 op 10
     // for a skill with an execution step) - no skill-type gate on the way.
     // MEASURED 2026-10-13: the probe's press row is that client funnel, and
@@ -7277,7 +7277,7 @@ function runFight(spec) {
           // The second press: it spends itself, and the cooldown is the first
           // press's - restarted from here, and one charge poorer if a reset
           // had handed one back (doConsumeCharge@9633: max(0, charges - 1);
-          // on build 27062809, @16722, the server's branch takes it whatever
+          // on build 27062809, Skill.doConsumeCharge@16722, the server's branch takes it whatever
           // reset came first).
           st.charges = 0;
           st.openUntil = -Infinity;

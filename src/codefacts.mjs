@@ -45,9 +45,11 @@
 // charge. Build 27062809 renames it cooldownChanged, sets it from
 // reduceCooldown too, and tests it only off the simulatingServer branch
 // (L691): the server's half - which is how the bench reads every guard on
-// that field, the source's isServer (build 24452851 still compiled it as
+// that field, the source's isServer (State.hx L19: BaseState.get_isServer@4514
+// returns the field alone on 27062809; build 24452851 still compiled it as
 // `simulatingServer || Config.server`, in all 492 functions that read the
-// field) - spends the charge whatever landed.
+// field) - spends the charge whatever landed. That reading is the bench's,
+// not a measurement: the server's own compile is not shipped.
 //
 // One parse per hlboot.dat in a process (keyed by its path, size and
 // modification time), and only the facts are kept: an engine built a hundred
