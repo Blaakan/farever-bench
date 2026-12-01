@@ -1362,6 +1362,30 @@ if (on) await (async () => { try {
     Math.abs(without.ehpPhysical - 1000 / (1 - without.physReduction)) < 1e-6, `${without.ehpPhysical} vs ${1000 / (1 - without.physReduction)}`);
 } catch (e) { crashed(e); } })();
 
+// --- a loop that pays whole on every tick ---------------------------------------
+// Build 26954612 adds NoSpreadEffects to skill@steps@props@loop.flags, and
+// st.skill.SkillStep.isEffectSpreadOverTicks@48550 ops 13-43 return false for
+// a loop carrying it before the SelfEffect and SpreadEffects tests: the
+// step's amount is paid whole on every tick. Warrior_Talent_Enrage_Status
+// (Enraged: 1 Rage every dur1) carries it on its SelfEffect loop, which every
+// earlier build spreads.
+group('a loop flagged NoSpreadEffects pays its amount whole on every tick, SelfEffect or not');
+if (on) await (async () => { try {
+  const eng = createEngine({ quiet: true });
+  let flags = [];
+  try { flags = eng.cdb.enumValues('skill@steps@props@loop', 'flags'); } catch { /* no such column */ }
+  const bit = flags.indexOf('NoSpreadEffects');
+  const rows = bit < 0 ? [] : eng.cdb.lines('skill').filter((r) => (r.steps ?? []).some((st) => ((st.props?.loop?.flags ?? 0) >> bit) & 1));
+  const PTR_26954612 = '6799fd02f38e2d2f5bb82097f16c00e74f46d19c2e91d2293c4c0ec84b4582fa';
+  if (eng.cdb.meta.bootSha === PTR_26954612) ok('build 26954612 flags Warrior_Talent_Enrage_Status\'s loop', rows.some((r) => r.id === 'Warrior_Talent_Enrage_Status'), rows.map((r) => r.id).join(', '));
+  if (bit < 0) ok('a build whose column has no such flag carries none', rows.length === 0);
+  for (const r of rows) {
+    const effs = (eng.combat.profile(r.id, 1)?.effects ?? []).filter((e) => (e.ticks ?? 1) > 1 || e.spread != null);
+    ok(`${r.id}: every effect of its flagged loop is paid whole, not spread`, effs.length > 0 && effs.every((e) => e.spread === false),
+      JSON.stringify(effs.map((e) => ({ step: e.stepId, kind: e.kind, spread: e.spread, ticks: e.ticks }))));
+  }
+} catch (e) { crashed(e); } })();
+
 // --- rarity ----------------------------------------------------------------
 group('drop rarity');
 if (on) await (async () => { try {

@@ -1179,6 +1179,17 @@ export function buildCombat(cdb, ctx, assume = {}) {
   // Loop flags, from `skill@steps@props@loop.flags`.
   const LOOP_SPREAD = 1;      // the declared amount is the TOTAL, divided over the ticks
   const LOOP_DIRECT_START = 2; // the first tick lands at t=0 rather than after one interval
+  // NoSpreadEffects, a flag build 26954612 adds to the column: the step's
+  // amount is paid WHOLE on every tick, whatever else holds -
+  // st.skill.SkillStep.isEffectSpreadOverTicks@48550 ops 13-43 return false
+  // for it before the SelfEffect and SpreadEffects tests. Found by NAME, so a
+  // build whose column has no such flag (26297974) tests nothing.
+  const LOOP_NO_SPREAD = (() => {
+    try {
+      const at = cdb.enumValues('skill@steps@props@loop', 'flags').indexOf('NoSpreadEffects');
+      return at >= 0 ? 1 << at : 0;
+    } catch { return 0; }
+  })();
 
   // How many times one step's effects land on a single target, per cast.
   //
@@ -1255,7 +1266,8 @@ export function buildCombat(cdb, ctx, assume = {}) {
     // How many of `ticks` are the spawn hit (0 or 1).
     let spawnHits = 0;
     if (loop && (loop.tick != null)) {
-      spread = !!((loop.flags ?? 0) & LOOP_SPREAD) || stepTypeName === 'SelfEffect';
+      spread = !((loop.flags ?? 0) & LOOP_NO_SPREAD)
+        && (!!((loop.flags ?? 0) & LOOP_SPREAD) || stepTypeName === 'SelfEffect');
       const tick = skillVal(loop.tick, skill, 0.5); // the column's own default
       let span = skillVal(step.duration, skill, 0);
       // -1 means "until the owner ends", which for a status is its lifetime.
@@ -3866,8 +3878,10 @@ export function buildCombat(cdb, ctx, assume = {}) {
       // item-scaled attribute keeps clamp01(1 - 1) = 0 of the wearer's sheet
       // (ops 92-118) and arrives as the item's own flat at the instance's
       // level (`itemBudgets`). The spread over the ticks is the ordinary one:
-      // a SelfEffect loop always spreads (SkillStep.isEffectSpreadOverTicks@6044 ops
-      // 15-19).
+      // a SelfEffect loop spreads (SkillStep.isEffectSpreadOverTicks@6044 ops
+      // 15-19) unless, from build 26954612 on, its loop carries the
+      // NoSpreadEffects flag (isEffectSpreadOverTicks@48550 ops 13-43 return
+      // false first; Warrior_Talent_Enrage_Status's is the one that does).
       // MEASURED 2026-10-13 (Rogue, level-25 Finger of Sukuna'Maatata): the
       // curse - 0.2 x each of the four main attributes, Raw, three ticks -
       // logs 37 on every plain tick and 56 on a critical one over the whole
@@ -6242,7 +6256,9 @@ export function buildCombat(cdb, ctx, assume = {}) {
     { severity: 'verified', what: 'a spread loop is divided by the ticks its STEP expects: floor(duration / tick), and round only for an instantiated area',
       key: 'spread-loop-ticks',
       measured: [{ ...CAPTURE_2026_10, capture: 'the 2026-10-13 capture: a Rogue\'s stack on the level-1 Dummy', quote: 'MEASURED 2026-10-13 (Rogue, Dexterity 175' }],
-      why: 'A loop flagged SpreadEffects, and every SelfEffect loop, declares the TOTAL it deals and the ' +
+      why: 'A loop flagged SpreadEffects, and every SelfEffect loop, declares the TOTAL it deals - except, on ' +
+           'build 26954612, a loop flagged NoSpreadEffects, which pays its amount whole on every tick ' +
+           '(isEffectSpreadOverTicks@48550 ops 13-43) - and the ' +
            'game divides it over the ticks: $HSkill.getStepEffectVal@21774 ops 121-138, v / max(1, ' +
            'step.getExpectedTicks()). That count is the step class\'s own. SkillStep.initTicks@5985 ops ' +
            '31-35 store floor(duration / tick); AreaStep.getExpectedTicks@6076 answers round(duration / ' +
