@@ -66,7 +66,6 @@ import {
 import { readDump, toLoadout, listCharacters, fromSnapshot, classFromSnapshot, rankGap, unreadNamed } from '../src/inventory.mjs';
 import { requireGame, requireBoot } from '../src/lib/game.mjs';
 import { readHlb } from '../src/lib/hl.mjs';
-import { steamState } from '../src/lib/steam.mjs';
 import { acquisitionRecord, acquisitionPrint, acquisitionPrintOf, referenceSheets, ACQUISITION_VERSION } from '../src/sources.mjs';
 import { loadCdb, Cdb, skillName as ruleName, skillNameOrNull, skillNameGaps, NAME_GAP_NOTES } from '../src/cdb.mjs';
 import { owedMeasurements, owedWhy } from '../src/claims.mjs';
@@ -2488,10 +2487,10 @@ const commands = {
     if (args.flags.branch === true) die('--branch needs a name: live, beta, or the Steam branch an install plays from (public-test-branch)');
     const branch = typeof args.flags.branch === 'string' ? args.flags.branch : null;
     const rec = acquisitionRecord(cdb, { branch });
-    const steam = steamState(cdb.meta.game);
-    const install = steam.installed
-      ? { buildid: steam.installed.buildid, branch: steam.installed.branch, verdict: steam.verdict, why: steam.why }
-      : { buildid: null, branch: null, verdict: steam.verdict, why: steam.why };
+    // Which build this is, as `bench update` and `bench sessions` say it:
+    // Steam's record of an install, else a custody copy's own custody.json.
+    const id = installIdentity(cdb.meta.game, { meta: cdb.meta });
+    const install = { buildid: id.build ?? null, branch: id.branch ?? null, source: id.source ?? null, verdict: id.verdict, why: id.why };
     if (args.flags.json) {
       const doc = JSON.stringify({ install, ...rec }, null, 1);
       if (typeof args.flags.json === 'string') {
@@ -2505,7 +2504,7 @@ const commands = {
     // unless --branch says otherwise, whatever branch the install came from.
     const rule = rec.branch.rule;
     const playsOn = install.branch && rule ? (rule.map[install.branch] ?? rule.otherwise) : null;
-    console.log(`install    ${install.buildid ? `build ${install.buildid} from Steam's branch ${install.branch}` : 'build unknown'} - ${install.verdict}`
+    console.log(`install    ${install.buildid ? `build ${install.buildid} from ${install.source === 'custody' ? 'a custody copy of' : "Steam's"} branch ${install.branch ?? '(not named)'}` : 'build unknown'} - ${install.verdict}`
       + (playsOn ? f.dim(` (it plays on the "${playsOn}" server, by ${rule.at})`) : ''));
     console.log(`judged for the "${rec.branch.server}" server` + (rec.branch.why ? f.warn(` - ${rec.branch.why}`)
       : rec.branch.server === 'live' && playsOn && playsOn !== 'live' ? f.dim(` - Beta-gated merchants are open on "${playsOn}": --branch ${install.branch} judges for it`) : ''));
@@ -9535,16 +9534,26 @@ const USAGE = `farever-bench ${VERSION} - a gear bench for Farever
                    confirm, and what is a model re-read. The report opens
                    with which build is installed, from which Steam branch,
                    whether Steam lists it as live (its own files say), and
-                   which build the model was accepted on. A citation is opened,
-                   not just located: MOVED, body CHANGED, STUB (the client no
-                   longer carries the body) and MISSING are four different
-                   answers. --reanchor lists the citations whose function
-                   merely moved and what needs a person (--write rewrites the
-                   former in place, --only <path> narrows it). --accept
-                   records the new build once addressed, and is refused while
-                   a citation is stale (--with-stale-citations defers them,
-                   on the record: every later run lists the ones still
-                   owed), on a build Steam does not show as the live
+                   which build the model was accepted on. A citation
+                   (name@findex) is found by its function's name, the
+                   number only a hint, and opened, not just located: its
+                   body is held to the one the fingerprint recorded - SAME,
+                   RECOMPILED (the same by structure), CHANGED, or never
+                   recorded (UNREAD) - and a citation is MISSING, a STUB
+                   (the client no longer carries the body), SUSPECT or
+                   AMBIGUOUS (a name several functions answer to, placed
+                   far from or near its neighbours' shift), or ELSEWHERE
+                   (read on another build its lines name, judged there). A
+                   number that merely moved is no fault. --reanchor lists
+                   what it can place and what needs a person (--write
+                   rewrites the former in place, --only <path> narrows it).
+                   --accept records the new build once addressed, and is
+                   refused while a citation is stale (--with-stale-citations
+                   defers them, on the record: every later run lists the
+                   ones still owed), while a cited body was never recorded
+                   and has no re-read (--with-unread-citations takes them
+                   in as they are, on the record, owed a re-read), on a
+                   build Steam does not show as the live
                    branch's: a test branch's, one older than the live
                    build appinfo.vdf lists, or a public install's while
                    appinfo.vdf, refreshed after the install, still lists
