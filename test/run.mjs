@@ -5678,38 +5678,64 @@ if (on) try {
 // offers such a sigil only with --include-all or a pin, says why for each one
 // it holds back, and a node whose effect waits on a status the allocation
 // cannot put up reads, and is priced, as nothing.
+// (Builds 26954612 and 27062809 shut no tree of any class. The class held is
+// the first whose sigils grant nodes of an open tree and of a shut one, off
+// the install; with none, the Priest, and what holds without a shut tree is
+// still held: nothing withheld, Divine Aura worth nothing outside its tree
+// and its +5 riding the state within it, the pin.)
 group('a sigil whose node sits in a tree the client shuts is withheld from the search with why, offered again by --include-all or a pin, and its node is worth what the allocation gives it');
 if (on) try {
   const engine = createEngine({ quiet: true });
   const T = engine.talents;
   const { cat } = engine;
   const cap = Math.floor(cdb.constant('MaxLevel'));
-  const cls = cat.classes.find((c) => c.unit === 'Priest');
-  const tree = T.treeFor('Priest');
-  // The Priest's sigils, by the tree of the node each grants, off the data.
-  const sigils = cdb.lines('item').filter((it) => it.type === 'AugmentDemonSigil')
-    .map((it) => ({ id: it.id, node: (it.skills ?? []).map((s) => s?.skill ?? s).find((s) => tree.byId.has(s)) }))
-    .filter((x) => x.node);
-  const behindGate = (node) => tree.trees[tree.byId.get(node).tree].gate.open !== true || T.gateOf(node).open !== true;
-  const shut = sigils.filter((x) => behindGate(x.node)), open = sigils.filter((x) => !behindGate(x.node));
-  ok(`premise: the Priest's sigils grant nodes of an open tree (${open.length}) and of a shut one (${shut.length})`,
-    open.length > 0 && shut.length > 0, sigils.map((x) => `${x.id}:${x.node}`).join(', '));
+  // Each class's sigils, by the tree of the node each grants, off the data.
+  const sigilsOf = (unit) => {
+    const tree = T.treeFor(unit);
+    if (!tree) return null;
+    const sigils = cdb.lines('item').filter((it) => it.type === 'AugmentDemonSigil')
+      .map((it) => ({ id: it.id, node: (it.skills ?? []).map((s) => s?.skill ?? s).find((s) => tree.byId.has(s)) }))
+      .filter((x) => x.node);
+    const behindGate = (node) => tree.trees[tree.byId.get(node).tree].gate.open !== true || T.gateOf(node).open !== true;
+    return { unit, tree, sigils, shut: sigils.filter((x) => behindGate(x.node)), open: sigils.filter((x) => !behindGate(x.node)) };
+  };
+  const classes = cat.classes.map((c) => sigilsOf(c.unit)).filter(Boolean);
+  const split = classes.find((x) => x.open.length && x.shut.length) ?? null;
+  const held = split ?? classes.find((x) => x.unit === 'Priest');
+  const { tree, sigils, shut, open } = held;
+  const cls = cat.classes.find((c) => c.unit === held.unit);
+  if (split) {
+    ok(`premise: the ${held.unit}'s sigils grant nodes of an open tree (${open.length}) and of a shut one (${shut.length})`,
+      open.length > 0 && shut.length > 0, sigils.map((x) => `${x.id}:${x.node}`).join(', '));
+  } else {
+    process.stdout.write(`  (no class's sigil grants a node of a tree this build shuts - ${classes.map((x) => `${x.unit} ${x.sigils.length} open`).join(', ')}: `
+      + 'what is withheld, and the sentence why, is held on a build that shuts one; here nothing may be withheld)\n');
+    ok(`premise: every sigil of every class grants a node of an open tree, the ${held.unit}'s ${open.length} among them`,
+      classes.every((x) => !x.shut.length) && open.length > 0 && open.length === sigils.length, sigils.map((x) => `${x.id}:${x.node}`).join(', '));
+  }
 
   // 1. Divine Aura's script plays the step that carries its buff only on a
-  //    status that only its own tree applies. Inside the walk - which cannot
-  //    open that tree - it gives nothing and says what it waits on; with the
-  //    tree's root held it gives the buff's +5 to both masteries. The fight
-  //    prices it the same way.
+  //    status that only its own tree applies. Held with no point of that tree
+  //    but itself - the walk, where the tree is shut and the walk cannot
+  //    open it - it gives nothing and says what it waits on; with the tree's
+  //    root held its +5 to both masteries rides the state the root enters.
+  //    The fight prices it the same way. (Read whether its tree is shut or
+  //    not: the sigil that grants it is withheld only where it is.)
   const aura = 'Priest_Talent_DivineAura';
-  const auraSigil = shut.find((x) => x.node === aura)?.id ?? null;
-  ok('premise: a sigil grants Divine Aura, a node of a shut tree', !!auraSigil, JSON.stringify(shut));
+  const priest = classes.find((x) => x.unit === 'Priest');
+  const auraSigil = priest?.sigils.find((x) => x.node === aura)?.id ?? null;
+  const auraShut = !!priest?.shut.some((x) => x.node === aura);
+  ok(`premise: a sigil grants Divine Aura, a node of ${auraShut ? 'a shut' : 'an open'} tree`, !!auraSigil, JSON.stringify(priest?.sigils ?? null));
   if (auraSigil) {
+    const ptree = priest.tree;
     const walk = T.suggest('Priest', { level: cap }).ranks;
-    const root = tree.trees[tree.byId.get(aura).tree].root;
-    const without = T.readableValue(aura, 1, { have: new Set([...Object.keys(walk), aura]) });
-    const withRoot = T.readableValue(aura, 1, { have: new Set([...Object.keys(walk), aura, root]) });
+    const own = ptree.byId.get(aura).tree;
+    const root = ptree.trees[own].root;
+    const outside = Object.keys(walk).filter((n) => ptree.byId.get(n)?.tree !== own);
+    const without = T.readableValue(aura, 1, { have: new Set([...outside, aura]) });
+    const withRoot = T.readableValue(aura, 1, { have: new Set([...outside, aura, root]) });
     const waits = without.needs?.[0]?.needs ?? null;
-    ok('Divine Aura in the walk gives nothing, and names the status it waits on - one only its tree applies',
+    ok(`Divine Aura held with no other point of its tree (the walk${auraShut ? ', its tree shut' : ' without them'}) gives nothing, and names the status it waits on - one only its tree applies`,
       !without.readable && !without.affixes.length && !without.granted.length && !!waits
         && without.kind === `nothing without ${without.needs[0].needsName}` && T.treeNamed('Priest', aura).includes(waits),
       JSON.stringify({ kind: without.kind, needs: without.needs, named: T.treeNamed('Priest', aura) }));
@@ -5739,7 +5765,7 @@ if (on) try {
     const e2 = createEngine({ quiet: true });
     const row = e2.cdb.byId('skill').get(aura);
     const stepId = (row.steps ?? []).find((st) => st.props?.status?.ref)?.id;
-    const openRoot = tree.trees.find((t) => t.gate.open === true)?.root;
+    const openRoot = ptree.trees.find((t, i) => t.gate.open === true && i !== own)?.root;
     const other = openRoot ? e2.plan.statusesOf(openRoot, { rank: 1, talents: new Set([openRoot]) }).all.find((x) => x !== waits) : null;
     ok('premise: Divine Aura plays its buff from a step, and the open tree\'s root puts a status up', !!stepId && !!other && !!waits, `${stepId} ${openRoot} ${other}`);
     if (stepId && other && waits) {
@@ -5788,10 +5814,10 @@ if (on) try {
   // 2. The search, at the cap, every combat slot pinned: a main hand and a
   //    head piece with a DemonSigil socket, the socket left to it.
   const head = cat.candidates('Slot_Head', { aptitude: cls.aptitude, charLevel: cap }).find((c) => cat.socketsFor(c.item).includes('AugmentDemonSigil'));
-  ok('premise: a head piece the Priest can wear hosts a DemonSigil socket', !!head);
+  ok(`premise: a head piece the ${held.unit} can wear hosts a DemonSigil socket`, !!head);
   const key = 'Slot_Head/AugmentDemonSigil';
   const search = (extra = {}, seedSigil = null) => {
-    const l = emptyLoadout(cat, 'Priest', cap);
+    const l = emptyLoadout(cat, held.unit, cap);
     const w = cat.candidates('Slot_Weapon1', { aptitude: cls.aptitude, charLevel: cap })[0];
     l.gear.Slot_Weapon1 = { item: w.item.id, rarity: w.rarity, stars: 3, level: cap };
     l.gear.Slot_Head = { item: head.item.id, rarity: head.rarity, stars: cat.maxStars(head.item, head.rarity), level: cap };
@@ -5814,7 +5840,8 @@ if (on) try {
       return own.open !== true ? (own.open === false ? `whose own release gate this build shuts \\(props\\.talent\\.feature ${esc(own.status)}\\)` : 'whose own release gate is not judged')
         : t.gate.open === false ? `whose root this build shuts \\(props\\.talent\\.feature ${esc(t.gate.status)}\\)` : 'whose root\'s release gate is not judged';
     };
-    ok(`...withholds the ${shut.length} whose node sits in a shut tree, one sentence each: the node, its tree, the gate, that the grant is the server's, and what offers it`,
+    ok(shut.length ? `...withholds the ${shut.length} whose node sits in a shut tree, one sentence each: the node, its tree, the gate, that the grant is the server's, and what offers it`
+      : '...withholds none: no sigil\'s node sits in a shut tree on this build',
       shut.every((x) => new RegExp(`withheld: it grants ${esc(tree.byId.get(x.node).name)}, a node of the ${esc(tree.trees[tree.byId.get(x.node).tree].name)} tree, ${gateWords(x)}`).test(said(x))
         && /Whether the server honours that grant is not in the client/.test(said(x)) && /--include-all, or a pin of the socket, offers it$/.test(said(x)))
         && plain.sigils.withheld.length === shut.length,
@@ -5830,22 +5857,30 @@ if (on) try {
     ok('with --include-all the withheld sigils are offered again, and nothing is withheld',
       [all, all2].every((r) => sigils.every((x) => r.sigils.offered.includes(x.id)) && r.sigils.withheld.length === 0),
       JSON.stringify([all.sigils, all2.sigils].map((s) => ({ offered: s.offered.length, withheld: s.withheld.length }))));
-    if (auraSigil) {
+    // (The sigil pinned: Divine Aura's on the Priest, else the held class's
+    // first withheld one.)
+    const pin = held.unit === 'Priest' && auraSigil ? { id: auraSigil, node: aura } : shut[0] ?? null;
+    if (pin) {
       // A pin of the socket holds a withheld sigil, and its node is granted
       // and priced as what the allocation gives it; a seed that only wears one
       // in a socket the search fills does not keep it.
-      const pinned = search({ pinnedAug: new Set([key]) }, auraSigil);
+      const pinned = search({ pinnedAug: new Set([key]) }, pin.id);
       const minus = { ...(pinned.loadout.talents ?? {}) };
-      delete minus[aura];
+      delete minus[pin.node];
       const bare = engine.evaluate({ ...pinned.loadout, talents: minus }, { target: engine.combat.foe('boss', cap), rank: 3 }).sheet;
-      ok('a pin of the socket holds the sigil, and its node is granted - priced as nothing without what its tree puts up',
-        pinned.loadout.augments[key] === auraSigil && pinned.talentAlloc?.granted?.includes(aura) && minus !== pinned.loadout.talents
-          && ['PhysicalMastery', 'MagicMastery'].every((a) => (pinned.evaluation.sheet.get(a) ?? 0) === (bare.get(a) ?? 0)),
+      const masteries = pin.node === aura ? ['PhysicalMastery', 'MagicMastery'] : [];
+      ok(`a pin of the socket holds the sigil, and its node is granted${masteries.length ? ' - priced as nothing on the sheet: its +5 rides the state in the fight' : ''}`,
+        pinned.loadout.augments[key] === pin.id && pinned.talentAlloc?.granted?.includes(pin.node) && minus !== pinned.loadout.talents
+          && masteries.every((a) => (pinned.evaluation.sheet.get(a) ?? 0) === (bare.get(a) ?? 0)),
         `${pinned.loadout.augments[key]}: ${JSON.stringify(pinned.talentAlloc?.granted)}; `
-          + ['PhysicalMastery', 'MagicMastery'].map((a) => `${a} ${pinned.evaluation.sheet.get(a)} vs ${bare.get(a)} without it`).join(', '));
-      const seeded = search({}, auraSigil);
-      ok('a seed that wears a withheld sigil in a socket the search fills does not keep it',
-        seeded.loadout.augments[key] !== auraSigil && !seeded.talentAlloc?.granted?.includes(aura), `${seeded.loadout.augments[key]}`);
+          + masteries.map((a) => `${a} ${pinned.evaluation.sheet.get(a)} vs ${bare.get(a)} without it`).join(', '));
+      if (shut.some((x) => x.id === pin.id)) {
+        const seeded = search({}, pin.id);
+        ok('a seed that wears a withheld sigil in a socket the search fills does not keep it',
+          seeded.loadout.augments[key] !== pin.id && !seeded.talentAlloc?.granted?.includes(pin.node), `${seeded.loadout.augments[key]}`);
+      } else {
+        process.stdout.write(`  (${pin.id} is not withheld on this build: that a seed does not keep a withheld sigil is held on a build that shuts its tree)\n`);
+      }
     }
   }
 } catch (e) { crashed(e); }
