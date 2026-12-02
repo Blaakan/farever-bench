@@ -48204,10 +48204,15 @@ if (on) await (async () => { try {
     simSrc.includes('if (fedShards.has(s)) continue;') && simSrc.includes('if (f.stacks > 0) for (const s of fedShards) if (s.b.bank === f.status) s.value = Math.min(s.b.cap, f.stacks);')
       && (readFileSync(fileURLToPath(new URL('../bin/bench.mjs', import.meta.url)), 'utf8').match(/ev: r\.event\.slice\(7\), \.\.\.\(r\.stacks != null \? \{ stacks: r\.stacks \} : \{\}\) \}\)/g) ?? []).length === 2);
   const src = readFileSync(fileURLToPath(new URL('../bin/bench.mjs', import.meta.url)), 'utf8');
+  // (Every fight a replayed window is played as - the options that carry its
+  // chain's feeds - carries its status rows beside them, whatever options
+  // stand after: the foe's reach joined them on 2026-11-30.)
+  const replayed = [...src.matchAll(/\{ rank, mix, target: verifyTarget, [^\n]*\bchainFeeds, useFeeds\b[^\n]*/g)].map((m) => m[0]);
   ok('verify reads the hero\'s own status rows for a replayed window and for a window of many instances, and hands them to the fight',
     (src.match(/r\.target === character && r\.skill && \(r\.event === 'status_on' \|\| r\.event === 'status_refresh' \|\| r\.event === 'status_off'\)/g) ?? []).length === 1
       && src.includes("if (r.target === character && (r.event === 'status_on' || r.event === 'status_refresh' || r.event === 'status_off')) (wfFeeds ??= []).push(")
-      && /chainFeeds, useFeeds, statusFeeds, holdChain/.test(src) && /foeSwaps: wf\.swaps, statusFeeds: wfFeeds,/.test(src));
+      && replayed.length > 0 && replayed.every((c) => /\bchainFeeds, useFeeds, statusFeeds\b/.test(c)) && /foeSwaps: wf\.swaps, statusFeeds: wfFeeds,/.test(src),
+    `${replayed.filter((c) => /\bchainFeeds, useFeeds, statusFeeds\b/.test(c)).length} of ${replayed.length} replayed fights hand the rows over`);
 } catch (e) { crashed(e); } })();
 
 // A MISSING row the model leaves out on purpose - Toxic Miasmas explodes when
@@ -48391,7 +48396,7 @@ if (on) await (async () => { try {
 
 group('a replay presses the key two skills share for whichever the slot holds, and waits half a second for it rather than refuse it');
 if (on) await (async () => { try {
-  const { replaySchedule, HAND_GRACE } = await import('../src/verify.mjs');
+  const { replaySchedule, HAND_GRACE, READY_GRACE } = await import('../src/verify.mjs');
   const actives = [{ prof: { id: 'T' } }, { prof: { id: 'S' }, recast: { of: 'T', after: 'parent' } }, { prof: { id: 'X' } }];
   const ask = (id, { ready, held, due }) => {
     const s = replaySchedule([{ t: 1, id }]);
@@ -48404,7 +48409,12 @@ if (on) await (async () => { try {
   ok('a press whose slot comes back inside the grace waits for it, refused nowhere', wait.i === -1 && wait.tally.notReady === 0, JSON.stringify(wait.tally));
   const late = ask('S', { ready: [], held: true, due: HAND_GRACE + 0.1 });
   ok('...and one further off is refused as before', late.i === -1 && late.tally.notReady === 1, JSON.stringify(late.tally));
-  ok('a key no status shares is refused as before', ask('X', { ready: [], held: false, due: 0.1 }).tally.notReady === 1);
+  // (Its own cooldown back past a frame's grace and inside the hand's: a
+  // press a frame early waits on any key since 2026-11-30 - READY_GRACE, its
+  // own group - and this one is the hand's, which no other key takes.)
+  const unshared = (READY_GRACE + HAND_GRACE) / 2;
+  ok(`a key no status shares is refused as before, its cooldown back in ${unshared}s`, READY_GRACE < HAND_GRACE
+    && ask('X', { ready: [], held: false, due: unshared }).tally.notReady === 1, JSON.stringify(ask('X', { ready: [], held: false, due: unshared }).tally));
   near('the grace is the replay\'s tolerance, half a second', HAND_GRACE, 0.5);
 } catch (e) { crashed(e); } })();
 
