@@ -287,6 +287,10 @@ const cdb = loadCdb();
 const ctx = buildContext(cdb);
 const cat = buildCatalog(cdb, ctx);
 const K = ctx.consts;
+// The boot_sha256 of the public branch's boot (Steam build 26297974) in the
+// bench-probe v16 rows (probeV16Rows, with the capture v16 groups). Set here
+// because nothing but a block or a helper stands between the groups.
+const PUBLIC_BOOT_SHA = '5133f32393ca94ba401e0396fc067eff5a6d2a63e16b66c5bf8658c75ab8fa3c';
 
 // --- the suite's own shape ---------------------------------------------------
 // The guard is a convention, and a convention nobody checks is gone by the next
@@ -500,7 +504,7 @@ if (on) await (async () => { try {
 // and must not move a byte of what the run prints: the text output is what
 // every earlier run was kept as.
 group('the suite: --failures writes the failure list as JSON too, and what the run prints does not change by a byte');
-if (on) try {
+if (on) await (async () => { try {
   const self = fileURLToPath(import.meta.url);
   const DRILL = 'the suite: a fault drill for the run itself';
   const dir = mkdtempSync(join(tmpdir(), 'bench-failures-'));
@@ -544,13 +548,13 @@ if (on) try {
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }
-} catch (e) { crashed(e); }
+} catch (e) { crashed(e); } })();
 
 // --failures removes the list an earlier run left there - and nothing else:
 // a path mistyped onto a README, a capture or a custody record is refused,
 // and the file kept.
 group('the suite: --failures removes only a failure list the suite wrote - any other file at its path is refused and kept');
-if (on) try {
+if (on) await (async () => { try {
   const self = fileURLToPath(import.meta.url);
   const dir = mkdtempSync(join(tmpdir(), 'bench-failures-kept-'));
   const run = (path) => spawnSync(process.execPath, [self, '--only', 'zz no title reads like this zz', '--failures', path], { encoding: 'utf8' });
@@ -581,12 +585,12 @@ if (on) try {
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }
-} catch (e) { crashed(e); }
+} catch (e) { crashed(e); } })();
 
 // tools/suite-diff.mjs reads a --failures list or a run's text, and sorts
 // the failures of two runs on one install into both, new and fixed.
 group('tools/suite-diff.mjs: a failure in both runs is moved data, one only after is new - explained when a --ref run fails it too - and one only before is fixed');
-if (on) try {
+if (on) await (async () => { try {
   const tool = fileURLToPath(new URL('../tools/suite-diff.mjs', import.meta.url));
   const dir = mkdtempSync(join(tmpdir(), 'bench-suite-diff-'));
   const file = (name, text) => { writeFileSync(join(dir, name), text); return join(dir, name); };
@@ -663,7 +667,7 @@ if (on) try {
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }
-} catch (e) { crashed(e); }
+} catch (e) { crashed(e); } })();
 
 // What a review of suite-diff found, each on the shape that hid it: a crash
 // raised inside a named function, whose frame names the tree's own path; a
@@ -671,7 +675,7 @@ if (on) try {
 // shorter run never reached listed as fixed; and a child run's whole output
 // inside a failure's detail, read as the run's own.
 group('tools/suite-diff.mjs: a crash in a named function, a count in a name, a death and where it happened, a child run inside a detail - each read as what it is');
-if (on) try {
+if (on) await (async () => { try {
   const { pathToFileURL } = await import('node:url');
   const tool = fileURLToPath(new URL('../tools/suite-diff.mjs', import.meta.url));
   const dir = mkdtempSync(join(tmpdir(), 'bench-suite-diff-keys-'));
@@ -783,7 +787,7 @@ if (on) try {
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }
-} catch (e) { crashed(e); }
+} catch (e) { crashed(e); } })();
 
 // --- the curve -------------------------------------------------------------
 group('budget curve');
@@ -5182,7 +5186,7 @@ if (on) await (async () => { try {
 // shapes nobody has seen yet (a third tree, a gate) are made from the
 // installed data, so none of it waits for a build that has them.
 group('the talent points are the client\'s at every level, one pool spans every tree, a tree opens by its root, and a node behind a shut release gate is refused');
-if (on) try {
+if (on) await (async () => { try {
   const engine = createEngine({ quiet: true });
   const T = engine.talents;
   const { talentRules } = await import('../src/talents.mjs');
@@ -5514,7 +5518,7 @@ if (on) try {
         && /costs no point - seen in\s+game, not read from the client; that it counts toward no branch\s+threshold is an assumption/.test(sigilLines),
       sigilLines);
   }
-} catch (e) { crashed(e); }
+} catch (e) { crashed(e); } })();
 
 // --- the talent editor draws the tree a character can use ----------------------
 // ui/web/components/talents.js draws one tree of a class at a time. It drew
@@ -5524,7 +5528,7 @@ if (on) try {
 // bootstrap made as ui/api.mjs makes it, the node names replaced by their
 // ids so that what is drawn can be read back off the tooltips.
 group('the talent editor draws the tree that holds the allocation\'s root, else the first one the client opens, and counts a tier by branch index inside it');
-if (on) try {
+if (on) await (async () => { try {
   const engine = createEngine({ quiet: true });
   const { talentRules } = await import('../src/talents.mjs');
   const cap = Math.floor(cdb.constant('MaxLevel'));
@@ -5665,7 +5669,7 @@ if (on) try {
       clusters.length === branchesOf.length && clusters.every((c, i) => /\blocked\b/.test(c.className) === want[i]) && want.includes(false) && want.includes(true),
       clusters.map((c) => c.className).join(' | '));
   }
-} catch (e) { crashed(e); }
+} catch (e) { crashed(e); } })();
 
 // --- a sigil into a tree the client shuts ------------------------------------
 // A DemonSigil hands its tier-4 node over with no point, and on build 26790459
@@ -5679,7 +5683,7 @@ if (on) try {
 // it holds back, and a node whose effect waits on a status the allocation
 // cannot put up reads, and is priced, as nothing.
 group('a sigil whose node sits in a tree the client shuts is withheld from the search with why, offered again by --include-all or a pin, and its node is worth what the allocation gives it');
-if (on) try {
+if (on) await (async () => { try {
   const engine = createEngine({ quiet: true });
   const T = engine.talents;
   const { cat } = engine;
@@ -5848,7 +5852,7 @@ if (on) try {
         seeded.loadout.augments[key] !== auraSigil && !seeded.talentAlloc?.granted?.includes(aura), `${seeded.loadout.augments[key]}`);
     }
   }
-} catch (e) { crashed(e); }
+} catch (e) { crashed(e); } })();
 
 // --- the talent rule is the body it was read from ----------------------------
 // src/talents.mjs transcribes five functions of the client ("THE RULE"). The
@@ -5865,7 +5869,7 @@ if (on) try {
 // A body that is not the one held here is a rule nobody has read yet:
 // re-read it and the transcription, and only then the shape here.
 group('the talent rule, pinned in the bytecode it was read from: the points, the whole-allocation check, the one-point edit, the level gate and the release gate');
-if (on) try {
+if (on) await (async () => { try {
   const { readHlb, disasm } = await import('../src/lib/hl.mjs');
   const { findBoot } = await import('../src/lib/game.mjs');
   const code = readHlb(findBoot([]));
@@ -5943,7 +5947,7 @@ if (on) try {
   // moved says the points follow it, not that the rule reads it).
   ok('neither getTotalTalentPoints nor checkTalentsValidity reads MaxLevel', !!total && !!check
     && ![total, check].some((body) => /= r\d+\.MaxLevel ;/.test(body)));
-} catch (e) { crashed(e); }
+} catch (e) { crashed(e); } })();
 
 // --- against a real character sheet ----------------------------------------
 // A level-25 Warrior with no equipment, no talents and nothing slotted, read
@@ -26559,7 +26563,7 @@ if (on) await (async () => { try {
 // and the commands DO - a synthetic dev/test row and a nameless one beside the
 // install's own, so it holds on a build that ships neither.
 group('the candidate lists hold back a dev/test row and a nameless one by default, --include-all takes them back, bench optimize counts each kind, and a pin takes one, saying so');
-if (on) try {
+if (on) await (async () => { try {
   const eng = createEngine({ quiet: true });
   const { cat, cdb } = eng;
   const maxLevel = eng.ctx.consts.maxLevel;
@@ -26649,7 +26653,7 @@ if (on) try {
   } else {
     ok('with the level files or the bytecode unread, nothing is held back', cat.withheldItems().every((x) => x.kind === 'dev'), src.prefabs.why ?? src.code.why);
   }
-} catch (e) { crashed(e); }
+} catch (e) { crashed(e); } })();
 
 // A dev/test row is held back whether the stores were read or not, so with the
 // level files or the bytecode unread the withheld list is never empty - and
@@ -26657,7 +26661,7 @@ if (on) try {
 // unobtainable, as the UI's result panel does. Through the catalog's
 // levelFiles seam (level files unread), with a synthetic dev/test row.
 group('bench optimize\'s withheld line says, with a store unread, that no other row could be shown to be unobtainable - whatever it holds back for its id');
-if (on) try {
+if (on) await (async () => { try {
   const eng = createEngine({ quiet: true });
   const { cdb } = eng;
   const unread = { read: false, why: 'res.pak is not in the synthetic install', paks: [], files: 0, rows: [], placedBy: new Map() };
@@ -26698,14 +26702,14 @@ if (on) try {
   const expected = typeof eng.cat.withheldLine === 'function' ? eng.cat.withheldLine() : undefined;
   ok('bench optimize prints that line, as the catalog words it for this install', r.status === 0 && printed === expected,
     `exit ${r.status}: ${printed} | expected ${expected} ${String(r.stderr).slice(-200)}`);
-} catch (e) { crashed(e); }
+} catch (e) { crashed(e); } })();
 
 // With the level files AND the bytecode unread, the line used to name the
 // level files' reason alone - an install whose bytecode this reader cannot
 // parse said nothing of it there. Here both are unread: the level files
 // through the catalog's seam, the bytecode by a folder that holds none.
 group('bench optimize\'s withheld line names every store that was not read, each by its own reason');
-if (on) try {
+if (on) await (async () => { try {
   const eng = createEngine({ quiet: true });
   const { cdb } = eng;
   const unread = { read: false, why: 'res.pak is not in the synthetic install', paks: [], files: 0, rows: [], placedBy: new Map() };
@@ -26721,7 +26725,7 @@ if (on) try {
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }
-} catch (e) { crashed(e); }
+} catch (e) { crashed(e); } })();
 
 // --- what the UI's optimize result says of them --------------------------------
 // The optimize worker hands the result panel the gear rows the candidate lists
@@ -26730,7 +26734,7 @@ if (on) try {
 // that was not "unreleased" as one "that only exist above this level", which
 // a dev/test or nameless row is not. Built here as the worker builds it.
 group('the UI\'s optimize result counts the rows the search was not offered by kind, in bench optimize\'s words - a dev/test or nameless row is never one that only exists above the level');
-if (on) try {
+if (on) await (async () => { try {
   const eng = createEngine({ quiet: true });
   const { cat } = eng;
   const maxLevel = eng.ctx.consts.maxLevel;
@@ -26761,7 +26765,7 @@ if (on) try {
     if (!right) said.push(`${c.unit}: ${text} ${JSON.stringify(Object.fromEntries(Object.keys(WITHHELD_WORDS).map((k) => [k, n(k)])))}`);
   }
   ok('for every class at the cap, the panel says how many of each kind - a dev/test or nameless row counted as itself, none as one above the level', said.length === 0, said.join(' | '));
-} catch (e) { crashed(e); }
+} catch (e) { crashed(e); } })();
 
 // --- what a merchant sells, as the client reads it ----------------------------
 // ent.Element.getShopItems@7660 builds a merchant's list: a line that names a
@@ -26782,7 +26786,7 @@ if (on) try {
 // reader filed its 24 sigils as a drop, with no merchant and no price. Here a
 // synthetic merchant per shape of line stands beside the real level files.
 group('a merchant\'s line is read the way the client reads it: an item, a whole loot table, a shop list, no price, a reputation, a Beta gate, and the level a bought piece arrives at');
-if (on) try {
+if (on) await (async () => { try {
   const eng = createEngine({ quiet: true });
   const { cdb } = eng;
   const { buildSources, readPrefabRows, acquisitionRecord } = await import('../src/sources.mjs');
@@ -26944,7 +26948,7 @@ if (on) try {
         && [...shopRows.values()].some(plain) && !silent.length,
       `${real.code.why}; ${offers.length} offers, ${shopRows.size} rows with a shop list, ${offers.filter((o) => !shopRows.has(at(o))).length} offers of no such row, rows with a plain item line making none: ${silent.slice(0, 5).join(', ')}`);
   }
-} catch (e) { crashed(e); }
+} catch (e) { crashed(e); } })();
 
 // --- every way to obtain an item, one record -------------------------------------
 // What `bench shops` prints and the drift fingerprint keeps (acquisitionPrint):
@@ -26955,7 +26959,7 @@ if (on) try {
 // cash shop's own code names (st.$ShopBundle.createFromOffer@10681 prices a
 // microtransaction bundle in it): marked, and never something to budget.
 group('every way the install hands an item out is one record: each shape of reference with what the search reads it as, one nobody has reviewed flagged, the premium currency marked, and Beta judged for the server asked');
-if (on) try {
+if (on) await (async () => { try {
   const eng = createEngine({ quiet: true });
   const { cdb } = eng;
   const { acquisitionRecord, acquisitionPrint, readPrefabRows, serverBranchOf, shapeReviewed } = await import('../src/sources.mjs');
@@ -27135,11 +27139,11 @@ if (on) try {
   } else {
     ok('with the level files or the bytecode unread, the record says so', !!(rec.read.levelsWhy ?? rec.read.codeWhy));
   }
-} catch (e) { crashed(e); }
+} catch (e) { crashed(e); } })();
 
 // --- the commands that print it ---------------------------------------------------
 group('bench shops prints the merchants, the gear on offer, the currencies and the ways to obtain items, --json writes the record; bench items says where each piece comes from and which rows the search holds back');
-if (on) try {
+if (on) await (async () => { try {
   const bench = (...a) => spawnSync(process.execPath, [fileURLToPath(new URL('../bin/bench.mjs', import.meta.url)), ...a],
     { encoding: 'utf8', env: { ...process.env, NO_COLOR: '1', FAREVER_BENCH_UPLOAD_LINK: 'none' }, timeout: 180_000 });
   const eng = createEngine({ quiet: true });
@@ -27218,7 +27222,7 @@ if (on) try {
       ok('...and one named "TODO" that something hands out is not held back for it', tcat.withheld(tcat.itemById.get(named.id)) === null, named.id);
     } else ok('premise: a stat-bearing row nothing names, and one something hands out', false);
   }
-} catch (e) { crashed(e); }
+} catch (e) { crashed(e); } })();
 
 // Merchants share names - four Guild Merchant placements on build 26790459,
 // one asking 1000 Gold for Sword_Start and another 2000 - so a line of GEAR ON
@@ -27227,7 +27231,7 @@ if (on) try {
 // bytecode, and one level file placing two Release-gated merchants of one name
 // that sell the same stat-bearing row at different prices.
 group('bench shops names each offer\'s merchant by its row as well as its name, so two placements that share a name read apart');
-if (on) try {
+if (on) await (async () => { try {
   const eng = createEngine({ quiet: true });
   const tp = eng.cdb.sheets.get('types@props');
   const names = /^5:(.*)$/.exec(tp?.columns.find((c) => c.name === 'releaseStatus')?.typeStr ?? '')?.[1].split(',') ?? [];
@@ -27273,7 +27277,7 @@ if (on) try {
       rmSync(dir, { recursive: true, force: true });
     }
   }
-} catch (e) { crashed(e); }
+} catch (e) { crashed(e); } })();
 
 // --- bench sessions: what the game must settle, as sessions -----------------------
 // docs/protocols.json holds the in-game checks as data, each with the rows it
@@ -27557,7 +27561,7 @@ if (on) await (async () => { try {
 // Merchant's "Glory" is a level-4 copy beside a level-28 score. So a merchant
 // leads the cell only when its copy is the one priced.
 group('a SOURCE cell names a merchant first only when that merchant\'s copy is the one priced, and otherwise says the level the merchant makes it at');
-if (on) try {
+if (on) await (async () => { try {
   const bench = (...a) => spawnSync(process.execPath, [fileURLToPath(new URL('../bin/bench.mjs', import.meta.url)), ...a],
     { encoding: 'utf8', env: { ...process.env, NO_COLOR: '1', FAREVER_BENCH_UPLOAD_LINK: 'none' }, timeout: 180_000 });
   const eng = createEngine({ quiet: true });
@@ -27640,7 +27644,7 @@ if (on) try {
     ok('a row a merchant alone sells is priced at the level it makes it at, and names the merchant', only.instanceLevel(item, { charLevel: cap }) === lonely.level
       && only.sourceLabel(item, { charLevel: cap }).text.startsWith('Synthetic only seller, 9 '), `${lonely.id}: ${only.sourceLabel(item, { charLevel: cap }).text}`);
   } else ok('premise: a stat-bearing row with a level nothing in the install names', false);
-} catch (e) { crashed(e); }
+} catch (e) { crashed(e); } })();
 
 // --- "no level file in this install" means every archive ------------------------
 // The prefab reader used to open three archives it named itself, so the
@@ -27690,7 +27694,7 @@ if (on) await (async () => { try {
 // HBSON and in a container nothing reads (neither HBSON nor JSON text: the
 // next group holds the JSON one).
 group('a level file in a container the reader does not parse leaves the level files unread with that reason, and bench update routes it as model work - never "read, nothing in them"');
-if (on) try {
+if (on) await (async () => { try {
   const eng = createEngine({ quiet: true });
   const { cdb } = eng;
   const { readPrefabRows, acquisitionRecord, acquisitionPrint } = await import('../src/sources.mjs');
@@ -27780,7 +27784,7 @@ if (on) try {
       rmSync(dir, { recursive: true, force: true });
     }
   }
-} catch (e) { crashed(e); }
+} catch (e) { crashed(e); } })();
 
 // The client reads a level file by its first byte (hrt.prefab.Resource.
 // loadData, Resource.hx:41-42, read in the bytecode of builds 24452851 and
@@ -27789,7 +27793,7 @@ if (on) try {
 // either container must read the same: its rows, how items are obtained
 // through it, and the level files' own record.
 group('a level file in JSON text is read by the client\'s own rule, into the same rows, acquisition record and level-file record as the same file in HBSON');
-if (on) try {
+if (on) await (async () => { try {
   const eng = createEngine({ quiet: true });
   const { cdb } = eng;
   const { readPrefabRows, acquisitionRecord, acquisitionPrint, prefabRecord } = await import('../src/sources.mjs');
@@ -27860,7 +27864,7 @@ if (on) try {
       rmSync(dir, { recursive: true, force: true });
     }
   }
-} catch (e) { crashed(e); }
+} catch (e) { crashed(e); } })();
 
 // --- a gate is judged by its NAME, or not at all ------------------------------
 // Both gates sources.mjs reads are stored as an index: a release status into
@@ -32052,7 +32056,7 @@ if (on) await (async () => { try {
 // recorded with), and every other command still refused it as "read by
 // `bench submit` only".
 group('a flag bench submit shares with another command is refused elsewhere naming every command that reads it');
-if (on) try {
+if (on) await (async () => { try {
   const bench = (...a) => spawnSync(process.execPath,
     [fileURLToPath(new URL('../bin/bench.mjs', import.meta.url)), ...a], { encoding: 'utf8', env: { ...process.env, NO_COLOR: '1', FAREVER_BENCH_UPLOAD_LINK: 'none' }, timeout: 120_000 });
   const v = bench('verify', '--note', 'hello');
@@ -32060,7 +32064,7 @@ if (on) try {
     && /^--note is read by `bench submit` and `bench update` only, and `bench verify` would ignore it/m.test(v.stderr), v.stderr.trim());
   const s = bench('sheet', '--class', 'Mage', '--send');
   ok('...and a flag bench submit alone reads still names it alone', s.status !== 0 && /^--send is read by `bench submit` only, and `bench sheet` would ignore it/m.test(s.stderr), s.stderr.trim());
-} catch (e) { crashed(e); }
+} catch (e) { crashed(e); } })();
 
 // --- the help: each flag once in its section, and no reference to nothing ------
 // `bench --help` defined --talent-points twice in Common flags, with two
@@ -32147,7 +32151,7 @@ if (on) await (async () => { try {
 // without a test noticing. Held here on two real commands of this install,
 // and on a stand-in bench of which each command does one thing wrong.
 group('tools/smoke.mjs: each run in a folder of its own behind the network guard, and a crash, a raw template, a NaN, a hang, a fetch or a missing refusal fails it');
-if (on) try {
+if (on) await (async () => { try {
   const smoke = fileURLToPath(new URL('../tools/smoke.mjs', import.meta.url));
   const dir = mkdtempSync(join(tmpdir(), 'bench-smoke-'));
   const run = (args, extra = {}) => spawnSync(process.execPath, [smoke, ...args],
@@ -32229,14 +32233,14 @@ if (on) try {
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }
-} catch (e) { crashed(e); }
+} catch (e) { crashed(e); } })();
 
 // What a review of the smoke gate found: a follow-up built from another
 // run's refusal vanished without a word when that refusal stopped naming
 // what it needs - a weapon pair, a class - and the gate stayed green; and an
 // --out was refused only inside the install, by its spelling.
 group('tools/smoke.mjs: a run whose output no longer names what its follow-ups need fails, as does a run --only asks for that never ran - and an --out in Steam\'s folders or in a repository that does not ignore it is refused');
-if (on) try {
+if (on) await (async () => { try {
   const fsx = await import('node:fs');
   const smoke = fileURLToPath(new URL('../tools/smoke.mjs', import.meta.url));
   const dir = mkdtempSync(join(tmpdir(), 'bench-smoke-follow-'));
@@ -32335,7 +32339,7 @@ if (on) try {
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }
-} catch (e) { crashed(e); }
+} catch (e) { crashed(e); } })();
 
 // --- --skills is asked of the tree the same command gives ---------------------
 // --skills and --rune are resolved against what the build offers, and a
@@ -35266,7 +35270,7 @@ if (on) await (async () => { try {
 // sheet, a new column type in the data loader (TFormula) and unit.talentTrees
 // turning optional - the cause of 487 changed rows - were all invisible.
 group('drift: the schema of every sheet is recorded - a new sheet, a new column anywhere, an attribute, a borrowed type and a new column type are routed work');
-if (on) try {
+if (on) await (async () => { try {
   const col = (name, typeStr, extra = {}) => ({ name, typeStr, ...extra });
   const NAMES = ['TId', 'TString', 'TBool', 'TInt', 'TFloat', 'TEnum', 'TRef', 'TImage', 'TList', 'TCustom', 'TFlags', 'TColor', 'TLayer', 'TFile', 'TTilePos', 'TTileLayer', 'TDynamic', 'TProperties', 'TGradient', 'TCurve', 'TGuid', 'TPolymorph'];
   const data = ({ late = false } = {}) => new Cdb({
@@ -35349,7 +35353,7 @@ if (on) try {
       a.schemaFromRows === true && a.stored.schema.complete === false && a.stored.schema.root === undefined && up.sheets.unit?.changed?.some((c) => c.col === 'talentTrees' && c.attr === 'opt' && c.to === true),
       JSON.stringify(up.sheets.unit));
   }
-} catch (e) { crashed(e); }
+} catch (e) { crashed(e); } })();
 
 // --- drift: a kind of column key or sheet prop nobody has seen is recorded -----
 // The record kept a column's keys and a sheet's props by a list of the ones
@@ -35357,7 +35361,7 @@ if (on) try {
 // written into a column, a new sheet prop each gave no item at all - even
 // between two version-2 records, the steady state after the next --accept.
 group('drift: every key a column or a sheet\'s props carry is recorded but the editor\'s - a kind nobody has seen is model work on a sheet the readers or the search read and a note elsewhere, and a record written by the old list is not read as missing it');
-if (on) try {
+if (on) await (async () => { try {
   const col = (name, typeStr, extra = {}) => ({ name, typeStr, ...extra });
   const data = ({ cost = {}, level = {}, elementProps = {}, odd = {}, oddProps = {}, tag = '' } = {}) => new Cdb({
     sheets: [
@@ -35399,7 +35403,7 @@ if (on) try {
   const listed = new Set(['opt', 'kind', 'scope', 'shared', 'structRef', 'defaultValue', 'type']), listedProps = new Set(['dataFiles', 'isProps', 'hasIndex', 'hasGroup']);
   const extra = [...Object.values(real.attrs).flatMap((cols) => Object.values(cols).flatMap((a) => Object.keys(a))), ...Object.values(real.props).flatMap((p) => Object.keys(p))].filter((k) => !listed.has(k) && !listedProps.has(k));
   ok('on this install the record holds the keys the old list held and no other', !extra.length, JSON.stringify([...new Set(extra)]));
-} catch (e) { crashed(e); }
+} catch (e) { crashed(e); } })();
 
 // --- drift: what the stored schema record could not compare is work ---------
 // The fingerprint the live build will be diffed against records the schema at
@@ -35409,7 +35413,7 @@ if (on) try {
 // new column on a merchant's line, skillVal retyped, a new key of data.cdb:
 // each was invisible, and the report said so in a dim line naming no remedy.
 group('drift: what the stored schema record could not compare is one model item - the sheets it never held with the merchant\'s line, the definitions read columns borrow, data.cdb\'s keys - naming the --against that compares them');
-if (on) try {
+if (on) await (async () => { try {
   const col = (name, typeStr, extra = {}) => ({ name, typeStr, ...extra });
   const data = ({ late = false } = {}) => new Cdb({
     sheets: [
@@ -35459,7 +35463,7 @@ if (on) try {
   } finally {
     rmSync(sdir, { recursive: true, force: true });
   }
-} catch (e) { crashed(e); }
+} catch (e) { crashed(e); } })();
 
 // --- drift: --against an install reads the loader's column types off it ------
 // The fingerprint the model was accepted on records no loader column types,
@@ -35467,7 +35471,7 @@ if (on) try {
 // hlboot.dat read for the bodies: a new column type (the preview build's
 // TFormula) stayed unknown on the one path that could see it.
 group('drift: --against an install takes the loader\'s column types from that install\'s own bytecode, so a new column type is seen against a fingerprint that recorded none');
-if (on) try {
+if (on) await (async () => { try {
   const col = (name, typeStr) => ({ name, typeStr });
   const NAMES = ['TId', 'TString', 'TBool', 'TInt', 'TFloat', 'TEnum', 'TRef', 'TImage', 'TList', 'TCustom', 'TFlags', 'TColor', 'TLayer', 'TFile', 'TTilePos', 'TTileLayer', 'TDynamic', 'TProperties', 'TGradient', 'TCurve', 'TGuid', 'TPolymorph'];
   const loader = (names) => ({ types: [{ kind: 18, name: 'cdb.ColumnType', constructs: names.map((name) => ({ name })) }] });
@@ -35483,7 +35487,7 @@ if (on) try {
   ok('...and a work item', w.some((x) => x.kind === 'loader-type-added' && x.id === 'TFormula' && x.needs === 'model'), JSON.stringify(w.filter((x) => /^loader-/.test(x.kind))));
   ok('a bare data.cdb (no bytecode beside it) keeps the committed record, which here says nothing: unknown, not "none arrived"',
     diffFingerprints(drift.fingerprintAgainst(data('old'), committed, 'a bare copy (--against)'), now).columnTypes.unknown === true);
-} catch (e) { crashed(e); }
+} catch (e) { crashed(e); } })();
 
 // --- drift: a step value is held to the reader that reads it -----------------
 // The data-shape guard took a var name for readable in every TDynamic step
@@ -35491,7 +35495,7 @@ if (on) try {
 // generation's count as `g.count > 0`, no skillVal: two rows of the preview
 // build count "var1" there (3 and 12), and the bench prices one projectile.
 group('drift: a step value is held to the reader that reads its column - a var name is readable where the reader looks it up, and listed where a number is read');
-if (on) try {
+if (on) await (async () => { try {
   const col = (name, typeStr, extra = {}) => ({ name, typeStr, ...extra });
   const data = new Cdb({
     sheets: [
@@ -35522,7 +35526,7 @@ if (on) try {
   const item = w.find((x) => x.kind === 'data-shape');
   ok('the work item says which reader takes a number there, and that a var name is read as nothing',
     item?.needs === 'model' && /the reader takes for a number only \(damage\.mjs, projectiles per hit/.test(item.why) && /read as nothing, not as the var's value/.test(item.why), JSON.stringify(item));
-} catch (e) { crashed(e); }
+} catch (e) { crashed(e); } })();
 
 // --- drift: the rule a step column is held to is its reader's own -------------
 // The table that says a projectile generation's count is read as a number
@@ -35531,7 +35535,7 @@ if (on) try {
 // var name is read as nothing" and nothing would catch it. So the reader
 // itself prices a skill of the install whose count is moved into a var.
 group('drift: the rule a step column is held to is its reader\'s own - damage.mjs prices a projectile count named by a var of the skill as the work list says it reads it');
-if (on) try {
+if (on) await (async () => { try {
   const { buildCombat } = await import('../src/damage.mjs');
   const reader = buildCombat(cdb, buildContext(cdb), {});
   let probe = null;
@@ -35558,7 +35562,7 @@ if (on) try {
   const listed = drift.unreadableValues(moved).find((v) => v.column === 'skill@steps@props@projectile@generation.count')?.rows.some((r) => r.id === probe.id && r.value === 'probe_count') ?? false;
   ok(`a count named by a var of the skill (${probe.id}: probe_count = ${probe.n}) is listed as read as nothing exactly when damage.mjs prices it as nothing - one projectile, not ${probe.n}`,
     (priced === probe.n || priced === 1) && listed === (priced !== probe.n), JSON.stringify({ priced, listed }));
-} catch (e) { crashed(e); }
+} catch (e) { crashed(e); } })();
 
 // --- drift: where items come from is a sheet something reads -----------------
 // element, activity and spawner are declared empty in data.cdb because their
@@ -35567,7 +35571,7 @@ if (on) try {
 // tables. The schema items of those sheets said "a sheet nothing in the bench
 // reads", and a shop line that may now hold no item was a note.
 group('drift: the sheets the search takes its sources from are computed from the schema - a merchant\'s line is read, and their other columns are said to be read by nothing by name');
-if (on) try {
+if (on) await (async () => { try {
   const col = (name, typeStr, extra = {}) => ({ name, typeStr, ...extra });
   const data = ({ late = false } = {}) => new Cdb({
     sheets: [
@@ -35615,7 +35619,7 @@ if (on) try {
   } finally {
     rmSync(sdir, { recursive: true, force: true });
   }
-} catch (e) { crashed(e); }
+} catch (e) { crashed(e); } })();
 
 // --- drift: a column of a merchant's line is said as what it is to the search -
 // Every column of a merchant's line was "a column sources.mjs reads by name"
@@ -35625,7 +35629,7 @@ if (on) try {
 // lines that hand an item over were a hand copy of sources.mjs GIVES that had
 // lost its `parts.` branch.
 group('drift: a merchant\'s line keeps its model routing, each column said as what the search makes of it - read by name, followed as a source, handed over, or the line\'s own - by the lists sources.mjs exports');
-if (on) try {
+if (on) await (async () => { try {
   const { SHOP_LINE_READS, GIVES } = await import('../src/sources.mjs');
   const col = (name, typeStr, extra = {}) => ({ name, typeStr, ...extra });
   const data = ({ late = false } = {}) => new Cdb({
@@ -35674,7 +35678,7 @@ if (on) try {
   } finally {
     rmSync(sdir, { recursive: true, force: true });
   }
-} catch (e) { crashed(e); }
+} catch (e) { crashed(e); } })();
 
 // --- drift: what a cited function IS ------------------------------------------
 // A findex says where a function sits. It cannot say whether the function under
@@ -36791,7 +36795,7 @@ if (on) await (async () => { try {
 // those two idioms; a body whose listing did not move is RECOMPILED, and one
 // that did is diffed against the accepted body when one is on hand.
 group('drift: a changed body is diffed against the accepted one, and the same program compiled otherwise is told from a rewrite');
-if (on) try {
+if (on) await (async () => { try {
   const types = [{ kind: 0, kindName: 'void' }, { kind: 10, kindName: 'fun', args: [3], ret: 3 }, { kind: 9, kindName: 'dyn' }, { kind: 3, kindName: 'i32' },
     { kind: 13, kindName: 'type' }, { kind: 11, name: 'a.Obj', fields: [], protos: [], super: -1 }, { kind: 7, kindName: 'bool' }];
   // One cited function, x.F.a, written four ways; the callees it may call.
@@ -36871,7 +36875,7 @@ if (on) try {
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }
-} catch (e) { crashed(e); }
+} catch (e) { crashed(e); } })();
 
 // --- drift: a changed body's diff is what changed, not what was renumbered ---
 // A listing numbers its values in the order they are made, so one call
@@ -36880,7 +36884,7 @@ if (on) try {
 // lines out, 33 in" of a body where a constructor call gained an argument and
 // one call arrived.
 group('drift: a changed body\'s diff pairs the values a change renumbered - one call inserted is one line in, and a read that takes another value is still a change');
-if (on) try {
+if (on) await (async () => { try {
   const types = [{ kind: 0, kindName: 'void' }, { kind: 3, kindName: 'i32' }, { kind: 10, kindName: 'fun', args: [1], ret: 1 }, { kind: 10, kindName: 'fun', args: [], ret: 1 }];
   const mk = (ops, regs) => {
     const functions = [{ findex: 100, type: 2, regs, ops }, { findex: 900, type: 2, regs: [1], ops: [{ op: 'Ret', args: [0] }] },
@@ -36917,7 +36921,7 @@ if (on) try {
     ds.removed === 1 && ds.added === 1 && ds.hunks[0].out[0] === 'v3:i32 = Add v2:i32 v1:i32' && ds.hunks[0].in[0] === 'v3:i32 = Add v2:i32 v2:i32' && ds.renamed === 0 && ds.same === false, JSON.stringify(ds));
   ok('a name inside a string is text, never renumbered',
     drift.listingDiff(['v1:String = call x.G.say("v1 p1 L1")'], ['v1:i32 = call x.G.tick()', 'v2:String = call x.G.say("v1 p1 L1")']).removed === 0);
-} catch (e) { crashed(e); }
+} catch (e) { crashed(e); } })();
 
 // --- drift: a callee's optional parameter is not hidden by the same listing ---
 // The listing leaves out the nulls a call ends in - how code that does not
@@ -36927,7 +36931,7 @@ if (on) try {
 // preview called a callee with another count of nulls (BaseSkill.initData's
 // applyMasteries among them).
 group('drift: a body whose listing is the recorded one but whose calls end in other nulls is RECOMPILED with the callee named - one that gained or lost an optional parameter - never silently');
-if (on) try {
+if (on) await (async () => { try {
   const types = [{ kind: 0, kindName: 'void' }, { kind: 3, kindName: 'i32' }, { kind: 10, kindName: 'fun', args: [1], ret: 1 }, { kind: 9, kindName: 'dyn' }];
   const mk = (ops, regs) => {
     const functions = [{ findex: 100, type: 2, regs, ops }, { findex: 902, type: 2, regs: [1], ops: [{ op: 'Ret', args: [0] }] }];
@@ -36970,7 +36974,7 @@ if (on) try {
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }
-} catch (e) { crashed(e); }
+} catch (e) { crashed(e); } })();
 
 // --- drift: a read is named by what reaches it -------------------------------
 // A register set on two paths - a ternary, an if-assign, a clamp - was named
@@ -36979,7 +36983,7 @@ if (on) try {
 // nothing. Each pair below is one function on the accepted build and on the
 // next, with one constant (or one argument) changed on one path only.
 group('drift: a read is named by the definitions that reach it - a constant on one of two paths is part of the program, a re-allocated one is not');
-if (on) try {
+if (on) await (async () => { try {
   const types = [
     { kind: 0, kindName: 'void' }, { kind: 6, kindName: 'f64' }, { kind: 7, kindName: 'bool' },
     { kind: 10, kindName: 'fun', args: [2], ret: 1 }, { kind: 10, kindName: 'fun', args: [1, 1], ret: 1 },
@@ -37058,14 +37062,14 @@ if (on) try {
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }
-} catch (e) { crashed(e); }
+} catch (e) { crashed(e); } })();
 
 // --- drift: the --against install's body is the accepted one only by its shape
 // --fn diffed against whatever function of that name the older install held:
 // for a body that changed between that build and the accepted one, the diff
 // mixed in what the model had already absorbed.
 group('drift: an older install\'s body is the accepted one only when it has the shape the fingerprint recorded - otherwise it is labelled as another build\'s');
-if (on) try {
+if (on) await (async () => { try {
   const types = [{ kind: 0, kindName: 'void' }, { kind: 3, kindName: 'i32' }, { kind: 10, kindName: 'fun', args: [1], ret: 1 }];
   const mk = (k) => {
     const functions = [{ findex: 100, type: 2, regs: [1, 1, 1], ops: [{ op: 'Int', args: [1, k] }, { op: 'Add', args: [2, 0, 1] }, { op: 'Ret', args: [2] }] }];
@@ -37094,7 +37098,7 @@ if (on) try {
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }
-} catch (e) { crashed(e); }
+} catch (e) { crashed(e); } })();
 
 // --- drift: an enum a closure captures in is its structure, a declared one its name
 // Build 26954612 writes string 0 of its table as "" where 26790459 wrote
@@ -37243,7 +37247,7 @@ if (on) await (async () => { try {
 // an older install that held st.skill.BaseSkill.onInflictDamageEval was said
 // to hold none; `--fn fn` listed whichever closure was cited first.
 group('drift: --fn takes a citation as it is written - a MISSING one is said with its hint and its recorded name, never listed by its number, and a name several functions answer to is refused with them');
-if (on) try {
+if (on) await (async () => { try {
   const fns = [[100, 'x.F.a'], [200, 'y.G.a'], [300, 'x.H.b'], [150, 'h3d.prim.Instanced.render'], [600, 'p.Q.run'], [700, 'r.S.run']];
   const code = { fnNames: new Map(fns), byFindex: new Map([...fns.map(([i]) => [i, {}]), [401, {}], [500, {}]]) };
   const report = [
@@ -37265,7 +37269,7 @@ if (on) try {
   ok('a name nothing cites: the one function ending in it, or a refusal naming every one',
     t('b').findex === 300 && t('b').qualified === 'x.H.b' && /^run names 2 functions on this build - qualify it: p\.Q\.run@600, r\.S\.run@700$/.test(t('run').refuse ?? '') && /^no function named nope/.test(t('nope').refuse ?? ''),
     JSON.stringify([t('b'), t('run'), t('nope')]));
-} catch (e) { crashed(e); }
+} catch (e) { crashed(e); } })();
 
 // --- drift: citations as they are written ------------------------------------
 // The scanner only knew `name@N`. Twenty-odd living citations were spelled
@@ -37508,7 +37512,7 @@ if (on) await (async () => { try {
 // $DataCache.initUnits's has 446 ops where 413 were recorded, at
 // DataCache.hx:323. The report did not say so.
 group('drift: a closure whose body was rewritten is MISSING with the closures its owner creates now, the likely successor named');
-if (on) try {
+if (on) await (async () => { try {
   // An owner, its closures, each with a body and a place in the source.
   const mk = (kids) => {
     const types = [{ kind: 0, kindName: 'void' }, { kind: 10, kindName: 'fun', args: [], ret: 0 }, { kind: 9, kindName: 'dyn' }];
@@ -37535,7 +37539,7 @@ if (on) try {
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }
-} catch (e) { crashed(e); }
+} catch (e) { crashed(e); } })();
 
 // --- drift: the walk reaches every folder ------------------------------------
 // The citation scanner and the work list read a root's top-level .mjs files
@@ -37583,7 +37587,7 @@ if (on) await (async () => { try {
 // nothing scanned it: on the preview build all five moved, and --reanchor
 // --write would have rewritten every copy but those.
 group('drift: the READMEs are scanned for citations like the living docs, and re-anchored with them');
-if (on) try {
+if (on) await (async () => { try {
   const repoRoot = fileURLToPath(new URL('..', import.meta.url));
   const roots = citationRoots(repoRoot);
   ok('the citation roots hold README.md and ui/README.md where they exist',
@@ -37607,7 +37611,7 @@ if (on) try {
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }
-} catch (e) { crashed(e); }
+} catch (e) { crashed(e); } })();
 
 // --- a pointer in the tree leads to something in the tree -------------------------
 // A pointer a clone cannot follow is a broken one. Committed docs and a test
@@ -38093,7 +38097,7 @@ if (on) await (async () => { try {
 // the live build unless --preview says otherwise, and records which it was;
 // and tools/release.mjs refuses an acceptance that was not of the live build.
 group('drift: bench update opens with which build is installed, from which branch, whether it is live and what was accepted - and --accept and the release gate hold to it');
-if (on) try {
+if (on) await (async () => { try {
   const dir = mkdtempSync(join(tmpdir(), 'bench-identity-'));
   try {
     const OWNER = 'S0000000(Somebody)';
@@ -38239,11 +38243,11 @@ if (on) try {
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }
-} catch (e) { crashed(e); }
+} catch (e) { crashed(e); } })();
 
 // The command, end to end on this install, in a copy of the tree: whatever
 // --accept writes lands in the copy, never in the repository under test.
-if (on) try {
+if (on) await (async () => { try {
   const { cpSync } = await import('node:fs');
   const repoRoot = fileURLToPath(new URL('..', import.meta.url));
   const box = mkdtempSync(join(tmpdir(), 'bench-accept-'));
@@ -38355,7 +38359,7 @@ if (on) try {
   } finally {
     rmSync(box, { recursive: true, force: true });
   }
-} catch (e) { crashed(e); }
+} catch (e) { crashed(e); } })();
 
 // --- drift: the install's marks are every archive the folder holds ------------
 // The marks were a typed list of five files, while the level reader opens
@@ -38363,7 +38367,7 @@ if (on) try {
 // as one exists: a patch that ships another archive left it unmarked, and one
 // rewritten or added while the report ran was not seen.
 group('drift: the install is marked by hlboot.dat and every archive in its folder, and by their names - an archive the typed list did not know, rewritten, added or gone while the report runs, is a move');
-if (on) try {
+if (on) await (async () => { try {
   const g = mkdtempSync(join(tmpdir(), 'bench-marks-'));
   try {
     for (const f of ['hlboot.dat', 'res.light.pak', 'res.pak', 'res.map.pak', 'res.levels.pak', 'res1.pak']) writeFileSync(join(g, f), 'x');
@@ -38386,7 +38390,7 @@ if (on) try {
   } finally {
     rmSync(g, { recursive: true, force: true });
   }
-} catch (e) { crashed(e); }
+} catch (e) { crashed(e); } })();
 
 // --- drift: the branch line the client writes on the public branch -------------
 // Off a beta the client logs "On Steam branch null": it traces Steam's current
@@ -38397,7 +38401,7 @@ if (on) try {
 // install warned that its client had run another branch, and every in-game,
 // SHEET and server-only settlement made on it was refused.
 group('drift: on the public branch the client logs its Steam branch as \'null\', read as public - a live install\'s own capture settles, and nothing calls it another branch\'s');
-if (on) try {
+if (on) await (async () => { try {
   const dir = mkdtempSync(join(tmpdir(), 'bench-nullbranch-'));
   try {
     // Each game.log is last written at LAUNCH_END, so the launch it describes
@@ -38491,7 +38495,7 @@ if (on) try {
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }
-} catch (e) { crashed(e); }
+} catch (e) { crashed(e); } })();
 
 // --- drift: the app manifest decides the branch where appinfo.vdf cannot ---------
 // Steam's app manifest is its record of THIS install: the branch it mounted,
@@ -38502,7 +38506,7 @@ if (on) try {
 // cache came in a layout the reader did not know, and with --preview it was
 // recorded `unknown`, which the release gate then refused.
 group('drift: Steam\'s app manifest says whether an install holds the live branch\'s build where appinfo.vdf cannot speak for it - a public install Steam is done with is accepted as live when the cache cannot say, with that basis on the record');
-if (on) try {
+if (on) await (async () => { try {
   const dir = mkdtempSync(join(tmpdir(), 'bench-manifest-'));
   try {
     const LIVE = { branch: 'public', buildid: '26297974', previewBuild: null };
@@ -38557,7 +38561,7 @@ if (on) try {
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }
-} catch (e) { crashed(e); }
+} catch (e) { crashed(e); } })();
 
 // --- drift: an older live build in a cache refreshed after the install ----------
 // "appinfo.vdf lists an older live build" was read as "its cache is behind the
@@ -38565,7 +38569,7 @@ if (on) try {
 // before looks the same while Steam has not yet queued the downgrade, and that
 // build was recorded as live without --preview - and released.
 group('drift: an older live build in an appinfo.vdf refreshed after the install is no cache behind it - the public branch may have gone back, and the build is accepted only with --preview, as not known to be live');
-if (on) try {
+if (on) await (async () => { try {
   const dir = mkdtempSync(join(tmpdir(), 'bench-rollback-'));
   try {
     const LIVE = { branch: 'public', buildid: '26297974', previewBuild: null };
@@ -38594,7 +38598,7 @@ if (on) try {
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }
-} catch (e) { crashed(e); }
+} catch (e) { crashed(e); } })();
 
 // --- drift: a changed formula is re-read before it is accepted ------------------
 // staleCitations looked at where a citation's function was, never at whether
@@ -38605,7 +38609,7 @@ if (on) try {
 // Now --accept refuses while a changed body has no re-read recorded for the
 // shape it has now, and the re-reads are kept in model/worklog.json.
 group('drift: a changed formula is accepted only on a re-read recorded for the body it has now, and the ledger keeps the re-reads');
-if (on) try {
+if (on) await (async () => { try {
   const known = {
     'getDamageRatio@4577': { findex: 4577, qualified: 'ent.GameObject.getDamageRatio', ops: 13, shape: 'old-shape-a' },
     'GameObject.getDamageRatio@4577': { findex: 4577, qualified: 'ent.GameObject.getDamageRatio', ops: 13, shape: 'old-shape-a' },
@@ -38697,7 +38701,7 @@ if (on) try {
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }
-} catch (e) { crashed(e); }
+} catch (e) { crashed(e); } })();
 
 // --- drift: why a --reread name records nothing ---------------------------------
 // A name two changed functions share (ten do on the November preview: start,
@@ -38705,7 +38709,7 @@ if (on) try {
 // unchanged - "its body is the one the fingerprint recorded" - of two bodies
 // that both changed; so was a body the fingerprint never recorded.
 group('drift: a --reread name that records nothing says why - several changed functions share it, its body is the one recorded, it was never recorded, it is a stub - and the help says what --accept refuses, as the gate does');
-if (on) try {
+if (on) await (async () => { try {
   const fn = (findex, ops) => ({ findex, type: 0, regs: [0], ops: ops.map((op) => ({ op, args: [0, 0] })) });
   const code = { types: [{ kind: 0, kindName: 'void' }], fnNames: new Map([[10, 'ent.GameObject.canReceiveStatus'], [11, 'ent.Unit.canReceiveStatus']]),
     byFindex: new Map([[10, fn(10, ['Mov', 'Ret'])], [11, fn(11, ['Mov', 'Mov', 'Ret'])]]), ints: [], floats: [], strings: [], globals: [] };
@@ -38739,7 +38743,7 @@ if (on) try {
   ok('the help says --accept is refused on a build Steam does not show as the live branch\'s - a test branch\'s, one behind the live build appinfo.vdf lists, a public one appinfo.vdf refreshed after it lists an older live build for - and that the app manifest decides only where appinfo.vdf cannot speak',
     /refused while a citation is stale .* on a build Steam does not show as the live branch's: a test branch's, one older than the live build appinfo\.vdf lists, or a public install's while appinfo\.vdf, refreshed after the install, still lists an older live build \(--preview accepts it, recorded as not live; tools\/release\.mjs never releases it\) - a public install appinfo\.vdf cannot speak for is taken as live on Steam's app manifest - and while a cited function's body CHANGED/.test(help)
       && !/appinfo\.vdf only reports/.test(help) && !/on a build Steam does not list as the live one/.test(help), help.slice(help.indexOf('refused while a citation is stale'), help.indexOf('refused while a citation is stale') + 700));
-} catch (e) { crashed(e); }
+} catch (e) { crashed(e); } })();
 
 // --- drift: what an acceptance leaves owed ---------------------------------------
 // --accept recorded none of the work list: the next report diffed against the
@@ -38751,7 +38755,7 @@ if (on) try {
 // reads them back. An item settles on the record: a model item on a note, an
 // in-game, SHEET or server-only one only on evidence from this build.
 group('drift: what an acceptance leaves owed is kept in model/worklog.json, keyed by what each item was raised on, read back, and settled only on the record');
-if (on) try {
+if (on) await (async () => { try {
   const fpA = {
     at: '2026-11-24T00:00:00.000Z', cdbSha: 'cdbA', bootSha: 'bootA', steam: { verdict: 'live' },
     sheets: { skill: { S: 'r1', S2: 'r5' }, unit: { U: 'r2' }, item: { I: 'r3' } },
@@ -39011,7 +39015,7 @@ if (on) try {
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }
-} catch (e) { crashed(e); }
+} catch (e) { crashed(e); } })();
 
 // --- drift: what the acceptance settles itself is not owed after it -----------
 // A router marks an item `acceptCloses` when the accept is what settles it: a
@@ -39019,7 +39023,7 @@ if (on) try {
 // acceptance writes. recordAcceptance read no such flag, so the item - model
 // work, its kind in no premise table - would have stayed owed for good.
 group('drift: an item the acceptance itself settles (acceptCloses) is not recorded as owed, and one an earlier acceptance left open under its key is closed by it, said');
-if (on) try {
+if (on) await (async () => { try {
   const fp = { at: '2026-12-01T00:00:00.000Z', cdbSha: 'c', bootSha: 'b', core: { unit: { U: 'u1' } }, sheets: { unit: { U: 'r' } }, schema: { sheets: {}, customTypes: {} } };
   const build = { cdbSha: 'c', bootSha: 'b' };
   const uncompared = { kind: 'schema-uncompared', id: 'schema', needs: 'model', acceptCloses: true, why: 'the stored schema record holds no column types - compared by the record this acceptance writes' };
@@ -39038,7 +39042,7 @@ if (on) try {
   ok('...an open one an earlier acceptance recorded under its key is closed and said - while one the drift does not raise again is carried, as any item is',
     !earlier.items['schema-uncompared:schema'] && s2.dropped.some((d) => d.key === 'schema-uncompared:schema' && /closed by this acceptance/.test(d.why))
       && !!control.items['schema-uncompared:schema'] && !control.items['schema-uncompared:schema'].settled, JSON.stringify({ s2: s2.dropped, control: Object.keys(control.items) }));
-} catch (e) { crashed(e); }
+} catch (e) { crashed(e); } })();
 
 // --- drift: the premise of an item, by an exact table ---------------------------
 // premiseOf guessed an item's premise from its kind's prefix and an id format:
@@ -39047,7 +39051,7 @@ if (on) try {
 // kind it did not know got none - neither ever stale, and nothing said so. A
 // new top-level key or a new sheet is where a gear-buying system would land.
 group('drift: a work item\'s premise is read off an exact table of kinds - a kind it does not hold, or a path into a table the fingerprint lacks, is recorded as premise: unknown and named wherever OWED is printed');
-if (on) try {
+if (on) await (async () => { try {
   const fp = {
     at: '2026-12-01T00:00:00.000Z', cdbSha: 'c', bootSha: 'b', core: { unit: { Boss: 'u1' }, item: { I: 'i1' } }, sheets: { unit: { Boss: 'r' }, item: { I: 'r' } },
     scripts: {}, schema: { sheets: { skill: { col: '1' } }, customTypes: {}, root: { newKey: 'k1' } }, talents: { Mage: { Root: '1:L:1' } },
@@ -39107,7 +39111,7 @@ if (on) try {
   } finally {
     rmSync(box, { recursive: true, force: true });
   }
-} catch (e) { crashed(e); }
+} catch (e) { crashed(e); } })();
 
 // --- drift: a premise the bytecode holds, on an install it cannot be read on ---
 // With the bytecode unreadable (a new HLB version - the install this suite
@@ -39116,7 +39120,7 @@ if (on) try {
 // moved since", and was refused a --settle or a --void for having moved.
 // Nothing was known to have moved.
 group('drift: on an install whose bytecode cannot be read, what an item stands on in the bytecode is unchecked - never called moved - and the item is neither settled nor voided until the reader parses the build');
-if (on) try {
+if (on) await (async () => { try {
   const fp = {
     at: '2026-12-01T00:00:00.000Z', cdbSha: 'c', bootSha: 'b', core: { skill: { S: 'c1' }, unit: { U: 'u1' } }, scripts: { S: 's1' }, code: { classes: { 'ent.Foo': '3:abc' } },
     citations: { 'applyDamage@4914': { findex: 4914, qualified: 'ent.Unit.applyDamage', ops: 3, shape: 'x', stub: { thrown: '!isServer' } } },
@@ -39155,7 +39159,7 @@ if (on) try {
   read.code.classes['ent.Foo'] = '4:def';
   ok('with the bytecode read, a class whose methods moved reads moved, as before', drift.owedItems(log, read).items.find((x) => x.key === 'code-class-changed:ent.Foo').state === 'moved'
     && !drift.owedItems(log, read).items.some((x) => x.unchecked));
-} catch (e) { crashed(e); }
+} catch (e) { crashed(e); } })();
 
 // --- drift: what OWED says of an item on an unreadable bytecode that moved too ---
 // OWED said of every item with a bytecode premise that what it was raised on
@@ -39164,7 +39168,7 @@ if (on) try {
 // listed it among the moved a few lines above. A custody acceptance read on
 // the HLB v7 install said both of 35 server-only rules.
 group('drift: OWED says what an item standing on an unreadable bytecode was raised on did not move only where nothing else it stands on moved - one whose boot moved is said to be moved, its bytecode premises unchecked');
-if (on) try {
+if (on) await (async () => { try {
   const fp = {
     at: '2026-12-01T00:00:00.000Z', cdbSha: 'c', bootSha: 'b', core: { skill: { S: 'c1' } }, scripts: { S: 's1' }, code: { classes: { 'ent.Foo': '3:abc', 'ent.Bar': '2:abc' } },
     citations: { 'applyDamage@4914': { findex: 4914, qualified: 'ent.Unit.applyDamage', ops: 3, shape: 'x', stub: { thrown: '!isServer' } } },
@@ -39192,7 +39196,7 @@ if (on) try {
   const refusal = (fn) => { try { fn(); return null; } catch (x) { return x.message; } };
   const r = refusal(() => drift.settleItem(log, 'server-only:ent.Unit.applyDamage', { note: 'a reference session', fp: newBoot }));
   ok('...and a --settle of the moved one is refused for what moved, not for what cannot be told', /has moved since \(build\.bootSha\)/.test(r ?? '') && !/cannot be told/.test(r ?? ''), r);
-} catch (e) { crashed(e); }
+} catch (e) { crashed(e); } })();
 
 // --- drift: an acceptance's three files are written as one, the ledger first ----
 // --accept wrote model/fingerprint.json first and the ledger after it: a
@@ -39201,7 +39205,7 @@ if (on) try {
 // drift" and "OWED nothing" - the acceptance's whole work list gone, the loss
 // the ledger exists to stop.
 group('drift: an acceptance writes its ledger, fingerprint and stamp as one, the ledger first - a write that fails puts back what it replaced, says so, and leaves no temporary file');
-if (on) try {
+if (on) await (async () => { try {
   const root = mkdtempSync(join(tmpdir(), 'bench-acceptwrite-'));
   try {
     const model = join(root, 'model');
@@ -39244,7 +39248,7 @@ if (on) try {
   } finally {
     rmSync(root, { recursive: true, force: true });
   }
-} catch (e) { crashed(e); }
+} catch (e) { crashed(e); } })();
 
 // --- drift: a write that stops puts back what it replaced ------------------------
 // A write stopped after the ledger said to put a file that was there back
@@ -39254,7 +39258,7 @@ if (on) try {
 // it was. The write now puts back what it replaced from the bytes it held,
 // and only a file that cannot be put back is left, with a copy of what it held.
 group('drift: an acceptance whose write stops puts back what it replaced, with the work recorded since the last commit - and a file it cannot put back is left with a copy of what it held, never sent to git for its committed version');
-if (on) try {
+if (on) await (async () => { try {
   const root = mkdtempSync(join(tmpdir(), 'bench-acceptundo-'));
   try {
     const { renameSync } = await import('node:fs');
@@ -39316,7 +39320,7 @@ if (on) try {
   } finally {
     rmSync(root, { recursive: true, force: true });
   }
-} catch (e) { crashed(e); }
+} catch (e) { crashed(e); } })();
 
 // --- drift: an acceptance that did not complete --------------------------------
 // A write stopped after the ledger told the owner to `git checkout --
@@ -39326,7 +39330,7 @@ if (on) try {
 // nothing to say that acceptance never completed; an --accept run again kept
 // it on the record.
 group('drift: an acceptance that did not complete is said to be one - its restore advice deletes what it created, every report says so until --accept runs again, and that run leaves it off the record where its fingerprint never took its place');
-if (on) try {
+if (on) await (async () => { try {
   const root = mkdtempSync(join(tmpdir(), 'bench-partial-'));
   try {
     const model = join(root, 'model');
@@ -39402,7 +39406,7 @@ if (on) try {
   } finally {
     rmSync(root, { recursive: true, force: true });
   }
-} catch (e) { crashed(e); }
+} catch (e) { crashed(e); } })();
 
 // --- drift: an acceptance whose stamp alone did not land -------------------------
 // The comment, the group title and the commit that made --accept leave an
@@ -39411,7 +39415,7 @@ if (on) try {
 // the run again keeps it, and the items it raised keep naming it - an
 // acceptance the record lists.
 group('drift: an acceptance whose stamp alone did not take its place stays on the record when --accept runs again - its fingerprint was the one in force, and the items it raised name an acceptance the record lists');
-if (on) try {
+if (on) await (async () => { try {
   const OLD = '2026-10-17T11:10:55.474Z', A2 = '2026-12-05T00:00:00.000Z', A3 = '2026-12-05T00:01:00.000Z';
   const build = { cdbSha: 'cdbN', bootSha: 'bootN', steamBuild: '26800000' };
   const fp = { at: A2, cdbSha: 'cdbN', bootSha: 'bootN', steam: { build: '26800000', branch: 'public', verdict: 'live' }, core: { unit: { U: 'u1' } }, sheets: { unit: { U: 'r' } } };
@@ -39428,7 +39432,7 @@ if (on) try {
   ok('...its item is carried, still raised by it - every item names an acceptance the record lists - and nothing is said to be incomplete once the stamp names the new one',
     log.items['unit-changed:U']?.raised === A2 && Object.values(log.items).every((e) => listed.includes(e.raised))
       && drift.incompleteAcceptance(log, { ...fp, at: A3 }, drift.acceptedStampOf({ ...fp, at: A3 }, log)) === null, JSON.stringify(log.items));
-} catch (e) { crashed(e); }
+} catch (e) { crashed(e); } })();
 
 // --- drift: evidence from a test branch, and a live acceptance -------------------
 // A capture is the game of the branch the client ran: on public-test-branch
@@ -39437,7 +39441,7 @@ if (on) try {
 // settle an item for a preview acceptance; when the build is accepted live it
 // is judged again - by the settlement's own branch - and reopened, with why.
 group('drift: evidence made off the public branch settles nothing for a live acceptance - reopened when the build is accepted live, refused against one, and read as open on a live install');
-if (on) try {
+if (on) await (async () => { try {
   const fpOf = (o = {}) => ({
     at: '2026-12-01T00:00:00.000Z', cdbSha: 'cdbP', bootSha: 'bootP', steam: { build: '26790459', branch: 'public-test-branch', verdict: 'preview', live: '26297974' },
     sheets: { skill: { S1: 'r1', S2: 'r2', M: 'r3' } }, core: { skill: { S1: 'c1', S2: 'c2', M: 'c3' } }, scripts: { S1: 's1', S2: 's2' },
@@ -39511,7 +39515,7 @@ if (on) try {
     /acceptance in force is of the live build/.test(r1 ?? '') && /not on the public one/.test(r1 ?? '')
       && /last ran on the public-test-branch branch \(realm beta-eu\), not on the public branch installed now/.test(r2 ?? '') && JSON.stringify(c) === before, `${r1} | ${r2}`);
   ok('...and takes public-branch evidence', settle(c, 'script-changed:S1', { fp: live, build: buildPub, client: onPublic, accepted: live.steam }) === null && !!c.items['script-changed:S1'].settled);
-} catch (e) { crashed(e); }
+} catch (e) { crashed(e); } })();
 
 // --- drift: game.log speaks for its own launch only ----------------------------
 // game.log is rewritten at every launch, and a settlement took its branch from
@@ -39522,7 +39526,7 @@ if (on) try {
 // began no later than its last write less its last line's stamp; evidence
 // whose window opens before that is of a branch nothing says.
 group('drift: evidence takes its branch from game.log only when its window opens in the launch game.log describes - an earlier capture is of no known branch, refused against a live acceptance and reopened by one');
-if (on) try {
+if (on) await (async () => { try {
   const dir = mkdtempSync(join(tmpdir(), 'bench-launch-'));
   try {
     const END = Date.parse('2026-12-06T18:00:00.000Z');
@@ -39587,7 +39591,7 @@ if (on) try {
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }
-} catch (e) { crashed(e); }
+} catch (e) { crashed(e); } })();
 
 // --- drift: the launch bound holds on the game.log shapes it does not know ----
 // The bound was applied only when game.log named a branch, and taken from any
@@ -39597,7 +39601,7 @@ if (on) try {
 // stood for the evidence. Each of those let a capture of an earlier launch, on
 // whatever branch, settle for a live acceptance.
 group('drift: game.log places evidence only in a launch it names the branch of, by stamps that read as seconds - a reworded branch line, stamps in milliseconds or no game.log at all place nothing, refused against a live acceptance and recorded with no branch under a preview');
-if (on) try {
+if (on) await (async () => { try {
   const dir = mkdtempSync(join(tmpdir(), 'bench-logshape-'));
   try {
     const END = Date.parse('2026-12-06T18:00:00.000Z');
@@ -39661,7 +39665,7 @@ if (on) try {
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }
-} catch (e) { crashed(e); }
+} catch (e) { crashed(e); } })();
 
 // --- drift: the launch game.log describes ends somewhere ------------------------
 // The bound had a start and no end: a window that opened a day after game.log
@@ -39673,7 +39677,7 @@ if (on) try {
 // file's time is the launch's last line, not its end (the client writes none
 // as it exits): a window after it is placed by the boot it opened in.
 group('drift: a window that opens after game.log was last written lies in its launch only where its boot began by then - one in a later boot, or that no boot row places, is of no known branch, refused against a live acceptance and recorded with none under a preview');
-if (on) try {
+if (on) await (async () => { try {
   const dir = mkdtempSync(join(tmpdir(), 'bench-launchend-'));
   try {
     const END = Date.parse('2026-12-06T18:00:00.000Z');
@@ -39742,7 +39746,7 @@ if (on) try {
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }
-} catch (e) { crashed(e); }
+} catch (e) { crashed(e); } })();
 
 // --- drift: a server-only rule is owed per build, and the report says so --------
 // Every acceptance raises a server-only rule again unless it was settled on
@@ -39751,7 +39755,7 @@ if (on) try {
 // report read it settled - an OWED count short of what that acceptance then
 // owed. The report reads it against the build it describes now.
 group('drift: a server-only rule settled on one build is read as owed on any other - before the acceptance that raises it again, so the report owes what that acceptance will');
-if (on) try {
+if (on) await (async () => { try {
   const stub = { 'applyDamage@4914': { findex: 4914, qualified: 'ent.Unit.applyDamage', ops: 3, shape: 'x', stub: { thrown: '!isServer' } } };
   const report = [{ name: 'applyDamage', cached: 4914, state: 'STUB', qualified: 'ent.Unit.applyDamage', stub: { thrown: '!isServer' }, at: ['src/damage.mjs:18'] }];
   const fpOf = (o = {}) => ({ at: '2026-12-01T00:00:00.000Z', cdbSha: 'cdbA', bootSha: 'bootA', steam: { build: '26800000', branch: 'public', verdict: 'live', live: '26800000' },
@@ -39791,7 +39795,7 @@ if (on) try {
   const other = state(settledOnA(), fpOf({ steam: { build: '26800000', branch: 'public-test-branch', verdict: 'preview', live: '26700000' } }));
   ok('...and so is the same data and boot from another branch', other.rule.state === 'open' && other.rule.settledElsewhere?.branch === 'public', JSON.stringify(other.rule.settledElsewhere));
   ok('a ledger read with no install to judge against keeps the settlement as recorded', drift.owedItems(settledOnA(), null).items.find((x) => x.key === 'server-only:ent.Unit.applyDamage').state === 'settled');
-} catch (e) { crashed(e); }
+} catch (e) { crashed(e); } })();
 
 // --- drift: the work list routes by what a row IS -----------------------------
 // The October 2026 report sent foe skills to "a dummy session on class
@@ -40213,7 +40217,7 @@ if (on) await (async () => { try {
 // inherits (BaseHero) at #608, the Mage's new Spark Golem at #624, the Dummy
 // every session stands on at #226, among Z4 foes no target inherits from.
 group('drift: a unit is routed by what it is to the model - the class chain, a player summon, a priced target and what it inherits, or a foe');
-if (on) try {
+if (on) await (async () => { try {
   const col = (name, typeStr) => ({ name, typeStr });
   const world = ({ heroVit = 1, mobVit = 1.8, mobArmour = 0.3, dummyArmour = 0.4, gruntVit = 1, bossScript = 'function onEnterPhase(p) {}', golem = true } = {}) => new Cdb({
     sheets: [
@@ -40279,7 +40283,7 @@ if (on) try {
   } finally {
     rmSync(sdir, { recursive: true, force: true });
   }
-} catch (e) { crashed(e); }
+} catch (e) { crashed(e); } })();
 
 // --- drift: a player's summon is what a player's row summons -----------------
 // Every `Unit.<id>` in a player's script made that unit "a player summon": the
@@ -40287,7 +40291,7 @@ if (on) try {
 // them in player kits, and one such test was enough to make the target the
 // bench prices as `boss` a summon of the player's, its whole kit the player's.
 group('drift: a unit is a player\'s summon only when a player\'s row summons it - a script that tests a target\'s kind, or a bonus against a unit, summons nothing - and a summon that is also a priced target is routed as both');
-if (on) try {
+if (on) await (async () => { try {
   const col = (name, typeStr) => ({ name, typeStr });
   const world = (v) => new Cdb({
     sheets: [
@@ -40335,14 +40339,14 @@ if (on) try {
   } finally {
     rmSync(sdir, { recursive: true, force: true });
   }
-} catch (e) { crashed(e); }
+} catch (e) { crashed(e); } })();
 
 // --- drift: a unit nothing prices is not called a foe -------------------------
 // The preview build's two new punching bags and the ally dummy were routed as
 // "a foe": what they share with a foe is only that no target the model prices
 // is them or is built on them.
 group('drift: a unit no priced target is or is built on is said to be that - not a target the model prices - and never called a foe, training and ally dummies included');
-if (on) try {
+if (on) await (async () => { try {
   const col = (name, typeStr) => ({ name, typeStr });
   const world = (vit) => new Cdb({
     sheets: [
@@ -40364,7 +40368,7 @@ if (on) try {
   ok('a training dummy, one that casts and an ally dummy are each a note: not a target the model prices, role unpriced - and no unit item calls anything a foe',
     bags.every((x) => x?.needs === 'none' && x.role === 'unpriced' && /: not a target the model prices - none is it or inherits from it/.test(x.why))
       && !w.some((x) => /^unit-/.test(x.kind) && /\ba foe\b/.test(x.why)), JSON.stringify(bags));
-} catch (e) { crashed(e); }
+} catch (e) { crashed(e); } })();
 
 // --- drift: a priced target is routed by what the target reader reads ---------
 // The rule was a list of the columns a target's mitigation is read from, and
@@ -40374,7 +40378,7 @@ if (on) try {
 // twice: on rows the reader cannot be built from (the rows' own census and
 // paths decide), and on this install's rows through the reader itself.
 group('drift: a priced target is routed by what the bench\'s target reader reads off it - Resilience, a type that refuses every status, an archetype\'s census of heirs - and a row that moves none of it is a note');
-if (on) try {
+if (on) await (async () => { try {
   const col = (name, typeStr) => ({ name, typeStr });
   const FLAGS = 'Elite,Boss,Miniboss,NoStun,Invulnerable';
   const NOSTUN = 1 << 3;
@@ -40450,7 +40454,7 @@ if (on) try {
   } finally {
     rmSync(sdir, { recursive: true, force: true });
   }
-} catch (e) { crashed(e); }
+} catch (e) { crashed(e); } })();
 
 // --- drift: what the target reader does not read is re-measured ---------------
 // A priced target whose row moved in a path the reader does not read was a
@@ -40462,7 +40466,7 @@ if (on) try {
 // read or one known to touch no hit - and that claim is held to the data (an
 // affinity's resistances and reductions) and to the bytecode's hit functions.
 group('drift: a priced target\'s moved path the bench\'s target reader does not read is re-measured - another stat, a flag it does not name, a skill or a script - and a note only when every path is read or known to touch no hit, held to the data and the bytecode');
-if (on) try {
+if (on) await (async () => { try {
   const col = (name, typeStr) => ({ name, typeStr });
   const UNIT_FLAGS = 'Elite,Boss,Miniboss,NoStun,Invulnerable,NoHit';
   const NOHIT = 1 << 5;
@@ -40627,7 +40631,7 @@ if (on) try {
   } finally {
     rmSync(sdir, { recursive: true, force: true });
   }
-} catch (e) { crashed(e); }
+} catch (e) { crashed(e); } })();
 
 // --- drift: a unit that becomes a heroic boss is a target priced anew ---------
 // The reader reads both modes of every unit, heroic boss or not, so a unit
@@ -40643,7 +40647,7 @@ if (on) try {
 // priced heirs it reaches (W_Base_Small, _Big, _Elite among them); carried
 // by a flag that moved a reading, BaseMob's was not said at all.
 group('drift: an unread path on a row priced targets are built on is said and re-measured on every priced target the row reaches - itself when named, its heirs too, and beside a reading it carries');
-if (on) try {
+if (on) await (async () => { try {
   const col = (name, typeStr) => ({ name, typeStr });
   const world = (wbaseStats, baseFlags, baseExtra, tag) => new Cdb({ sheets: [
     { name: 'skill', columns: [col('id', '0')], lines: [{ id: 'Hit' }] },
@@ -40671,10 +40675,10 @@ if (on) try {
       carrier?.needs === 'in-game' && /DamageTakenModifier/.test(carrier.why) && /re-measure [^;]*W_Base_Small/.test(carrier.why) && /re-measure [^;]*\bW_Base\b/.test(carrier.why),
       JSON.stringify(carrier));
   } finally { rmSync(sdir, { recursive: true, force: true }); }
-} catch (e) { crashed(e); }
+} catch (e) { crashed(e); } })();
 
 group('drift: a unit that joins the bench\'s target reader\'s heroic bosses is re-measured as a target priced in Heroic for the first time - its reading is no evidence - and one that leaves them says so');
-if (on) try {
+if (on) await (async () => { try {
   const { buildCombat } = await import('../src/damage.mjs');
   const reader = buildCombat(cdb, buildContext(cdb), {});
   const units = cdb.byId('unit');
@@ -40707,7 +40711,7 @@ if (on) try {
   const gone = back.find((x) => x.id === candidate && /^unit-/.test(x.kind));
   ok(`...and ${candidate} losing it again is a note that says the model prices it in Heroic no more`,
     gone?.needs === 'none' && /it was one of the reader's heroic bosses on the old rows and is none on these - the model prices it in Heroic no more/.test(gone.why), JSON.stringify(gone));
-} catch (e) { crashed(e); }
+} catch (e) { crashed(e); } })();
 
 // --- drift: a target reader that could not be built is said every time ------
 // The item was pushed before the pass that builds the reader for a removed
@@ -40716,7 +40720,7 @@ if (on) try {
 // nothing of it; and it told the owner to make the reader read this build
 // when only the old rows had failed.
 group('drift: a target reader that could not be built is one model item whatever unit moved - an heir gone alone too - every target it names says so, and what to do follows the side that failed');
-if (on) try {
+if (on) await (async () => { try {
   const col = (name, typeStr) => ({ name, typeStr });
   const world = (extra, tag) => new Cdb({ sheets: [
     { name: 'skill', columns: [col('id', '0')], lines: [{ id: 'Hit' }] },
@@ -40772,7 +40776,7 @@ if (on) try {
   ok('...and when the old rows were laid over this install\'s other sheets, it says that and names --against a kept install of the old build',
     /could not be built on the old rows \(laid over this install's other sheets\)/.test(laid?.why ?? '') && /compare with --against a kept install of the old build, which brings its own/.test(laid.why)
       && !/make the reader read this build/.test(laid.why), JSON.stringify(laid));
-} catch (e) { crashed(e); }
+} catch (e) { crashed(e); } })();
 
 // --- drift: stat lines in another order are no change to the game -----------
 // The game keeps a unit's stat lines for a mode, one per attribute
@@ -40782,7 +40786,7 @@ if (on) try {
 // same, "stats moved ... re-measure 26 targets", and the Dummy's note said the
 // reader "reads stats" and named lines that had only changed places.
 group('drift: a priced target\'s stat lines in another order are a note - the game keeps one per attribute in each mode and reads none by its place - unless a mode holds two lines of one attribute');
-if (on) try {
+if (on) await (async () => { try {
   const col = (name, typeStr) => ({ name, typeStr });
   const world = (baseStats, tag) => new Cdb({ sheets: [
     { name: 'skill', columns: [col('id', '0')], lines: [{ id: 'Hit' }] },
@@ -40828,7 +40832,7 @@ if (on) try {
   ok(`...and ${dummyId}'s note neither says the reader reads its stats nor names a line that only changed places as no input of a hit`,
     r(dummyId)?.needs === 'none' && /moved stats \(order\); nothing the bench's target reader \(damage\.mjs\) reads moved/.test(r(dummyId).why)
       && !/reads stats|no input of a hit/.test(r(dummyId).why), JSON.stringify(r(dummyId)));
-} catch (e) { crashed(e); }
+} catch (e) { crashed(e); } })();
 
 // --- drift: what a unit inherits is read in part, and a text-only parent not at all
 // Every inherit path went in-game as one "the bench's target reader does not
@@ -40837,7 +40841,7 @@ if (on) try {
 // DataCache.initUnits' closure does), and a text-only parent hands down
 // names and descriptions alone: the Dummy gaining one went in-game.
 group('drift: a text-only parent coming or going on a priced target is a note - it hands down no number - and a parent that hands down numbers is re-measured, saying the reader reads what it inherits only in part');
-if (on) try {
+if (on) await (async () => { try {
   const col = (name, typeStr) => ({ name, typeStr });
   const world = (inherit, tag) => new Cdb({ sheets: [
     { name: 'skill', columns: [col('id', '0')], lines: [{ id: 'Hit' }] },
@@ -40886,7 +40890,7 @@ if (on) try {
   ok(`...and gaining it as a parent that hands down numbers is re-measured, saying the reader reads what it inherits only in part - never that it does not read it`,
     n?.needs === 'in-game' && /reads it only in part - the stats, flags and type a parent hands down, not its skills or its script - and the game may read the rest/.test(n.why)
       && !new RegExp(`inherit\\[ref=${parent}\\] moved on a target the model prices; the bench's target reader \\(damage\\.mjs\\) does not read it`).test(n.why), JSON.stringify(n));
-} catch (e) { crashed(e); }
+} catch (e) { crashed(e); } })();
 
 // --- drift: the health pool is no input of a hit only while no player's hit takes it
 // "MaxHealth is no input of a hit on it ... held to this build's bytecode"
@@ -40896,7 +40900,7 @@ if (on) try {
 // from Vitality (attribute.scaling). And "held" was said of hit functions in
 // which no attribute read was recognised at all - an accessor renamed.
 group('drift: a target\'s health pool is known inert only while no Damage row a player deals is scaled first on MaxHealth, held to the rows and what MaxHealth is built from - and "held to the bytecode" only where a read of an attribute was recognised');
-if (on) try {
+if (on) await (async () => { try {
   const col = (name, typeStr) => ({ name, typeStr });
   // Rend, a Damage row scaled first on MaxHealth; the class's tree holds it,
   // or holds Hit only - whose script and status may name Rend, which is a
@@ -40980,7 +40984,7 @@ if (on) try {
   ok(`the install's rows: ${dummyId} gaining a MaxHealth line says which way the rows go - a note naming the ${shaped.length} rows no player deals, or a re-measure naming the one a player does`,
     (it?.needs === 'none' && new RegExp(`MaxHealth is no input of a hit on it: [^;]* - no Damage row a player deals is scaled first on MaxHealth \\(${shaped.length} such rows are dealt by no player\\)`).test(it.why))
       || (it?.needs === 'in-game' && shaped.includes(dealtHere)), JSON.stringify(it));
-} catch (e) { crashed(e); }
+} catch (e) { crashed(e); } })();
 
 // --- drift: the reader's flags and stats, as the work list lists them, are the reader's
 // Which moved paths of a priced target count as read is decided by two hand
@@ -40989,7 +40993,7 @@ if (on) try {
 // held. A flag the reader stopped reading would still count as read, and a
 // flip of it be a note that no reading moved.
 group('drift: every flag and stat line the work list counts as read by the bench\'s target reader moves what the reader reads off a priced target of the install');
-if (on) try {
+if (on) await (async () => { try {
   const { buildCombat } = await import('../src/damage.mjs');
   const reader = buildCombat(cdb, buildContext(cdb), {});
   const dummyId = reader.namedTargets.dummy?.unit;
@@ -41015,7 +41019,7 @@ if (on) try {
   const line = (a) => (a === 'Resilience' ? { attribute: a, value: 37, levelScaling: [], flags: 0 } : { attribute: a, specScaling: { armorReduction: 0.77 }, levelScaling: [], flags: 0 });
   const unmoved = drift.TARGET_READER_STATS.filter((a) => after((u) => { u.stats = [...(u.stats ?? []).filter((s) => s.attribute !== a), line(a)]; }, a) === before);
   ok(`...and each stat it counts as read (${drift.TARGET_READER_STATS.join(', ')}), a line of it moved on ${dummyId}, does too`, unmoved.length === 0, unmoved.join(', '));
-} catch (e) { crashed(e); }
+} catch (e) { crashed(e); } })();
 
 // --- drift: a moved reading is carried by the row whose change moved it ------
 // A priced target's moved reading was pinned on the nearest changed row it
@@ -41025,7 +41029,7 @@ if (on) try {
 // built on it reads otherwise", while the new heir was a note saying no
 // priced target is it or inherits from it.
 group('drift: a moved reading is pinned on an ancestor only when that ancestor\'s change, put back, restores it - otherwise the target\'s own item names the heirs that arrived or left, and they are notes that say so');
-if (on) try {
+if (on) await (async () => { try {
   const col = (name, typeStr) => ({ name, typeStr });
   const FLAGS = 'Elite,Boss,Miniboss,NoStun,Invulnerable';
   const NOSTUN = 1 << 3;
@@ -41091,7 +41095,7 @@ if (on) try {
     JSON.stringify([r(dummyId), r(base)]));
   ok('...and the new heir is a note that says it moved a priced target\'s reading',
     r(`${dummyId}_Heir`)?.needs === 'none' && new RegExp(`a new heir of ${dummyId}, a priced target whose reading moved with it`).test(r(`${dummyId}_Heir`).why), JSON.stringify(r(`${dummyId}_Heir`)));
-} catch (e) { crashed(e); }
+} catch (e) { crashed(e); } })();
 
 // --- drift: what a patch moves without changing anything -----------------------
 // The preview build's work list held nine scripts that differ only in an
@@ -41100,7 +41104,7 @@ if (on) try {
 // bench prints, and move sets only foes swing sent to "every swing cadence on
 // that weapon type".
 group('drift: a script re-indented or re-commented, a talent counted twice, a hook known by a word in a sentence, a move set only foes swing - none of them is work');
-if (on) try {
+if (on) await (async () => { try {
   ok('a script\'s tokens leave out comments and the space between tokens, and keep a string\'s',
     drift.scriptTokens('function onHit(h) {\n  // twice\n  h.damage *= 2; /* note */\n}').join(' ') === drift.scriptTokens('function onHit( h ){ h.damage*=2; }').join(' ')
       && drift.scriptTokens("say('a b')").join(' ') !== drift.scriptTokens("say('a  b')").join(' ')
@@ -41175,7 +41179,7 @@ if (on) try {
       at('Sword_28')?.needs === 'sheet' && at('Sword_40')?.needs === 'none' && /worn from level 40, above the level cap \(MaxLevel 28\)/.test(at('Sword_40').why),
       JSON.stringify([at('Sword_28'), at('Sword_40')]));
   }
-} catch (e) { crashed(e); }
+} catch (e) { crashed(e); } })();
 
 // --- drift: a hook a reader's pattern names is known, whatever stands before it
 // The literals were read off src/ after a comment strip that cut every line at
@@ -41184,7 +41188,7 @@ if (on) try {
 // pattern for evalCost stands, and a hook the bench reads was reported as
 // "never named in src/".
 group('drift: a hook a reader\'s pattern names is known whatever stands before it - a regex ending in an escaped slash, a string holding //, and a comment naming a hook is prose');
-if (on) try {
+if (on) await (async () => { try {
   const text = String.raw`const body = String(s.script).replace(/\/\*[\s\S]*?\*\//g, '').replace(/\/\/.*$/gm, '');
 const fn = /function\s+evalCost\s*\(([^)]*)\)/.exec(body);
 // a comment quoting 'onFakeHook' is prose
@@ -41214,7 +41218,7 @@ const url = 'http://example'; /* 'notAHook' */ const tail = 'after//both';
   } finally {
     rmSync(sdir, { recursive: true, force: true });
   }
-} catch (e) { crashed(e); }
+} catch (e) { crashed(e); } })();
 
 // --- drift: the update that raises the level cap lists the gear it reaches ---
 // Gear worn from above the cap is a note on the build it arrives on ("until
@@ -41222,7 +41226,7 @@ const url = 'http://example'; /* 'notAHook' */ const tail = 'after//both';
 // lifted MaxLevel and left the rows alone named the constant only, and the
 // pieces it made wearable never got their SHEET check.
 group('drift: the update that raises MaxLevel lists every piece of gear it makes wearable, once, with both caps - and one that keeps or lowers the cap raises nothing');
-if (on) try {
+if (on) await (async () => { try {
   const col = (name, typeStr) => ({ name, typeStr });
   const world = (cap, items, tag) => new Cdb({
     sheets: [
@@ -41272,7 +41276,7 @@ if (on) try {
   const blind = workList(diffFingerprints(fpOld, buildFingerprint(n2)), n2);
   ok('with neither old rows nor an old cap on record, the MaxLevel item says it cannot tell which gear became wearable',
     !blind.some((x) => x.kind === 'item-within-cap') && /which gear it makes wearable cannot be told/.test(of(blind, 'MaxLevel')[0]?.why ?? ''), JSON.stringify(of(blind, 'MaxLevel')));
-} catch (e) { crashed(e); }
+} catch (e) { crashed(e); } })();
 
 // --- drift: a list's entries by name, and a row the other side lacks ------------
 // The preview build split Demon_Sigils into four tables per class: paired by
@@ -41280,7 +41284,7 @@ if (on) try {
 // [0], [1], [2]... for every line. And --row refused every added row - 395
 // skill rows, the scripts behind 169 in-game items - with "nothing to diff".
 group('drift: a list is paired by what its entries name, and --row prints an added or a removed row whole');
-if (on) try {
+if (on) await (async () => { try {
   const p = drift.rowPaths(
     { loot: [{ item: 'Sigil_A', weight: 1 }, { item: 'Sigil_B', weight: 1 }, { item: 'Sigil_C', weight: 2 }] },
     { loot: [{ item: 'Sigil_B', weight: 1 }, { item: 'Sigil_C', weight: 3 }, { lootTable: 'Sigils_Warrior', weight: 1 }] }, { cap: Infinity });
@@ -41330,7 +41334,7 @@ if (on) try {
       rmSync(dir, { recursive: true, force: true });
     }
   }
-} catch (e) { crashed(e); }
+} catch (e) { crashed(e); } })();
 
 // --- drift: a stat line per mode is paired by its attribute and its mode -------
 // The preview build split two bosses' Vitality into a Normal and a Heroic line.
@@ -41340,7 +41344,7 @@ if (on) try {
 // line at all. The game keeps a stat line for a mode when its `heroic` is
 // unset or that mode's, then keys it by attribute (damage.mjs mergedStats).
 group('drift: a stat line repeated per mode is paired by its attribute and its mode - --row says what moved, never that an armour line became another stat - and a number never pairs two lines');
-if (on) try {
+if (on) await (async () => { try {
   const was = { stats: [
     { attribute: 'Vitality', multiplier: 10 }, { attribute: 'Armor', specScaling: { armorReduction: 0.4 } },
     { attribute: 'MagicArmor', specScaling: { magicReduction: 0.4 } }, { attribute: 'SpecialEnergyRegen', value: 5 },
@@ -41392,14 +41396,14 @@ if (on) try {
   } finally {
     rmSync(sdir, { recursive: true, force: true });
   }
-} catch (e) { crashed(e); }
+} catch (e) { crashed(e); } })();
 
 // --- drift: --row prints a unit's script as it prints a skill's ---------------
 // A unit's script is a value in its row, and --row printed it as one: its
 // newlines broke the one-path-per-line listing, and it was cut at 157
 // characters, mid-statement - a skill's was printed in full, indented.
 group('drift: --row prints any row\'s script as a skill\'s - in full after an added row\'s paths, line by line in a changed one - and every other value on one line');
-if (on) try {
+if (on) await (async () => { try {
   const col = (name, typeStr) => ({ name, typeStr });
   const long = Array.from({ length: 12 }, (_, k) => `\taddStatus(Skill.Boss_Phase_${k}, 1, null, owner);`).join('\n');
   const data = (script, note) => new Cdb({ sheets: [
@@ -41415,7 +41419,7 @@ if (on) try {
   ok('...and a changed one is compared line by line, as a skill\'s is: one line out, one in, not a value cut short',
     p.length === 1 && p[0].path === 'script' && p[0].script.removed.join() === 'addStatus(Skill.Boss_Phase_3, 1, null, owner);' && p[0].script.added.join() === 'addStatus(Skill.Boss_Phase_3b, 1, null, owner);',
     JSON.stringify(p));
-} catch (e) { crashed(e); }
+} catch (e) { crashed(e); } })();
 
 // --- drift: a class cited for a body the client leaves empty ---------------------
 // A citation can be there to say what the client does NOT do: an item's
@@ -41425,7 +41429,7 @@ if (on) try {
 // a "read the new ones before trusting the formulas" item, of a class no
 // formula stands on. Such a class is a note; the body keeps its citation.
 group('drift: a class the model cites only for bodies the client leaves empty is a note when its methods move, and one cited for a body too is model work');
-if (on) try {
+if (on) await (async () => { try {
   const ret = { ops: [{ op: 'Ret', args: [1] }] };
   const body = { ops: [{ op: 'Int', args: [0, 0] }, { op: 'Ret', args: [0] }] };
   const byFindex = new Map([[1, ret], [3, body], [4, ret]]);
@@ -41457,7 +41461,7 @@ if (on) try {
     .filter((cls) => Object.values(cites.resolved).every((r) => !r?.qualified || r.qualified.split('.').slice(0, -1).join('.') !== cls || lone.includes(r))).sort();
   ok(`on this install the record names the classes src/ cites only for empty bodies (${want.join(', ') || 'none'})`,
     JSON.stringify(Object.keys(rec?.emptyCited ?? {})) === JSON.stringify(want), JSON.stringify(rec?.emptyCited ?? null));
-} catch (e) { crashed(e); }
+} catch (e) { crashed(e); } })();
 
 // --- drift: the talent trees and the talent rule's constants ---------------------
 // The talents record keys a node by its skill alone, so the PTR's second tree
@@ -41467,7 +41471,7 @@ if (on) try {
 // talent points it adds. The tree record says which tree holds each node and
 // each node's gate; the work list reads it against the client's rule.
 group('drift: a talent tree that arrives, leaves, takes a node from another or moves its release gate is a work item, and a constant the talent rule reads says what it moves');
-if (on) try {
+if (on) await (async () => { try {
   const { talentTreeReader } = await import('../src/talents.mjs');
   const reader = talentTreeReader(cdb);
   const live = drift.talentTreesOf(cdb);
@@ -41584,7 +41588,7 @@ if (on) try {
   ok('UnlockLevel_Talents and Talents_TierThresholds are notes: the rule reads them at run time, so there is no code to change',
     ['UnlockLevel_Talents', 'Talents_TierThresholds'].every((id) => of(id)?.needs === 'none' && /the talent rule reads it at run time/.test(of(id).why)),
     ['UnlockLevel_Talents', 'Talents_TierThresholds'].map((id) => `${id}: ${of(id)?.needs} ${of(id)?.why}`).join(' | '));
-} catch (e) { crashed(e); }
+} catch (e) { crashed(e); } })();
 
 // --- drift: what --accept will record ------------------------------------------
 group('drift: the fingerprint records what the next patch needs');
@@ -41678,7 +41682,7 @@ if (on) await (async () => { try {
 // record, and every change to those classes' methods would have come back as
 // a code-class-changed model item from the next acceptance on.
 group('drift: the classes the code record keeps are those the model cites - what the patch-day pipeline cites of the client\'s machinery, and nothing else does, enrols no package');
-if (on) try {
+if (on) await (async () => { try {
   const code = { fnNames: new Map([
     [1, 'ent.Unit.applyDamage'], [2, 'ent.Unit.addStatus'], [3, 'ent.GameObject.getDamageRatio'],
     [4, '$Main.get_steamBetaName'], [5, '$Main.getServerBranch'], [6, 'steam.$Api.getCurrentBetaName'], [7, 'steam.$Api.init'],
@@ -41700,7 +41704,7 @@ if (on) try {
     !model.packages.includes('steam') && !('$Main' in model.methods) && !('lib.$Network' in model.methods) && !('steam.$Api' in model.classes)
       && model.packages.join() === 'ent,lib' && 'lib.Pool' in model.methods && 'ent.Unit' in model.methods, JSON.stringify(model));
   ok('...and every citation stays in the record the gate reads', Object.keys(resolved).length === 5 && Object.keys(drift.modelCitations(resolved, report)).join() === 'applyDamage@1,Pool.take@10');
-} catch (e) { crashed(e); }
+} catch (e) { crashed(e); } })();
 
 // --- drift: what the pipeline leaves out of the code record, it names -----------
 // The citations left out were found by the file they sit in: any citation
@@ -41709,7 +41713,7 @@ if (on) try {
 // have left the code record without a word, a later change to its class no
 // longer model work. They are named now: readClientLog's, and no other.
 group('drift: the citations left out of the code record are readClientLog\'s by name - a rule cited in src/drift.mjs alone under any other name enrols its class, and the names are exactly those its reading cites');
-if (on) try {
+if (on) await (async () => { try {
   const code = { fnNames: new Map([
     [1, 'ent.Unit.applyDamage'], [4, '$Main.get_steamBetaName'], [5, '$Main.getServerBranch'], [6, 'steam.$Api.getCurrentBetaName'],
     [8, 'lib.$Network.setRealmId'], [11, 'ent.Hero.getTotalTalentPoints'], [12, 'ent.Hero.checkTalentsValidity'],
@@ -41736,7 +41740,7 @@ if (on) try {
   ok('the names left out are exactly the ones readClientLog\'s reading cites, and the list cannot be changed at run time',
     block.length > 0 && cited.length > 0 && JSON.stringify(cited) === JSON.stringify([...drift.CLIENT_LOG_CITES].sort()) && Object.isFrozen(drift.CLIENT_LOG_CITES),
     `${cited.join()} / ${drift.CLIENT_LOG_CITES?.join()}`);
-} catch (e) { crashed(e); }
+} catch (e) { crashed(e); } })();
 
 // --- drift: an acceptance keeps the rows it replaces --------------------------------
 // Each --accept overwrote .cache/accepted-rows.json.gz, and with it the only copy
@@ -41745,7 +41749,7 @@ if (on) try {
 // file an acceptance replaces is kept now, by its cdbSha, and read back by it;
 // and tools/lanes.mjs carries those into a copy as it carries the current one.
 group('drift: an acceptance keeps the rows of the build it replaces, by that build\'s cdbSha, and a lane clone carries them');
-if (on) try {
+if (on) await (async () => { try {
   const tmp = mkdtempSync(join(tmpdir(), 'bench-rows-kept-'));
   try {
     const stand = (sha) => ({ meta: { cdbSha: sha }, raw: { sheets: [{ name: 'rarity', lines: [{ id: `R_${sha}` }] }], customTypes: [] } });
@@ -41786,7 +41790,7 @@ if (on) try {
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }
-} catch (e) { crashed(e); }
+} catch (e) { crashed(e); } })();
 
 // --- drift: a row is hashed by what it holds ------------------------------------
 // The November 2026 preview data was written by another serialiser (an item's
@@ -41797,7 +41801,7 @@ if (on) try {
 // table an older recipe wrote is re-hashed from the old rows where they are
 // kept, or the install's side is hashed the old way where they are not.
 group('drift: a row is hashed by what it holds, not by how it was written - an older table is re-hashed from the rows kept, or compared its own way');
-if (on) try {
+if (on) await (async () => { try {
   const col = (name, typeStr, extra = {}) => ({ name, typeStr, ...extra });
   const data = ({ order = 'faction-first', trees = true, armour = 0.3 } = {}) => new Cdb({
     sheets: [
@@ -41878,7 +41882,7 @@ if (on) try {
         && moved(buildFingerprint(cdb, { hashVersion: 1 }), buildFingerprint(twin, { hashVersion: 1 })) > rows / 2,
       `${moved(a, b)} moved`);
   }
-} catch (e) { crashed(e); }
+} catch (e) { crashed(e); } })();
 
 // --- drift: the level files are in the fingerprint ----------------------------
 // Build 25959898 put the Heroic of two dungeons to Release in the level files,
@@ -42536,7 +42540,7 @@ if (on) await (async () => { try {
 // change is set on a copy of this install's record here, and the reader's
 // own end is held on a sheet the data does not have.
 group('drift: how items are obtained is recorded and diffed - a new way to obtain items, a merchant\'s line that changed shape, a new currency, gear a merchant now sells and rows obtained otherwise are each a work item');
-if (on) try {
+if (on) await (async () => { try {
   const { acquisitionPrintOf, acquisitionRecord, referenceSheets } = await import('../src/sources.mjs');
   const real = acquisitionPrintOf(cdb);
   ok('this install\'s record is kept by version, with what it could read', real?.v >= 1 && real.read && typeof real.shapes === 'object', JSON.stringify(real?.read));
@@ -43027,7 +43031,7 @@ if (on) try {
       }
     }
   }
-} catch (e) { crashed(e); }
+} catch (e) { crashed(e); } })();
 
 // A release status the reader has no rule for - a case the enum gains, say
 // "Event" on the update's gear merchants - stops the level files being JUDGED
@@ -43038,7 +43042,7 @@ if (on) try {
 // this install's data with synthetic level files and no bytecode, so it holds
 // whatever the install's own level files and bytecode are.
 group('drift: level files parsed with a release status no rule judges keep their shapes in the record, say so as a third read state, and route the case as model work');
-if (on) try {
+if (on) await (async () => { try {
   const { acquisitionRecord, acquisitionPrint } = await import('../src/sources.mjs');
   const { diffAcquisition } = drift;
   const tp = cdb.sheets.get('types@props'), ep = cdb.sheets.get('element@props');
@@ -43122,7 +43126,7 @@ if (on) try {
         && blind.rows.why === `the stored side read no level files, this side's level files state a release status the reader has no rule for (element@props.releaseStatus ${eventAt} "Event"), the stored side read no bytecode, this side read no bytecode`,
       blind.rows.why);
   }
-} catch (e) { crashed(e); }
+} catch (e) { crashed(e); } })();
 
 // `bench update --acquisition-from` stands another build's record in for the
 // stored fingerprint's - which records none until an --accept does - and runs
@@ -43132,7 +43136,7 @@ if (on) try {
 // comparison between the two, and the first update's remedy names this run
 // first. Synthetic prints for the routing; the command on this install.
 group('bench update --acquisition-from says the acquisition diff runs from the saved record, excuses no moved offer by the stored build\'s item rows, claims no comparison between the two builds, and is the remedy named first');
-if (on) try {
+if (on) await (async () => { try {
   const fp = buildFingerprint(cdb);
   // A stat-bearing row of this data, sold by one synthetic open merchant.
   const X = cdb.lines('item').find((i) => (i.aptitudes ?? []).length && typeof i.id === 'string')?.id;
@@ -43194,7 +43198,7 @@ if (on) try {
       rmSync(dir, { recursive: true, force: true });
     }
   }
-} catch (e) { crashed(e); }
+} catch (e) { crashed(e); } })();
 
 // A record saved with `bench shops --json` is diffed only by the reader version
 // that wrote it, and once Steam has replaced a build it cannot be saved again.
@@ -43203,7 +43207,7 @@ if (on) try {
 // Here the copy is a folder holding this install's data alone, named the way
 // tools/custody.mjs names one.
 group('bench update --acquisition-from <a kept copy of the previous build> builds that build\'s record with this reader, where a record another version saved is not diffed');
-if (on) try {
+if (on) await (async () => { try {
   const repoRoot = fileURLToPath(new URL('..', import.meta.url));
   const committedFp = existsSync(join(repoRoot, 'model', 'fingerprint.json')) ? JSON.parse(readFileSync(join(repoRoot, 'model', 'fingerprint.json'), 'utf8')) : null;
   ok('premise: the committed fingerprint records no acquisition', !!committedFp && !committedFp.acquisition);
@@ -43238,7 +43242,7 @@ if (on) try {
       rmSync(dir, { recursive: true, force: true });
     }
   }
-} catch (e) { crashed(e); }
+} catch (e) { crashed(e); } })();
 
 // Once the reader's version moves, the record the committed fingerprint holds
 // was written by another version: no update diffs it until the next --accept,
@@ -43247,7 +43251,7 @@ if (on) try {
 // Here a sandbox holding src/ and bin/ and a fingerprint whose record of how
 // items are obtained is this install's, marked v2.
 group('bench update --acquisition-from replaces a committed record another version of the reader wrote, and says so, where a record this reader diffs is still what is diffed');
-if (on) try {
+if (on) await (async () => { try {
   const { cpSync } = await import('node:fs');
   const { acquisitionPrintOf, acquisitionRecord, ACQUISITION_VERSION } = await import('../src/sources.mjs');
   const repoRoot = fileURLToPath(new URL('..', import.meta.url));
@@ -43292,7 +43296,7 @@ if (on) try {
       rmSync(parent, { recursive: true, force: true });
     }
   }
-} catch (e) { crashed(e); }
+} catch (e) { crashed(e); } })();
 
 // The acquisition reader can fail on data it was not written for (sources.mjs
 // acquisitionPrintOf gives {v, error}), and `bench update` builds no engine,
@@ -43300,7 +43304,7 @@ if (on) try {
 // acquisition line says it - never a silent nothing. Here one loot table's
 // lines are stored as an object, in a copy of this install's data.
 group('when the acquisition reader fails on a side, bench update says so on its acquisition line and routes it as model work');
-if (on) try {
+if (on) await (async () => { try {
   const { diffAcquisition } = drift;
   const { acquisitionPrintOf } = await import('../src/sources.mjs');
   const print = { v: 3, read: { levels: true, code: true }, premiumRead: true, server: 'live', shapes: {}, offerColumns: {}, merchants: {}, gates: {}, names: {}, currencies: {}, items: {} };
@@ -43340,7 +43344,7 @@ if (on) try {
       rmSync(dir, { recursive: true, force: true });
     }
   }
-} catch (e) { crashed(e); }
+} catch (e) { crashed(e); } })();
 
 // --- the premium currency, whatever happens to the read that marks it ----------
 // A currency is premium because the cash shop's code names it (sources.mjs
@@ -43351,7 +43355,7 @@ if (on) try {
 // buy item only in currencies a plan may spend now - a new or changed one is
 // model work, named in the buy item as the step that comes first.
 group('drift: the premium currency stays premium when the read that marks it is lost, and gear is a buy item only in currencies a plan may spend');
-if (on) try {
+if (on) await (async () => { try {
   const { acquisitionPrintOf, acquisitionRecord, acquisitionPrint, readCodeLiterals } = await import('../src/sources.mjs');
   const real = acquisitionPrintOf(cdb);
   const premiumIds = Object.keys(real?.currencies ?? {}).filter((c) => real.currencies[c] === 'premium');
@@ -43472,7 +43476,7 @@ if (on) try {
         JSON.stringify(rec.currencies.map((c) => [c.id, c.earned, c.premium, c.spendable])));
     }
   }
-} catch (e) { crashed(e); }
+} catch (e) { crashed(e); } })();
 
 // GEAR ON SALE FOR A NEW CURRENCY - the update's purchase system may well pay in
 // one: buyability is decided on the new side (open, worn, every currency of the
@@ -43480,7 +43484,7 @@ if (on) try {
 // comes first (and names the gear), and an offer counts as sold before only when
 // a plan could pay for it then. Synthetic prints, so it holds on any install.
 group('drift: gear sold for a currency new on this build is an in-game buy item that names the currency\'s own item as its first step, and sold before means payable then');
-if (on) try {
+if (on) await (async () => { try {
   const { diffAcquisition } = drift;
   const base = {
     v: 3, read: { levels: true, code: true }, premiumRead: true, server: 'live', shapes: {}, offerColumns: {},
@@ -43535,7 +43539,7 @@ if (on) try {
   const cash = vendor(base, 'eeeeeeeeeeee^|ShopCurrency', { ShopCurrency: 'earned', NewCash: 'premium' });
   ok('gear priced in the stored record\'s premium currency is never a buy item, whatever this side calls it', buys(diffAcquisition(base, cash)).length === 0,
     said(diffAcquisition(base, cash)));
-} catch (e) { crashed(e); }
+} catch (e) { crashed(e); } })();
 
 // --- drift: the capture line reads evidence -------------------------------------
 // It used to read the fourth byte of the loader's .hl and conclude: on the
@@ -43744,7 +43748,7 @@ if (on) await (async () => { try {
 // the loader's last log said, and left the in-game half of the work list to be
 // found blocked by the first session. The line reads the export table now.
 group('drift: the capture line judges hlx-boot by what it exports, says where a parked one is, and keeps what an unfinished launch said');
-if (on) try {
+if (on) await (async () => { try {
   // A DLL with an export directory, as the PE format lays one out: a DOS header,
   // the PE signature, a COFF header, a PE32+ optional header with its data
   // directories, one section holding the directory and the names.
@@ -43876,7 +43880,7 @@ if (on) try {
       d?.file === copies[0] && (names ? JSON.stringify(d.missingStd) === JSON.stringify(want) && d.exports === names.length : d.unreadable === unreadable),
       JSON.stringify({ file: d?.file, missing: d?.missingStd, want }));
   }
-} catch (e) { crashed(e); }
+} catch (e) { crashed(e); } })();
 
 // --- drift: what ships, and the release gate -------------------------------------
 // model/ was in neither the zip nor the exe, so `acceptedBuild` answered null
@@ -44603,7 +44607,7 @@ if (on) await (async () => { try {
 // live build: a model accepted with --preview (owner default 3) is refused
 // before anything is written, on a bump and on `none` alike.
 group('release: a model accepted with --preview is never released, --unverified or not, and nothing is written');
-if (on) try {
+if (on) await (async () => { try {
   const { cpSync, statSync } = await import('node:fs');
   const repoRoot = fileURLToPath(new URL('..', import.meta.url));
   const src = readFileSync(join(repoRoot, 'tools', 'release.mjs'), 'utf8');
@@ -44660,7 +44664,7 @@ if (on) try {
   } finally {
     for (const p of made) rmSync(p, { recursive: true, force: true });
   }
-} catch (e) { crashed(e); }
+} catch (e) { crashed(e); } })();
 
 // --- release: --check speaks of the install without touching anything -----------
 // --check "runs nothing, writes nothing", and it located the install through
@@ -44670,7 +44674,7 @@ if (on) try {
 // that does not exist, and "accept the installed build first" on a preview,
 // whose acceptance the same gate never releases.
 group('release: --check finds the install with no side effect, and its advice follows what the install is');
-if (on) try {
+if (on) await (async () => { try {
   const { cpSync } = await import('node:fs');
   const repoRoot = fileURLToPath(new URL('..', import.meta.url));
   const dir = mkdtempSync(join(tmpdir(), 'bench-release-check-'));
@@ -44732,7 +44736,7 @@ if (on) try {
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }
-} catch (e) { crashed(e); }
+} catch (e) { crashed(e); } })();
 
 // --- which build, from which branch: what Steam says ------------------------------
 // A build is accepted, and a release cut, on the LIVE update - and the
@@ -44846,7 +44850,7 @@ function toolRun(tool, args, env = {}, nodeArgs = []) {
 }
 
 group('steam: which build is installed, from which branch, and whether it is the live one - read from the app manifest, appinfo.vdf (v28 and v29) and the content log');
-if (on) try {
+if (on) await (async () => { try {
   const steam = await import('../src/lib/steam.mjs');
   const dir = mkdtempSync(join(tmpdir(), 'bench-steam-'));
   const OWNER = '76561190000000001';
@@ -45019,7 +45023,7 @@ if (on) try {
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }
-} catch (e) { crashed(e); }
+} catch (e) { crashed(e); } })();
 
 // What a review of the Steam reader found: a public install Steam was still
 // switching, committing, validating or holding half downloaded read as live,
@@ -45028,7 +45032,7 @@ if (on) try {
 // says nothing; and an appinfo.vdf cut at an entry's end read as a file
 // without the app.
 group('steam: Steam still at work on a public install is unknown, a content log in a shape the reader does not know is said, and an app list that stops without its end marker is refused');
-if (on) try {
+if (on) await (async () => { try {
   const steam = await import('../src/lib/steam.mjs');
   const dir = mkdtempSync(join(tmpdir(), 'bench-steam-review-'));
   try {
@@ -45098,7 +45102,7 @@ if (on) try {
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }
-} catch (e) { crashed(e); }
+} catch (e) { crashed(e); } })();
 
 // tools/custody.mjs keeps a copy of a build before Steam replaces it. Two
 // more fixtures: a .pak small enough to write here (src/lib/pak.mjs's
@@ -45138,7 +45142,7 @@ function treeState(dir) {
 }
 
 group('tools/custody.mjs: the install copied into <buildid>_<date>_manifest-<manifest>/ with custody.json and without what is not the game\'s - refused where it would overwrite, copy an install Steam is not done with, or land in the install or a repository');
-if (on) try {
+if (on) await (async () => { try {
   const { isGameDir } = await import('../src/lib/game.mjs');
   const dir = mkdtempSync(join(tmpdir(), 'bench-custody-'));
   const sha = (p) => submitHash('sha256').update(readFileSync(p)).digest('hex');
@@ -45265,7 +45269,7 @@ if (on) try {
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }
-} catch (e) { crashed(e); }
+} catch (e) { crashed(e); } })();
 
 // What a review of custody's .partial folder found, and two paths that had
 // no test. A whole copy whose rename was refused for half a minute - Windows
@@ -45278,7 +45282,7 @@ if (on) try {
 // half a minute passes in three, whichever clock custody reads - and 6.75 s
 // in a second run, where it passes in five.
 group('tools/custody.mjs: a rename refused while a file is open is tried again, given up after half a minute and never made over a folder that appeared; a whole copy left as .partial is said to need only its name, and a copy that stopped at a file to be moved aside');
-if (on) try {
+if (on) await (async () => { try {
   const fsx = await import('node:fs');
   const { isGameDir } = await import('../src/lib/game.mjs');
   const dir = mkdtempSync(join(tmpdir(), 'bench-custody-partial-'));
@@ -45447,7 +45451,7 @@ if (on) try {
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }
-} catch (e) { crashed(e); }
+} catch (e) { crashed(e); } })();
 
 // What a second review of custody's .partial folder found: a folder whose
 // custody.json records a whole, checked copy, but a listed file of which is
@@ -45456,7 +45460,7 @@ if (on) try {
 // for what its record and its files show, and only a whole one is said to
 // need just its name.
 group('tools/custody.mjs: a .partial of the build being copied is said for what its custody.json and its files show - changed after its checks, failed one, or recorded for another folder or by another tool - and only a whole one is said to need just its name');
-if (on) try {
+if (on) await (async () => { try {
   const fsx = await import('node:fs');
   const dir = mkdtempSync(join(tmpdir(), 'bench-custody-said-'));
   try {
@@ -45517,7 +45521,7 @@ if (on) try {
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }
-} catch (e) { crashed(e); }
+} catch (e) { crashed(e); } })();
 
 // What a third review found: a whole, checked copy whose custody.json was
 // saved again with a byte-order mark - as PowerShell 5.1's Set-Content
@@ -45528,7 +45532,7 @@ if (on) try {
 // included, never finished; one that does not read as JSON otherwise cannot
 // be told.
 group('tools/custody.mjs: a .partial whose custody.json opens with a byte-order mark is read as it was written - whole, for its build and in a note for the next - and a record that does not read as JSON is taken for one cut short only when it is');
-if (on) try {
+if (on) await (async () => { try {
   const fsx = await import('node:fs');
   const dir = mkdtempSync(join(tmpdir(), 'bench-custody-bom-'));
   try {
@@ -45600,7 +45604,7 @@ if (on) try {
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }
-} catch (e) { crashed(e); }
+} catch (e) { crashed(e); } })();
 
 // What a fourth review found: a custody.json that is there but cannot be read
 // - another program holding it, as a virus scanner or a sync client can - had
@@ -45609,7 +45613,7 @@ if (on) try {
 // rename group: a file node preloads into custody's process makes reading a
 // .partial's custody.json throw EBUSY, and touches nothing else.
 group('tools/custody.mjs: a .partial whose custody.json is there but cannot be read is said to hold what cannot be told, to be moved aside - by the run of its build and in a note for the next - and is never said unfinished, nor to be removed');
-if (on) try {
+if (on) await (async () => { try {
   const fsx = await import('node:fs');
   const dir = mkdtempSync(join(tmpdir(), 'bench-custody-unreadable-'));
   try {
@@ -45654,7 +45658,7 @@ if (on) try {
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }
-} catch (e) { crashed(e); }
+} catch (e) { crashed(e); } })();
 
 // What the second review found when Steam moves the install on: a whole copy
 // of the build before, left as .partial - its rename refused for half a
@@ -45663,7 +45667,7 @@ if (on) try {
 // looks for it, and it may be the only one of a build Steam will not serve
 // again.
 group('tools/custody.mjs: a finished copy of another build left as .partial - whole, or changed after its checks - is named in a note by every run that reads --to, dry run and refusal included, and a half or failed one is not called whole');
-if (on) try {
+if (on) await (async () => { try {
   const fsx = await import('node:fs');
   const dir = mkdtempSync(join(tmpdir(), 'bench-custody-other-'));
   try {
@@ -45726,7 +45730,7 @@ if (on) try {
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }
-} catch (e) { crashed(e); }
+} catch (e) { crashed(e); } })();
 
 // What a third review found: Steam can queue the next build while the copy
 // is made - the case custody is for - and every file still be copied, read
@@ -45738,7 +45742,7 @@ if (on) try {
 // TargetBuildID when the copy is first read back, and touches no file of the
 // install.
 group('tools/custody.mjs: a copy kept from its name only because Steam queued an update during it is said to need only its name - by the run that made it, by the next run of its build and, once the install moves on, in a note - and a .partial of another build whose record cannot be told is noted too');
-if (on) try {
+if (on) await (async () => { try {
   const fsx = await import('node:fs');
   const dir = mkdtempSync(join(tmpdir(), 'bench-custody-queued-'));
   const sha = (p) => submitHash('sha256').update(readFileSync(p)).digest('hex');
@@ -45836,7 +45840,7 @@ if (on) try {
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }
-} catch (e) { crashed(e); }
+} catch (e) { crashed(e); } })();
 
 // What a fourth review found: a copy whose every file was copied, read back
 // against its hash and unchanged in the install, and which only src/cdb.mjs
@@ -45846,7 +45850,7 @@ if (on) try {
 // run named it. That check is of the bench's reader, not of the copy. Steam
 // queueing an update as well is planted as in the group above.
 group('tools/custody.mjs: a copy only src/cdb.mjs cannot load - Steam\'s state moving too, or not - is said to be kept and never deleted, by the run that made it, by the next run of its build and, once the install moves on, in a note, and is never told to take its name');
-if (on) try {
+if (on) await (async () => { try {
   const fsx = await import('node:fs');
   const { isGameDir } = await import('../src/lib/game.mjs');
   const dir = mkdtempSync(join(tmpdir(), 'bench-custody-unloaded-'));
@@ -45952,7 +45956,7 @@ if (on) try {
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }
-} catch (e) { crashed(e); }
+} catch (e) { crashed(e); } })();
 
 // What a third review found: a rename that meets a folder made meanwhile
 // leaves that folder beside a whole <name>.partial. A note told the .partial
@@ -45962,7 +45966,7 @@ if (on) try {
 // in the rename group: the first rename of the .partial makes the folder and
 // is refused.
 group('tools/custody.mjs: a whole .partial beside a folder that already has a name of its build is named with that folder, to look at both before renaming either - by the run of its own build, refused for that folder, and in a note for the next build - and never told to take the name');
-if (on) try {
+if (on) await (async () => { try {
   const fsx = await import('node:fs');
   const dir = mkdtempSync(join(tmpdir(), 'bench-custody-beside-'));
   try {
@@ -46022,7 +46026,7 @@ if (on) try {
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }
-} catch (e) { crashed(e); }
+} catch (e) { crashed(e); } })();
 
 // What a review of where custody may write found: a junction (or a link, or
 // a subst drive) spelled the install or a repository by another path; Steam's
@@ -46030,7 +46034,7 @@ if (on) try {
 // never refused; a child folder named "..x" read as outside its parent; and
 // a date the content log could not give was given without a word.
 group('tools/custody.mjs: a --to judged where it really is - through a junction into the install or a repository, in Steam\'s own folder, above a download_depot copy - is refused, and a date the content log cannot give says so');
-if (on) try {
+if (on) await (async () => { try {
   const fsx = await import('node:fs');
   const files = await import('../tools/lib/files.mjs');
   const dir = mkdtempSync(join(tmpdir(), 'bench-custody-where-'));
@@ -46075,14 +46079,14 @@ if (on) try {
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }
-} catch (e) { crashed(e); }
+} catch (e) { crashed(e); } })();
 
 // What a third review found: a --to that names a file passed the check that
 // it exists, and custody stopped on node's own error when it read the folder
 // - a stack trace, not a sentence. One under a file did the same when the
 // copy began, and its dry run said it would copy there.
 group('tools/custody.mjs: a --to that is a file, or lies under one, is refused with exit 2 and a sentence - run and dry run alike - and the file is left as it was');
-if (on) try {
+if (on) await (async () => { try {
   const dir = mkdtempSync(join(tmpdir(), 'bench-custody-file-'));
   try {
     const { game } = steamFixture(join(dir, 'Steam'));
@@ -46104,7 +46108,7 @@ if (on) try {
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }
-} catch (e) { crashed(e); }
+} catch (e) { crashed(e); } })();
 
 // What a fourth review found beside it: a --to that is a junction to a folder
 // since removed - a custody folder linked to a disk that is unplugged - or
@@ -46115,7 +46119,7 @@ if (on) try {
 // have; off Windows every path is on a root that is there, and that case is
 // not run.
 group('tools/custody.mjs: a --to that is, or lies under, a link to what is not there, or is on a drive that is not there, is refused with exit 2 and a sentence - run and dry run alike - and nothing is made; a link to a folder that is there is taken');
-if (on) try {
+if (on) await (async () => { try {
   const fsx = await import('node:fs');
   const { resolve } = await import('node:path');
   const dir = mkdtempSync(join(tmpdir(), 'bench-custody-link-'));
@@ -46161,7 +46165,7 @@ if (on) try {
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }
-} catch (e) { crashed(e); }
+} catch (e) { crashed(e); } })();
 
 // tools/lanes.mjs makes the working copies patch work is done in, and checks
 // a merged copy for conflict markers. The lanes groups make their own
@@ -46184,7 +46188,7 @@ function laneGit(cwd, ...args) {
 function laneTool(args, env = {}) { return toolRun('lanes.mjs', args, { ...env, ...laneConfig() }); }
 
 group('tools/lanes.mjs: clone copies the objects and the two machine-local files a copy needs, and markers finds every conflict line in what git tracks');
-if (on) try {
+if (on) await (async () => { try {
   const fsx = await import('node:fs');
   const dir = mkdtempSync(join(tmpdir(), 'bench-lanes-'));
   const git = laneGit;
@@ -46266,7 +46270,7 @@ if (on) try {
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }
-} catch (e) { crashed(e); }
+} catch (e) { crashed(e); } })();
 
 // What a review of the lanes groups found: only their own git was kept from
 // the machine's config, so a machine's post-checkout hook failed the tool's
@@ -46277,7 +46281,7 @@ if (on) try {
 // it signs every commit with a gpg that is not there, and it ignores every
 // .mjs. Set for this block only, and put back as it was.
 group('tools/lanes.mjs: no git the lanes groups start - their own, or the tool\'s clone, status and ls-files - reads the machine\'s global or system config: its hooks, signing and excludes file decide nothing');
-if (on) try {
+if (on) await (async () => { try {
   const dir = mkdtempSync(join(tmpdir(), 'bench-lanes-config-'));
   const was = { GIT_CONFIG_GLOBAL: process.env.GIT_CONFIG_GLOBAL, GIT_CONFIG_SYSTEM: process.env.GIT_CONFIG_SYSTEM };
   try {
@@ -46329,7 +46333,7 @@ if (on) try {
     }
     rmSync(dir, { recursive: true, force: true });
   }
-} catch (e) { crashed(e); }
+} catch (e) { crashed(e); } })();
 
 // What a fourth review found: kept from the machine's config files, the
 // lanes groups' git still read git's default global ignore and attributes
@@ -46342,7 +46346,7 @@ if (on) try {
 // files, so nothing names an ignore or attributes file; set for this block
 // only, and put back as it was.
 group('tools/lanes.mjs: no git the lanes groups start - their own, or the tool\'s clone, status and ls-files - reads git\'s default global ignore or attributes file, or the system attributes file: the machine\'s ignores and line endings decide nothing');
-if (on) try {
+if (on) await (async () => { try {
   const dir = mkdtempSync(join(tmpdir(), 'bench-lanes-xdg-'));
   const was = { XDG_CONFIG_HOME: process.env.XDG_CONFIG_HOME, GIT_CONFIG_GLOBAL: process.env.GIT_CONFIG_GLOBAL, GIT_CONFIG_SYSTEM: process.env.GIT_CONFIG_SYSTEM };
   try {
@@ -46402,7 +46406,7 @@ if (on) try {
     }
     rmSync(dir, { recursive: true, force: true });
   }
-} catch (e) { crashed(e); }
+} catch (e) { crashed(e); } })();
 
 // git clone does not carry its source's local config, and the identity a
 // repository commits under lives there: lanes cloned from a repository whose
@@ -46473,7 +46477,7 @@ if (on) await (async () => { try {
 // not ignore it (an embedded repository for `git add -A`), or inside a game
 // or a Steam folder; and its status call could write the source's index.
 group('tools/lanes.mjs: markers reads each path of an unresolved merge once, and the new files git would take in; clone refuses a folder a work tree does not ignore, an install or a steamapps folder, and never writes the source\'s index');
-if (on) try {
+if (on) await (async () => { try {
   const fsx = await import('node:fs');
   const dir = mkdtempSync(join(tmpdir(), 'bench-lanes-review-'));
   const git = laneGit;
@@ -46543,7 +46547,7 @@ if (on) try {
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }
-} catch (e) { crashed(e); }
+} catch (e) { crashed(e); } })();
 
 // --- reading the capture ---------------------------------------------------
 group('capture: the probe log');
@@ -48843,7 +48847,7 @@ if (on) await (async () => { try {
 // back to another build's rows on their own. --all, or a file named with
 // --capture, is read whole and labelled.
 group('capture: the timing audit and the hook coverage read only the rows recorded on the installed boot unless told otherwise, and refuse when there are none');
-if (on) try {
+if (on) await (async () => { try {
   const { bootFacts } = await import('../src/capture.mjs');
   const T0 = new Date('2026-11-20T16:02:51.000Z');
   const boot = { bytes: 1234, mtimeMs: T0.getTime() };
@@ -48951,7 +48955,7 @@ if (on) try {
     ok('the smoke gate runs each capture tool once more with --all beside the run that checks its refusal', list.status === 0 && refusing.length > 0
       && refusing.every((n) => names.includes(n.replace(/^(hook-coverage|timing-audit)-/, '$1-all-'))), `exit ${list.status}: ${refusing.join(', ')}`);
   }
-} catch (e) { crashed(e); }
+} catch (e) { crashed(e); } })();
 
 // --- whose figures the RATE entry quotes -----------------------------------------
 // The audit's RATE entry quoted the Rogue's rate against the 2026-10-13 rows
@@ -49087,7 +49091,7 @@ if (on) await (async () => { try {
 // private archive after a session, with their hashes and the Steam state -
 // the steamFixture install above, with captures written into it.
 group('tools/capture-archive.mjs: a session\'s captures copied into <date>_build-<buildid>/ with their sha256s and the Steam state, the install untouched, an unchanged file linked rather than copied again, never inside a repository');
-if (on) try {
+if (on) await (async () => { try {
   const fsx = await import('node:fs');
   const { basename } = await import('node:path');
   const dir = mkdtempSync(join(tmpdir(), 'bench-archive-'));
@@ -49177,7 +49181,7 @@ if (on) try {
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }
-} catch (e) { crashed(e); }
+} catch (e) { crashed(e); } })();
 
 // What a review of the capture archive found: a junction spelled the install
 // or a repository by another path; Steam's own folder was never refused; and
@@ -49185,7 +49189,7 @@ if (on) try {
 // out of its archive, and so point the archive's hard link at the install's
 // live log, which the game goes on appending to.
 group('tools/capture-archive.mjs: a --to through a junction into the install or a repository, or in Steam\'s own folder, is refused - and an earlier record\'s path that climbs out of its archive is never linked to');
-if (on) try {
+if (on) await (async () => { try {
   const fsx = await import('node:fs');
   const { relative, sep } = await import('node:path');
   const dir = mkdtempSync(join(tmpdir(), 'bench-archive-where-'));
@@ -49226,7 +49230,7 @@ if (on) try {
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }
-} catch (e) { crashed(e); }
+} catch (e) { crashed(e); } })();
 
 // --- what the importers carry ------------------------------------------------
 // A gear instance is more than its row: a weapon rolled a rarity, a piece may
@@ -62201,7 +62205,7 @@ if (on) await (async () => { try {
 // level-28 Warrior's talents whole. The block is still dropped whole when it
 // holds more than the level gives, with the budget's sentence.
 group('character sheet import: a character keeps the talent points its level gives, at the cap too, and one point past them drops the block with the budget\'s sentence');
-if (on) try {
+if (on) await (async () => { try {
   const engine = createEngine({ quiet: true });
   const { readSheet } = sheetLib;
   const T = engine.talents;
@@ -62228,7 +62232,7 @@ if (on) try {
       && new RegExp(`${walk.spent} talent points in \\d+ nodes`).test(run.stdout) && !/Dropped talents|talents block is dropped/.test(run.stdout + run.stderr),
       (run.stdout + run.stderr).split('\n').filter((x) => /talent/i.test(x)).join(' | '));
   } finally { rmSync(dir, { recursive: true, force: true }); }
-} catch (e) { crashed(e); }
+} catch (e) { crashed(e); } })();
 
 group('character sheet import: pins, the round trip, and the report');
 if (on) await (async () => { try {
@@ -67208,8 +67212,8 @@ if (on) await (async () => { try {
 // The rows are an excerpt of the owner's first v16 boot on the public branch,
 // Emsey's alone, cut at its session row as a boot copied out of the appended
 // log is: no column names above it. `sha` and the Steam build are the session
-// row's, so a test can name the loaded data's build or another.
-const PUBLIC_BOOT_SHA = '5133f32393ca94ba401e0396fc067eff5a6d2a63e16b66c5bf8658c75ab8fa3c';
+// row's, so a test can name the loaded data's build or another; the boot's own
+// hash, PUBLIC_BOOT_SHA, is set in the setup at the top of the file.
 function probeV16Rows({ sha = PUBLIC_BOOT_SHA, steam = '26297974', branch = 'public', probe = 16, gear = null } = {}) {
   const T = 1795958990991;
   const worn = gear ?? [
