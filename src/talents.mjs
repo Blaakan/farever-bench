@@ -890,8 +890,13 @@ export function buildTalentPlan(cdb, ctx, cat, combat, plan) {
     // end, was +5 to both masteries for the whole fight once the root was
     // held. It rides that status in the fight (engine.mjs, "A STATE THE HERO
     // ENTERS"), and is a companion here.
-    const companions = plan.companionsOf(skillId, rank);
-    const riding = new Set(companions.map((c) => c.status));
+    // (Said only where the allocation can put up what its play waits on: a
+    // companion laid from a step `needs` names - Divine Aura's Aura with no
+    // Ascendancy root held - never stands, and the node reads as nothing
+    // without that status, as the fight prices it.)
+    const allCompanions = plan.companionsOf(skillId, rank);
+    const riding = new Set(allCompanions.map((c) => c.status));
+    const companions = allCompanions.filter((c) => !deadSteps.has(c.stepId));
     const granted = [
       ...(s?.props?.subskills ?? []).map((x) => x.skill),
       ...(s?.steps ?? [])

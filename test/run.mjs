@@ -5682,38 +5682,64 @@ if (on) await (async () => { try {
 // offers such a sigil only with --include-all or a pin, says why for each one
 // it holds back, and a node whose effect waits on a status the allocation
 // cannot put up reads, and is priced, as nothing.
+// (Builds 26954612 and 27062809 shut no tree of any class. The class held is
+// the first whose sigils grant nodes of an open tree and of a shut one, off
+// the install; with none, the Priest, and what holds without a shut tree is
+// still held: nothing withheld, Divine Aura worth nothing outside its tree
+// and its +5 riding the state within it, the pin.)
 group('a sigil whose node sits in a tree the client shuts is withheld from the search with why, offered again by --include-all or a pin, and its node is worth what the allocation gives it');
 if (on) await (async () => { try {
   const engine = createEngine({ quiet: true });
   const T = engine.talents;
   const { cat } = engine;
   const cap = Math.floor(cdb.constant('MaxLevel'));
-  const cls = cat.classes.find((c) => c.unit === 'Priest');
-  const tree = T.treeFor('Priest');
-  // The Priest's sigils, by the tree of the node each grants, off the data.
-  const sigils = cdb.lines('item').filter((it) => it.type === 'AugmentDemonSigil')
-    .map((it) => ({ id: it.id, node: (it.skills ?? []).map((s) => s?.skill ?? s).find((s) => tree.byId.has(s)) }))
-    .filter((x) => x.node);
-  const behindGate = (node) => tree.trees[tree.byId.get(node).tree].gate.open !== true || T.gateOf(node).open !== true;
-  const shut = sigils.filter((x) => behindGate(x.node)), open = sigils.filter((x) => !behindGate(x.node));
-  ok(`premise: the Priest's sigils grant nodes of an open tree (${open.length}) and of a shut one (${shut.length})`,
-    open.length > 0 && shut.length > 0, sigils.map((x) => `${x.id}:${x.node}`).join(', '));
+  // Each class's sigils, by the tree of the node each grants, off the data.
+  const sigilsOf = (unit) => {
+    const tree = T.treeFor(unit);
+    if (!tree) return null;
+    const sigils = cdb.lines('item').filter((it) => it.type === 'AugmentDemonSigil')
+      .map((it) => ({ id: it.id, node: (it.skills ?? []).map((s) => s?.skill ?? s).find((s) => tree.byId.has(s)) }))
+      .filter((x) => x.node);
+    const behindGate = (node) => tree.trees[tree.byId.get(node).tree].gate.open !== true || T.gateOf(node).open !== true;
+    return { unit, tree, sigils, shut: sigils.filter((x) => behindGate(x.node)), open: sigils.filter((x) => !behindGate(x.node)) };
+  };
+  const classes = cat.classes.map((c) => sigilsOf(c.unit)).filter(Boolean);
+  const split = classes.find((x) => x.open.length && x.shut.length) ?? null;
+  const held = split ?? classes.find((x) => x.unit === 'Priest');
+  const { tree, sigils, shut, open } = held;
+  const cls = cat.classes.find((c) => c.unit === held.unit);
+  if (split) {
+    ok(`premise: the ${held.unit}'s sigils grant nodes of an open tree (${open.length}) and of a shut one (${shut.length})`,
+      open.length > 0 && shut.length > 0, sigils.map((x) => `${x.id}:${x.node}`).join(', '));
+  } else {
+    process.stdout.write(`  (no class's sigil grants a node of a tree this build shuts - ${classes.map((x) => `${x.unit} ${x.sigils.length} open`).join(', ')}: `
+      + 'what is withheld, and the sentence why, is held on a build that shuts one; here nothing may be withheld)\n');
+    ok(`premise: every sigil of every class grants a node of an open tree, the ${held.unit}'s ${open.length} among them`,
+      classes.every((x) => !x.shut.length) && open.length > 0 && open.length === sigils.length, sigils.map((x) => `${x.id}:${x.node}`).join(', '));
+  }
 
   // 1. Divine Aura's script plays the step that carries its buff only on a
-  //    status that only its own tree applies. Inside the walk - which cannot
-  //    open that tree - it gives nothing and says what it waits on; with the
-  //    tree's root held it gives the buff's +5 to both masteries. The fight
-  //    prices it the same way.
+  //    status that only its own tree applies. Held with no point of that tree
+  //    but itself - the walk, where the tree is shut and the walk cannot
+  //    open it - it gives nothing and says what it waits on; with the tree's
+  //    root held its +5 to both masteries rides the state the root enters.
+  //    The fight prices it the same way. (Read whether its tree is shut or
+  //    not: the sigil that grants it is withheld only where it is.)
   const aura = 'Priest_Talent_DivineAura';
-  const auraSigil = shut.find((x) => x.node === aura)?.id ?? null;
-  ok('premise: a sigil grants Divine Aura, a node of a shut tree', !!auraSigil, JSON.stringify(shut));
+  const priest = classes.find((x) => x.unit === 'Priest');
+  const auraSigil = priest?.sigils.find((x) => x.node === aura)?.id ?? null;
+  const auraShut = !!priest?.shut.some((x) => x.node === aura);
+  ok(`premise: a sigil grants Divine Aura, a node of ${auraShut ? 'a shut' : 'an open'} tree`, !!auraSigil, JSON.stringify(priest?.sigils ?? null));
   if (auraSigil) {
+    const ptree = priest.tree;
     const walk = T.suggest('Priest', { level: cap }).ranks;
-    const root = tree.trees[tree.byId.get(aura).tree].root;
-    const without = T.readableValue(aura, 1, { have: new Set([...Object.keys(walk), aura]) });
-    const withRoot = T.readableValue(aura, 1, { have: new Set([...Object.keys(walk), aura, root]) });
+    const own = ptree.byId.get(aura).tree;
+    const root = ptree.trees[own].root;
+    const outside = Object.keys(walk).filter((n) => ptree.byId.get(n)?.tree !== own);
+    const without = T.readableValue(aura, 1, { have: new Set([...outside, aura]) });
+    const withRoot = T.readableValue(aura, 1, { have: new Set([...outside, aura, root]) });
     const waits = without.needs?.[0]?.needs ?? null;
-    ok('Divine Aura in the walk gives nothing, and names the status it waits on - one only its tree applies',
+    ok(`Divine Aura held with no other point of its tree (the walk${auraShut ? ', its tree shut' : ' without them'}) gives nothing, and names the status it waits on - one only its tree applies`,
       !without.readable && !without.affixes.length && !without.granted.length && !!waits
         && without.kind === `nothing without ${without.needs[0].needsName}` && T.treeNamed('Priest', aura).includes(waits),
       JSON.stringify({ kind: without.kind, needs: without.needs, named: T.treeNamed('Priest', aura) }));
@@ -5743,7 +5769,7 @@ if (on) await (async () => { try {
     const e2 = createEngine({ quiet: true });
     const row = e2.cdb.byId('skill').get(aura);
     const stepId = (row.steps ?? []).find((st) => st.props?.status?.ref)?.id;
-    const openRoot = tree.trees.find((t) => t.gate.open === true)?.root;
+    const openRoot = ptree.trees.find((t, i) => t.gate.open === true && i !== own)?.root;
     const other = openRoot ? e2.plan.statusesOf(openRoot, { rank: 1, talents: new Set([openRoot]) }).all.find((x) => x !== waits) : null;
     ok('premise: Divine Aura plays its buff from a step, and the open tree\'s root puts a status up', !!stepId && !!other && !!waits, `${stepId} ${openRoot} ${other}`);
     if (stepId && other && waits) {
@@ -5792,10 +5818,10 @@ if (on) await (async () => { try {
   // 2. The search, at the cap, every combat slot pinned: a main hand and a
   //    head piece with a DemonSigil socket, the socket left to it.
   const head = cat.candidates('Slot_Head', { aptitude: cls.aptitude, charLevel: cap }).find((c) => cat.socketsFor(c.item).includes('AugmentDemonSigil'));
-  ok('premise: a head piece the Priest can wear hosts a DemonSigil socket', !!head);
+  ok(`premise: a head piece the ${held.unit} can wear hosts a DemonSigil socket`, !!head);
   const key = 'Slot_Head/AugmentDemonSigil';
   const search = (extra = {}, seedSigil = null) => {
-    const l = emptyLoadout(cat, 'Priest', cap);
+    const l = emptyLoadout(cat, held.unit, cap);
     const w = cat.candidates('Slot_Weapon1', { aptitude: cls.aptitude, charLevel: cap })[0];
     l.gear.Slot_Weapon1 = { item: w.item.id, rarity: w.rarity, stars: 3, level: cap };
     l.gear.Slot_Head = { item: head.item.id, rarity: head.rarity, stars: cat.maxStars(head.item, head.rarity), level: cap };
@@ -5818,7 +5844,8 @@ if (on) await (async () => { try {
       return own.open !== true ? (own.open === false ? `whose own release gate this build shuts \\(props\\.talent\\.feature ${esc(own.status)}\\)` : 'whose own release gate is not judged')
         : t.gate.open === false ? `whose root this build shuts \\(props\\.talent\\.feature ${esc(t.gate.status)}\\)` : 'whose root\'s release gate is not judged';
     };
-    ok(`...withholds the ${shut.length} whose node sits in a shut tree, one sentence each: the node, its tree, the gate, that the grant is the server's, and what offers it`,
+    ok(shut.length ? `...withholds the ${shut.length} whose node sits in a shut tree, one sentence each: the node, its tree, the gate, that the grant is the server's, and what offers it`
+      : '...withholds none: no sigil\'s node sits in a shut tree on this build',
       shut.every((x) => new RegExp(`withheld: it grants ${esc(tree.byId.get(x.node).name)}, a node of the ${esc(tree.trees[tree.byId.get(x.node).tree].name)} tree, ${gateWords(x)}`).test(said(x))
         && /Whether the server honours that grant is not in the client/.test(said(x)) && /--include-all, or a pin of the socket, offers it$/.test(said(x)))
         && plain.sigils.withheld.length === shut.length,
@@ -5834,22 +5861,30 @@ if (on) await (async () => { try {
     ok('with --include-all the withheld sigils are offered again, and nothing is withheld',
       [all, all2].every((r) => sigils.every((x) => r.sigils.offered.includes(x.id)) && r.sigils.withheld.length === 0),
       JSON.stringify([all.sigils, all2.sigils].map((s) => ({ offered: s.offered.length, withheld: s.withheld.length }))));
-    if (auraSigil) {
+    // (The sigil pinned: Divine Aura's on the Priest, else the held class's
+    // first withheld one.)
+    const pin = held.unit === 'Priest' && auraSigil ? { id: auraSigil, node: aura } : shut[0] ?? null;
+    if (pin) {
       // A pin of the socket holds a withheld sigil, and its node is granted
       // and priced as what the allocation gives it; a seed that only wears one
       // in a socket the search fills does not keep it.
-      const pinned = search({ pinnedAug: new Set([key]) }, auraSigil);
+      const pinned = search({ pinnedAug: new Set([key]) }, pin.id);
       const minus = { ...(pinned.loadout.talents ?? {}) };
-      delete minus[aura];
+      delete minus[pin.node];
       const bare = engine.evaluate({ ...pinned.loadout, talents: minus }, { target: engine.combat.foe('boss', cap), rank: 3 }).sheet;
-      ok('a pin of the socket holds the sigil, and its node is granted - priced as nothing without what its tree puts up',
-        pinned.loadout.augments[key] === auraSigil && pinned.talentAlloc?.granted?.includes(aura) && minus !== pinned.loadout.talents
-          && ['PhysicalMastery', 'MagicMastery'].every((a) => (pinned.evaluation.sheet.get(a) ?? 0) === (bare.get(a) ?? 0)),
+      const masteries = pin.node === aura ? ['PhysicalMastery', 'MagicMastery'] : [];
+      ok(`a pin of the socket holds the sigil, and its node is granted${masteries.length ? ' - priced as nothing on the sheet: its +5 rides the state in the fight' : ''}`,
+        pinned.loadout.augments[key] === pin.id && pinned.talentAlloc?.granted?.includes(pin.node) && minus !== pinned.loadout.talents
+          && masteries.every((a) => (pinned.evaluation.sheet.get(a) ?? 0) === (bare.get(a) ?? 0)),
         `${pinned.loadout.augments[key]}: ${JSON.stringify(pinned.talentAlloc?.granted)}; `
-          + ['PhysicalMastery', 'MagicMastery'].map((a) => `${a} ${pinned.evaluation.sheet.get(a)} vs ${bare.get(a)} without it`).join(', '));
-      const seeded = search({}, auraSigil);
-      ok('a seed that wears a withheld sigil in a socket the search fills does not keep it',
-        seeded.loadout.augments[key] !== auraSigil && !seeded.talentAlloc?.granted?.includes(aura), `${seeded.loadout.augments[key]}`);
+          + masteries.map((a) => `${a} ${pinned.evaluation.sheet.get(a)} vs ${bare.get(a)} without it`).join(', '));
+      if (shut.some((x) => x.id === pin.id)) {
+        const seeded = search({}, pin.id);
+        ok('a seed that wears a withheld sigil in a socket the search fills does not keep it',
+          seeded.loadout.augments[key] !== pin.id && !seeded.talentAlloc?.granted?.includes(pin.node), `${seeded.loadout.augments[key]}`);
+      } else {
+        process.stdout.write(`  (${pin.id} is not withheld on this build: that a seed does not keep a withheld sigil is held on a build that shuts its tree)\n`);
+      }
     }
   }
 } catch (e) { crashed(e); } })();
@@ -6676,7 +6711,8 @@ if (on) await (async () => { try {
 
 // A STEP PLAYED ON EACH PLAY OF ANOTHER IS COUNTED BY THE LOOPS AROUND BOTH,
 // IN ANY SPELLING. Mad bombing (MChuck_MadBombing) plays its Area in a loop of
-// round(vars.var1) and its onHit an Explosion on each Area that hits; the
+// round(vars.var1) and an Explosion on each Area (from onHit as it hits up to
+// build 26954612, from onAreaElapsed as it ends on build 27062809); the
 // mortars Frigid Frostball starts (Book_Frozenground_Combo_Mortars) play a
 // Mortar in a loop of Math.round(vars.var1) from their own onStart. The count
 // was looked for in the 260 characters above the site, in one spelling: the
@@ -6700,8 +6736,15 @@ if (on) await (async () => { try {
   const base = createEngine({ quiet: true });
   const AREA = /for\s*\(\s*(\w+)\s+in\s+0\s*\.\.\.\s*round\s*\(\s*vars\.(\w+)\s*\)\s*\)/;
   const mb = base.cdb.byId('skill').get(MB)?.script ?? '';
-  ok('premise: Mad bombing plays its Area in a loop of round(vars.X), and an Explosion on each Area that hits',
-    AREA.test(mb) && /stepId\s*==\s*Steps\.Area\b[\s\S]*?playStep\s*\(\s*Steps\.Explosion\b/.test(mb), mb);
+  // (Up to build 26954612 its onHit played the Explosion on each Area that
+  // hits; on build 27062809 onHit removes the Area that hits and the
+  // Explosion is played from onAreaElapsed alone - raised once for each area
+  // of the row's that ends, run out or removed. One an Area either way.)
+  const onHitPlays = /function\s+onHit\s*\([^)]*\)\s*\{[\s\S]*?stepId\s*==\s*Steps\.Area\b[^}]*playStep\s*\(\s*Steps\.Explosion\b/.test(mb);
+  const onEndPlays = /function\s+onAreaElapsed\s*\(\s*\w+[^)]*\)\s*\{\s*playStep\s*\(\s*Steps\.Explosion\b/.test(mb);
+  const via = onHitPlays ? 'each Area that hits (onHit)' : onEndPlays ? 'each Area as it ends (onAreaElapsed)' : null;
+  ok(`premise: Mad bombing plays its Area in a loop of round(vars.X), and an Explosion on ${via ?? 'each Area - by no hook read here'}`,
+    AREA.test(mb) && !!via, mb);
   const areas = Math.round(base.combat.profile(MB, 1).vars[AREA.exec(mb)?.[2]]);
   const spellings = {
     'as shipped': null,
@@ -21744,8 +21787,20 @@ if (on) await (async () => { try {
     const seeds = [0x9e3779b9, 1, 2, 3].map((seed) => run({ count: 1, giveBackFights: 64, seed }));
     const mean = seeds.reduce((s, t) => s + t.dps, 0) / seeds.length;
     const gap = (x) => `${((x / rolled.dps - 1) * 100).toFixed(2)}%`;
-    ok('(the Warrior\'s give-back: Wild Whirlwind, evenly spaced more than 4% off 1,000 rolled fights)',
-      JSON.stringify(seeds[0].giveBack?.rolled) === '["GS_Nova_Skill1"]' && Math.abs(credit.dps / rolled.dps - 1) > 0.04, `${gap(credit.dps)} ${JSON.stringify(seeds[0].giveBack?.rolled)}`);
+    // (Evenly spaced was 8% off when the build was chosen. Since an area's
+    // wait before it hits a target again is read as the data writes it
+    // (b15bf3f, 2026-11-27), Wild Whirlwind lands fewer instances a cast and
+    // hands back less: evenly spaced reads 2.5% off on build 26790459, 1.9%
+    // on 26954612 and 3.4% on 27062809, this build and today's code. The
+    // 4% is held where the install still gives it, and said where it does not;
+    // evenly spaced is held off the rolled fights by more than the 1% the
+    // timelines are held to, and further than their mean, everywhere.)
+    const off = Math.abs(credit.dps / rolled.dps - 1);
+    ok('(the Warrior\'s give-back is Wild Whirlwind\'s, and evenly spaced it is further off 1,000 rolled fights than the 1% the timelines are held to, and than their mean)',
+      JSON.stringify(seeds[0].giveBack?.rolled) === '["GS_Nova_Skill1"]' && off > 0.01 && Math.abs(mean / rolled.dps - 1) < off,
+      `${gap(credit.dps)} evenly spaced, ${gap(mean)} the timelines; ${JSON.stringify(seeds[0].giveBack?.rolled)}`);
+    if (off > 0.04) ok('(...and more than 4% off, as when the build was chosen)', true, gap(credit.dps));
+    else process.stdout.write(`  (evenly spaced reads ${gap(credit.dps)} off the rolled fights on this build, under the 4% the example was chosen at: Wild Whirlwind hands back less since its area waits its own time before it hits the boss again)\n`);
     ok('four seeds of 64 timelines read within 1% of the rolled fights', Math.abs(mean / rolled.dps - 1) < 0.01,
       `${gap(mean)} (${seeds.map((t) => gap(t.dps)).join(', ')}; rolled ${rolled.dps.toFixed(1)})`);
     ok('...and the error one of them reports is under 1%', seeds.every((t) => t.giveBack?.se / t.dps < 0.01 && t.giveBack?.se > 0),
@@ -21909,8 +21964,9 @@ if (on) await (async () => { try {
   const { GIVE_BACK_FIGHTS } = await import('../src/sim.mjs');
   const { SEARCH_GIVE_BACK_FIGHTS, SETTLE_STEP } = await import('../src/optimize.mjs');
   ok('(the search prices a candidate over fewer timelines than the engine plays)', SEARCH_GIVE_BACK_FIGHTS < GIVE_BACK_FIGHTS, `${SEARCH_GIVE_BACK_FIGHTS} / ${GIVE_BACK_FIGHTS}`);
-  const eng = createEngine({ quiet: true, assume: { fps: 60 }, fight: { seconds: 200, lookahead: 8 } });
-  const target = eng.combat.foe('boss', 28);
+  const engOf = (seed) => createEngine({ quiet: true, assume: { fps: 60 }, fight: { seconds: 200, lookahead: 8, ...(seed == null ? {} : { seed }) } });
+  let eng = engOf(null);
+  let target = eng.combat.foe('boss', 28);
   const ALL = ['Warrior_Charge', 'Warrior_IgnorePain', 'Warrior_SurgingForce', 'Warrior_Berserk', 'Warrior_BattleShout'];
   const make = (bar) => {
     const l = emptyLoadout(eng.cat, 'Warrior', 28);
@@ -21939,6 +21995,37 @@ if (on) await (async () => { try {
     });
   };
   const left = (r) => ALL.find((id) => !r.loadout.skills['class/ClassSkill'].includes(id));
+  // Each fill priced over K timelines of the fight's die, and the one left out
+  // by the best.
+  const price = (bar, giveBackFights) => eng.evaluate(make(bar), { target, rank: 3, goal: 'dps', giveBackFights }).throughput.dps;
+  const fills = ALL.map((out) => ALL.filter((id) => id !== out));
+  const bestAt = (K) => {
+    const xs = fills.map((bar) => price(bar, K));
+    return ALL[xs.indexOf(Math.max(...xs))];
+  };
+  // THE DIE the case is played on, read off the install: the engine's own
+  // seed where its own count alone leaves out another skill than the
+  // engine's count does - finding 37's case - else the first of 1..64 that
+  // does. (Since the Warrior's Rage is read as her rows earn it (f9604e1,
+  // 2026-11-29) the fills stand further apart: on builds 26954612 and
+  // 27062809 the engine's seed picks the engine's fill at 8 timelines too,
+  // and seed 20 of 27062809 does not.)
+  const fullBest = bestAt(GIVE_BACK_FIGHTS);
+  let seed = null;
+  if (bestAt(SEARCH_GIVE_BACK_FIGHTS) === fullBest) {
+    for (let s = 1; s <= 64 && seed == null; s++) {
+      eng = engOf(s);
+      target = eng.combat.foe('boss', 28);
+      const quickBest = bestAt(SEARCH_GIVE_BACK_FIGHTS);
+      if (quickBest !== fullBest && quickBest !== bestAt(GIVE_BACK_FIGHTS)) seed = s;
+    }
+    if (seed == null) {
+      eng = engOf(null);
+      target = eng.combat.foe('boss', 28);
+      process.stdout.write(`  (no seed of 1..64 makes ${SEARCH_GIVE_BACK_FIGHTS} timelines alone leave out another skill than the engine's count, ${fullBest}: `
+        + 'the fills stand too far apart on this build for its own count to mistake them, so the search keeping the bar is held on the engine\'s seed with nothing to overturn)\n');
+    }
+  }
   const quick = search(SEARCH_GIVE_BACK_FIGHTS), every = search(GIVE_BACK_FIGHTS);
   ok('the search prices its candidates over its own count, and settles over the engine\'s what that cannot tell apart',
     quick.timelines?.search === SEARCH_GIVE_BACK_FIGHTS && quick.timelines?.full === GIVE_BACK_FIGHTS && quick.timelines.settled > 0, JSON.stringify(quick.timelines));
@@ -21972,14 +22059,12 @@ if (on) await (async () => { try {
   }
   // ...where its own count alone would not have: priced over it, fill by
   // fill, the best is another.
-  const price = (bar, giveBackFights) => eng.evaluate(make(bar), { target, rank: 3, goal: 'dps', giveBackFights }).throughput.dps;
-  const fills = ALL.map((out) => ALL.filter((id) => id !== out));
-  const bestAt = (K) => {
-    const xs = fills.map((bar) => price(bar, K));
-    return ALL[xs.indexOf(Math.max(...xs))];
-  };
-  ok(`(over ${SEARCH_GIVE_BACK_FIGHTS} timelines alone the best fill leaves out another skill)`, bestAt(SEARCH_GIVE_BACK_FIGHTS) !== left(every),
-    `${bestAt(SEARCH_GIVE_BACK_FIGHTS)} / ${left(every)}`);
+  const alone = bestAt(SEARCH_GIVE_BACK_FIGHTS);
+  if (seed != null || alone !== left(every)) {
+    ok(`(over ${SEARCH_GIVE_BACK_FIGHTS} timelines alone the best fill leaves out another skill${seed != null ? `, on seed ${seed}` : ''})`, alone !== left(every),
+      `${alone} / ${left(every)}`);
+  }
+
 } catch (e) { crashed(e); } })();
 
 // --- ...and named on the fight line, with an engine or without ---------------
@@ -48165,10 +48250,15 @@ if (on) await (async () => { try {
     simSrc.includes('if (fedShards.has(s)) continue;') && simSrc.includes('if (f.stacks > 0) for (const s of fedShards) if (s.b.bank === f.status) s.value = Math.min(s.b.cap, f.stacks);')
       && (readFileSync(fileURLToPath(new URL('../bin/bench.mjs', import.meta.url)), 'utf8').match(/ev: r\.event\.slice\(7\), \.\.\.\(r\.stacks != null \? \{ stacks: r\.stacks \} : \{\}\) \}\)/g) ?? []).length === 2);
   const src = readFileSync(fileURLToPath(new URL('../bin/bench.mjs', import.meta.url)), 'utf8');
+  // (Every fight a replayed window is played as - the options that carry its
+  // chain's feeds - carries its status rows beside them, whatever options
+  // stand after: the foe's reach joined them on 2026-11-30.)
+  const replayed = [...src.matchAll(/\{ rank, mix, target: verifyTarget, [^\n]*\bchainFeeds, useFeeds\b[^\n]*/g)].map((m) => m[0]);
   ok('verify reads the hero\'s own status rows for a replayed window and for a window of many instances, and hands them to the fight',
     (src.match(/r\.target === character && r\.skill && \(r\.event === 'status_on' \|\| r\.event === 'status_refresh' \|\| r\.event === 'status_off'\)/g) ?? []).length === 1
       && src.includes("if (r.target === character && (r.event === 'status_on' || r.event === 'status_refresh' || r.event === 'status_off')) (wfFeeds ??= []).push(")
-      && /chainFeeds, useFeeds, statusFeeds, holdChain/.test(src) && /foeSwaps: wf\.swaps, statusFeeds: wfFeeds,/.test(src));
+      && replayed.length > 0 && replayed.every((c) => /\bchainFeeds, useFeeds, statusFeeds\b/.test(c)) && /foeSwaps: wf\.swaps, statusFeeds: wfFeeds,/.test(src),
+    `${replayed.filter((c) => /\bchainFeeds, useFeeds, statusFeeds\b/.test(c)).length} of ${replayed.length} replayed fights hand the rows over`);
 } catch (e) { crashed(e); } })();
 
 // A MISSING row the model leaves out on purpose - Toxic Miasmas explodes when
@@ -48352,7 +48442,7 @@ if (on) await (async () => { try {
 
 group('a replay presses the key two skills share for whichever the slot holds, and waits half a second for it rather than refuse it');
 if (on) await (async () => { try {
-  const { replaySchedule, HAND_GRACE } = await import('../src/verify.mjs');
+  const { replaySchedule, HAND_GRACE, READY_GRACE } = await import('../src/verify.mjs');
   const actives = [{ prof: { id: 'T' } }, { prof: { id: 'S' }, recast: { of: 'T', after: 'parent' } }, { prof: { id: 'X' } }];
   const ask = (id, { ready, held, due }) => {
     const s = replaySchedule([{ t: 1, id }]);
@@ -48365,7 +48455,12 @@ if (on) await (async () => { try {
   ok('a press whose slot comes back inside the grace waits for it, refused nowhere', wait.i === -1 && wait.tally.notReady === 0, JSON.stringify(wait.tally));
   const late = ask('S', { ready: [], held: true, due: HAND_GRACE + 0.1 });
   ok('...and one further off is refused as before', late.i === -1 && late.tally.notReady === 1, JSON.stringify(late.tally));
-  ok('a key no status shares is refused as before', ask('X', { ready: [], held: false, due: 0.1 }).tally.notReady === 1);
+  // (Its own cooldown back past a frame's grace and inside the hand's: a
+  // press a frame early waits on any key since 2026-11-30 - READY_GRACE, its
+  // own group - and this one is the hand's, which no other key takes.)
+  const unshared = (READY_GRACE + HAND_GRACE) / 2;
+  ok(`a key no status shares is refused as before, its cooldown back in ${unshared}s`, READY_GRACE < HAND_GRACE
+    && ask('X', { ready: [], held: false, due: unshared }).tally.notReady === 1, JSON.stringify(ask('X', { ready: [], held: false, due: unshared }).tally));
   near('the grace is the replay\'s tolerance, half a second', HAND_GRACE, 0.5);
 } catch (e) { crashed(e); } })();
 

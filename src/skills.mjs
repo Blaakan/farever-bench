@@ -2041,12 +2041,19 @@ const hookAt = (body, index) => [...body.slice(0, index).matchAll(/function\s+(\
 //   magnitude  anything else: an amount the script worked out, which the
 //              status row then carries only a placeholder for (`text` is
 //              what it wrote, for the refusal's sentence)
+// The argument ends at the next comma of its own level: addStatus takes a
+// fourth and a fifth, the skill the status is laid for and its source
+// (script.SkillScript.addStatus@38985 on build 27062809: `(unit, kind, ?count,
+// ?skill, ?source)`, ops 9-16 defaulting the last two), and Power-driven
+// Current lays its Storm Mark with `addStatus(hit.target, Mark, 1, hit.skill)`
+// - a count of one, not the computed `1, hit.skill` it was read as.
 function thirdArgOf(body, from, call, vars = null) {
   let depth = 0, i = from;
   for (; i < body.length; i++) {
     const ch = body[i];
-    if (ch === '(') depth++;
-    else if (ch === ')') { if (depth === 0) break; depth--; }
+    if (ch === '(' || ch === '[' || ch === '{') depth++;
+    else if (ch === ')' || ch === ']' || ch === '}') { if (depth === 0) break; depth--; }
+    else if (ch === ',' && depth === 0) break;
   }
   const text = body.slice(from, i).trim();
   if (/^\d+(?:\.\d+)?$/.test(text)) {
@@ -10724,8 +10731,9 @@ export function buildSkillPlan(cdb, ctx, cat, combat, { classSkillSlots = CLASS_
   // same reading that separates Bonethrow's per-skill pool from Hemorrhage's
   // owner-global `onInflictDamage` - so they schedule against the host's own
   // rate. `onAreaElapsed` is the same thing on a delay: the cast drops an area
-  // and the area's own timer runs out, which is a delayed detonation and one
-  // fire per cast. Staff_Censer_Skill2 is that shape and nothing else -
+  // and the area ends, which is a delayed detonation and one fire per area
+  // the cast lays (`areasEnded` in scriptedRiders). Staff_Censer_Skill2 is
+  // that shape with one area and nothing else -
   // `onAreaElapsed(a, ctx) { playStep(Steps.Explosion, null, a.position); }`,
   // no guard at all - and refusing it cost the Mage its best weapon.
   //
@@ -10918,10 +10926,48 @@ export function buildSkillPlan(cdb, ctx, cat, combat, { classSkillSlots = CLASS_
     // each hit of Projectiles (Daggers_Demondash_Skill2.onHit@46599 ops
     // 0-30); counted with the loop as well, every fang of a press rolled it
     // once for each fang - nine rolls a press of three.
+    // ...and a site in onAreaElapsed is played once for each AREA of the row
+    // that ends (`areasEnded`): SkillArea.doRemove@48354 (build 27062809)
+    // runs endArea@48352 on the server, whose closure fn@48351 hands the
+    // area and the units it held to the script's proto81, onAreaElapsed -
+    // whether the area ran its time out or was removed early, as by a
+    // script's `hit.area.remove()` (st.BaseState.remove@4524 op 10, proto7 =
+    // doRemove). Mad bombing moved its Explosion there on build 27062809: its
+    // onHit removes the Area that hits, and each of the 15 Areas a cast lays
+    // explodes once as it ends, where on build 26954612 onHit played it too.
+    // Read as one fire per cast, the Explosion was priced at one.
     // Returns `{ count, said }` (`said`: the clauses the rule's sentence
     // carries) or `{ unread }`, how often it is played in words that name
     // the loop as written or the sites - a count this reader does not read
     // is never taken as one.
+    //
+    // HOW MANY AREAS OF THE ROW END, a cast: those its area steps lay in the
+    // world (`combat.areaInstantiated`, AreaStep.init's rule - an area step
+    // that is not one hits where it is played and leaves nothing to end, as
+    // the Explosion Staff_Censer_Skill2 and Mad bombing play from this very
+    // hook), or only the step the hook's guard names (`<area>.stepKind ==
+    // Steps.<id>`). A step the cast plays lays one; a step only a script
+    // plays lays as many as the loops around its one play site run.
+    const areasEnded = (at, vars) => {
+      const head = [...body.slice(0, at).matchAll(/function\s+onAreaElapsed\s*\(\s*(\w+)/g)].pop();
+      const guard = head ? enclosingBlock(body.slice(head.index, at)) : '';
+      const named = head ? new RegExp(`\\b${head[1]}\\s*\\.\\s*stepKind\\s*==\\s*Steps\\.(\\w+)`).exec(guard)?.[1] ?? null : null;
+      const laid = (s?.steps ?? []).filter((st) => (named ? st.id === named : true) && combat.areaInstantiated(skillId, st));
+      if (!laid.length) return { unread: `once on each area of its own that ends, and ${named ? `${named} lays none` : 'no step of the row lays one'}` };
+      let count = 0;
+      const by = [];
+      for (const st of laid) {
+        const nm = st.id ?? 'unnamed area';
+        if (stepOnNames[st.on ?? -1] !== 'Code') { count += 1; by.push(`one ${nm} the cast lays`); continue; }
+        const sites = st.id ? [...body.matchAll(new RegExp(`\\bplayStep\\s*\\(\\s*Steps\\.${st.id}\\b`, 'g'))] : [];
+        if (sites.length !== 1) return { unread: `once on each ${nm} that ends, which its script plays at ${sites.length} places` };
+        const lp = loopsAround(body, sites[0].index, vars);
+        if (lp.unread) return { unread: `once on each ${nm} that ends, as often as \`${lp.unread}\` runs` };
+        count += lp.count;
+        by.push(`${lp.count} ${nm}${lp.by.length ? ` (${lp.by.join(' x ')})` : ''}`);
+      }
+      return { count, said: count > 1 ? [`once on each area of its own that ends (${count} a cast: ${by.join(' + ')})`] : [] };
+    };
     const castPlays = (at, ownStep, inFan) => {
       const vars = prof.vars ?? s?.vars;
       let count = 1;
@@ -10932,6 +10978,12 @@ export function buildSkillPlan(cdb, ctx, cat, combat, { classSkillSlots = CLASS_
         const own = loopsAround(body, at, vars);
         if (own.unread) return { unread: `as often as \`${own.unread}\` runs` };
         if (own.count > 1) { count *= own.count; said.push(`${own.count} times over (${own.by.join(' x ')}, the loop it is played in)`); }
+      }
+      if (hookAt(body, at) === 'onAreaElapsed') {
+        const ended = areasEnded(at, vars);
+        if (ended.unread) return { unread: ended.unread };
+        count *= ended.count;
+        said.push(...ended.said);
       }
       if (!ownStep) return { count, said };
       const sites = [...body.matchAll(new RegExp(`\\bplayStep\\s*\\(\\s*Steps\\.${ownStep}\\b`, 'g'))];
@@ -13858,7 +13910,38 @@ export function buildSkillPlan(cdb, ctx, cat, combat, { classSkillSlots = CLASS_
         const whoRe = who.replace(/\./g, '\\.');
         const partyLoop = new RegExp(`for\\s*\\(\\s*${whoRe}\\s+in\\s+getPartyHeroes\\w*\\s*\\(\\s*(?:owner|ownerHero)\\s*[,)]`).test(guard)
           && !new RegExp(`\\b${whoRe}\\s*!=\\s*owner\\b|\\bowner\\s*!=\\s*${whoRe}(?![\\w.])`).test(guard);
-        const elsewhere = !partyLoop && /Unit\.Summon_|targetUnit\.kind|isAlly|onPlayerAllies|getPartyHeroes/.test(guard);
+        // A test of who a unit is sends the status to somebody else only where
+        // it says the unit is an ally or a summon. NEGATED, an ally test says
+        // the opposite - the unit is a foe - and is left out: Power-driven
+        // Current lays its Storm Mark on `hit.target` and banks its own
+        // Lightning Speed on `owner` inside `if (hit.isWeaponSkill &&
+        // !isAlly(hit.target))`, and Hoarfrost lays Biting Cold, its debuff,
+        // under `if (!isAlly(hit.target))` (builds 26790459 to 27062809). Read
+        // as ally tests, the mark and the stack went to "an ally or a summon,
+        // not you", and Biting Cold to whoever of your side the area hits.
+        // (Blanked to its own length, so a position in it is one in the guard.)
+        const unitTests = guard.replace(/!\s*(?:[\w.]+\s*\.\s*)?isAlly\s*\([^()]*\)/g, (x) => ' '.repeat(x.length));
+        const thirdParty = /Unit\.Summon_|targetUnit\.kind|isAlly|onPlayerAllies|getPartyHeroes/.exec(unitTests);
+        // ...and a status handed to the OWNER is the owner's whatever unit the
+        // guard tested: the test says when the call runs, not who gets the
+        // status. Where that test asks for an ally, a summon or a unit of a
+        // kind it names, the call waits on a hit this fight of one hero and
+        // one foe does not settle, and the status is refused as the condition
+        // it is - not filed as landing on an ally.
+        if (thirdParty && !partyLoop && SELF_TARGETS.has(who)) {
+          const ifs = [...guard.matchAll(/\bif\s*\(/g)].map((im) => {
+            let d = 1, k = im.index + im[0].length;
+            for (; k < guard.length && d > 0; k++) d += guard[k] === '(' ? 1 : guard[k] === ')' ? -1 : 0;
+            return { from: im.index + im[0].length, to: k - 1 };
+          });
+          const cond = ifs.find((c) => c.from <= thirdParty.index && thirdParty.index < c.to);
+          const test = (cond ? guard.slice(cond.from, cond.to) : thirdParty[0]).replace(/\s+/g, ' ').trim();
+          refusedByHelper.push({ status: resolved,
+            why: `its script hands it to you only behind \`${test}\`, a test of the unit a hit landed on - an ally, a summon `
+              + 'or a kind it names - that this fight, you and one foe, does not settle' });
+          continue;
+        }
+        const elsewhere = !partyLoop && !!thirdParty;
         const fnAt = hookAt(live, m.index);
         // `<s>.owner`, where <s> is the STATUS a status hook was handed, is
         // whoever wears that status - not an ally, not a summon. Atrophic
@@ -14290,8 +14373,9 @@ export function buildSkillPlan(cdb, ctx, cat, combat, { classSkillSlots = CLASS_
         // in the area - but the sentence must not say it never reaches you.
         // Only for that spelling - the recipient tested as `isAlly(...)` and
         // nothing narrower: a status a row hands to its summons through a
-        // step is no more the caster's for the area admitting her.
-        const onCaster = new RegExp('isAlly\\s*\\(\\s*(\\w+)\\.target\\s*\\)\\s*\\)\\s*\\{?\\s*addStatus\\s*\\(\\s*\\1\\.target\\s*,\\s*(?:Skill\\.)?'
+        // step is no more the caster's for the area admitting her. (Not
+        // `!isAlly(...)`: that one is a foe's, Hoarfrost's Biting Cold.)
+        const onCaster = new RegExp('(?<!!\\s*)isAlly\\s*\\(\\s*(\\w+)\\.target\\s*\\)\\s*\\)\\s*\\{?\\s*addStatus\\s*\\(\\s*\\1\\.target\\s*,\\s*(?:Skill\\.)?'
           + statusId + '\\b').test(liveScript(skills.get(skillId)?.script ?? ''))
           && !!landsOnCaster(skillId, null, rank, runes);
         // Filed by what the refusal IS, and that is WHERE THE SCRIPT SENDS IT
