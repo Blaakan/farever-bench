@@ -8719,6 +8719,12 @@ export function buildCombat(cdb, ctx, assume = {}) {
     // profile's `knockBack` / `knockNoForce` are built with, for the audit's
     // census of the rows that author none.
     knockForce,
+    // Whether a step of a row lays an area in the world (a SkillArea, which
+    // ends and raises onAreaElapsed) - AreaStep.init's rule, `areaInstantiated`.
+    areaInstantiated: (skillId, step) => {
+      const s = skills.get(skillId);
+      return !!s && !!step && areaInstantiated(s, step, stepTypeNames[step.type ?? -1] ?? '');
+    },
     // The frame every occupancy carries (see `frameCost`): the rate it was
     // priced at and the seconds a cast pays for it.
     clock: { fps, framesPerCast: FRAMES_PER_CAST, frameCost, holdFloor: HOLD_FLOOR },

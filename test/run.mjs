@@ -6672,7 +6672,8 @@ if (on) await (async () => { try {
 
 // A STEP PLAYED ON EACH PLAY OF ANOTHER IS COUNTED BY THE LOOPS AROUND BOTH,
 // IN ANY SPELLING. Mad bombing (MChuck_MadBombing) plays its Area in a loop of
-// round(vars.var1) and its onHit an Explosion on each Area that hits; the
+// round(vars.var1) and an Explosion on each Area (from onHit as it hits up to
+// build 26954612, from onAreaElapsed as it ends on build 27062809); the
 // mortars Frigid Frostball starts (Book_Frozenground_Combo_Mortars) play a
 // Mortar in a loop of Math.round(vars.var1) from their own onStart. The count
 // was looked for in the 260 characters above the site, in one spelling: the
@@ -6696,8 +6697,15 @@ if (on) await (async () => { try {
   const base = createEngine({ quiet: true });
   const AREA = /for\s*\(\s*(\w+)\s+in\s+0\s*\.\.\.\s*round\s*\(\s*vars\.(\w+)\s*\)\s*\)/;
   const mb = base.cdb.byId('skill').get(MB)?.script ?? '';
-  ok('premise: Mad bombing plays its Area in a loop of round(vars.X), and an Explosion on each Area that hits',
-    AREA.test(mb) && /stepId\s*==\s*Steps\.Area\b[\s\S]*?playStep\s*\(\s*Steps\.Explosion\b/.test(mb), mb);
+  // (Up to build 26954612 its onHit played the Explosion on each Area that
+  // hits; on build 27062809 onHit removes the Area that hits and the
+  // Explosion is played from onAreaElapsed alone - raised once for each area
+  // of the row's that ends, run out or removed. One an Area either way.)
+  const onHitPlays = /function\s+onHit\s*\([^)]*\)\s*\{[\s\S]*?stepId\s*==\s*Steps\.Area\b[^}]*playStep\s*\(\s*Steps\.Explosion\b/.test(mb);
+  const onEndPlays = /function\s+onAreaElapsed\s*\(\s*\w+[^)]*\)\s*\{\s*playStep\s*\(\s*Steps\.Explosion\b/.test(mb);
+  const via = onHitPlays ? 'each Area that hits (onHit)' : onEndPlays ? 'each Area as it ends (onAreaElapsed)' : null;
+  ok(`premise: Mad bombing plays its Area in a loop of round(vars.X), and an Explosion on ${via ?? 'each Area - by no hook read here'}`,
+    AREA.test(mb) && !!via, mb);
   const areas = Math.round(base.combat.profile(MB, 1).vars[AREA.exec(mb)?.[2]]);
   const spellings = {
     'as shipped': null,

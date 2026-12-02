@@ -10731,8 +10731,9 @@ export function buildSkillPlan(cdb, ctx, cat, combat, { classSkillSlots = CLASS_
   // same reading that separates Bonethrow's per-skill pool from Hemorrhage's
   // owner-global `onInflictDamage` - so they schedule against the host's own
   // rate. `onAreaElapsed` is the same thing on a delay: the cast drops an area
-  // and the area's own timer runs out, which is a delayed detonation and one
-  // fire per cast. Staff_Censer_Skill2 is that shape and nothing else -
+  // and the area ends, which is a delayed detonation and one fire per area
+  // the cast lays (`areasEnded` in scriptedRiders). Staff_Censer_Skill2 is
+  // that shape with one area and nothing else -
   // `onAreaElapsed(a, ctx) { playStep(Steps.Explosion, null, a.position); }`,
   // no guard at all - and refusing it cost the Mage its best weapon.
   //
@@ -10925,10 +10926,48 @@ export function buildSkillPlan(cdb, ctx, cat, combat, { classSkillSlots = CLASS_
     // each hit of Projectiles (Daggers_Demondash_Skill2.onHit@46599 ops
     // 0-30); counted with the loop as well, every fang of a press rolled it
     // once for each fang - nine rolls a press of three.
+    // ...and a site in onAreaElapsed is played once for each AREA of the row
+    // that ends (`areasEnded`): SkillArea.doRemove@48354 (build 27062809)
+    // runs endArea@48352 on the server, whose closure fn@48351 hands the
+    // area and the units it held to the script's proto81, onAreaElapsed -
+    // whether the area ran its time out or was removed early, as by a
+    // script's `hit.area.remove()` (st.BaseState.remove@4524 op 10, proto7 =
+    // doRemove). Mad bombing moved its Explosion there on build 27062809: its
+    // onHit removes the Area that hits, and each of the 15 Areas a cast lays
+    // explodes once as it ends, where on build 26954612 onHit played it too.
+    // Read as one fire per cast, the Explosion was priced at one.
     // Returns `{ count, said }` (`said`: the clauses the rule's sentence
     // carries) or `{ unread }`, how often it is played in words that name
     // the loop as written or the sites - a count this reader does not read
     // is never taken as one.
+    //
+    // HOW MANY AREAS OF THE ROW END, a cast: those its area steps lay in the
+    // world (`combat.areaInstantiated`, AreaStep.init's rule - an area step
+    // that is not one hits where it is played and leaves nothing to end, as
+    // the Explosion Staff_Censer_Skill2 and Mad bombing play from this very
+    // hook), or only the step the hook's guard names (`<area>.stepKind ==
+    // Steps.<id>`). A step the cast plays lays one; a step only a script
+    // plays lays as many as the loops around its one play site run.
+    const areasEnded = (at, vars) => {
+      const head = [...body.slice(0, at).matchAll(/function\s+onAreaElapsed\s*\(\s*(\w+)/g)].pop();
+      const guard = head ? enclosingBlock(body.slice(head.index, at)) : '';
+      const named = head ? new RegExp(`\\b${head[1]}\\s*\\.\\s*stepKind\\s*==\\s*Steps\\.(\\w+)`).exec(guard)?.[1] ?? null : null;
+      const laid = (s?.steps ?? []).filter((st) => (named ? st.id === named : true) && combat.areaInstantiated(skillId, st));
+      if (!laid.length) return { unread: `once on each area of its own that ends, and ${named ? `${named} lays none` : 'no step of the row lays one'}` };
+      let count = 0;
+      const by = [];
+      for (const st of laid) {
+        const nm = st.id ?? 'unnamed area';
+        if (stepOnNames[st.on ?? -1] !== 'Code') { count += 1; by.push(`one ${nm} the cast lays`); continue; }
+        const sites = st.id ? [...body.matchAll(new RegExp(`\\bplayStep\\s*\\(\\s*Steps\\.${st.id}\\b`, 'g'))] : [];
+        if (sites.length !== 1) return { unread: `once on each ${nm} that ends, which its script plays at ${sites.length} places` };
+        const lp = loopsAround(body, sites[0].index, vars);
+        if (lp.unread) return { unread: `once on each ${nm} that ends, as often as \`${lp.unread}\` runs` };
+        count += lp.count;
+        by.push(`${lp.count} ${nm}${lp.by.length ? ` (${lp.by.join(' x ')})` : ''}`);
+      }
+      return { count, said: count > 1 ? [`once on each area of its own that ends (${count} a cast: ${by.join(' + ')})`] : [] };
+    };
     const castPlays = (at, ownStep, inFan) => {
       const vars = prof.vars ?? s?.vars;
       let count = 1;
@@ -10939,6 +10978,12 @@ export function buildSkillPlan(cdb, ctx, cat, combat, { classSkillSlots = CLASS_
         const own = loopsAround(body, at, vars);
         if (own.unread) return { unread: `as often as \`${own.unread}\` runs` };
         if (own.count > 1) { count *= own.count; said.push(`${own.count} times over (${own.by.join(' x ')}, the loop it is played in)`); }
+      }
+      if (hookAt(body, at) === 'onAreaElapsed') {
+        const ended = areasEnded(at, vars);
+        if (ended.unread) return { unread: ended.unread };
+        count *= ended.count;
+        said.push(...ended.said);
       }
       if (!ownStep) return { count, said };
       const sites = [...body.matchAll(new RegExp(`\\bplayStep\\s*\\(\\s*Steps\\.${ownStep}\\b`, 'g'))];
