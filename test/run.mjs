@@ -31171,7 +31171,14 @@ if (on) await (async () => { try {
 // to be left, not written over; a file cut short is not called another
 // run's; a folder the ranking cannot be written in stops the sweep before it
 // starts; and a pair whose file cannot be written is ranked, marked and said.
-// Two sweeps compute: one pair at 20 s, two at 5 s.
+// Two sweeps compute: one pair at 20 s, two at 5 s, each over one timeline of
+// a give-back and with no talent points to spend. A full search's cost grows
+// with the build: its talent points and tree (16 points over 22 nodes on
+// build 26297974, 26 over 44 on 26954612 and 27062809) and the 8 timelines it
+// prices a candidate over, settled over 64 and 512 - one pair at the level
+// cap ran past the 600 s a sweep is given here on 26297974 and 27062809,
+// while what is checked is the record and the resume, which no search depth
+// moves.
 group('bench layouts: a pair file that cannot stand for this run\'s answer is computed again and written over - another run\'s only where its record says so - or, when its pair cannot be computed, left and said so; one that cannot be written is ranked, marked and said, exit 1; this run\'s resumes; and the default folder is named by the run, so another build\'s is never written over');
 if (on) await (async () => { try {
   const { statSync } = await import('node:fs');
@@ -31202,8 +31209,9 @@ if (on) await (async () => { try {
     // --top is bench weapons' flag: layouts does not read it, the table does
     // not place it, and given here it stands for a flag added to the bench
     // later, which the record must keep as typed.
+    const cheap = ['--give-back-fights', '1', '--talent-points', '0'];
     const sweep = ['layouts', '--class', 'Warrior', '--main', only(W1), '--arsenal', only(W2), '--restarts', '1', '--lookahead', '0', '--fight', '20', '--show', '0',
-      '--top', '5'];
+      ...cheap, '--top', '5'];
     const pair = `${W1}__${W2}.json`;
     const readJson = (p) => (existsSync(p) ? JSON.parse(readFileSync(p, 'utf8')) : null);
     mkdirSync(join(dir, 'out'));
@@ -31328,7 +31336,7 @@ if (on) await (async () => { try {
     mkdirSync(join(dir, 'held', heldPair), { recursive: true });
     writeFileSync(join(dir, 'held', cutPair), readFileSync(join(dir, home, pair), 'utf8').slice(0, 300));
     const held = bench('layouts', '--class', 'Warrior', '--main', only(W1), '--arsenal', `^(?:${only(W2).slice(1, -1)}|${only(W3).slice(1, -1)})$`,
-      '--restarts', '1', '--lookahead', '0', '--fight', '5', '--show', '0', '--out', 'held', '--json', 'held.json');
+      '--restarts', '1', '--lookahead', '0', '--fight', '5', '--show', '0', ...cheap, '--out', 'held', '--json', 'held.json');
     const heldIndex = readJson(join(dir, 'held', 'index.json'));
     const heldJson = readJson(join(dir, 'held.json'));
     const heldRe = heldPair.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
