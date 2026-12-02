@@ -2715,7 +2715,7 @@ const commands = {
       tickSource: s.engine.opts.assume.tickSource,
       fps: s.engine.opts.assume.fps,
       stars: s.stars, rank: s.rank, level: s.level, mix: s.mix, rarityRoll: s.rarityRoll,
-      fight: s.fight.seconds, fights: s.fight.count, targets: s.fight.targets, targetHealth: s.fight.targetHealth, lookahead: s.fight.lookahead,
+      fight: s.fight.seconds, fights: s.fight.count, giveBackFights: s.fight.giveBackFights, targets: s.fight.targets, targetHealth: s.fight.targetHealth, lookahead: s.fight.lookahead,
       ...(s.profile ? { profile: s.profile, profileValues: s.profileValues } : {}),
       pinned: {
         gear: [...pins.pinnedGear], augments: [...pins.pinnedAug], skills: [...pins.pinnedSkills],
@@ -2776,7 +2776,7 @@ const commands = {
       tickSource: s.engine.opts.assume.tickSource,
       fps: s.engine.opts.assume.fps,
       stars: s.stars, rank: s.rank, level: s.level, mix: s.mix, rarityRoll: s.rarityRoll,
-      fight: s.fight.seconds, fights: s.fight.count, targets: s.fight.targets, targetHealth: s.fight.targetHealth, lookahead: s.fight.lookahead,
+      fight: s.fight.seconds, fights: s.fight.count, giveBackFights: s.fight.giveBackFights, targets: s.fight.targets, targetHealth: s.fight.targetHealth, lookahead: s.fight.lookahead,
       baseScore,
       rows: rows.map(({ item, evaluation, ...rest }) => ({
         item: item.id, name: item.name ?? null, authoredRarity: item.rarity ?? null, faction: item.faction ?? null,
