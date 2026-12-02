@@ -2041,12 +2041,19 @@ const hookAt = (body, index) => [...body.slice(0, index).matchAll(/function\s+(\
 //   magnitude  anything else: an amount the script worked out, which the
 //              status row then carries only a placeholder for (`text` is
 //              what it wrote, for the refusal's sentence)
+// The argument ends at the next comma of its own level: addStatus takes a
+// fourth and a fifth, the skill the status is laid for and its source
+// (script.SkillScript.addStatus@38985 on build 27062809: `(unit, kind, ?count,
+// ?skill, ?source)`, ops 9-16 defaulting the last two), and Power-driven
+// Current lays its Storm Mark with `addStatus(hit.target, Mark, 1, hit.skill)`
+// - a count of one, not the computed `1, hit.skill` it was read as.
 function thirdArgOf(body, from, call, vars = null) {
   let depth = 0, i = from;
   for (; i < body.length; i++) {
     const ch = body[i];
-    if (ch === '(') depth++;
-    else if (ch === ')') { if (depth === 0) break; depth--; }
+    if (ch === '(' || ch === '[' || ch === '{') depth++;
+    else if (ch === ')' || ch === ']' || ch === '}') { if (depth === 0) break; depth--; }
+    else if (ch === ',' && depth === 0) break;
   }
   const text = body.slice(from, i).trim();
   if (/^\d+(?:\.\d+)?$/.test(text)) {
@@ -13858,7 +13865,38 @@ export function buildSkillPlan(cdb, ctx, cat, combat, { classSkillSlots = CLASS_
         const whoRe = who.replace(/\./g, '\\.');
         const partyLoop = new RegExp(`for\\s*\\(\\s*${whoRe}\\s+in\\s+getPartyHeroes\\w*\\s*\\(\\s*(?:owner|ownerHero)\\s*[,)]`).test(guard)
           && !new RegExp(`\\b${whoRe}\\s*!=\\s*owner\\b|\\bowner\\s*!=\\s*${whoRe}(?![\\w.])`).test(guard);
-        const elsewhere = !partyLoop && /Unit\.Summon_|targetUnit\.kind|isAlly|onPlayerAllies|getPartyHeroes/.test(guard);
+        // A test of who a unit is sends the status to somebody else only where
+        // it says the unit is an ally or a summon. NEGATED, an ally test says
+        // the opposite - the unit is a foe - and is left out: Power-driven
+        // Current lays its Storm Mark on `hit.target` and banks its own
+        // Lightning Speed on `owner` inside `if (hit.isWeaponSkill &&
+        // !isAlly(hit.target))`, and Hoarfrost lays Biting Cold, its debuff,
+        // under `if (!isAlly(hit.target))` (builds 26790459 to 27062809). Read
+        // as ally tests, the mark and the stack went to "an ally or a summon,
+        // not you", and Biting Cold to whoever of your side the area hits.
+        // (Blanked to its own length, so a position in it is one in the guard.)
+        const unitTests = guard.replace(/!\s*(?:[\w.]+\s*\.\s*)?isAlly\s*\([^()]*\)/g, (x) => ' '.repeat(x.length));
+        const thirdParty = /Unit\.Summon_|targetUnit\.kind|isAlly|onPlayerAllies|getPartyHeroes/.exec(unitTests);
+        // ...and a status handed to the OWNER is the owner's whatever unit the
+        // guard tested: the test says when the call runs, not who gets the
+        // status. Where that test asks for an ally, a summon or a unit of a
+        // kind it names, the call waits on a hit this fight of one hero and
+        // one foe does not settle, and the status is refused as the condition
+        // it is - not filed as landing on an ally.
+        if (thirdParty && !partyLoop && SELF_TARGETS.has(who)) {
+          const ifs = [...guard.matchAll(/\bif\s*\(/g)].map((im) => {
+            let d = 1, k = im.index + im[0].length;
+            for (; k < guard.length && d > 0; k++) d += guard[k] === '(' ? 1 : guard[k] === ')' ? -1 : 0;
+            return { from: im.index + im[0].length, to: k - 1 };
+          });
+          const cond = ifs.find((c) => c.from <= thirdParty.index && thirdParty.index < c.to);
+          const test = (cond ? guard.slice(cond.from, cond.to) : thirdParty[0]).replace(/\s+/g, ' ').trim();
+          refusedByHelper.push({ status: resolved,
+            why: `its script hands it to you only behind \`${test}\`, a test of the unit a hit landed on - an ally, a summon `
+              + 'or a kind it names - that this fight, you and one foe, does not settle' });
+          continue;
+        }
+        const elsewhere = !partyLoop && !!thirdParty;
         const fnAt = hookAt(live, m.index);
         // `<s>.owner`, where <s> is the STATUS a status hook was handed, is
         // whoever wears that status - not an ally, not a summon. Atrophic
@@ -14290,8 +14328,9 @@ export function buildSkillPlan(cdb, ctx, cat, combat, { classSkillSlots = CLASS_
         // in the area - but the sentence must not say it never reaches you.
         // Only for that spelling - the recipient tested as `isAlly(...)` and
         // nothing narrower: a status a row hands to its summons through a
-        // step is no more the caster's for the area admitting her.
-        const onCaster = new RegExp('isAlly\\s*\\(\\s*(\\w+)\\.target\\s*\\)\\s*\\)\\s*\\{?\\s*addStatus\\s*\\(\\s*\\1\\.target\\s*,\\s*(?:Skill\\.)?'
+        // step is no more the caster's for the area admitting her. (Not
+        // `!isAlly(...)`: that one is a foe's, Hoarfrost's Biting Cold.)
+        const onCaster = new RegExp('(?<!!\\s*)isAlly\\s*\\(\\s*(\\w+)\\.target\\s*\\)\\s*\\)\\s*\\{?\\s*addStatus\\s*\\(\\s*\\1\\.target\\s*,\\s*(?:Skill\\.)?'
           + statusId + '\\b').test(liveScript(skills.get(skillId)?.script ?? ''))
           && !!landsOnCaster(skillId, null, rank, runes);
         // Filed by what the refusal IS, and that is WHERE THE SCRIPT SENDS IT
