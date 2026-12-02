@@ -42,7 +42,9 @@ data's, read as they are. Every rule its code changed is read off that
 build's own code, so the live build prices as it did. Every function the
 bench cites that the preview changed or added is re-read, on the record, so
 the day it goes live `bench update` owes no re-read before it accepts it.
-None of it is measured yet: no fight has been logged on that build.
+None of it is measured yet: no fight has been logged on that build. The
+whole test suite passes on it, in one unbroken run, and that pass is on the
+record (`model/suite-pass.json`).
 
 ### Changed
 
@@ -2033,6 +2035,22 @@ None of it is measured yet: no fight has been logged on that build.
   zero-width and tag characters, the word joiner, the soft hyphen) and
   separator character of a file name or a manifest's text as `?`; it let
   the format characters other than the direction marks through.
+- **A status a script hands its owner goes to the owner, whatever unit its
+  guard tests, and a negated ally test is a foe's.** `!isAlly(hit.target)`
+  read as "to an ally". Power-driven Current's Storm Mark now lands on the
+  target and its Lightning Speed on the Mage. Hoarfrost's Biting Cold now
+  lands on the foe. `addStatus`'s third argument is read as its count.
+- **A step played from `onAreaElapsed` is played once for each area that
+  ends**, whether it runs out or is removed. On 27062809 Mad bombing, a
+  skill of Munster Chuck, explodes once for each of the 15 areas a cast
+  lays; it was counted once a cast.
+- `bench rotation --json` writes its file again: two calls named a skill
+  wrongly, and it exited before writing.
+- `sheet --json` and `rank --json` record `giveBackFights` beside the fights,
+  so a saved build plays its timelines again.
+- A talent sheet that holds Divine Aura without Ascendancy, its root, says
+  the node gives nothing without Ascendant Crusader, as the fight prices
+  it. It said +5 to both masteries while Ascendancy stands.
 
 ### Known issues
 
