@@ -4043,7 +4043,7 @@ const commands = {
     console.log(f.table(['  #', 'SKILL', 'WHEN', 'PER CAST', 'EVERY'],
       best.apl.entries.map((e, i) => {
         const line = finalEv.throughput.lines.find((l) => l.id === e.skill);
-        return [`  ${i + 1}`, ruleName(e.skill),
+        return [`  ${i + 1}`, skillName(e.skill),
           condLabel(e.cond, skillName) || f.dim('always'),
           line ? (line.perCast.damage + line.perCast.heal + line.perCast.shield).toFixed(1) : f.dim('-'),
           line ? line.interval.toFixed(2) + 's' : f.dim('never')];
@@ -4179,7 +4179,7 @@ const commands = {
         + f.dim(`  - a fresh search at each corner, kit held fixed, ${fights} fights in `
           + `${((Date.now() - t1) / 1000).toFixed(1)}s`));
       const sig = (apl) => apl.entries
-        .map((e) => ruleName(e.skill) + (e.cond.kind === 'always' ? '' : `[${condLabel(e.cond, skillName)}]`))
+        .map((e) => skillName(e.skill) + (e.cond.kind === 'always' ? '' : `[${condLabel(e.cond, skillName)}]`))
         .join(' > ');
       console.log(f.table(['  CORNER', 'DERIVED', 'SEARCHED', 'GAIN', 'THE ROTATION IT WANTS'],
         corners.map((p) => {
