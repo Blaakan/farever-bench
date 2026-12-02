@@ -8577,7 +8577,7 @@ export function buildCombat(cdb, ctx, assume = {}) {
            'the timelines roll each of those applications now, not on the credit). NOT CHANGED: a credit ' +
            'that started at one half would hand out the nearest count instead of the floor, and would move ' +
            'every rolled line of every class a little; --fights <n> rolls them for real.' },
-    { severity: 'assumption', what: `a cooldown handed back at a chance is rolled over ${GIVE_BACK_FIGHTS} timelines of the one fight (--give-back-fights), not handed out evenly spaced - evenly spaced read the default Mage 2.9% over what rolled fights land, the Warrior 7.7%; the mean of the timelines is itself an estimate, at the default 512 to about 0.13% on the Warrior, whose timelines scatter most (one standard deviation)`,
+    { severity: 'assumption', what: `a cooldown handed back at a chance is rolled over ${GIVE_BACK_FIGHTS} timelines of the one fight (--give-back-fights), not handed out evenly spaced - evenly spaced read the default Mage 2.9% over what rolled fights land and the Warrior 7.7% when first measured, and the Warrior 3.4% on build 27062809 once an area waits per target before it hits again; the mean of the timelines is itself an estimate, at the default 512 to about 0.13% on the Warrior, whose timelines scatter most (one standard deviation)`,
       why: 'THE RULE: a cooldown a talent, a weapon or a status hands back at a chance is a roll the game ' +
            'makes at every event, each one its own - script.ScriptBase.checkProba@6819 is ' +
            '`Math.random() < chance` (ops 0-1); Nimble Fingers rolls it on every swing and finisher ' +
