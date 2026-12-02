@@ -27768,14 +27768,46 @@ if (on) try {
       ok('bench shops warns that the level files were not read, with the reason, and that what they hold is not in the record',
         shops.status === 0 && String(shops.stdout).split('\n').some((l) => l.includes(`${readOdd.why} - what that store holds is not in this record`)),
         `exit ${shops.status}: ${String(shops.stdout).split('\n').filter((l) => /container|MERCHANTS/.test(l)).join(' | ')} ${String(shops.stderr).slice(-300)}`);
-      const report = join(dir, 'update.json');
-      const update = bench('update', '--game', odd, '--json', report);
-      const said = String(update.stdout).split('\n');
-      const listed = existsSync(report) ? (JSON.parse(readFileSync(report, 'utf8')).work ?? []).filter((w) => w.kind === 'acquisition-levels-unread') : [];
-      ok('bench update says it on its acquisition line, and its work list holds the model item',
-        update.status === 0 && said.some((l) => (/^ {4}! /.test(l) || /^ {2}acquisition /.test(l)) && l.includes(`this build's level files could not be read (${readOdd.why})`))
-          && listed.length === 1 && listed[0].needs === 'model',
-        `exit ${update.status}: ${said.filter((l) => /level files could not/.test(l)).join(' | ').slice(0, 400)} ${JSON.stringify(listed)} ${String(update.stderr).slice(-300)}`);
+      // bench update against a stored side that holds no record of how items
+      // are obtained nor of its level files - the first update after the
+      // records existed, where nothing else routes the unread files. The
+      // committed fingerprint records both from the --accept of build 26297974
+      // on, so the command runs in a sandbox holding src/ and bin/ and the
+      // committed fingerprint with those two records taken out.
+      const repoRoot = fileURLToPath(new URL('..', import.meta.url));
+      const committedFp = existsSync(join(repoRoot, 'model', 'fingerprint.json')) ? JSON.parse(readFileSync(join(repoRoot, 'model', 'fingerprint.json'), 'utf8')) : null;
+      ok('premise: a committed fingerprint, whose records of how items are obtained and of the level files a sandbox can take out', !!committedFp);
+      if (committedFp) {
+        const { cpSync } = await import('node:fs');
+        const sandbox = join(dir, 'repo');
+        for (const d of ['src', 'bin', 'package.json']) cpSync(join(repoRoot, d), join(sandbox, d), { recursive: true });
+        mkdirSync(join(sandbox, 'model'), { recursive: true });
+        writeFileSync(join(sandbox, 'model', 'fingerprint.json'), JSON.stringify({ ...committedFp, acquisition: undefined, prefabs: undefined }, null, 1) + '\n');
+        const report = join(dir, 'update.json');
+        const update = spawnSync(process.execPath, [join(sandbox, 'bin', 'bench.mjs'), 'update', '--game', odd, '--json', report],
+          { cwd: dir, encoding: 'utf8', maxBuffer: 1 << 26, env: { ...process.env, NO_COLOR: '1', FAREVER_BENCH_UPLOAD_LINK: 'none' }, timeout: 300_000 });
+        const said = String(update.stdout).split('\n');
+        const listed = existsSync(report) ? (JSON.parse(readFileSync(report, 'utf8')).work ?? []).filter((w) => w.kind === 'acquisition-levels-unread') : [];
+        ok('bench update says it on its acquisition line, and its work list holds the model item',
+          update.status === 0 && said.some((l) => (/^ {4}! /.test(l) || /^ {2}acquisition /.test(l)) && l.includes(`this build's level files could not be read (${readOdd.why})`))
+            && listed.length === 1 && listed[0].needs === 'model',
+          `exit ${update.status}: ${said.filter((l) => /level files could not/.test(l)).join(' | ').slice(0, 400)} ${JSON.stringify(listed)} ${String(update.stderr).slice(-300)}`);
+        // Against a stored side whose level files were read - the committed
+        // fingerprint, where it records them - the level files' own record
+        // routes the unread files as model work, and the acquisition item is
+        // not listed beside it (the unit check above).
+        if (committedFp.prefabs?.read === true) {
+          const report2 = join(dir, 'update-committed.json');
+          const again = bench('update', '--game', odd, '--json', report2);
+          const work = existsSync(report2) ? (JSON.parse(readFileSync(report2, 'utf8')).work ?? []) : [];
+          const own = work.filter((w) => w.kind === 'prefabs-unread');
+          ok('...and against the committed fingerprint, whose level files were read, its work list holds the level files\' own model item, with the reason, and not the acquisition one beside it',
+            again.status === 0 && own.length === 1 && own[0].needs === 'model' && own[0].why.includes(readOdd.why) && !work.some((w) => w.kind === 'acquisition-levels-unread'),
+            `exit ${again.status}: ${JSON.stringify(work.filter((w) => /unread/.test(w.kind))).slice(0, 500)} ${String(again.stderr).slice(-300)}`);
+        } else {
+          console.log('  (the committed fingerprint records no level files it read, so no update runs against it here: the sandbox above is that case)');
+        }
+      }
     } finally {
       rmSync(dir, { recursive: true, force: true });
     }
@@ -43161,19 +43193,30 @@ if (on) try {
     !!note && note.why.includes('the acquisition diff runs from the record saved in shops-before.json (build 1)') && /between the stored fingerprint's build and that one is NOT compared/.test(note.why)
       && !note.why.includes('what its change moved in how items are obtained is in the acquisition items'), `${walkedSheet}: ${note?.why}`);
 
-  // The command, on this install, against the committed fingerprint (which
-  // records no acquisition): the stand-in is said, and the walked line says
-  // what it did not compare; without it, the remedy names it first.
+  // The command, on this install, against a stored fingerprint that records
+  // no acquisition - the first update after the record existed. The committed
+  // one records it from the --accept of build 26297974 on, so the command runs
+  // in a sandbox holding src/ and bin/ and the committed fingerprint with its
+  // record taken out: the stand-in is said, and the walked line says what it
+  // did not compare; without it, the remedy names it first.
   const repoRoot = fileURLToPath(new URL('..', import.meta.url));
   const committedFp = existsSync(join(repoRoot, 'model', 'fingerprint.json')) ? JSON.parse(readFileSync(join(repoRoot, 'model', 'fingerprint.json'), 'utf8')) : null;
-  ok('premise: the committed fingerprint records no acquisition', !!committedFp && !committedFp.acquisition);
-  if (committedFp && !committedFp.acquisition) {
+  ok('premise: a committed fingerprint, whose record of how items are obtained a sandbox can take out', !!committedFp);
+  if (committedFp) {
+    const { cpSync } = await import('node:fs');
     const { acquisitionRecord } = await import('../src/sources.mjs');
     const dir = mkdtempSync(join(tmpdir(), 'bench-acq-baseline-'));
     try {
+      const sandbox = join(dir, 'repo');
+      for (const d of ['src', 'bin', 'package.json']) cpSync(join(repoRoot, d), join(sandbox, d), { recursive: true });
+      mkdirSync(join(sandbox, 'model'), { recursive: true });
+      writeFileSync(join(sandbox, 'model', 'fingerprint.json'), JSON.stringify({ ...committedFp, acquisition: undefined }, null, 1) + '\n');
+      const storedFp = JSON.parse(readFileSync(join(sandbox, 'model', 'fingerprint.json'), 'utf8'));
+      ok('premise: the fingerprint the command runs against records no acquisition, and is the committed one otherwise',
+        !storedFp.acquisition && storedFp.cdbSha === committedFp.cdbSha && storedFp.bootSha === committedFp.bootSha);
       const file = join(dir, 'shops-before.json');
       writeFileSync(file, JSON.stringify({ install: { buildid: '12345678', branch: 'public', verdict: 'live' }, ...acquisitionRecord(cdb) }));
-      const update = (...a) => spawnSync(process.execPath, [join(repoRoot, 'bin', 'bench.mjs'), 'update', ...a],
+      const update = (...a) => spawnSync(process.execPath, [join(sandbox, 'bin', 'bench.mjs'), 'update', ...a],
         { cwd: dir, encoding: 'utf8', maxBuffer: 1 << 26, env: { ...process.env, NO_COLOR: '1', FAREVER_BENCH_UPLOAD_LINK: 'none' }, timeout: 300_000 });
       const u = update('--acquisition-from', file);
       const lines = String(u.stdout).split('\n');
@@ -43201,20 +43244,31 @@ if (on) try {
 // A KEPT COPY of the build can be read by any version: `--acquisition-from
 // <its install folder>` builds the record there and then, with this reader.
 // Here the copy is a folder holding this install's data alone, named the way
-// tools/custody.mjs names one.
+// tools/custody.mjs names one. The stored side records no acquisition - the
+// first update after the record existed: the committed fingerprint records it
+// from the --accept of build 26297974 on, so the command runs in a sandbox
+// holding src/ and bin/ and the committed fingerprint with its record taken out.
 group('bench update --acquisition-from <a kept copy of the previous build> builds that build\'s record with this reader, where a record another version saved is not diffed');
 if (on) try {
   const repoRoot = fileURLToPath(new URL('..', import.meta.url));
   const committedFp = existsSync(join(repoRoot, 'model', 'fingerprint.json')) ? JSON.parse(readFileSync(join(repoRoot, 'model', 'fingerprint.json'), 'utf8')) : null;
-  ok('premise: the committed fingerprint records no acquisition', !!committedFp && !committedFp.acquisition);
-  if (committedFp && !committedFp.acquisition) {
+  ok('premise: a committed fingerprint, whose record of how items are obtained a sandbox can take out', !!committedFp);
+  if (committedFp) {
+    const { cpSync } = await import('node:fs');
     const { acquisitionRecord } = await import('../src/sources.mjs');
     const dir = mkdtempSync(join(tmpdir(), 'bench-acq-kept-'));
     try {
+      const sandbox = join(dir, 'repo');
+      for (const d of ['src', 'bin', 'package.json']) cpSync(join(repoRoot, d), join(sandbox, d), { recursive: true });
+      mkdirSync(join(sandbox, 'model'), { recursive: true });
+      writeFileSync(join(sandbox, 'model', 'fingerprint.json'), JSON.stringify({ ...committedFp, acquisition: undefined }, null, 1) + '\n');
+      const storedFp = JSON.parse(readFileSync(join(sandbox, 'model', 'fingerprint.json'), 'utf8'));
+      ok('premise: the fingerprint the command runs against records no acquisition, and is the committed one otherwise',
+        !storedFp.acquisition && storedFp.cdbSha === committedFp.cdbSha && storedFp.bootSha === committedFp.bootSha);
       const kept = join(dir, '26000001_2026-11-20_manifest-1');
       mkdirSync(kept);
       writeFileSync(join(kept, 'res.light.pak'), tinyPak([['data.cdb', JSON.stringify(cdb.raw)]]));
-      const update = (...a) => spawnSync(process.execPath, [join(repoRoot, 'bin', 'bench.mjs'), 'update', ...a],
+      const update = (...a) => spawnSync(process.execPath, [join(sandbox, 'bin', 'bench.mjs'), 'update', ...a],
         { cwd: dir, encoding: 'utf8', maxBuffer: 1 << 26, env: { ...process.env, NO_COLOR: '1', FAREVER_BENCH_UPLOAD_LINK: 'none' }, timeout: 300_000 });
       const acqLines = (r) => String(r.stdout).split('\n').filter((l) => /^ {2}acquisition /.test(l));
       const u = update('--acquisition-from', kept);
