@@ -10301,11 +10301,16 @@ if (on) await (async () => { try {
       foe.every((id) => !granted.has(id)), foe.filter((id) => granted.has(id)).join(', '));
     // Named, so the next one is seen: three foe rows and the flask since
     // build 26790459 added the Bagon King's Frozen Cyclone, rank-gated (two
-    // foe rows and the flask before).
+    // foe rows and the flask before); four since build 27117741 gave
+    // Egglektra's Mines a rank override (var3 1, 2 from rank 2). Each build
+    // is held to its own list.
     const elsewhere = [...foe, ...(byFamily.get('a consumable\'s') ?? [])].sort();
-    ok('the rows outside weapon, talent and infusion rank stay a handful: three foe rows and the flask',
+    const mines = cdb.byId('skill').get('Egglektra_Mines');
+    const elsewhereWant = ['BagonKing_FrozenCyclone', 'ConsumeFlask', 'Ratsar_GreatSlam', 'Spongeblob_Skill2',
+      ...((mines?.props?.rankOverride ?? []).length ? ['Egglektra_Mines'] : [])].sort();
+    ok('the rows outside weapon, talent and infusion rank stay a handful: the foe rows and the flask',
       rankedElsewhere - infusionRows.length === elsewhere.length
-        && elsewhere.join() === 'BagonKing_FrozenCyclone,ConsumeFlask,Ratsar_GreatSlam,Spongeblob_Skill2',
+        && elsewhere.join() === elsewhereWant.join(),
       elsewhere.join(', '));
   }
   ok('runes live only on class and signature skills',
@@ -14191,11 +14196,17 @@ if (on) await (async () => { try {
     // seed and lookahead. And a main hand with a name in the data: a row with
     // none is no item a player holds (build 26790459 put an unnamed book
     // first, and a test row without a name sits among the candidates too).
+    // And one under which the empty lane IS pressed for Sunlight: a main hand
+    // whose own skills hold Sunlight up leaves it out, which is the WHETHER
+    // case below, not this one - on build 27117741 Frozen Ground's book, its
+    // steps shortened, is the first that ranks the runed lane low and also
+    // holds Sunlight by itself.
     const named = (id) => !!eng.cdb.byId('item').get(id)?.texts?.name;
     const shows = mains.map((i) => i.id).filter(named).find((main) => {
       const e = build(main, withLane, hitRune.id);
-      return !e.throughput.giveBack && kept(e)[lane] === 'tail' && asRanked(e).total < e.throughput.dps - 0.1
-        && !build(main, withLane).throughput.giveBack;
+      if (e.throughput.giveBack || kept(e)[lane] !== 'tail' || !(asRanked(e).total < e.throughput.dps - 0.1)) return false;
+      const bare = build(main, withLane);
+      return !bare.throughput.giveBack && line(bare, lane)?.casts > 0 && !kept(bare)[lane];
     });
     ok(`[lookahead ${lookahead}] some main hand shows the rune's lane ranked where it buys less`, !!shows, String(shows));
     ok(`[lookahead ${lookahead}] ...one with a name in the data`, !!shows && named(shows),
@@ -18330,7 +18341,9 @@ if (on) await (async () => { try {
   const body = thrill.script.replace(/\s+/g, '');
   ok('Thrill of the Hunter is still the two-branch hook: spend on the finisher, else mark on a weapon skill',
     /functiononInflictHit\((\w+)\)\{if\(\1\.target\.hasStatus\(mark\)&&\(\1\.isFinalCombo\)\)\{\1\.dmgMult\+=vars\.damage;/.test(body)
-      && /consumeStatus\(\w+\.target,mark\);\}elseif\(\(\w+\.isWeaponSkill\|\|\w+\.skill\.isWeaponSkill\(\)\)\)\{addStatus\(\w+\.target,mark\);\}/.test(body),
+      // Build 27117741 writes `!isAlly(ctx.target) &&` in front of the marking
+      // test; the reader takes that one conjunct as no condition against a foe.
+      && /consumeStatus\(\w+\.target,mark\);\}elseif\(\((?:!isAlly\(\w+\.target\)&&\()?\w+\.isWeaponSkill\|\|\w+\.skill\.isWeaponSkill\(\)\)\)?\)\{addStatus\(\w+\.target,mark\);\}/.test(body),
     thrill.script);
   const markId = /var\s+mark\s*=\s*Skill\.(\w+)\s*;/.exec(thrill.script)?.[1];
   const mark = row(markId);
@@ -23328,7 +23341,7 @@ if (on) await (async () => { try {
   ok('Havoc Reaper is a next-weapon-skill register armed by Raging Smash; Unbroken Streak a finisher bank, to its maxStacks; Combat Focus a spend counter',
     rot.wsRiders.some((r) => r.status === 'Warrior_Talent_Havoc_Reaper_Status' && r.armedBy.has('Warrior_Rage_Strike') && r.amount === varsAt('Warrior_Talent_Havoc_Reaper_Status', 2).damage)
       && rot.finisherBanks.some((b) => b.status === 'Warrior_Talent_Unbroken_Streak_Status' && b.cap === sk.get('Warrior_Talent_Unbroken_Streak_Status').props.status.maxStacks)
-      && rot.spendBanks.some((b) => b.from === 'Warrior_Talent_Combat_Focus' && b.every === 30 && b.seconds === varsAt('Warrior_Talent_Combat_Focus', 2).time),
+      && rot.spendBanks.some((b) => b.from === 'Warrior_Talent_Combat_Focus' && b.every === varsAt('Warrior_Talent_Combat_Focus', 2).var1 && b.seconds === varsAt('Warrior_Talent_Combat_Focus', 2).time),
     JSON.stringify({ ws: rot.wsRiders.map((r) => r.status), fb: rot.finisherBanks, sb: rot.spendBanks }));
   ok('the proc\'s step is the window\'s to price, not a question about live state', !(rot.unmodelled ?? []).some((u) => /Warrior_Talent_Slam/.test(u.id))
     && !(rot.unmodelled ?? []).some((u) => u.id === 'Warrior_Talent_Combat_Focus'), JSON.stringify((rot.unmodelled ?? []).map((u) => u.id)));
@@ -34201,9 +34214,14 @@ if (on) await (async () => { try {
   // carry. That is said with no direction in time - pointed at an older
   // build's copy, the code is not "changed since" - and each function once,
   // whatever spellings the row cites it under ("Hero.attack@N" and
-  // "ent.Hero.attack@N" are one read).
+  // "ent.Hero.attack@N" are one read). Both shapes a record holds are
+  // another's: with its listing shape (shape2) left as this install's, the
+  // gate reads the body as RECOMPILED - the same program - and no read
+  // changes. That held unseen while the accepted build was another than the
+  // install, whose listings differ too; on the accepted build itself it does not.
   const other = Object.fromEntries(Object.entries(fp?.citations ?? {})
-    .map(([k, r]) => [k, r && typeof r === 'object' && r.shape ? { ...r, shape: `not-${r.shape}` } : r]));
+    .map(([k, r]) => [k, r && typeof r === 'object' && r.shape
+      ? { ...r, shape: `not-${r.shape}`, ...(r.shape2 ? { shape2: `not-${r.shape2}` } : {}) } : r]));
   const fx2 = mkdtempSync(join(tmpdir(), 'bench-claims-fixture-'));
   try {
     cpSync(join(repoRoot, 'src'), join(fx2, 'src'), { recursive: true });
@@ -43260,8 +43278,14 @@ if (on) await (async () => { try {
 // item row that changed since the OTHER build, a walked sheet's note claims no
 // comparison between the two, and the first update's remedy names this run
 // first. Synthetic prints for the routing; the command on this install.
+// The sandboxes here and in the next two groups store a fingerprint whose data
+// is marked another build's (ANOTHER_BUILD, declared in each block): `bench
+// update` on the build its fingerprint was accepted on says "No drift" and
+// prints no acquisition line, so each command needs a drift to report,
+// whichever build is accepted when the suite runs.
 group('bench update --acquisition-from says the acquisition diff runs from the saved record, excuses no moved offer by the stored build\'s item rows, claims no comparison between the two builds, and is the remedy named first');
 if (on) await (async () => { try {
+  const ANOTHER_BUILD = { cdbSha: 'another-build-than-this-install' };
   const fp = buildFingerprint(cdb);
   // A stat-bearing row of this data, sold by one synthetic open merchant.
   const X = cdb.lines('item').find((i) => (i.aptitudes ?? []).length && typeof i.id === 'string')?.id;
@@ -43290,12 +43314,15 @@ if (on) await (async () => { try {
     !!note && note.why.includes('the acquisition diff runs from the record saved in shops-before.json (build 1)') && /between the stored fingerprint's build and that one is NOT compared/.test(note.why)
       && !note.why.includes('what its change moved in how items are obtained is in the acquisition items'), `${walkedSheet}: ${note?.why}`);
 
-  // The command, on this install, against a stored fingerprint that records
-  // no acquisition - the first update after the record existed. The committed
-  // one records it from the --accept of build 26297974 on, so the command runs
-  // in a sandbox holding src/ and bin/ and the committed fingerprint with its
-  // record taken out: the stand-in is said, and the walked line says what it
-  // did not compare; without it, the remedy names it first.
+  // The command, on this install, against a stored fingerprint of an earlier
+  // build that records no acquisition - the first update after the record
+  // existed. The committed one records it from the --accept of build 26297974
+  // on, so the command runs in a sandbox holding src/ and bin/ and the
+  // committed fingerprint with its record taken out and its data marked
+  // another build's (ANOTHER_BUILD): on the build it was accepted on the
+  // report is "No drift" and compares nothing, acquisition included. The
+  // stand-in is said, and the walked line says what it did not compare;
+  // without it, the remedy names it first.
   const repoRoot = fileURLToPath(new URL('..', import.meta.url));
   const committedFp = existsSync(join(repoRoot, 'model', 'fingerprint.json')) ? JSON.parse(readFileSync(join(repoRoot, 'model', 'fingerprint.json'), 'utf8')) : null;
   ok('premise: a committed fingerprint, whose record of how items are obtained a sandbox can take out', !!committedFp);
@@ -43307,10 +43334,11 @@ if (on) await (async () => { try {
       const sandbox = join(dir, 'repo');
       for (const d of ['src', 'bin', 'package.json']) cpSync(join(repoRoot, d), join(sandbox, d), { recursive: true });
       mkdirSync(join(sandbox, 'model'), { recursive: true });
-      writeFileSync(join(sandbox, 'model', 'fingerprint.json'), JSON.stringify({ ...committedFp, acquisition: undefined }, null, 1) + '\n');
+      writeFileSync(join(sandbox, 'model', 'fingerprint.json'), JSON.stringify({ ...committedFp, ...ANOTHER_BUILD, acquisition: undefined }, null, 1) + '\n');
       const storedFp = JSON.parse(readFileSync(join(sandbox, 'model', 'fingerprint.json'), 'utf8'));
-      ok('premise: the fingerprint the command runs against records no acquisition, and is the committed one otherwise',
-        !storedFp.acquisition && storedFp.cdbSha === committedFp.cdbSha && storedFp.bootSha === committedFp.bootSha);
+      ok('premise: the fingerprint the command runs against records no acquisition and another build\'s data, and is the committed one otherwise',
+        !storedFp.acquisition && storedFp.cdbSha !== cdb.meta.cdbSha && storedFp.bootSha === committedFp.bootSha
+          && JSON.stringify(storedFp.sheets) === JSON.stringify(committedFp.sheets));
       const file = join(dir, 'shops-before.json');
       writeFileSync(file, JSON.stringify({ install: { buildid: '12345678', branch: 'public', verdict: 'live' }, ...acquisitionRecord(cdb) }));
       const update = (...a) => spawnSync(process.execPath, [join(sandbox, 'bin', 'bench.mjs'), 'update', ...a],
@@ -43344,9 +43372,11 @@ if (on) await (async () => { try {
 // tools/custody.mjs names one. The stored side records no acquisition - the
 // first update after the record existed: the committed fingerprint records it
 // from the --accept of build 26297974 on, so the command runs in a sandbox
-// holding src/ and bin/ and the committed fingerprint with its record taken out.
+// holding src/ and bin/ and the committed fingerprint with its record taken out
+// and its data marked another build's (ANOTHER_BUILD).
 group('bench update --acquisition-from <a kept copy of the previous build> builds that build\'s record with this reader, where a record another version saved is not diffed');
 if (on) await (async () => { try {
+  const ANOTHER_BUILD = { cdbSha: 'another-build-than-this-install' };
   const repoRoot = fileURLToPath(new URL('..', import.meta.url));
   const committedFp = existsSync(join(repoRoot, 'model', 'fingerprint.json')) ? JSON.parse(readFileSync(join(repoRoot, 'model', 'fingerprint.json'), 'utf8')) : null;
   ok('premise: a committed fingerprint, whose record of how items are obtained a sandbox can take out', !!committedFp);
@@ -43358,10 +43388,11 @@ if (on) await (async () => { try {
       const sandbox = join(dir, 'repo');
       for (const d of ['src', 'bin', 'package.json']) cpSync(join(repoRoot, d), join(sandbox, d), { recursive: true });
       mkdirSync(join(sandbox, 'model'), { recursive: true });
-      writeFileSync(join(sandbox, 'model', 'fingerprint.json'), JSON.stringify({ ...committedFp, acquisition: undefined }, null, 1) + '\n');
+      writeFileSync(join(sandbox, 'model', 'fingerprint.json'), JSON.stringify({ ...committedFp, ...ANOTHER_BUILD, acquisition: undefined }, null, 1) + '\n');
       const storedFp = JSON.parse(readFileSync(join(sandbox, 'model', 'fingerprint.json'), 'utf8'));
-      ok('premise: the fingerprint the command runs against records no acquisition, and is the committed one otherwise',
-        !storedFp.acquisition && storedFp.cdbSha === committedFp.cdbSha && storedFp.bootSha === committedFp.bootSha);
+      ok('premise: the fingerprint the command runs against records no acquisition and another build\'s data, and is the committed one otherwise',
+        !storedFp.acquisition && storedFp.cdbSha !== cdb.meta.cdbSha && storedFp.bootSha === committedFp.bootSha
+          && JSON.stringify(storedFp.sheets) === JSON.stringify(committedFp.sheets));
       const kept = join(dir, '26000001_2026-11-20_manifest-1');
       mkdirSync(kept);
       writeFileSync(join(kept, 'res.light.pak'), tinyPak([['data.cdb', JSON.stringify(cdb.raw)]]));
@@ -43399,6 +43430,7 @@ if (on) await (async () => { try {
 // items are obtained is this install's, marked v2.
 group('bench update --acquisition-from replaces a committed record another version of the reader wrote, and says so, where a record this reader diffs is still what is diffed');
 if (on) await (async () => { try {
+  const ANOTHER_BUILD = { cdbSha: 'another-build-than-this-install' };
   const { cpSync } = await import('node:fs');
   const { acquisitionPrintOf, acquisitionRecord, ACQUISITION_VERSION } = await import('../src/sources.mjs');
   const repoRoot = fileURLToPath(new URL('..', import.meta.url));
@@ -43412,7 +43444,8 @@ if (on) await (async () => { try {
       const dir = join(parent, 'repo');
       for (const d of ['src', 'bin', 'package.json']) cpSync(join(repoRoot, d), join(dir, d), { recursive: true });
       mkdirSync(join(dir, 'model'), { recursive: true });
-      const store = (acquisition) => writeFileSync(join(dir, 'model', 'fingerprint.json'), JSON.stringify({ ...committedFp, acquisition }, null, 1) + '\n');
+      // (Marked another build's data: on its own build the report compares nothing - ANOTHER_BUILD.)
+      const store = (acquisition) => writeFileSync(join(dir, 'model', 'fingerprint.json'), JSON.stringify({ ...committedFp, ...ANOTHER_BUILD, acquisition }, null, 1) + '\n');
       const kept = join(parent, '26000001_2026-11-20_manifest-1');
       mkdirSync(kept);
       writeFileSync(join(kept, 'res.light.pak'), tinyPak([['data.cdb', JSON.stringify(cdb.raw)]]));
@@ -55740,7 +55773,16 @@ if (on) await (async () => { try {
   ok('the summon is found on the STATUS, not on the passive that applies it',
     !!sp && sp.host === 'GM_MassGrab_Passive_Status' && sp.unit === 'Summon_Bee',
     JSON.stringify(sp ? { from: sp.from, host: sp.host, unit: sp.unit } : null));
-  near('...with the Summon STEP\'s window, not the status row\'s', sp.duration, 15, 1e-9);
+  // The Summon step names its window by a var of the status row (`duration:
+  // "dur1"`). Build 27117741 lowered dur1 from 15 to 10, the counter row's
+  // own duration, so the value alone no longer tells the two apart: the
+  // window is held to the var the step names, at the rank asked.
+  const hive = eng.cdb.byId('skill').get('GM_MassGrab_Passive_Status');
+  const hiveStep = (hive.steps ?? []).find((x) => x.props?.summon?.unit === 'Summon_Bee');
+  const hiveWindow = eng.combat.profile('GM_MassGrab_Passive_Status', 3)?.vars?.[hiveStep?.duration];
+  ok('(the summon step names its window by a var of the row)',
+    typeof hiveStep?.duration === 'string' && hiveWindow > 0, JSON.stringify([hiveStep?.duration, hiveWindow]));
+  near('...with the Summon STEP\'s window, not the status row\'s', sp.duration, hiveWindow, 1e-9);
   ok('...on a damage-event roll at the authored chance and cap',
     sp.trigger?.on === 'damageEvent' && Math.abs(sp.trigger.chance - 0.2) < 1e-9
       && sp.trigger.stacks === 10 && sp.trigger.window === 10,
@@ -56184,14 +56226,19 @@ if (on) await (async () => { try {
     const m = new RegExp(`function\\s+${hook}\\s*\\([^)]*\\)\\s*\\{([^}]*)\\}`).exec(script);
     return m ? m[1].replace(/\s+/g, '') : null;
   };
-  ok('Mad Buzz runs the same statement on its own hits and on its summons\'',
-    bodyOf(hiveRow.script, 'onProxyDamage') != null
-      && bodyOf(hiveRow.script, 'onProxyDamage') === bodyOf(hiveRow.script, 'onInflictDamage'),
-    `${bodyOf(hiveRow.script, 'onProxyDamage')} / ${bodyOf(hiveRow.script, 'onInflictDamage')}`);
+  // Build 27117741 took Mad Buzz's onProxyDamage out (its onReceiveDamage
+  // now asks `dmg.target == owner` too): there the bees' own bolts roll
+  // nothing. The trigger follows the script on each build, and the fight's
+  // proxy-feed arithmetic keeps its own test below (feedRot).
+  const proxyFeed = bodyOf(hiveRow.script, 'onProxyDamage');
+  const sameOnProxy = proxyFeed != null && proxyFeed === bodyOf(hiveRow.script, 'onInflictDamage');
+  ok('Mad Buzz runs the same statement on its summons\' hits as on its own, where it declares the hook at all',
+    proxyFeed == null || sameOnProxy,
+    `${proxyFeed} / ${bodyOf(hiveRow.script, 'onInflictDamage')}`);
   const hive = (rank) => eng.evaluate(build('Warrior', 'GM_MassGrab'), { target, rank });
   const h3 = hive(3), h1 = hive(1);
   const bees = (h3.rotation.summons ?? []).find((x) => x.from === 'GM_MassGrab_Passive');
-  ok('...and the summon trigger says so', bees?.trigger?.alsoOnProxy === true, JSON.stringify(bees?.trigger ?? null));
+  ok('...and the summon trigger says so', !!bees?.trigger && bees.trigger.alsoOnProxy === sameOnProxy, JSON.stringify(bees?.trigger ?? null));
   // The enrage: read, refused, and named - with who applies the status, and
   // from which rank. It is a rider on the PET, so it is in no owner channel.
   const enrage = /hasStatus\s*\(\s*Skill\.(\w+)\s*\)[^}]*dmgMult\s*\+=\s*vars\.(\w+)/.exec(hiveRow.script);
@@ -63020,10 +63067,23 @@ if (on) await (async () => { try {
     sparkOf(mageLog([{ kind: 'status_removed', ...spark }])),
   ];
   const sparkApplied = sparkOf(mageLog([{ kind: 'status_applied', ...spark }], standing));
+  // Build 27117741's Beacon of Safety puts the same status on its owner
+  // (`addSparkShield()`: addStatus(owner, Skill.Mage_ShieldOfSpark_Status, ...)),
+  // so there the status is a talent's and a class skill's at once - several
+  // kinds, evidence of neither - and the skill is shown by its origin alone.
+  const beaconGives = /addStatus\s*\(\s*owner\s*,\s*Skill\.Mage_ShieldOfSpark_Status\b/
+    .test(liveScriptOf(cdb.row('skill', 'Mage_Talent_BeaconOfSafety')));
+  const sparkVia = beaconGives ? 'Mage_ShieldOfSpark' : 'Mage_ShieldOfSpark,Mage_ShieldOfSpark_Status';
   ok('a class skill\'s status standing before the fight - an initial entry, its removal, a hit it deals, a status_present among the events, or the removal of '
     + 'one the fight never applied - shows the skill, never strongly; applied during the fight, strongly',
-    stood.every((x) => x?.strong === false && x.via.join() === 'Mage_ShieldOfSpark,Mage_ShieldOfSpark_Status') && sparkApplied?.strong === true,
+    stood.every((x) => x?.strong === false && x.via.join() === sparkVia) && sparkApplied?.strong === true,
     says([...stood, sparkApplied]));
+  if (beaconGives) {
+    const bare = { skill: 'Mage_ShieldOfSpark_Status' };
+    ok('...and where a talent applies the same status, the status alone, with no origin, is evidence of neither',
+      fightEvidence(engine, mageLog([{ kind: 'status_applied', ...bare }]), { cls: 'Mage' })
+        .every((e) => !e.via.includes('Mage_ShieldOfSpark_Status')));
+  }
   // A link that acts on someone else is not strong in a solo fight either
   // (review #18): there, the party rule is not what keeps it weak.
   const soloPriest = read(Buffer.from([

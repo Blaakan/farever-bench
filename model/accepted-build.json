@@ -1,21 +1,21 @@
 {
- "at": "2026-12-01T02:38:50.396Z",
- "cdbSha": "f218c38a596ba023150e1fd08077201ae01983bbecb68d5b8a59d093d3aec14e",
- "bootSha": "5133f32393ca94ba401e0396fc067eff5a6d2a63e16b66c5bf8658c75ab8fa3c",
- "levelsSha": "d8def5fb54b38b769ab1aa6f8ec6c0c215def34bf447689f0fe1298b7b3c6a91",
+ "at": "2026-12-03T18:22:25.395Z",
+ "cdbSha": "d59eab725c42c94abbd302cfce25b453404528348060614541ceaa81985da416",
+ "bootSha": "f197d9e1d203694a9cb5f5a2b5272982832608e77541807e6f8ae6396971a986",
+ "levelsSha": "e9d8d4c3c82d1f6678845914a6a5fdfa96f77c54a9220ab3572e16c8d5b77f2f",
  "levelsRecipe": 3,
  "steam": {
-  "build": "26297974",
+  "build": "27121859",
   "branch": "public",
   "verdict": "live",
-  "live": "26297974",
-  "manifest": "1546933623725261372",
-  "source": "custody"
+  "live": "27121859",
+  "manifest": "1899124895135357662",
+  "source": "steam"
  },
  "owed": {
-  "in-game": 51,
-  "sheet": 1,
-  "model": 52,
-  "server": 42
+  "in-game": 303,
+  "sheet": 375,
+  "model": 736,
+  "server": 51
  }
 }

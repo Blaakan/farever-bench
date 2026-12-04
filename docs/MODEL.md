@@ -3858,7 +3858,9 @@ owner casts. Three kits moved onto those hooks and are read there: the
 Silhouette of Almaz's imp crit rider (priced on the pets line), Mad Buzz's
 bee enrage (read and refused), and three post-damage feeds on
 `onProxyDamage` - Demonic Discharge's charge per pet hit, Mad Buzz's roll on
-its bees' bolts, Swarmstrike Accord's bonus hit.
+its bees' bolts, Swarmstrike Accord's bonus hit. Build 27117741 took Mad
+Buzz's `onProxyDamage` out: there its bees' bolts roll nothing, and the
+reader, which follows the script, counts two feeds.
 
 When `onProxyDamage` fires was ASSUMED - its dispatcher sat in the receive
 side, server-only now - at one fire per damage event a summon lands, what

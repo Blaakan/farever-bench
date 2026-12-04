@@ -46,7 +46,27 @@ None of it is measured yet: no fight has been logged on that build. The
 whole test suite passes on it, in one unbroken run, and that pass is on the
 record (`model/suite-pass.json`).
 
+The update went live on 2026-12-03 as build 27117741, not as the preview's
+27062809, and was hot-fixed the same evening as build 27121859, which is
+the build the bench now reads. The live data moved again from the
+preview's: some weapon skills' coefficients, Frozen Ground's durations, a
+few Warrior and Rogue talent values (Combat Focus's rank 2 now asks 40 Rage
+spent per cut, not 30). These are read as they are. The hotfix changed no
+data the bench reads; in code it guards a hit's missing instigator before
+resolving it to its owner, which changes nothing for a hit that has one.
+Every function the bench cites that either build changed is re-read, on
+the record. The whole test suite passes on 27121859 in one unbroken run,
+and that pass is on the record.
+
 ### Changed
+
+- **Live build 27117741, and its hotfix 27121859.** Thrill of the Hunter marks only a foe now (its
+  script tests `!isAlly` first); the fight's target is a foe, so nothing
+  moves. Pocket Hive's status lasts 10 seconds (15 before) and its rank-3
+  extension adds 2 (3 before), never past 16 seconds of a bee's life; the
+  extension stays refused, a floor, as on the preview. Mad Buzz lost its
+  `onProxyDamage`, so its bees' bolts roll no Buzzing and a summon's hit
+  feeds two of the owner's scripts, not three.
 
 - **A stacking status's value is rounded where the build rounds it.** On
   27062809 `getStackFactor` passes a status's value through its

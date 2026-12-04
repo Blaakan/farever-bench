@@ -7680,8 +7680,8 @@ export function buildSkillPlan(cdb, ctx, cat, combat, { classSkillSlots = CLASS_
       // onProxyDamageEval and to nobody's onInflictDamageEval
       // (BaseSkill.evalDamage@6124 ops 9-13 `instigator != resolveProxy()`,
       // ops 14-70 the owner's skills and statuses through slot 29;
-      // BaseSkill.onInflictDamageEval@6126 ops 5-16 pick slot 29 for a proxy and 17
-      // otherwise). So a rider in that hook is the PET line's, and for a
+      // BaseSkill.onInflictDamageEval@6126 (build 25782799) ops 5-16 pick slot
+      // 29 for a proxy and 17 otherwise). So a rider in that hook is the PET line's, and for a
       // guard naming this pet it is always true there.
       //
       // The pet is spelled `instigatorUnit` or `skill.ownerUnit` and NOT
@@ -7706,17 +7706,24 @@ export function buildSkillPlan(cdb, ctx, cat, combat, { classSkillSlots = CLASS_
       // of `this.skill.getSummonSkill()`, which for a status is the skill
       // that applied it (Status.getSourceSkill@12267), and the summon step
       // files every bee under that same skill (SkillStep.doApply@48499 ops
-      // 1179 and 1311, 1190 and 1322 of doApply@48554 on build 27062809 - the client's copy, run when it simulates the
+      // 1179 and 1311, 1190 and 1322 of SkillStep.doApply@48554 on build 27062809 - the client's copy, run when it simulates the
       // server; GM_MassGrab_Passive_Status.onStacksChange@39621 calls the
       // extend at op 35): there it reaches every bee of an earlier cycle
       // still out whose Buzzing the same skill applied, and this refusal is
       // a FLOOR on that build, not a statement that nothing is extended.
-      // Crediting it stretched a 15-second bee to 16.75 and
-      // the fight's dps with it, which is the flattering direction on a rider
-      // the runtime does not appear to deliver. The capture would settle it -
-      // lifetimes clustered at 15s confirm, 18s or more refute - and no
-      // character in the modkit's dumps owns this weapon, so it stays refused
-      // and named.
+      // Build 27117741 keeps that reach and bounds it: the status's row
+      // lives `dur1` 10 (15 before) and extends by `time` 2 (3 before),
+      // and on build 27117741 GM_MassGrab_Passive_Status.onStacksChange@39717
+      // op 47 passes its new `dur2` 16 as a maximum to the extend
+      // (extendSummonDuration@39106 on build 27117741), whose op 27 hands it
+      // to Foe.addLifetime@20081 (build 27117741), which never raises the
+      // bee's lifetime attribute (#38) past that maximum less the bee's age
+      // (serverNow - spawnTime). Crediting it stretched a 15-second bee to 16.75 on
+      // build 27062809, and the fight's dps with it, which is the flattering
+      // direction on a rider the runtime does not appear to deliver. The
+      // capture would settle it - lifetimes clustered at the row's `dur1`
+      // confirm, longer ones refute - and no character in the modkit's
+      // dumps owns this weapon, so it stays refused and named.
       return {
         from: id, host: hostId, unit: unitId, count: st.props.summon.count ?? 1,
         // A concurrent cap where the step declares one: Eternal Flower Heart's
@@ -8334,6 +8341,15 @@ export function buildSkillPlan(cdb, ctx, cat, combat, { classSkillSlots = CLASS_
     // mark is not crowd control (its row carries no status type), so an
     // immune target wears it like any other. Read whole or not at all: the
     // hook must be exactly these two branches around one status.
+    //
+    // Build 27117741 puts `!isAlly(ctx.target) &&` in front of the marking
+    // test (Bow_BigGame_Passive.onInflictHit@39974: the `isAlly` call ahead
+    // of the weapon-skill test, SkillScript.isAlly@39039 asking
+    // GameObject.isAlly of the target against the script's source). The
+    // fight's target is a foe, never the striker's ally, so that conjunct is
+    // true on every hit the fight lands and is read as no condition at all.
+    // It is the one conjunct taken: any other in that place is not this
+    // shape.
     let comboRider = null;
     for (const id of seen) {
       if (typeOf(id) === 'Talent') continue;
@@ -8341,7 +8357,7 @@ export function buildSkillPlan(cdb, ctx, cat, combat, { classSkillSlots = CLASS_
       const body = liveScript(row?.script ?? '');
       const hit0 = hookBody(body, 'onInflictHit').replace(/\s+/g, '');
       if (!hit0) continue;
-      const m = /^if\((\w+)\.target\.hasStatus\((?:Skill\.)?(\w+)\)&&\(?\1\.(?:isFinalCombo|isFinalAttack\(\))\)?\)\{\1\.dmgMult\+=vars\.(\w+);(.*?)consumeStatus\(\1\.target,(?:Skill\.)?\2\);\}elseif\(\(?\1\.isWeaponSkill(?:\|\|\1\.skill\.isWeaponSkill\(\))?\)?\)\{addStatus\(\1\.target,(?:Skill\.)?\2\);\}$/.exec(hit0);
+      const m = /^if\((\w+)\.target\.hasStatus\((?:Skill\.)?(\w+)\)&&\(?\1\.(?:isFinalCombo|isFinalAttack\(\))\)?\)\{\1\.dmgMult\+=vars\.(\w+);(.*?)consumeStatus\(\1\.target,(?:Skill\.)?\2\);\}elseif\(\(?(?:!isAlly\(\1\.target\)&&\(?)?\1\.isWeaponSkill(?:\|\|\1\.skill\.isWeaponSkill\(\))?\)?\)?\)\{addStatus\(\1\.target,(?:Skill\.)?\2\);\}$/.exec(hit0);
       if (!m) continue;
       const statusId = aliasOf(body, m[2]);
       const statusRow = skills.get(statusId);

@@ -7345,7 +7345,9 @@ export function buildCombat(cdb, ctx, assume = {}) {
            'rebuilds that instance, so the set it extends is empty (build 26297974; on build 26954612 ' +
            'extendSummonDuration@39011 extends every summon filed under the skill that applied the status, and ' +
            'SkillStep.doApply@48499 files the bees there, so the extension reaches the bees of earlier cycles still ' +
-           'out and refusing it is a floor on that build). THE CAPTURE CHECKS WHAT IT CAN, on ' +
+           'out and refusing it is a floor on that build; build 27117741 bounds it, extendSummonDuration@39106 ' +
+           'handing the status\'s new dur2 of 16 to Foe.addLifetime@20081 (build 27117741), which never raises a bee\'s lifetime ' +
+           'past it less the bee\'s age). THE CAPTURE CHECKS WHAT IT CAN, on ' +
            'other players\' Pocket Hives: 190 distinct Buzzing owners, 3,470 applications against 3,374 ' +
            'removals, and 9,616 Summon_Bee bolts. Two readings come straight out of it. The bee\'s ' +
            'cadence: 9,063 gaps between consecutive bolts from one bee, median 2.066s, against the 2.0 ' +
@@ -7364,7 +7366,7 @@ export function buildCombat(cdb, ctx, assume = {}) {
       why: 'Build 25782799 split "damage I deal" in two. READ: BaseSkill.evalDamage@6124 ops 9-13 test ' +
            '`instigator != instigator.resolveProxy()`, and for such a hit ops 14-70 raise onProxyDamageEval ' +
            '(script slot 29) on every skill and status of the proxy-resolved OWNER, while ' +
-           'BaseSkill.onInflictDamageEval@6126 ops 5-16 send the summon\'s own rows through slot 29 as well - so a ' +
+           'BaseSkill.onInflictDamageEval@6126 (build 25782799) ops 5-16 send the summon\'s own rows through slot 29 as well - so a ' +
            'pet\'s hit is evaluated by its owner\'s onProxyDamageEval and by nobody\'s onInflictDamageEval (on build ' +
            '26954612 evalDamage@12047 ops 69-124 hand onInflictDamageEval to the summon\'s own skills and statuses, ' +
            'and still none of the owner\'s), ' +
@@ -7375,7 +7377,8 @@ export function buildCombat(cdb, ctx, assume = {}) {
            'Mad Buzz\'s bee enrage (onProxyDamageEval, read and refused - see the stack-driven summon ' +
            'entry) and three post-damage feeds on onProxyDamage: Demonic Discharge\'s charge per pet hit, ' +
            'Mad Buzz\'s Buzzing roll on its bees\' bolts, and Swarmstrike Accord\'s bonus hit on a ' +
-           'summon\'s hit. NOT READ, and this is the assumption: WHEN onProxyDamage (slot 30) fires. Its ' +
+           'summon\'s hit (build 27117741 took Mad Buzz\'s onProxyDamage out, so there its bees\' bolts roll ' +
+           'nothing and the fight reads two feeds). NOT READ, and this is the assumption: WHEN onProxyDamage (slot 30) fires. Its ' +
            'dispatcher sat in Unit.receiveDamage@4913 / applyDamage@4914, which are `throw "!isServer"` ' +
            'stubs in this client, and no client function calls the slot. All three feeds are priced at ' +
            'one fire per damage event a summon lands, which is what each script\'s one-for-one move from ' +
