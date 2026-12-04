@@ -685,7 +685,9 @@ thread). The search still takes every decision itself, in its own order,
 from the same prices, so the answer is the same at any count; only the wait
 is shorter. Each seed is climbed over the search's own 8 timelines; the
 seeds' builds are ranked over the engine's 512, and the winner's polish
-prices each comparison 8 cannot tell apart over 64 and then 512.
+prices each comparison 8 cannot tell apart over 64 and then 512. A build
+over 64 that its paired timelines already part from one over 512 is not
+priced again over 512.
 
 ### `bench sheet`
 

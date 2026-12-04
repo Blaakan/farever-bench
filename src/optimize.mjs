@@ -731,6 +731,8 @@ function search(engine, spec, poolHolder) {
   function raise(v, count) {
     if (v.full !== false || !v.at || count <= v.level) return;
     const r = price(v.key, v.at, count);
+    // (Its timelines at the count it leaves are kept: see PAIR_FROM.)
+    if (v.series) (v.byCount ??= {})[v.level] = v.series;
     v.score = r.score;
     v.se = r.se;
     v.level = count;
@@ -741,10 +743,15 @@ function search(engine, spec, poolHolder) {
     counter++;
     tick();
   }
-  // ...and straight to the engine's count, which the final ranking asks of
-  // every score it compares (see SEARCH_GIVE_BACK_FIGHTS).
+  // ...and to the engine's count, which the final ranking asks of every
+  // score it compares (see SEARCH_GIVE_BACK_FIGHTS) - through the counts a
+  // comparison climbs, so a build held against others afterwards has a price
+  // at each of them to be paired at (PAIR_FROM).
   const atFull = (v) => {
-    if (v && v.full === false) raise(v, fullFights);
+    if (v && v.full === false) {
+      for (let k = nextCount(v.level); k < fullFights; k = nextCount(k)) raise(v, k);
+      raise(v, fullFights);
+    }
     return v;
   };
 
@@ -776,12 +783,39 @@ function search(engine, spec, poolHolder) {
   // apart. (The lookahead below plays the same rule, so it is said once.)
   // (False while a seed is searched: see SEARCH_GIVE_BACK_FIGHTS.)
   let settling = true;
+  // PAIRED AT THE LOWER COUNT. Of two priced over different counts, the one
+  // over more was priced over the other's count on its way up, and kept it
+  // (`byCount`); held to their pairs there - dealt the same rolls - they are
+  // told apart where their two errors taken as if they shared no luck could
+  // not, and the one over fewer climbs no further. The pairs' order must be
+  // the scores' order, or it climbs as before: what `ladder` then compares is
+  // the two prices as they stand. From PAIR_FROM timelines up, where the
+  // pairs' own spread is read off enough of them to hold SETTLE_SE to its
+  // word. Measured on build 27121859, level-35 Mage, the first seed of a
+  // search that settled every seed: of 140 candidates priced again over 512
+  // timelines against a build priced there, 107 were told apart so at 64, and
+  // the 512 priced each of the 107 the same way round.
+  const PAIR_FROM = 64;
+  const pairedApart = (lo, hi, level) => {
+    if (level < PAIR_FROM) return false;
+    const x = lo.series, y = hi.byCount?.[level];
+    if (!x || !y || x.length !== y.length || x.length < 2) return false;
+    let m = 0;
+    for (let i = 0; i < x.length; i++) m += x[i] - y[i];
+    m /= x.length;
+    let ss = 0;
+    for (let i = 0; i < x.length; i++) ss += (x[i] - y[i] - m) ** 2;
+    const se = Math.sqrt(ss / (x.length - 1) / x.length);
+    return Math.abs(m) > SETTLE_SE * se && Math.sign(m) === Math.sign(lo.score - hi.score);
+  };
   const climbs = (a, b) => {
     if (!settling) return null;
     if (!(a.full === false || b.full === false)) return null;
     const d = Math.abs(a.score - b.score);
     if (!(d > EPS && d <= SETTLE_SE * errorOf(a, b))) return null;
     const la = a.full === false ? a.level : fullFights, lb = b.full === false ? b.level : fullFights;
+    if (la < lb && pairedApart(a, b, la)) return null;
+    if (lb < la && pairedApart(b, a, lb)) return null;
     if (la < lb) return [[a, lb === fullFights ? nextCount(la) : lb]];
     if (lb < la) return [[b, la === fullFights ? nextCount(lb) : la]];
     return [[a, nextCount(la)], [b, nextCount(lb)]];
@@ -906,7 +940,7 @@ function search(engine, spec, poolHolder) {
       let e = null;
       const v = evalCache.get(key);
       if (v) {
-        e = { key, score: v.score, se: v.se, series: v.series, level: v.level, full: v.full, at: v.at, tie: v.tie, grants: v.grants, sets: v.sets };
+        e = { key, score: v.score, se: v.se, series: v.series, level: v.level, full: v.full, at: v.at, tie: v.tie, grants: v.grants, sets: v.sets, byCount: v.byCount };
       } else {
         const r = ahead.get(`${key}@${searchFights}`);
         if (r) {
@@ -925,6 +959,7 @@ function search(engine, spec, poolHolder) {
       if (e.full !== false || count <= e.level) return true;
       const r = ahead.get(`${e.key}@${count}`);
       if (!r) { want(e.key, count, e.at ?? held(e.key)); return false; }
+      if (e.series) e.byCount = { ...e.byCount, [e.level]: e.series };
       e.score = r.score; e.se = r.se; e.level = count; e.full = count >= fullFights;
       e.series = e.full ? null : r.series ?? null;
       return true;

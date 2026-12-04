@@ -63,6 +63,22 @@ record (`model/suite-pass.json`).
   seconds, against 954, on two workers; a default Mage searched in 2 hours
   8 minutes on three workers, where its first seed alone had taken 53
   minutes and the line read some 15 hours left for the rest.
+- **The polish tells two builds apart over 64 timelines when their paired
+  timelines already do.** Of two builds priced over different counts, the
+  one over more keeps its timelines from each count it climbed through.
+  Held to them pair by pair, dealt the same rolls, a candidate over 64
+  timelines that already parts from it by four of the pairs' own errors, the
+  same way round as their scores, is not priced again over 512. Anything
+  closer climbs as before. Measured on build 27121859, on a level-35 Mage's
+  first seed searched with every comparison settled, 107 of 140 such
+  candidates were parted at 64, and the 512 ranked each of the 107 the
+  same way. A default Mage then found the same build, its whole `--json`
+  the same, in 1 hour 24 minutes against 2 hours 8: its polish priced 191
+  builds over 512 timelines where it had priced 696, and took some 25
+  minutes against an hour. A level-10 Warrior over 512 timelines found the
+  same build at the same score in 143 seconds against 192. A default
+  Priest prices no build over 512 in its search, so the rule leaves it as
+  it was.
 - **A stacking status's value is rounded where the build rounds it.** On
   27062809 `getStackFactor` passes a status's value through its
   instigator's `flattenAtbScaling` before the stack multiply and before the
