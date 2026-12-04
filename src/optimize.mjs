@@ -45,6 +45,7 @@ import { socketsOf, pruneIllegal, illegalReason } from './loadout.mjs';
 // wearer's own aptitude. The search needs it for the same reason the output
 // prints it - see `themeSeeds`.
 import { ratingGiven } from './format.mjs';
+import { createEvalPool, priceRecord, samePrice } from './evalpool.mjs';
 
 // THE SEARCH'S OWN COUNT OF TIMELINES. A build that holds a roll the fight
 // plays over timelines (sim.mjs, "THE COOLDOWNS HANDED BACK ON A ROLL", "THE
@@ -66,6 +67,19 @@ import { ratingGiven } from './format.mjs';
 // misordered by one timeline and by 8, and ordered as 20,000 rolled fights
 // order them from 64 on. A build that plays no timelines is priced once at
 // any count.
+//
+// THE SEEDS ARE SEARCHED ON THE SEARCH'S OWN COUNT. A seed is where an ascent
+// starts, and the answer is what the polish makes of the best one: each seed's
+// ascent compares its builds over SEARCH_GIVE_BACK_FIGHTS timelines - dealt
+// the same rolls, timeline by timeline - and prices no close pair over more;
+// the seeds' builds are then ranked at the full count as before, and the
+// winner's polish settles every comparison as above. Settling every seed's
+// comparisons too was most of a search's time - 77% of a level-35 Mage's
+// first seed went on pricing close pairs over 512 timelines, 4.2 s each to
+// 0.07 s over 8 - spent on builds the final ranking then threw away.
+// Measured on build 27121859: a level-10 Warrior over 512 timelines found the
+// same build at the same score in 192 s against 954, on two workers.
+// `settleSeeds` settles them as before.
 export const SEARCH_GIVE_BACK_FIGHTS = 8;
 export const SETTLE_SE = 4;
 export const SETTLE_STEP = 8;
@@ -182,15 +196,27 @@ export function assignInfusionSlots(slots, plan, { fits, worth, fill = null }) {
  *   stars:       'max' | number,
  *   allowEmpty:  boolean,          // may a slot be left empty
  *   restarts, maxPasses,
- *   onProgress
+ *   settleSeeds: boolean,          // settle every seed's comparisons too (see SEARCH_GIVE_BACK_FIGHTS)
+ *   onProgress,              // (n, status) - see "progress" below
+ *   workers                  // threads to price builds on (evalpool.mjs); 0 or unset: none
  * }
  */
 export function optimize(engine, spec) {
+  // The pricing pool, when the search has one, is let go however it ends.
+  const holder = { pool: null };
+  try {
+    return search(engine, spec, holder);
+  } finally {
+    holder.pool?.close();
+  }
+}
+
+function search(engine, spec, poolHolder) {
   const { cat } = engine;
   const {
     goal = 'dps', weights = null, target, rank = 1, mix = 0.5,
     rarities = null, stars = 'max', allowEmpty = true,
-    restarts = 3, maxPasses = 12, onProgress = null,
+    restarts = 3, maxPasses = 12, onProgress = null, settleSeeds = false,
     // An authored rotation to score every candidate against, instead of the
     // derived one. `bench rotation` alternates: search the kit with the best
     // rotation held fixed, then search the rotation with the best kit held
@@ -416,8 +442,21 @@ export function optimize(engine, spec) {
     const value = byObjective
       ? (id, atRank, ranks) => at(ranks, { [id]: atRank }) - at(ranks, {})
       : null;
+    // (Every point a step of the walk weighs, asked ahead of the walk's
+    // asking - talents.mjs `suggest`, `prefetch`.)
+    const prefetch = byObjective && pricer ? (list) => {
+      if (pricer.disabled || !list.length) return;
+      const base = clone(loadout);
+      base.talents = { ...Object.fromEntries(list[0][2]) };
+      foresee(base);
+      for (const [id, atRank, ranks] of list) {
+        const trial = clone(loadout);
+        trial.talents = { ...Object.fromEntries(ranks), [id]: atRank };
+        foresee(trial);
+      }
+    } : null;
     const alloc = engine.talents.suggest(loadout.class, {
-      level: loadout.level, points: spec.talentPoints ?? null, granted, value,
+      level: loadout.level, points: spec.talentPoints ?? null, granted, value, prefetch,
     });
     loadout.talents = alloc.ranks;
     return { ...alloc, granted: [...granted] };
@@ -453,6 +492,10 @@ export function optimize(engine, spec) {
       let bestMove = null;
       const ranks = { ...(loadout.talents ?? {}) };
       const held = Object.keys(ranks).filter((id) => !granted.has(id));
+      // Every legal move of one point, in order - laid out first so that
+      // they can be asked ahead (`foresee`); nothing in a round depends on
+      // another move's score.
+      const moves = [];
       for (const from of held) {
         for (const node of offered) {
           if (granted.has(node.skill)) continue;
@@ -465,11 +508,15 @@ export function optimize(engine, spec) {
           })) continue;
           const probe = clone(loadout);
           probe.talents = trial;
-          let got;
-          try { got = scoreOf(probe); } catch { continue; }
-          if (better(got, best) && (!bestMove || better(got, bestMove.score))) {
-            bestMove = { ranks: trial, score: got };
-          }
+          moves.push({ trial, probe });
+        }
+      }
+      for (const m of moves) foresee(m.probe, best);
+      for (const { trial, probe } of moves) {
+        let got;
+        try { got = scoreOf(probe); } catch { continue; }
+        if (better(got, best) && (!bestMove || better(got, bestMove.score))) {
+          bestMove = { ranks: trial, score: got };
         }
       }
       if (!bestMove) break;
@@ -480,11 +527,134 @@ export function optimize(engine, spec) {
     return moved;
   }
 
+  // --- progress ------------------------------------------------------------
+  // What the search is doing, for a caller that shows it: `onProgress(n,
+  // status)`, n the builds priced so far (as it always was) and `status` the
+  // rest - the phase, the seed and its pass, the fights priced at each count
+  // of timelines, the best score a finished seed reached (at the engine's
+  // count, as the final ranking holds it), and the time left where it can be
+  // said. Called at most four times a second, and at every change of phase.
+  //
+  // THE TIME LEFT is said only from time measured on this run: the seeds are
+  // searched one after another from comparable starts, so once one has
+  // finished the ones left are estimated at the mean of those finished. The
+  // polish that follows starts from a converged build and is not estimated
+  // until it starts; it is a known number of steps (three rounds at most), so
+  // within it the rounds left are estimated at the mean of those done. Before
+  // any of that is measured the time left is `null` - unknown, not guessed.
+  const t0 = performance.now();
+  const prog = {
+    phase: 'seeds', seed: 0, seeds: 0, seedName: null, pass: 0, round: 0, rounds: 0,
+    best: null, current: null, seedMs: [], seedStart: t0, roundMs: [], roundStart: t0, polishStart: null,
+  };
+  let lastTick = -Infinity;
+  function status(now) {
+    const mean = (a) => a.reduce((s, x) => s + x, 0) / a.length;
+    let remaining = null, remainingNote = null;
+    if (prog.phase === 'seeds') {
+      if (prog.seedMs.length) {
+        const m = mean(prog.seedMs);
+        const left = prog.seeds - prog.seedMs.length;
+        // The seed in hand, if it is not the one just timed, is taken to be
+        // as long as the mean, less what it has run.
+        const inHand = prog.seedMs.length < prog.seed;
+        remaining = (inHand ? Math.max(0, m - (now - prog.seedStart)) + m * Math.max(0, left - 1) : m * left) / 1000;
+        remainingNote = 'seeds';
+      } else remainingNote = 'unknown until the first seed is searched';
+    } else if (prog.phase === 'polish') {
+      if (prog.roundMs.length) {
+        const m = mean(prog.roundMs);
+        const left = prog.rounds - prog.roundMs.length;
+        remaining = (Math.max(0, m - (now - prog.roundStart)) + m * Math.max(0, left - 1)) / 1000;
+        remainingNote = 'at most';
+      } else remainingNote = 'unknown until the first polish round is done';
+    } else if (prog.phase === 'final') {
+      remainingNote = 'the last checks';
+    }
+    return {
+      phase: prog.phase, seed: prog.seed, seeds: prog.seeds, seedName: prog.seedName, pass: prog.pass,
+      round: prog.round, rounds: prog.rounds,
+      evaluations: counter,
+      priced: Object.fromEntries([...priced].map(([k, e]) => [k, e.n])),
+      best: prog.best, current: prog.current,
+      elapsed: (now - t0) / 1000, remaining, remainingNote,
+      // With pricing workers: how many, and how the prices came so far.
+      workers: pricer ? { size: pricer.size, ...took, waitMs: Math.round(took.waitMs), ...pricer.stats } : null,
+    };
+  }
+  function tick(force = false) {
+    if (!onProgress) return;
+    const now = performance.now();
+    if (!force && now - lastTick < 250) return;
+    lastTick = now;
+    onProgress(counter, status(now));
+  }
+
   let counter = 0;
+  // WHAT THE SEARCH HAS SPENT, for its progress line and the profile in the
+  // result: every fight it priced, by the count of timelines it was priced
+  // over (`once` for a build that plays none), and the time each count took.
+  const priced = new Map();
+  const account = (r, count) => {
+    const e = priced.get(r.gb ? count : 'once') ?? { n: 0, ms: 0 };
+    e.n++; e.ms += r.ms;
+    priced.set(r.gb ? count : 'once', e);
+  };
+
+  // --- prices --------------------------------------------------------------
+  // A PRICE is one evaluation of a build at one count of timelines, kept as
+  // the record the search compares by (evalpool.mjs `priceRecord`). It is a
+  // function of the build and the count alone, so it may be computed anywhere
+  // and at any time before it is used: on this thread when it is needed, or
+  // ahead of need on a pricing worker (`spec.workers`, evalpool.mjs) - which
+  // is the whole of what the workers change. Every decision below is taken
+  // here, in the order it always was, from the same numbers.
+  const priceOpts = (count) => ({
+    target, rank, mix, policy, goal: simGoal, ...(count < fullFights ? { giveBackFights: count } : {}),
+  });
+  const priceHere = (loadout, count) => {
+    const t = performance.now();
+    const ev = engine.evaluate(loadout, priceOpts(count));
+    return priceRecord(scorer, ev, performance.now() - t);
+  };
+  // Prices handed back ahead of need, by `${key}@${count}`; each is taken
+  // once, by the first comparison that asks for it.
+  const ahead = new Map();
+  let pricer = null;
+  // How each price the search took came: already back from a worker, waited
+  // for on one, or taken on this thread - and the time spent waiting.
+  const took = { ahead: 0, waited: 0, here: 0, waitMs: 0, hereBy: {} };
+  function price(key, loadout, count) {
+    const k = `${key}@${count}`;
+    let r = ahead.get(k);
+    if (r) took.ahead++;
+    // Waited for when a worker has it in hand or one stands idle to take it
+    // now. When every worker is busy with prices asked ahead, it is taken
+    // here instead of queued behind them, and not asked of the pool again.
+    if (!r && pricer && !pricer.disabled) {
+      const free = pricer.idle;
+      if (pricer.out(key, count) || free > 0) {
+        pricer.request(key, count, loadout, { tier: 'now' });
+        const t = performance.now();
+        if (pricer.wait(key, count)) r = ahead.get(k);
+        took.waitMs += performance.now() - t;
+        if (r) took.waited++;
+      } else pricer.drop(key, count);
+    }
+    if (r) ahead.delete(k);
+    else {
+      r = priceHere(loadout, count);
+      took.here++;
+      took.hereBy[count] = (took.hereBy[count] ?? 0) + 1;
+    }
+    account(r, count);
+    return r;
+  }
+
   const evalCache = new Map();
-  function scoreOf(loadout) {
-    // Only the decisions matter, so key on them rather than the whole object.
-    const key = cat.combatSlots().map((s) => {
+  // Only the decisions matter, so key on them rather than the whole object.
+  function keyOf(loadout) {
+    return cat.combatSlots().map((s) => {
       const g = loadout.gear[s.id];
       // ...and what the piece is infused with. Without it the first plan the
       // infusion pass scored would be served back for every other one.
@@ -495,13 +665,14 @@ export function optimize(engine, spec) {
       + '$' + Object.entries(loadout.skills ?? {}).sort().map(([k, v]) => k + '=' + v.join('+')).join('|')
       + '&' + Object.entries(loadout.runes ?? {}).filter(([, x]) => x).sort().join('|')
       + '%' + Object.entries(loadout.talents ?? {}).sort().map(([k, v]) => k + ':' + v).join('|');
+  }
+  function scoreOf(loadout) {
+    const key = keyOf(loadout);
     let v = evalCache.get(key);
     if (v === undefined) {
       // Over the search's own count of timelines (SEARCH_GIVE_BACK_FIGHTS);
       // `settle` prices it over the engine's when a comparison asks.
-      const ev = engine.evaluate(loadout, {
-        target, rank, mix, policy, goal: simGoal, ...(searchFights < fullFights ? { giveBackFights: searchFights } : {}),
-      });
+      const r = price(key, loadout, searchFights);
       // Ties are common and they are not noise: a shield's atbRatio is
       // `{armor: 0.337}` and nothing else, so for a dps goal every offhand -
       // and no offhand at all - scores identically, and whichever one a restart
@@ -513,8 +684,7 @@ export function optimize(engine, spec) {
       // and is never worse. `indifferent` below then NAMES the slots where this
       // happened, so the output says "makes no difference" rather than quietly
       // asserting a preference.
-      let tie = 0;
-      for (const x of ev.mods.flat.values()) tie += Math.abs(x);
+      // (`tie`, summed over ev.mods.flat - evalpool.mjs `priceRecord`.)
       // Third rung of the ladder: a DemonSigil hands over a whole tier-4 talent
       // for nothing, and most of those talents declare no affix, no effect and
       // no status - so the objective and the stat tiebreak are both blind to
@@ -531,23 +701,25 @@ export function optimize(engine, spec) {
       // does not score is still never worse than not having it. Where six
       // pieces of one infusion and four of it come to the same number, the six
       // also light the branch behind `rank >= 3`.
-      const sets = (ev.infusions?.sets ?? []).reduce((n, s) => n + s.rank, 0);
+      // (`sets`, the ranks of ev.infusions.sets - `priceRecord`.)
       // `full`: priced over the engine's count already - asked at it, or
       // played once because it holds no roll the timelines roll. Otherwise
       // `level` is the count it was priced over and `at` keeps what to price
       // over more (the loadout as it stood: a caller may change its own
       // afterwards).
-      const full = !(searchFights < fullFights) || !ev.throughput?.giveBack;
+      const full = !(searchFights < fullFights) || !r.gb;
       v = {
-        score: scorer.scoreFrom(ev), tie, grants, sets, se: scorer.seFrom(ev), full, at: full ? null : clone(loadout),
+        score: r.score, tie: r.tie, grants, sets: r.sets, se: r.se, full, at: full ? null : clone(loadout),
         level: full ? fullFights : searchFights,
         // ...and the score timeline by timeline, to pair with another's
         // (see `errorOf`).
-        series: full ? null : scorer.seriesFrom?.(ev) ?? null,
+        series: full ? null : r.series ?? null,
+        key,
       };
       evalCache.set(key, v);
+      loadoutOf.delete(key);
       counter++;
-      if (onProgress && counter % 500 === 0) onProgress(counter);
+      tick();
     }
     return v;
   }
@@ -558,18 +730,16 @@ export function optimize(engine, spec) {
   const nextCount = (k) => Math.min(fullFights, k * SETTLE_STEP);
   function raise(v, count) {
     if (v.full !== false || !v.at || count <= v.level) return;
-    const ev = engine.evaluate(v.at, {
-      target, rank, mix, policy, goal: simGoal, ...(count < fullFights ? { giveBackFights: count } : {}),
-    });
-    v.score = scorer.scoreFrom(ev);
-    v.se = scorer.seFrom(ev);
+    const r = price(v.key, v.at, count);
+    v.score = r.score;
+    v.se = r.se;
     v.level = count;
     v.full = count >= fullFights;
-    v.series = v.full ? null : scorer.seriesFrom?.(ev) ?? null;
+    v.series = v.full ? null : r.series ?? null;
     if (v.full) v.at = null;
     settledAt.set(count, (settledAt.get(count) ?? 0) + 1);
     counter++;
-    if (onProgress && counter % 500 === 0) onProgress(counter);
+    tick();
   }
   // ...and straight to the engine's count, which the final ranking asks of
   // every score it compares (see SEARCH_GIVE_BACK_FIGHTS).
@@ -601,18 +771,34 @@ export function optimize(engine, spec) {
   // The one priced over fewer timelines climbs to the other's count; two at
   // one count climb a step together; one at the engine's count (or played
   // once) leaves the other to climb alone - until they are told apart or
-  // both stand at the engine's count.
+  // both stand at the engine's count. `climbs` is that rule: the next climb
+  // of `a` against `b` as [[entry, count], ...], or null when they are told
+  // apart. (The lookahead below plays the same rule, so it is said once.)
+  // (False while a seed is searched: see SEARCH_GIVE_BACK_FIGHTS.)
+  let settling = true;
+  const climbs = (a, b) => {
+    if (!settling) return null;
+    if (!(a.full === false || b.full === false)) return null;
+    const d = Math.abs(a.score - b.score);
+    if (!(d > EPS && d <= SETTLE_SE * errorOf(a, b))) return null;
+    const la = a.full === false ? a.level : fullFights, lb = b.full === false ? b.level : fullFights;
+    if (la < lb) return [[a, lb === fullFights ? nextCount(la) : lb]];
+    if (lb < la) return [[b, la === fullFights ? nextCount(lb) : la]];
+    return [[a, nextCount(la)], [b, nextCount(lb)]];
+  };
   const settleClose = (a, b) => {
-    while ((a.full === false || b.full === false) && Math.abs(a.score - b.score) > EPS
-      && Math.abs(a.score - b.score) <= SETTLE_SE * errorOf(a, b)) {
-      const la = a.full === false ? a.level : fullFights, lb = b.full === false ? b.level : fullFights;
-      if (la < lb) raise(a, lb === fullFights ? nextCount(la) : lb);
-      else if (lb < la) raise(b, la === fullFights ? nextCount(lb) : la);
-      else { raise(a, nextCount(la)); raise(b, nextCount(lb)); }
+    for (let c; (c = climbs(a, b));) {
+      // Both climb: the second is asked for before the first is waited on.
+      if (c.length > 1) foreRaise(c[1][0], c[1][1]);
+      for (const [v, count] of c) raise(v, count);
     }
   };
   const better = (a, b) => {
     settleClose(a, b);
+    return ladder(a, b);
+  };
+  // The ladder alone, on two scores already told apart or settled.
+  const ladder = (a, b) => {
     if (a.score > b.score + EPS) return true;
     if (a.score < b.score - EPS) return false;
     if (a.tie > b.tie + EPS) return true;
@@ -620,6 +806,262 @@ export function optimize(engine, spec) {
     if ((a.grants ?? 0) !== (b.grants ?? 0)) return (a.grants ?? 0) > (b.grants ?? 0);
     return (a.sets ?? 0) > (b.sets ?? 0);
   };
+
+  // --- pricing ahead of need -----------------------------------------------
+  // With `spec.workers` the builds the search is about to compare are handed
+  // to a pool of workers before they are needed (evalpool.mjs), first needed
+  // first: what the search is waiting on; then the step in hand - its options
+  // and every climb its comparisons will ask for, as the prices they follow
+  // from come back (`lookahead`); then each plan the infusion pass will try
+  // and each point the talent passes will move, and the climbs those land
+  // close enough to ask; then, behind everything, every move of every slot,
+  // pool, rune and socket from the build as it stands (`frontier`). None of
+  // this decides anything. A price asked for and never used is time spent on
+  // a worker; one not asked for is priced when it is needed, here or on a
+  // worker; the decisions are the ones above, taken in the same order.
+  //
+  // Where it pays, measured on build 27121859: a search spends most of its
+  // time pricing close pairs again over 64 and 512 timelines, one after
+  // another - 71% of a level-10 Warrior's. Asked ahead only against the build
+  // a step started from, they were mostly the wrong ones, and four workers
+  // did no better than one thread; played ahead through the step, the same
+  // search on four workers took 262 seconds against one thread's 805, to the
+  // same answer.
+  const poolSize = Math.max(0, Math.floor(spec.workers ?? 0));
+  // Asked ahead from which build the search stood on (`gen` counts the
+  // builds it has stood on): a price asked from a build the search has since
+  // moved off and not yet handed out is dropped, and what is kept of one it
+  // left more than PURGE_GENS builds ago is let go (`frontier`).
+  let gen = 0;
+  const PURGE_GENS = 16;
+  const genOf = new Map();          // `${key}@${count}` -> gen
+  // The build asked ahead under a key, until it is in the cache, and the
+  // entry it is to be held against: key -> { loadout | vs, gen }.
+  const loadoutOf = new Map();
+  const rival = new Map();
+  const held = (key) => loadoutOf.get(key)?.loadout;
+  const hold = (key, loadout) => loadoutOf.set(key, { loadout, gen });
+  const ask = (c, count, tier) => {
+    const k = `${c.key}@${count}`;
+    if (ahead.has(k)) return;
+    const loadout = c.at ?? held(c.key);
+    if (!loadout) return;
+    if (!pricer.pending(c.key, count)) genOf.set(k, gen);
+    pricer.request(c.key, count, loadout, { tier });
+  };
+  // A climb about to be waited on, asked for first.
+  const foreRaise = (v, count, tier = 'now') => {
+    if (!pricer || pricer.disabled || v.full !== false || count <= v.level) return;
+    ask(v, count, tier);
+  };
+  // One step of `settleClose` between `c` (a cache entry, or a price come
+  // back) and `ref`, asked ahead instead of taken.
+  function foreSettle(c, ref) {
+    for (const [v, count] of climbs(c, ref) ?? []) foreRaise(v, count, 'soon');
+  }
+  function onPrice(key, count, r) {
+    const k = `${key}@${count}`;
+    r.gen = genOf.get(k) ?? gen;
+    genOf.delete(k);
+    ahead.set(k, r);
+    const ref = rival.get(key)?.vs;
+    if (ref && r.gb && count < fullFights) {
+      foreSettle({ key, at: evalCache.get(key)?.at ?? null, score: r.score, se: r.se, series: r.series, level: count, full: false }, ref);
+    }
+    if (step) playStep();
+  }
+
+  // THE STEP IN HAND, PLAYED AHEAD. A step of a pass - one slot, one skill
+  // pool, one rune, one socket - holds each option against the best so far,
+  // in order (`better`), and a comparison too close to call prices both
+  // builds over more timelines first (`settleClose`): most of a search's
+  // time, and one price after another. So the step is played here on the
+  // prices back so far, each time one comes back, deciding nothing: every
+  // climb its comparisons will ask for is asked of the pool as soon as the
+  // prices it follows from are in. Where a price is not back yet the play
+  // goes on as the scores in hand say, and a wrong guess costs a worker's
+  // time, never a decision.
+  let step = null;
+  /** The options of the step about to be taken, in the order it takes them, against `inc`. */
+  function lookahead(trials, inc) {
+    if (!pricer || pricer.disabled) return;
+    const keys = trials.map(keyOf);
+    step = { inc, keys };
+    for (let i = 0; i < trials.length; i++) if (!evalCache.has(keys[i])) hold(keys[i], trials[i]);
+    playStep();
+  }
+  function playStep() {
+    if (!step || !pricer || pricer.disabled) return;
+    // What the step will ask for, in the order it will ask: the pool's plan
+    // (evalpool.mjs `plan`), replaced each time the step is played.
+    const need = [];
+    const want = (key, count, loadout) => {
+      if (loadout && !ahead.has(`${key}@${count}`)) need.push({ key, count, loadout });
+    };
+    // Each build of the step as it would stand, by key - one build met twice
+    // is one entry, as the cache makes it.
+    const seen = new Map();
+    const entry = (key) => {
+      if (seen.has(key)) return seen.get(key);
+      let e = null;
+      const v = evalCache.get(key);
+      if (v) {
+        e = { key, score: v.score, se: v.se, series: v.series, level: v.level, full: v.full, at: v.at, tie: v.tie, grants: v.grants, sets: v.sets };
+      } else {
+        const r = ahead.get(`${key}@${searchFights}`);
+        if (r) {
+          const full = !(searchFights < fullFights) || !r.gb;
+          e = {
+            key, score: r.score, se: r.se, series: full ? null : r.series ?? null, level: full ? fullFights : searchFights,
+            full, at: full ? null : held(key) ?? null, tie: r.tie, grants: 0, sets: r.sets,
+          };
+        } else want(key, searchFights, held(key));
+      }
+      seen.set(key, e);
+      return e;
+    };
+    // `raise` on a price already back; false, and asked for, when it is not.
+    const climb = (e, count) => {
+      if (e.full !== false || count <= e.level) return true;
+      const r = ahead.get(`${e.key}@${count}`);
+      if (!r) { want(e.key, count, e.at ?? held(e.key)); return false; }
+      e.score = r.score; e.se = r.se; e.level = count; e.full = count >= fullFights;
+      e.series = e.full ? null : r.series ?? null;
+      return true;
+    };
+    const wins = (a, b) => {
+      for (let c; (c = climbs(a, b));) {
+        let all = true;
+        for (const [v, count] of c) if (!climb(v, count)) all = false;
+        if (!all) break;
+      }
+      return ladder(a, b);
+    };
+    const inc = entry(step.inc.key);
+    if (inc) {
+      let run = inc;
+      for (const key of step.keys) {
+        const e = entry(key);
+        if (e && wins(e, run)) run = e;
+      }
+      wins(run, inc);
+    }
+    for (const n of need) {
+      const k = `${n.key}@${n.count}`;
+      if (!pricer.pending(n.key, n.count)) genOf.set(k, gen);
+    }
+    pricer.plan(need);
+  }
+  /**
+   * Ask ahead for `loadout`, to be held against `vs` (a cache entry, or
+   * null): 'soon' for a build about to be priced, 'later' for one that may be.
+   */
+  function foresee(loadout, vs = null, tier = 'soon') {
+    if (!pricer || pricer.disabled) return;
+    const key = keyOf(loadout);
+    const v = evalCache.get(key);
+    if (v) { if (vs && v.full === false) foreSettle(v, vs); return; }
+    if (vs) rival.set(key, { vs, gen });
+    const k = `${key}@${searchFights}`;
+    if (ahead.has(k) || pricer.pending(key, searchFights)) return;
+    hold(key, loadout);
+    genOf.set(k, gen);
+    pricer.request(key, searchFights, loadout, { tier });
+  }
+  /**
+   * Every single move from `cur` the coordinate passes will try (ascend), at
+   * the search's count and behind everything else: the remaining gear slots
+   * in the order given first, then the skill pools, the runes and the
+   * sockets, then the slots before (which the next pass tries, if nothing
+   * moves). The climbs a close one will need are the step's to ask, when it
+   * is taken (`lookahead`). Prices asked from a build the search has left,
+   * and not yet handed out, are dropped.
+   */
+  let foreseenFrom = null;
+  function frontier(cur, gearOrder = null) {
+    if (!pricer || pricer.disabled) return;
+    pricer.poll();
+    const here = keyOf(cur);
+    if (here === foreseenFrom) return;
+    foreseenFrom = here;
+    gen++;
+    pricer.dropQueued((job) => {
+      const k = `${job.key}@${job.count}`;
+      if ((genOf.get(k) ?? gen) >= gen) return false;
+      genOf.delete(k);
+      return true;
+    });
+    // ...and what was kept of a build left long ago, priced or not: a search
+    // seldom stands on one again, and kept it is memory that grows with
+    // every move of a search that runs for hours.
+    if (gen % PURGE_GENS === 0) {
+      const old = gen - PURGE_GENS;
+      for (const [k, r] of ahead) if (r.gen < old) ahead.delete(k);
+      for (const [k, x] of loadoutOf) if (x.gen < old) loadoutOf.delete(k);
+      for (const [k, x] of rival) if (x.gen < old) rival.delete(k);
+      for (const [k, g] of genOf) {
+        const at = k.lastIndexOf('@');
+        if (g < old && !pricer.pending(k.slice(0, at), Number(k.slice(at + 1)))) genOf.delete(k);
+      }
+    }
+    const slots = gearOrder ? [...gearOrder, ...freeSlots.filter((id) => !gearOrder.includes(id))] : freeSlots;
+    const gear = (slotId) => {
+      const carried = pinnedInfusion.has(slotId) ? null : (cur.gear[slotId]?.infusion ?? null);
+      for (const pick of candidates.get(slotId)) {
+        const trial = clone(cur);
+        if (pick) trial.gear[slotId] = dress({ item: pick.item, rarity: pick.rarity, stars: pick.stars, generic: pick.generic }, carried);
+        else delete trial.gear[slotId];
+        pruneAugments(trial);
+        foresee(trial, null, 'later');
+      }
+    };
+    const head = gearOrder ? slots.slice(0, gearOrder.length) : [];
+    for (const slotId of head) gear(slotId);
+    for (const p of engine.plan.pools(cur)) {
+      if (pinnedSkills.has(p.key)) continue;
+      const opts = combinations(p.options, p.slots, { repeats: p.repeats });
+      if (opts.length < 2) continue;
+      for (const pick of opts) {
+        const trial = clone(cur);
+        trial.skills[p.key] = pick;
+        foresee(trial, null, 'later');
+      }
+    }
+    for (const p of engine.talents.runePools(cur).filter((x) => !pinnedRunes.has(x.skill))) {
+      for (const pick of [...p.options.map((r) => r.id), null]) {
+        const trial = clone(cur);
+        if (pick) trial.runes[p.skill] = pick; else delete trial.runes[p.skill];
+        foresee(trial, null, 'later');
+      }
+    }
+    for (const sock of socketsOf(cat, cur)) {
+      if (pinnedAug.has(sock.key)) continue;
+      // Only a socket type the search has already listed: listing one is not
+      // free of consequence (`augOptions` records the sigils it withholds).
+      const opts = augCandidates.get(sock.type);
+      if (!opts) continue;
+      for (const pick of opts) {
+        const trial = clone(cur);
+        if (pick) trial.augments[sock.key] = pick; else delete trial.augments[sock.key];
+        if (sock.type === 'AugmentDemonSigil') {
+          for (const g of grantedTalents(cur)) delete trial.talents[g];
+          for (const g of grantedTalents(trial)) trial.talents[g] = 1;
+        }
+        foresee(trial, null, 'later');
+      }
+    }
+    for (const slotId of slots.slice(head.length)) gear(slotId);
+  }
+  if (poolSize > 0 && !policy) {
+    pricer = createEvalPool({
+      size: poolSize, engine,
+      search: { target, rank, mix, goal, weights, simGoal, refLoadout: spec.loadout, full: fullFights },
+      onPrice,
+      // A worker's first price, priced again here: it must be this engine's.
+      check: (key, count, r, loadout) => samePrice(r, priceHere(loadout, count)),
+    });
+    if (poolHolder) poolHolder.pool = pricer;
+  }
 
   // --- infusion ---------------------------------------------------------------
   /**
@@ -729,6 +1171,17 @@ export function optimize(engine, spec) {
     //    fill is worth roughly the same whatever the sets are, so scoring it
     //    inside every single made each one claim it, and the sum then ranked
     //    four two-piece sets (four claims) above the plan that actually wins.
+    // (Asked ahead, in the order they are priced below.)
+    if (pricer && !pricer.disabled) {
+      foresee(build(new Map()));
+      if (filling) foresee(build(assign(new Map(), { fill: true })));
+      for (const infId of infusionIds) {
+        for (const cap of caps) {
+          const n = cap - (fixed.get(infId) ?? 0);
+          if (n > 0 && n <= slots.length) foresee(build(assign(new Map([[infId, n]]))));
+        }
+      }
+    }
     const none = tryScore(build(new Map()));
     if (!none) return null;
     // What one filled piece is worth, for the estimate only.
@@ -765,6 +1218,9 @@ export function optimize(engine, spec) {
     plans.sort((a, b) => b.value - a.value || b.ranks - a.ranks);
 
     // 3. the shortlist, for real.
+    if (pricer && !pricer.disabled) {
+      for (const p of plans.slice(0, INFUSION_SHORTLIST)) foresee(build(assign(p.plan, { fill: filling })), best);
+    }
     let win = null;
     for (const p of plans.slice(0, INFUSION_SHORTLIST)) {
       const trial = build(assign(p.plan, { fill: filling }));
@@ -800,6 +1256,13 @@ export function optimize(engine, spec) {
    */
   function indifferentSlots(loadout, at) {
     const out = [];
+    for (const slotId of cat.combatSlots().map((x) => x.id)) {
+      if (!loadout.gear[slotId] || pinnedGear.has(slotId)) continue;
+      const trial = clone(loadout);
+      delete trial.gear[slotId];
+      pruneAugments(trial);
+      foresee(trial, at);
+    }
     for (const slotId of cat.combatSlots().map((x) => x.id)) {
       if (!loadout.gear[slotId] || pinnedGear.has(slotId)) continue;
       const trial = clone(loadout);
@@ -884,9 +1347,14 @@ export function optimize(engine, spec) {
 
     for (let pass = 0; pass < maxPasses; pass++) {
       let improved = false;
+      prog.pass = pass + 1;
+      prog.current = best.score;
+      tick(true);
 
       // Gear first: it decides which augment sockets even exist.
-      for (const slotId of shuffled(freeSlots, rand)) {
+      const gearOrder = shuffled(freeSlots, rand);
+      for (const [gi, slotId] of gearOrder.entries()) {
+        frontier(cur, gearOrder.slice(gi));
         let bestPick = cur.gear[slotId] ?? null;
         let bestScore = best;
         // THE SLOT KEEPS ITS INFUSION through a swap. A set is a count of
@@ -910,11 +1378,16 @@ export function optimize(engine, spec) {
         const addsSlot = (pick) => !!pick && infusionIds.length > 0 && !pinnedInfusion.has(slotId)
           && !(here && cat.canInfuse(here)) && cat.canInfuse(cat.itemById.get(pick.item));
         let bestLoadout = null;
-        for (const pick of candidates.get(slotId)) {
-          let trial = clone(cur);
+        const trialFor = (pick) => {
+          const trial = clone(cur);
           if (pick) trial.gear[slotId] = wear(pick);
           else delete trial.gear[slotId];
           pruneAugments(trial);
+          return trial;
+        };
+        if (pricer && !pricer.disabled) lookahead(candidates.get(slotId).map(trialFor), best);
+        for (const pick of candidates.get(slotId)) {
+          let trial = trialFor(pick);
           let s = scoreOf(trial);
           let planned = false;
           if (addsSlot(pick) && planGainSeen > 0 && s.score * (1 + planGainSeen) > bestScore.score) {
@@ -937,6 +1410,7 @@ export function optimize(engine, spec) {
       // pool is whatever the equipped weapon offers, and before augments, since
       // an enchant's value depends on what it is procking off.
       for (const pool of shuffled(engine.plan.pools(cur), rand)) {
+        frontier(cur);
         if (pinnedSkills.has(pool.key)) continue;
         const opts = combinations(pool.options, pool.slots, { repeats: pool.repeats });
         if (opts.length < 2) continue;
@@ -955,9 +1429,14 @@ export function optimize(engine, spec) {
         // rune that gives it a hit. Only the newcomers are re-runed here, and
         // a pinned rune stays pinned.
         const held = new Set(cur.skills[pool.key] ?? []);
-        for (const pick of opts) {
-          let trial = clone(cur);
+        const trialFor = (pick) => {
+          const trial = clone(cur);
           trial.skills[pool.key] = pick;
+          return trial;
+        };
+        if (pricer && !pricer.disabled) lookahead(opts.map(trialFor), best);
+        for (const pick of opts) {
+          let trial = trialFor(pick);
           let s = scoreOf(trial);
           const fresh = [...new Set(pick)].filter((id) => !held.has(id) && !pinnedRunes.has(id));
           if (fresh.length) {
@@ -998,11 +1477,18 @@ export function optimize(engine, spec) {
         // searched.
         const pools = engine.talents.runePools(cur).filter((p) => !pinnedRunes.has(p.skill));
         for (const pool of shuffled(pools, rand)) {
+          frontier(cur);
           let bestPick = cur.runes[pool.skill] ?? null;
           let bestScore = best;
-          for (const pick of [...pool.options.map((r) => r.id), null]) {
+          const picks = [...pool.options.map((r) => r.id), null];
+          const trialFor = (pick) => {
             const trial = clone(cur);
             if (pick) trial.runes[pool.skill] = pick; else delete trial.runes[pool.skill];
+            return trial;
+          };
+          if (pricer && !pricer.disabled) lookahead(picks.map(trialFor), best);
+          for (const pick of picks) {
+            const trial = trialFor(pick);
             const got = scoreOf(trial);
             if (better(got, bestScore)) { bestScore = got; bestPick = pick; }
           }
@@ -1016,10 +1502,12 @@ export function optimize(engine, spec) {
 
       // Then augments, against whatever gear now exists.
       for (const sock of shuffled(socketsOf(cat, cur), rand)) {
+        frontier(cur);
         if (pinnedAug.has(sock.key)) continue;
         let bestPick = cur.augments[sock.key] ?? null;
         let bestScore = best;
-        for (const pick of augOptions(sock.type)) {
+        const picks = augOptions(sock.type);
+        const trialFor = (pick) => {
           const trial = clone(cur);
           if (pick) trial.augments[sock.key] = pick;
           else delete trial.augments[sock.key];
@@ -1035,6 +1523,11 @@ export function optimize(engine, spec) {
             for (const g of grantedTalents(cur)) delete trial.talents[g];
             for (const g of grantedTalents(trial)) trial.talents[g] = 1;
           }
+          return trial;
+        };
+        if (pricer && !pricer.disabled) lookahead(picks.map(trialFor), best);
+        for (const pick of picks) {
+          const trial = trialFor(pick);
           const s = scoreOf(trial);
           if (better(s, bestScore)) { bestScore = s; bestPick = pick; }
         }
@@ -1180,8 +1673,15 @@ export function optimize(engine, spec) {
   const trace = [];
   const themes = themeSeeds();
   const total = Math.max(1, restarts) + themes.length;
+  prog.seeds = total;
   for (let r = 0; r < total; r++) {
     const theme = r >= Math.max(1, restarts) ? themes[r - Math.max(1, restarts)] : null;
+    prog.seed = r + 1;
+    prog.seedName = theme ? `the ${theme.rating} set` : r === 0 ? 'the build given' : `random fill ${r}`;
+    prog.seedStart = performance.now();
+    prog.pass = 0;
+    prog.current = null;
+    tick(true);
     const rand = rng(0x9e3779b9 + r * 2654435761);
     let seed = clone(spec.loadout);
     engine.plan.pruneSelection(seed);
@@ -1199,12 +1699,23 @@ export function optimize(engine, spec) {
       }
       pruneAugments(seed);
     }
+    settling = settleSeeds;
     const got = ascend(seed, rand);
+    settling = true;
     // (each restart's build at the engine's count: the final ranking)
     atFull(got.score);
     trace.push({ restart: theme ? theme.rating : r, score: got.score.score, passes: got.passes });
     if (!winner || better(got.score, winner.score)) winner = got;
+    prog.seedMs.push(performance.now() - prog.seedStart);
+    prog.best = winner.score.score;
+    tick(true);
   }
+  prog.phase = 'polish';
+  prog.pass = 0;
+  prog.current = null;
+  prog.rounds = 3;
+  prog.polishStart = performance.now();
+  tick(true);
 
   // One last allocation, this time ranking each point by the REAL objective
   // rather than by the size of the numbers on it. The gear has stopped moving,
@@ -1247,7 +1758,12 @@ export function optimize(engine, spec) {
   // on your gear are worth. So the loop is re-entered from the build that came
   // out - one more ascent from a good starting point, not another restart - and
   // kept only if it improves.
+  prog.best = winner.score.score;
   for (let round = 0; round < 3; round++) {
+    if (round) prog.roundMs.push(performance.now() - prog.roundStart);
+    prog.round = round + 1;
+    prog.roundStart = performance.now();
+    tick(true);
     const polished = ascend(clone(winner.loadout), rng(0x9e3779b9));
     let cur = better(atFull(polished.score), winner.score)
       ? { ...winner, loadout: polished.loadout, score: polished.score } : null;
@@ -1265,7 +1781,13 @@ export function optimize(engine, spec) {
     }
     if (!cur) break;
     winner = cur;
+    prog.best = winner.score.score;
   }
+  const polishMs = performance.now() - prog.polishStart;
+  prog.phase = 'final';
+  prog.pass = 0;
+  prog.current = null;
+  tick(true);
 
   // POINTS THAT BOUGHT NOTHING ARE HANDED BACK. The walk buys a point in a
   // node nothing reads on a PROMISE - the readable value left above it in
@@ -1340,12 +1862,15 @@ export function optimize(engine, spec) {
   }
 
   const finalEval = engine.evaluate(winner.loadout, { target, rank, mix, policy, goal: simGoal });
+  const indifferent = indifferentSlots(winner.loadout, winner.score);
+  prog.phase = 'done';
+  tick(true);
 
   return {
     loadout: winner.loadout,
     score: scorer.scoreFrom(finalEval),
     scoreBeforeTalents: scoreBeforeObjectiveTalents,
-    indifferent: indifferentSlots(winner.loadout, winner.score),
+    indifferent,
     evaluation: finalEval,
     reference: refEval,
     // A PINNED allocation still has to be printed. `allocateTalents` returns
@@ -1380,6 +1905,20 @@ export function optimize(engine, spec) {
       raised: Object.fromEntries([...settledAt].sort((x, y) => x[0] - y[0])),
     },
     trace,
+    // Where the time went: the fights priced at each count of timelines
+    // (`once` for a build that plays none) with the milliseconds they took,
+    // each seed's search, the polish, and the whole run.
+    profile: {
+      priced: Object.fromEntries([...priced].map(([k, e]) => [k, { n: e.n, ms: Math.round(e.ms) }])),
+      seedsMs: prog.seedMs.map(Math.round), polishMs: Math.round(polishMs), ms: Math.round(performance.now() - t0),
+      // ...and, with pricing workers, how many there were, how the prices
+      // came (`took`), and what the pool did (asked, priced, checked,
+      // dropped unasked) - or why it stopped.
+      workers: pricer ? {
+        size: pricer.size, took: { ...took, waitMs: Math.round(took.waitMs) }, pool: { ...pricer.stats },
+        stopped: pricer.disabled && pricer.disabled !== 'closed' ? pricer.disabled : null,
+      } : null,
+    },
     goal, weights,
     // What the infusion search was allowed to do, for the report: which
     // infusions it could hand out, which it withheld and why, and what it took

@@ -112,13 +112,15 @@ async function main() {
       : options.infusions === 'none' ? [] : options.infusions;
 
   // Progress: cumulative evaluation count, throttled so a 6-25s search does
-  // not turn into thousands of SSE frames.
+  // not turn into thousands of SSE frames - and with it what the search says
+  // of itself (optimize.mjs "progress"): its phase, seed and pass, the best
+  // score a finished seed reached, and the time left where it can be said.
   let lastEmit = 0;
-  const onProgress = (n) => {
+  const onProgress = (n, st) => {
     const now = Date.now();
     if (now - lastEmit < 250) return;
     lastEmit = now;
-    emit({ type: 'progress', evals: n });
+    emit({ type: 'progress', evals: n, status: st ?? null });
   };
 
   try {

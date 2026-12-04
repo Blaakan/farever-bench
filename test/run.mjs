@@ -22067,6 +22067,94 @@ if (on) await (async () => { try {
 
 } catch (e) { crashed(e); } })();
 
+// --- the search on worker threads, and what it says while it runs ----------
+// The workers only price (src/evalpool.mjs): every decision is the search's,
+// in its own order, so the answer on two workers is the answer on one thread,
+// to the byte - asked here of a search small enough for the suite that still
+// prices close pairs again over more timelines. And the progress it hands
+// its caller reads as src/progress.mjs prints it, on a terminal and off one.
+group('the search prices its builds on worker threads and answers exactly as on one, and says on stderr where it is');
+if (on) await (async () => { try {
+  const { progressReporter } = await import('../src/progress.mjs');
+  const { defaultPoolSize } = await import('../src/evalpool.mjs');
+  // Two slots open, every other piece pinned to the first a level-10 Warrior
+  // can wear, one pass, the engine's 64 timelines to the search's 8.
+  const eng = createEngine({ quiet: true, fight: { giveBackFights: 64 } });
+  const level = 10;
+  const seed = emptyLoadout(eng.cat, 'Warrior', level);
+  const aptitude = eng.cat.classes.find((c) => c.unit === 'Warrior').aptitude;
+  const open = new Set(['Slot_Weapon1', 'Slot_Head']);
+  const pinnedGear = new Set();
+  for (const sl of eng.cat.combatSlots()) {
+    if (open.has(sl.id)) continue;
+    const c = eng.cat.candidates(sl.id, { aptitude, charLevel: level })[0];
+    if (!c) continue;
+    seed.gear[sl.id] = { item: c.item.id, rarity: c.rarity, stars: 0 };
+    pinnedGear.add(sl.id);
+  }
+  const target = eng.combat.foe('boss', level, null);
+  const statuses = [];
+  const run = (workers, onProgress = null) => optimize(eng, {
+    loadout: JSON.parse(JSON.stringify(seed)), goal: 'dps', target, rank: 3, restarts: 1, maxPasses: 1, pinnedGear, workers, onProgress,
+  });
+  const one = run(0, (n, st) => statuses.push({ n, ...st }));
+  const two = run(2);
+  const answer = (r) => JSON.stringify({
+    loadout: r.loadout, score: r.score, before: r.scoreBeforeTalents, trace: r.trace, talents: r.talentAlloc,
+    evaluations: r.evaluations, timelines: r.timelines, indifferent: r.indifferent, dps: r.evaluation.throughput.dps,
+  });
+  const counts = (r) => JSON.stringify(Object.fromEntries(Object.entries(r.profile.priced).map(([k, e]) => [k, e.n])));
+  ok('(the search climbed: a close pair was priced again over 64 timelines)', (one.profile.priced['64']?.n ?? 0) > 0, counts(one));
+  ok('two workers find the build one thread finds, at the same score, by the same steps', answer(one) === answer(two));
+  ok('...pricing each build at each count of timelines exactly as often', counts(one) === counts(two), `${counts(one)} / ${counts(two)}`);
+  ok('the workers priced, each checked against this thread first, and none was stopped',
+    two.profile.workers?.size === 2 && !two.profile.workers.stopped && two.profile.workers.pool.priced > 0 && two.profile.workers.pool.checked === 2,
+    JSON.stringify(two.profile.workers));
+  ok('a search on one thread starts no workers', one.profile.workers === null);
+  const n = defaultPoolSize();
+  ok('the default count of workers is a whole number from 0 to 15', Number.isInteger(n) && n >= 0 && n <= 15, String(n));
+
+  // What it says while it runs (optimize.mjs "progress").
+  const phases = [...new Set(statuses.map((st) => st.phase))];
+  ok('the search says its phases in order: the seeds, the polish, the final checks, done',
+    JSON.stringify(phases) === JSON.stringify(['seeds', 'polish', 'final', 'done']), phases.join(' > '));
+  ok('...its count of evaluations never goes back', statuses.every((st, i) => i === 0 || st.n >= statuses[i - 1].n));
+  // (The last word of the first seed is said once it is timed.)
+  const first = statuses.filter((st) => st.phase === 'seeds' && st.seed === 1);
+  const second = statuses.filter((st) => st.phase === 'seeds' && st.seed === 2);
+  ok('...its time left is unknown, not guessed, until a seed has been timed - then a number of seconds',
+    first.slice(0, -1).every((st) => st.remaining === null) && [first.at(-1), ...second].every((st) => Number.isFinite(st?.remaining)),
+    JSON.stringify([...first.slice(-2), ...second.slice(0, 2)].map((st) => [st.seed, st.remaining])));
+  ok('...and once the first seed is timed, the second is reckoned at its length, not at nothing',
+    first.at(-1).remaining > 0 && Math.abs(first.at(-1).remaining - second[0].remaining) <= 0.05 * first.at(-1).remaining + 0.5,
+    `${first.at(-1).remaining} / ${second[0].remaining}`);
+  const plain = [], drawn = [];
+  const off = progressReporter({ stream: { isTTY: false, write: (x) => plain.push(x) } });
+  const onTerm = progressReporter({ stream: { isTTY: true, columns: 100, write: (x) => drawn.push(x) } });
+  for (const st of statuses) { off.onProgress(st.n, st); onTerm.onProgress(st.n, st); }
+  off.finish(one);
+  onTerm.finish(two);
+  const lines = plain.join('').split('\n').filter(Boolean);
+  ok('off a terminal: plain lines, one a seed and a phase, none redrawn, and a closing line saying what the search took',
+    !plain.join('').includes('\r') && lines.filter((l) => /: seed \d+ of \d+/.test(l)).length >= 2
+      && /^optimize: searched in \S+, [\d,]+ evaluations .*, on one thread$/.test(lines.at(-1)),
+    lines.join(' / '));
+  ok('on a terminal: one line redrawn in place, never wider than the terminal, cleared before the closing line',
+    drawn.slice(0, -2).every((x) => x.startsWith('\r\x1b[2K') && !x.includes('\n') && x.length <= 5 + 99)
+      && drawn.at(-2) === '\r\x1b[2K' && /, on 2 worker threads\n$/.test(drawn.at(-1)),
+    JSON.stringify(drawn.slice(-2)));
+
+  // --workers is the search's: a count, and refused by every other command.
+  const bench = (...args) => spawnSync(process.execPath, [fileURLToPath(new URL('../bin/bench.mjs', import.meta.url)), ...args],
+    { encoding: 'utf8', env: { ...process.env, NO_COLOR: '1' }, timeout: 120_000 });
+  const elsewhere = bench('sheet', '--class', 'Warrior', '--workers', '2');
+  ok('--workers outside bench optimize is refused, not ignored',
+    elsewhere.status !== 0 && /--workers is read by `bench optimize` only/.test(elsewhere.stderr), elsewhere.stderr.trim());
+  const notACount = bench('optimize', '--class', 'Warrior', '--workers', 'two');
+  ok('--workers that is not a whole number is refused',
+    notACount.status !== 0 && /--workers needs a whole number/.test(notACount.stderr), notACount.stderr.trim());
+} catch (e) { crashed(e); } })();
+
 // --- ...and named on the fight line, with an engine or without ---------------
 // The sheet's fight line names each give-back the timelines rolled by its
 // skill's name, which it asks the engine for. A caller that prints a bare

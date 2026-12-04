@@ -2013,6 +2013,12 @@ export async function createApi({ benchRoot, game = null, submitOff = null }) {
       if (msg?.type === 'progress') {
         pushEvent(job, 'progress', {
           evals: msg.evals, elapsed: (Date.now() - job.t0) / 1000,
+          // What the search says of itself: phase, seed, pass, best, time left.
+          ...(msg.status ? {
+            phase: msg.status.phase, seed: msg.status.seed, seeds: msg.status.seeds, seedName: msg.status.seedName,
+            pass: msg.status.pass, round: msg.status.round, rounds: msg.status.rounds,
+            best: msg.status.best ?? msg.status.current ?? null, remaining: msg.status.remaining,
+          } : {}),
         });
       } else if (msg?.type === 'done') {
         pushEvent(job, 'done', {
