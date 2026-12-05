@@ -1691,6 +1691,34 @@ export function buildCombat(cdb, ctx, assume = {}) {
     }
     return castEnd;
   }
+  // WHEN A PRESS MAY CANCEL THE CAST, from the press: { from, to } or null.
+  // Skill.canInterruptOnUse ops 14-19 (build 27121859): a use that is not a
+  // base attack interrupts the running skill when that skill's cast may be
+  // cancelled, whatever either row authors - Skill.canCastCancel: its cast
+  // step running (getCastStep, the first step in authored order that passes
+  // its static conditions and that $HSkill.isCastStep accepts, Cast or
+  // Channel; isCasting), at least Const.Controls.CastSkillCancelToleranceTime
+  // into that step (getCastElapsed, from the step's own start) and at least
+  // CastEndCancelToleranceTime before its end (getCastTimeLeft). Both are rows
+  // of the `constant` sheet, 0.25 and 0.25 s on that build. Null where the row
+  // has no cast step on Start, where the window is empty, and on an instant
+  // cast (its Cast step holds nothing). MEASURED on Emsay's 33 boss windows of
+  // 2026-12-03/04 (build 27121859): of her 380 Blazing Beams, 348 saw another
+  // skill pressed inside this window, 229 of those wrote no skill_end row (an
+  // interrupted skill writes none) and 39 ended at that press; one ran its
+  // whole 3.25 s.
+  const castCancelAfter = cdb.has('constant', 'CastSkillCancelToleranceTime') ? cdb.constant('CastSkillCancelToleranceTime') : null;
+  const castCancelBefore = cdb.has('constant', 'CastEndCancelToleranceTime') ? cdb.constant('CastEndCancelToleranceTime') : null;
+  function castCancelOf(skill, staticOk = () => true, instant = false) {
+    if (typeof castCancelAfter !== 'number' || typeof castCancelBefore !== 'number' || instant) return null;
+    const st = (skill.steps ?? []).find((x) => staticOk(x) && ['Cast', 'Channel'].includes(stepTypeNames[x.type ?? -1] ?? ''));
+    if (!st || (st.on ?? 0) !== 0) return null;
+    const c = st.cond ?? {};
+    if (c.minRank != null || c.maxRank != null || c.equalRank != null || c.mastery != null || c.masteryExclude != null) return null;
+    const delay = Math.max(0, skillVal(st.delay, skill, 0));
+    const from = delay + castCancelAfter, to = delay + stepHold(st, skill, false) - castCancelBefore;
+    return to > from ? { from, to } : null;
+  }
   // WHEN EACH HIT OF A CAST LANDS, from the press: what the fight reads the
   // control on the foe at (sim.mjs `ccAtHits`). A step authored on Start lands
   // at its delay, one on CastEnd where the cast bar ends (`castEndOf`) plus
@@ -1719,6 +1747,9 @@ export function buildCombat(cdb, ctx, assume = {}) {
       const tick = st.props?.loop?.tick != null ? skillVal(st.props.loop.tick, skill, 0.5) : 0;
       const n = Math.max(1, Math.round(e.ticks ?? 1));
       const from = out.length;
+      // (Each hit says the step it lands from, `step`: what a cast cut short
+      // keeps of an effect is the share of that step's hits it reached -
+      // sim.mjs `cutProf`.)
       if (base == null || !(tick > 0) || n === 1) out.push({ at: base, w: e.hits });
       else {
         // The spawn hit is `hitsOf`'s own decision (an instantiated area not
@@ -1733,6 +1764,7 @@ export function buildCombat(cdb, ctx, assume = {}) {
         }
       }
       if (e.area?.ignoreMainTarget && !e.atPosition) for (let i = from; i < out.length; i++) out[i].off = true;
+      for (let i = from; i < out.length; i++) out[i].step = e.stepAt;
     }
     return out;
   }
@@ -2422,6 +2454,8 @@ export function buildCombat(cdb, ctx, assume = {}) {
       // Where its cast bar ends, from the press (`castEndOf`): when a step it
       // plays on CastEnd goes off - what `crowdControlOf` times a control by.
       castEnd: castEndOf(sv, staticOk),
+      // When a press of another skill may cancel its cast (`castCancelOf`).
+      castCancel: castCancelOf(sv, staticOk),
       // When each of its hits lands, from the press (`hitTimesOf`).
       hitTimes: hitTimesOf(sv, effects, staticOk),
       // What the same press costs when the game plays it INSTANTLY - see

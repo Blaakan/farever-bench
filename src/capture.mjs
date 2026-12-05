@@ -609,6 +609,25 @@ function replayCombatLog(path, onRow) {
 // These come first: a summon's hit is never a hit row's, and left to them
 // it took one (by=hit) - on 2026-11-27 two thirds of the golem's hits were
 // filed under the Mage's own skills.
+// A build that lays none of those still names them, where the caller says
+// whose numbers they are (`marks.owner`, `aggregate`'s source) and where
+// each of the summon's casts lands from its own skill_end row (`marks.lands`:
+// a bolt over its flight after the row, a beam's ticks before it):
+// - a status laid as a summon's hit spends a mark (`marks.spent`: Magic Burn
+//   Mark's Burn) proves the number after it the summon's - a tick of its
+//   status on that status's clock, else the cast that lands there, else its
+//   attack (`marks.attack`; by: 'summon');
+// - a number nothing above names, and no status's tick, that lands where one
+//   of the summon's casts lands is that cast's (by: 'summon'), ahead of any
+//   cast window of the owner's;
+// - and a status the summon laid ticks on the owner's clock: its status_on
+//   row names the summon, its tick's number the owner.
+// MEASURED on Emsay's 33 boss windows of 2026-12-03/04 (build 27121859),
+// where none of her talents lays a summon mark: 2,332 numbers had no name and
+// about 1,000 were filed under Dash, Spark Shield, Withstand and Blink (her
+// golem's bolts and its Spark Burn ticks), and Blazing Beam - which always
+// crits from rank 2 - read 56% crits. Named this way, 54 have no name, none
+// is filed under a skill that deals nothing, and Blazing Beam reads 95%.
 // THE NUMBER'S OWN DAMAGE TYPE, where the caller hands what each skill can
 // deal (`affinities`: `of`, a Map from a skill to the roots its Damage
 // effects carry, and `root`, the root of a logged affinity). Every signal
@@ -703,6 +722,8 @@ const STEP_HIT_TRAIL_MS = 10;
 // A press whose end the log never wrote (cut by a death, a log restart)
 // stops naming hits this long after it started.
 const MAX_CAST_MS = 8000;
+// How far ahead of a summon's cast end its number may land (`summonEnd`).
+const SUMMON_EARLY_MS = 40;
 
 export function hitAttributor(onRow, { marks = null, affinities = null, bounces = null } = {}) {
   const buf = [];               // rows not yet handed on, in file order
@@ -800,6 +821,45 @@ export function hitAttributor(onRow, { marks = null, affinities = null, bounces 
     return best.status;
   }
   const MARKED = new Set(['status_on', 'status_refresh']);
+  // THE SUMMON'S OWN CASTS, by their ends (`marks.lands`, skills.mjs
+  // `sparkGolemOf`): the probe writes a skill_end row as each of the
+  // summon's casts ends, and a number of its owner's that no row of its own
+  // names, landing where that cast lands - over a bolt's flight after it, or
+  // at a beam's tick before it - is that cast's. Each end names one number
+  // (a bolt) or one a tick (a beam), the nearest. Only with `marks.owner`,
+  // the source whose numbers they are (`aggregate`'s `source`), and
+  // `marks.lands`; without them none of this runs.
+  const owner = marks?.owner ?? null;
+  const spentMark = new Set(marks?.spent ?? []);
+  const landsOf = new Map((marks?.lands ?? []).map((l) => [l.skill, l]));
+  // (Rows are held long enough for a beam's first tick to meet its end.)
+  const horizon = Math.max(ATTRIBUTION_HORIZON_MS,
+    ...[...landsOf.values()].map((l) => (l.ticks ? -Math.min(...l.ticks) * 1000 + DOT_JITTER_MS + 50 : 0)));
+  const summonEnds = [];
+  function summonEnd(r, root) {
+    if (!landsOf.size || !owner || r.source !== owner) return null;
+    let best = null;
+    for (const e of summonEnds) {
+      const l = landsOf.get(e.skill);
+      if (root && affinities?.of?.has(e.skill) && !affinities.of.get(e.skill).has(root)) continue;
+      if (l.ticks) {
+        l.ticks.forEach((t, k) => {
+          if (e.used.has(k)) return;
+          const off = Math.abs(r.ts - (e.ts + t * 1000));
+          if (off <= DOT_JITTER_MS && (!best || off < best.cost)) best = { e, k, cost: off };
+        });
+      } else if (e.left > 0) {
+        const off = r.ts - e.ts;
+        if (off >= -SUMMON_EARLY_MS && off <= l.after * 1000 + DOT_JITTER_MS) {
+          const cost = DOT_JITTER_MS + Math.max(0, off);
+          if (!best || cost < best.cost) best = { e, k: null, cost };
+        }
+      }
+    }
+    if (!best) return null;
+    if (best.k != null) best.e.used.add(best.k); else best.e.left--;
+    return best.e.skill;
+  }
   const summonsOwn = (q) => q.event === 'inflict' && q.skill === '' && q.lead
     && q.lead.some((s) => summonMark.has(s)) && !q.lead.some((s) => skillMark.has(s));
   function summonHit(r) {
@@ -900,6 +960,16 @@ export function hitAttributor(onRow, { marks = null, affinities = null, bounces 
       const sk = r.lead.map((s) => skillMark.get(s)).find((x) => x && fits(x));
       if (sk) return ['mark', sk];
       if (r.lead.some((s) => summonMark.has(s))) return summonHit(r);
+      // A status laid as a summon's hit spends a mark (`marks.spent`) proves
+      // the number after it the summon's: its tick on its clock, else the
+      // cast that lands there, else its attack.
+      if (owner && r.source === owner && r.lead.some((s) => spentMark.has(s))) {
+        const st = root && tickOf && dotClocks.size ? dotDue(r, root) : null;
+        if (st) return ['dot', st];
+        const sk = summonEnd(r, root);
+        if (sk) return ['summon', sk];
+        return ['summon', marks.attack ?? null];
+      }
     }
     const pool = [...recent, ...buf];
     const proj = projAfter(r, root, deals);
@@ -948,7 +1018,7 @@ export function hitAttributor(onRow, { marks = null, affinities = null, bounces 
       const ok = (x) => x.event === kind && near(x, r, root) && deals(x.skill) && (kind !== 'hit' || (landsOwn(x) && kindFits(x.skill)));
       let q = null;
       if (kind === 'hit' && opens) {
-        const cast = castAt(r.source, r.ts, fits);
+        const cast = castAt(r.source, r.ts, deals);
         if (cast) q = pool.find((x) => ok(x) && x.skill === cast) ?? null;
       }
       q ??= pool.find(ok);
@@ -978,9 +1048,15 @@ export function hitAttributor(onRow, { marks = null, affinities = null, bounces 
       const status = dotDue(r, root);
       if (status) return ['dot', status];
     }
+    {
+      const sk = summonEnd(r, root);
+      if (sk) return ['summon', sk];
+    }
+    // (A skill that deals nothing - a dodge, a block, a shield - owns no
+    // number its window holds: `deals`, as the row signals above.)
     let best = null;
     for (const [skill, w] of casts.get(r.source) ?? []) {
-      if (!fits(skill)) continue;
+      if (!deals(skill)) continue;
       if (w.start <= r.ts && r.ts <= Math.min(w.end, w.start + MAX_CAST_MS) + CAST_TAIL_MS && (!best || w.start > best.start)) best = { skill, start: w.start };
     }
     if (best) return ['cast', best.skill];
@@ -1006,7 +1082,12 @@ export function hitAttributor(onRow, { marks = null, affinities = null, bounces 
       const key = `${r.target}\t${r.skill}`;
       const tick = tickOf.get(r.skill) * 1000;
       if (r.event === 'status_off') dotClocks.delete(key);
-      else if (r.event === 'status_on' && r.source) dotClocks.set(key, { source: r.source, tick, next: r.ts + tick, anchored: false, alt: null });
+      // (A status the owner's summon laid ticks as the owner's: its tick's
+      // row names the owner, the status_on row the summon.)
+      else if (r.event === 'status_on' && r.source) {
+        const bySummon = !!(owner && marks?.unit && archetype(r.source) === marks.unit);
+        dotClocks.set(key, { source: bySummon ? owner : r.source, tick, next: r.ts + tick, anchored: false, alt: null });
+      }
       else if (r.event === 'status_refresh' && dotClocks.has(key)) dotClocks.get(key).alt = r.ts + tick;
     }
     if (r.event === 'press' && r.ts != null) {
@@ -1031,6 +1112,7 @@ export function hitAttributor(onRow, { marks = null, affinities = null, bounces 
     if (bounces?.length && r.event === 'hit' && r.ts != null && bounces.some((b) => b.skill === r.skill)) bounceRow(r);
     if ((r.event === 'step' || r.event === 'proj_hit' || r.event === 'hit') && r.ts != null) recent.push(r);
     while (recent.length && r.ts != null && r.ts - recent[0].ts > HIT_LEAD_MS) recent.shift();
+    while (summonEnds.length && r.ts != null && r.ts - summonEnds[0].ts > 1000) summonEnds.shift();
     onRow(r);
   }
   return {
@@ -1048,8 +1130,9 @@ export function hitAttributor(onRow, { marks = null, affinities = null, bounces 
         if (lead.length) r.lead = lead;
       }
       if (r.event === 'proj_hit') landing.add(`${r.source}\t${r.skill}`);
+      if (r.event === 'skill_end' && r.ts != null && marks?.unit && archetype(r.target) === marks.unit && landsOf.has(r.skill)) summonEnds.push({ ts: r.ts, skill: r.skill, left: 1, used: new Set() });
       buf.push(r);
-      while (buf.length > 1 && r.ts != null && buf[0].ts != null && r.ts - buf[0].ts > ATTRIBUTION_HORIZON_MS) handOn(buf.shift());
+      while (buf.length > 1 && r.ts != null && buf[0].ts != null && r.ts - buf[0].ts > horizon) handOn(buf.shift());
       while (buf.length > 1 && buf[0].ts == null) handOn(buf.shift());
     },
     end() { while (buf.length) handOn(buf.shift()); return counts; },
@@ -1697,7 +1780,7 @@ export async function aggregate(path, {
     if (instance && r.target !== instance) { leave(r); return; }
     if (follow) { pending.push(r); return; }
     take(r);
-  }, { marks, affinities, bounces });
+  }, { marks: marks && source ? { ...marks, owner: source } : marks, affinities, bounces });
   if (follow) settle();
   // What a press filed to an instance is, as `fought` below hands it on.
   const filedAs = (p) => (p.named == null

@@ -1192,6 +1192,67 @@ and that pass is on the record.
 
 ### Fixed
 
+- **A cast that a recorded press cancels ends at that press, and deals what
+  it reached.** The use of any skill but a base attack cancels a running cast
+  once its cast step is 0.25 s in and until 0.25 s before its end, whatever
+  the skill's interrupt style says: `Skill.canInterruptOnUse` asks
+  `canCastCancel` first, and both tolerances come from the `constant`
+  sheet. The steps still to come never start, and a loop that ends with
+  the skill ticks no more. A replayed cast now ends at the first recorded
+  press inside that window that would go off, a dodge or a block included,
+  and that press is played there instead of after the cast. Before, the
+  replay held Blazing Beam for its whole 3.25 s. On Emsay's 33 boss
+  windows of build 27121859 the replay now cuts 313 casts this way, and 43
+  of her presses go off more than a second late, down from 404.
+- **Pyroclasm's reset is read off its Proc rows, and Temporal Compression's
+  rolls off the presses.** At rank 3 Pyroclasm lays its instant cast's Proc
+  status in the same block as its cooldown reset
+  (`Staff_Craft_S1.onInflictDamage`). So a replay that has her Proc rows
+  takes the reset wherever a Proc goes up, and never rolls it, as it
+  already did for Hand of Frost. 647 of her 914 Pyroclasm casts came after
+  a Proc row since her previous cast. Temporal Compression's spend roll
+  (2% a Spark point spent, for a second off every weapon skill) is read
+  like the other cooldown rolls: a press the game took early, within what
+  a roll that did not come up could have handed back, says that roll came
+  up. With the entry above, over Emsay's 33 windows the replay now refuses
+  45 Pyroclasm presses (311 before), 29 Ice Lances (125), 56 Frozen Orbs
+  (138) and 12 Blazing Beams (49). In all it refuses 221 of 4,673 presses,
+  down from 735.
+- **The Spark Golem's numbers are named on a build that lays no summon
+  mark.** None of Emsay's talents lays one of the marks the reader named
+  the golem's hits by. So those hits went to the Mage's own cast windows,
+  or had no name at all. The reader now names them from the golem's own
+  `skill_end` rows. A number of hers that no row of her own names is the
+  golem's cast when it lands within a Spark Bolt's flight after the bolt's
+  end, or on one of its Spark Beam's ticks before the beam's end. A golem
+  hit that spends the Magic Burn Mark lays a Spark Burn. A number led by
+  that Burn is the golem's, and the Burn ticks as hers. A skill that deals
+  nothing (Dash, Spark Shield, Withstand, Blink) no longer owns a number in
+  its window.
+  Over the 33 windows:
+  - 54 numbers have no name, down from 2,331.
+  - None is filed under a skill that deals nothing, down from about 1,000.
+  - Blazing Beam, which always crits from rank 2, reads 95% crits (56%
+    before), and its crit reads +1.5% a hit (+30.1% before).
+  - Pyroclasm's ordinary hit reads -0.4% (+83.2% before), and Ice Lance's
+    crit rate reads 87.6% against the model's 85.6% outside the Yeti pair
+    (see Known issues).
+- **A plain replay plays a press made at an add for the hero's side
+  alone.** `bench verify --replay` of one instance played every press at
+  the window's target. It now reads each press as the per-instance fight
+  does: a press named at another kind of unit with none of its own hits on
+  the target within 1.5 s, or a press named at no unit whose hits in that
+  time struck other units only, keeps her cooldowns, resources and own
+  statuses, and lays nothing on the target. The replay line says how many.
+  On Emsay's 33 windows, 197 of 4,673 presses read this way, 87 of them on
+  one Robin Hoof window. Only 2 of them, both Frozen Orbs, struck the boss
+  later. Her Ratsar window reads +10.9% (+20.4% before), Cleodora +1.4%
+  (+21.5%) and that Robin Hoof window +2.9% (+23.8%). Static Nova reads
+  -7.9% (+127.9%).
+
+  With the entries above, the model reads -0.8% dps against Emsay's 33
+  windows, against -18.7% before. 23 of the 33 windows now fall within ±5%,
+  against 4 before, and the mean error of a window is 6.0%, against 19.6%.
 - **A replayed cast ends at the next recorded press that interrupts it.** No
   link is swung into the gap before a press, and a press a frame ahead of its
   cooldown waits for it, so Emsey's Demonic Bite lays its Chaos Mark before
@@ -2150,7 +2211,26 @@ and that pass is on the record.
   Luminescent Cleave is named, not priced. Thousand Blades' free Knives
   Tempest pays its Combo Point and spends no charge. Each line says so.
 - **The golem's Spark Bolt lands 12 to 43% more often in a replay than in
-  the game**, after its pause. The rule behind the rest was not found.
+  the game**, after its pause. The rule behind the rest was not found. On
+  Emsay's 33 boss windows of build 27121859, now that its bolts are named,
+  the replay lands 40% more of them than her rows hold. Its beam lands 14%
+  more, and its Spark Burn 10% more.
+- **Blazing Beam lands 21% more ticks in a replay than in the game.** A
+  Beam also ends with no press when the Mage moves: its cast flags do not
+  let her move through it (`Skill.canMoveThroughCast`). 79 of Emsay's 380
+  Beams wrote their end early with no press made. The replay plays such a
+  Beam to its end.
+- **Spark damage reads 9 to 14% low a hit**: Spark Beam, the golem's bolt
+  and beam, and the Spark Burn. Pyroclasm, the conduit and Frozen Orb read
+  within 4.4% on the same windows. What is missing was not found.
+- **The Yeti pair reads apart from every other boss.** On Emsay's Yetiri
+  window, every line but Ice Lance and the base-attack chain reads 41 to
+  50% low a hit. On Yetiri and Yetina together, Ice Lance crits 18% of the
+  time, against 88% on her other 31 windows and the model's 85%. Neither
+  was traced.
+- **Six of Emsay's boss windows still read 10 to 21% high**: Munster
+  Chuck's fifth +21.0%, Bagon King +14.1%, Yetina +13.0%, Ratsar +10.9%,
+  Reblochonk's second +10.2% and Munster Chuck's first +10.0%. Not traced.
 - **Ice Lance finds Hand of Frost on fewer casts than in the game**: on
   about half of a replay of Emsay's 2026-11-28 window, where the rows show
   46 casts of 70. Snow Dance's two recasts lay 86 of the window's 290

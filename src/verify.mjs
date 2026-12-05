@@ -587,7 +587,9 @@ export function chooseSnapshot({ snaps = [], windows = null, want = null, differ
 // a second late (`pressedLate`), how many more were pressed at or after the
 // fight's end and are not in it (`beyond`), how many swings of the chain a
 // replayed press cut short (`cut`: `voided` before the swing's hit, `kept`
-// after it - see below), and how many `fights` the schedule was played through.
+// after it - see below; `cast`, a cast ended after its last hit by a press
+// that interrupts it; `cancel`, a cast whose cast step a press cancelled,
+// sim.mjs `cutProf`), and how many `fights` the schedule was played through.
 //
 // A PRESS INSIDE A SWING. The fight decides what to press between swings, and
 // for most skills that is the game's own rule: a use that interrupts nothing
@@ -647,14 +649,17 @@ export function replaySchedule(presses = [], { silence = 120, tail = 15, fight: 
   // A press at or after the bell is not in the fight.
   let beyond = 0;
   while (seq.length && fight !== null && seq[seq.length - 1].t >= fight) { seq.length--; beyond++; }
-  const tally = { total: seq.length, replayed: 0, notReady: 0, unknown: 0, pressedLate: 0, beyond, cut: { voided: 0, kept: 0, cast: 0 }, fights: 0,
+  const tally = { total: seq.length, replayed: 0, notReady: 0, unknown: 0, pressedLate: 0, beyond, cut: { voided: 0, kept: 0, cast: 0, cancel: 0 }, fights: 0,
     // ...and the same two counts by the skill pressed, so a refusal can be
     // traced to the row it fell on: { id: count }.
     notReadyBy: {}, unknownBy: {},
     // ...and of the replayed ones, those the fight took on cooldown its
     // rolls could still have handed back by then (sim.mjs `slackOn`: the
     // press says they came), by the skill pressed.
-    rollsRead: 0, rollsReadBy: {} };
+    rollsRead: 0, rollsReadBy: {},
+    // ...and the presses made at another unit than the fight's foe (`away`),
+    // played for the hero's side alone: the schedule's, not a fight's.
+    away: seq.filter((p) => p.away).length };
   const bump = (by, id) => { by[id] = (by[id] ?? 0) + 1; };
   let cursor = 0;
   // The presses refused as not ready since the fight last asked: each was a
@@ -715,6 +720,14 @@ export function replaySchedule(presses = [], { silence = 120, tail = 15, fight: 
   // ...and what it is, for a fight about to start a swing that press falls
   // inside (sim.mjs, "a recorded press inside this swing"): { t, id } or null.
   policy.peek = () => (cursor < seq.length ? seq[cursor] : null);
+  // ...and every press due up to `until`, in order, from the next one on
+  // (sim.mjs, a cast a recorded press cancels: the first of them that goes
+  // off inside the cast's window).
+  policy.ahead = (until) => {
+    const out = [];
+    for (let k = cursor; k < seq.length && seq[k].t <= until; k++) out.push(seq[k]);
+    return out;
+  };
   // The swings such a press cut short, counted by the fight as it plays:
   // `voided` before the swing's hit (it dealt nothing), `kept` after it (the
   // hit stood and the swing ended at the press). (The fight also says which
@@ -729,7 +742,7 @@ export function replaySchedule(presses = [], { silence = 120, tail = 15, fight: 
     cursor = 0;
     refused = [];
     tally.replayed = 0; tally.notReady = 0; tally.unknown = 0; tally.pressedLate = 0;
-    tally.cut = { voided: 0, kept: 0, cast: 0 };
+    tally.cut = { voided: 0, kept: 0, cast: 0, cancel: 0 };
     tally.notReadyBy = {}; tally.unknownBy = {};
     tally.rollsRead = 0; tally.rollsReadBy = {};
     tally.fights++;
@@ -1829,10 +1842,10 @@ export function windowFight(fights = [], { swingHits = {}, awaySwings = [], slac
 
 // ...and the replay tallies of many fights (replaySchedule's `tally`), added.
 export function addTallies(tallies = []) {
-  const out = { total: 0, replayed: 0, notReady: 0, unknown: 0, pressedLate: 0, beyond: 0, cut: { voided: 0, kept: 0, cast: 0 }, fights: 0, notReadyBy: {}, unknownBy: {}, rollsRead: 0, rollsReadBy: {} };
+  const out = { total: 0, replayed: 0, notReady: 0, unknown: 0, pressedLate: 0, beyond: 0, cut: { voided: 0, kept: 0, cast: 0, cancel: 0 }, fights: 0, notReadyBy: {}, unknownBy: {}, rollsRead: 0, rollsReadBy: {} };
   for (const t of tallies) {
     for (const k of ['total', 'replayed', 'notReady', 'unknown', 'pressedLate', 'beyond', 'fights', 'rollsRead']) out[k] += t?.[k] ?? 0;
-    out.cut.voided += t?.cut?.voided ?? 0; out.cut.kept += t?.cut?.kept ?? 0; out.cut.cast += t?.cut?.cast ?? 0;
+    out.cut.voided += t?.cut?.voided ?? 0; out.cut.kept += t?.cut?.kept ?? 0; out.cut.cast += t?.cut?.cast ?? 0; out.cut.cancel += t?.cut?.cancel ?? 0;
     for (const k of ['notReadyBy', 'unknownBy', 'rollsReadBy']) for (const [id, n] of Object.entries(t?.[k] ?? {})) out[k][id] = (out[k][id] ?? 0) + n;
   }
   return out;
