@@ -7551,6 +7551,23 @@ const commands = {
       // (A combat log with no skill start opens at a press or a swing: logOpeningWatch.)
       let watch = null;
       const replayHits = new Map();
+      // A PRESS MADE AT ANOTHER UNIT than the target (capture.mjs `filedAs`:
+      // named at an add's unit and none of its own hits on the target, or
+      // named at none and its own hits on other units only) is played for
+      // the hero's side alone (sim.mjs `awayBag`), as a window fought
+      // instance by instance plays it (verify.mjs windowFight). MEASURED on
+      // Emsay's 33 boss windows of build 27121859: 197 of 4,673 presses read
+      // as made away, 87 of them on one Robin Hoof window (2 of them, Frozen
+      // Orbs, struck the boss later than AWAY_STRUCK_MS). Played on the boss
+      // they put Ratsar, Cleodora and that window +20.4%, +21.5% and +23.8%
+      // over the live dps; played away, +10.9%, +1.4% and +2.9%. (By its
+      // time and skill: the aggregate read the same rows.)
+      const awayAt = new Map();
+      for (const p of [...(cap.fought ?? []).flatMap((x) => x.presses), ...(cap.unfiled ?? [])]) {
+        if (!p.away) continue;
+        const k = `${p.ts}\t${p.id}`;
+        (awayAt.get(k) ?? awayAt.set(k, []).get(k)).push(p);
+      }
       if (combatLog) { try { watch = logOpeningWatch(character, new Set((engine.plan.resolve(built.loadout, rank).filler ?? []).map((x) => x.prof.id))); } catch { watch = null; } }
       await streamCapture(capturePath, (r) => {
         if (!inWindow(r.ts)) return;
@@ -7564,7 +7581,8 @@ const commands = {
           (replayHits.get(r.skill) ?? replayHits.set(r.skill, []).get(r.skill)).push((r.ts - since) / 1000);
         }
         if (r.source !== character || r.event !== 'press') return;
-        presses.push({ t: (r.ts - since) / 1000, id: r.skill });
+        const away = awayAt.get(`${r.ts}\t${r.skill}`)?.shift();
+        presses.push({ t: (r.ts - since) / 1000, id: r.skill, ...(away ? { away: true, ...(away.unit != null ? { unit: away.unit } : {}) } : {}) });
       });
       replayOpensFrom = opensTs !== null ? 'state' : watch?.ts != null ? watch.from : null;
       if (opensTs === null && watch?.ts != null) opensTs = watch.ts;
@@ -8925,6 +8943,8 @@ const commands = {
         + (divergence.cut && divergence.cut.kept + divergence.cut.voided > 0
           ? `, ${divergence.cut.kept + divergence.cut.voided} swing${divergence.cut.kept + divergence.cut.voided === 1 ? '' : 's'} cut short by a press that interrupts - ${divergence.cut.voided} before the hit (nothing landed), ${divergence.cut.kept} after it` : '')
         + (divergence.cut?.cast > 0 ? `, ${divergence.cut.cast} cast${divergence.cut.cast === 1 ? '' : 's'} ended after its hit by a press that interrupts it` : '')
+        + (divergence.cut?.cancel > 0 ? `, ${divergence.cut.cancel} cast${divergence.cut.cancel === 1 ? '' : 's'} cancelled mid-cast by the next press (what it reached by then dealt)` : '')
+        + (divergence.away ? `, ${divergence.away} made at another unit than the target played for ${character}'s side alone (their damage and statuses kept off it)` : '')
         + (divergence.notReady ? `, ${divergence.notReady} the model refused as not ready` : '')
         + (divergence.unknown ? `, ${divergence.unknown} outside the model's rotation` : '')
         + (divergence.pressedLate ? `, ${divergence.pressedLate} landed >1s late` : '')));

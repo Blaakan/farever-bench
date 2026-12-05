@@ -1691,6 +1691,34 @@ export function buildCombat(cdb, ctx, assume = {}) {
     }
     return castEnd;
   }
+  // WHEN A PRESS MAY CANCEL THE CAST, from the press: { from, to } or null.
+  // Skill.canInterruptOnUse ops 14-19 (build 27121859): a use that is not a
+  // base attack interrupts the running skill when that skill's cast may be
+  // cancelled, whatever either row authors - Skill.canCastCancel: its cast
+  // step running (getCastStep, the first step in authored order that passes
+  // its static conditions and that $HSkill.isCastStep accepts, Cast or
+  // Channel; isCasting), at least Const.Controls.CastSkillCancelToleranceTime
+  // into that step (getCastElapsed, from the step's own start) and at least
+  // CastEndCancelToleranceTime before its end (getCastTimeLeft). Both are rows
+  // of the `constant` sheet, 0.25 and 0.25 s on that build. Null where the row
+  // has no cast step on Start, where the window is empty, and on an instant
+  // cast (its Cast step holds nothing). MEASURED on Emsay's 33 boss windows of
+  // 2026-12-03/04 (build 27121859): of her 380 Blazing Beams, 348 saw another
+  // skill pressed inside this window, 229 of those wrote no skill_end row (an
+  // interrupted skill writes none) and 39 ended at that press; one ran its
+  // whole 3.25 s.
+  const castCancelAfter = cdb.has('constant', 'CastSkillCancelToleranceTime') ? cdb.constant('CastSkillCancelToleranceTime') : null;
+  const castCancelBefore = cdb.has('constant', 'CastEndCancelToleranceTime') ? cdb.constant('CastEndCancelToleranceTime') : null;
+  function castCancelOf(skill, staticOk = () => true, instant = false) {
+    if (typeof castCancelAfter !== 'number' || typeof castCancelBefore !== 'number' || instant) return null;
+    const st = (skill.steps ?? []).find((x) => staticOk(x) && ['Cast', 'Channel'].includes(stepTypeNames[x.type ?? -1] ?? ''));
+    if (!st || (st.on ?? 0) !== 0) return null;
+    const c = st.cond ?? {};
+    if (c.minRank != null || c.maxRank != null || c.equalRank != null || c.mastery != null || c.masteryExclude != null) return null;
+    const delay = Math.max(0, skillVal(st.delay, skill, 0));
+    const from = delay + castCancelAfter, to = delay + stepHold(st, skill, false) - castCancelBefore;
+    return to > from ? { from, to } : null;
+  }
   // WHEN EACH HIT OF A CAST LANDS, from the press: what the fight reads the
   // control on the foe at (sim.mjs `ccAtHits`). A step authored on Start lands
   // at its delay, one on CastEnd where the cast bar ends (`castEndOf`) plus
@@ -1719,6 +1747,9 @@ export function buildCombat(cdb, ctx, assume = {}) {
       const tick = st.props?.loop?.tick != null ? skillVal(st.props.loop.tick, skill, 0.5) : 0;
       const n = Math.max(1, Math.round(e.ticks ?? 1));
       const from = out.length;
+      // (Each hit says the step it lands from, `step`: what a cast cut short
+      // keeps of an effect is the share of that step's hits it reached -
+      // sim.mjs `cutProf`.)
       if (base == null || !(tick > 0) || n === 1) out.push({ at: base, w: e.hits });
       else {
         // The spawn hit is `hitsOf`'s own decision (an instantiated area not
@@ -1733,6 +1764,7 @@ export function buildCombat(cdb, ctx, assume = {}) {
         }
       }
       if (e.area?.ignoreMainTarget && !e.atPosition) for (let i = from; i < out.length; i++) out[i].off = true;
+      for (let i = from; i < out.length; i++) out[i].step = e.stepAt;
     }
     return out;
   }
@@ -2422,6 +2454,8 @@ export function buildCombat(cdb, ctx, assume = {}) {
       // Where its cast bar ends, from the press (`castEndOf`): when a step it
       // plays on CastEnd goes off - what `crowdControlOf` times a control by.
       castEnd: castEndOf(sv, staticOk),
+      // When a press of another skill may cancel its cast (`castCancelOf`).
+      castCancel: castCancelOf(sv, staticOk),
       // When each of its hits lands, from the press (`hitTimesOf`).
       hitTimes: hitTimesOf(sv, effects, staticOk),
       // What the same press costs when the game plays it INSTANTLY - see
@@ -7345,7 +7379,9 @@ export function buildCombat(cdb, ctx, assume = {}) {
            'rebuilds that instance, so the set it extends is empty (build 26297974; on build 26954612 ' +
            'extendSummonDuration@39011 extends every summon filed under the skill that applied the status, and ' +
            'SkillStep.doApply@48499 files the bees there, so the extension reaches the bees of earlier cycles still ' +
-           'out and refusing it is a floor on that build). THE CAPTURE CHECKS WHAT IT CAN, on ' +
+           'out and refusing it is a floor on that build; build 27117741 bounds it, extendSummonDuration@39106 ' +
+           'handing the status\'s new dur2 of 16 to Foe.addLifetime@20081 (build 27117741), which never raises a bee\'s lifetime ' +
+           'past it less the bee\'s age). THE CAPTURE CHECKS WHAT IT CAN, on ' +
            'other players\' Pocket Hives: 190 distinct Buzzing owners, 3,470 applications against 3,374 ' +
            'removals, and 9,616 Summon_Bee bolts. Two readings come straight out of it. The bee\'s ' +
            'cadence: 9,063 gaps between consecutive bolts from one bee, median 2.066s, against the 2.0 ' +
@@ -7364,7 +7400,7 @@ export function buildCombat(cdb, ctx, assume = {}) {
       why: 'Build 25782799 split "damage I deal" in two. READ: BaseSkill.evalDamage@6124 ops 9-13 test ' +
            '`instigator != instigator.resolveProxy()`, and for such a hit ops 14-70 raise onProxyDamageEval ' +
            '(script slot 29) on every skill and status of the proxy-resolved OWNER, while ' +
-           'BaseSkill.onInflictDamageEval@6126 ops 5-16 send the summon\'s own rows through slot 29 as well - so a ' +
+           'BaseSkill.onInflictDamageEval@6126 (build 25782799) ops 5-16 send the summon\'s own rows through slot 29 as well - so a ' +
            'pet\'s hit is evaluated by its owner\'s onProxyDamageEval and by nobody\'s onInflictDamageEval (on build ' +
            '26954612 evalDamage@12047 ops 69-124 hand onInflictDamageEval to the summon\'s own skills and statuses, ' +
            'and still none of the owner\'s), ' +
@@ -7375,7 +7411,8 @@ export function buildCombat(cdb, ctx, assume = {}) {
            'Mad Buzz\'s bee enrage (onProxyDamageEval, read and refused - see the stack-driven summon ' +
            'entry) and three post-damage feeds on onProxyDamage: Demonic Discharge\'s charge per pet hit, ' +
            'Mad Buzz\'s Buzzing roll on its bees\' bolts, and Swarmstrike Accord\'s bonus hit on a ' +
-           'summon\'s hit. NOT READ, and this is the assumption: WHEN onProxyDamage (slot 30) fires. Its ' +
+           'summon\'s hit (build 27117741 took Mad Buzz\'s onProxyDamage out, so there its bees\' bolts roll ' +
+           'nothing and the fight reads two feeds). NOT READ, and this is the assumption: WHEN onProxyDamage (slot 30) fires. Its ' +
            'dispatcher sat in Unit.receiveDamage@4913 / applyDamage@4914, which are `throw "!isServer"` ' +
            'stubs in this client, and no client function calls the slot. All three feeds are priced at ' +
            'one fire per damage event a summon lands, which is what each script\'s one-for-one move from ' +

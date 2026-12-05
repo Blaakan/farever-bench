@@ -2453,6 +2453,66 @@ function runFight(spec) {
   const finisherBanks = rotation.finisherBanks ?? [];
   const spendBanks = (rotation.spendBanks ?? []).filter((b) => pools.has(b.atb));
 
+  // A CAST A RECORDED PRESS CANCELS. A use of anything but a base attack
+  // interrupts a running skill whose cast may be cancelled, whoever's row
+  // authors what (damage.mjs `castCancelOf`: the cast step running, 0.25 s
+  // into it and 0.25 s from its end, Skill.canCastCancel), and the skill
+  // stops there: its steps still to come are never started, and a loop
+  // that ends with the skill ticks no more. So a replayed cast ends at the
+  // first recorded press inside its window that goes off (`policy.ahead`),
+  // and what it deals is what it reached by then (`cutProf`). That press may
+  // be one the fight does not play (a dodge, a block: the rows say it was
+  // made); one of a skill the fight plays goes off where the fight would
+  // take it then - ready, owed a reset (`pendingReset`) or within what its
+  // rolls could have handed back (`slackOn`). One that would be refused
+  // cancels nothing, and the next is asked. A base attack never cancels
+  // (`chainIds`). MEASURED on Emsay's Reblochonk window of 2026-12-03 (build
+  // 27121859): the model held her in Blazing Beam its whole 3.25 s, 67 of
+  // her 434 replayed presses went off more than 0.3 s late (45 of them held
+  // by a Beam), and a Pyroclasm reset that came while the late press had
+  // not yet spent its charge was lost.
+  const chainIds = new Set(chain.map((l) => l.prof.id));
+  // ...and what such a cast keeps: of each damage effect the share of its
+  // step's hits that landed by the cut (`hitTimes`, each with the step it
+  // lands from), the rest priced away the way a rider folded in at a chance
+  // is (skills.mjs `foldRider`: the effect's base and ratios, and its events,
+  // at that share). An effect whose step lands nothing by the cut is gone
+  // (Blazing Beam's Blast, on CastEnd); one whose hits the profile does not
+  // time is kept whole. One copy per profile and share, so the pricing cache
+  // (keyed on the profile) keeps one entry each.
+  const cutMemo = new Map();
+  const cutProf = (prof, at, exec) => {
+    const ht = prof.hitTimes ?? [];
+    const share = new Map();
+    for (const h of ht) {
+      if (h.step == null) continue;
+      const sh = share.get(h.step) ?? { n: 0, k: 0 };
+      sh.n++;
+      if ((h.at ?? exec) <= at + 1e-9) sh.k++;
+      share.set(h.step, sh);
+    }
+    const key = [...share].map(([st, sh]) => `${st}:${sh.k}/${sh.n}`).join(',');
+    let byKey = cutMemo.get(prof);
+    if (!byKey) cutMemo.set(prof, (byKey = new Map()));
+    let cut = byKey.get(key);
+    if (cut) return cut;
+    const effects = [];
+    for (const e of prof.effects ?? []) {
+      const sh = e.kind === 'Damage' ? share.get(e.stepAt) : null;
+      if (!sh || sh.k === sh.n) { effects.push(e); continue; }
+      if (!sh.k) continue;
+      const f = sh.k / sh.n;
+      effects.push({
+        ...e, baseVal: (e.baseVal ?? 0) * f,
+        scaling: (e.scaling ?? []).map((sc) => ({ ...sc, ratio: (sc.ratio ?? 0) * f })),
+        eventShare: (e.eventShare ?? 1) * f,
+      });
+    }
+    cut = { ...prof, effects, hitTimes: ht.filter((h) => (h.at ?? exec) <= at + 1e-9) };
+    byKey.set(key, cut);
+    return cut;
+  };
+
   // `back`: in a deterministic fight played over several timelines, the die
   // its cooldowns handed back on a roll are rolled on (`giveBackDie`), and
   // nothing else; null hands them out on the credit.
@@ -3012,7 +3072,18 @@ function runFight(spec) {
     const armAll = () => { for (const r of emp.values()) r.p += (1 - r.p) * r.chance; };
     // (What the hero's own status rows answer, when a replay read them: `statusFeeds`, below.)
     const fedStatuses = new Set((statusFeeds ?? []).map((f) => f.status));
-    const fedMu = new Set(cdMutations.filter((mu) => mu.arms && fedStatuses.has(mu.arms)));
+    // The status a roll's rows answer it by: the one it lays with its reset
+    // (`mu.arms`: Hand of Frost), else, for a reset, the instant cast's own
+    // status that comes with it (`mu.instant.status`: Pyroclasm's rank-3
+    // `addStatus(owner, Proc); resetCooldown();`, Staff_Craft_S1.onInflictDamage,
+    // the same block - skills.mjs `instantOf`). Either goes up on the roll and
+    // on nothing else the call site does, so its row going up is the roll come
+    // up (`statusFeeds`, below). MEASURED on Emsay's 33 boss windows of
+    // 2026-12-03/04 (build 27121859): 647 of her 914 Pyroclasm casts came
+    // after a Proc row since her previous cast, and the replay, rolling the
+    // reset on its own dice, refused 311 of her Pyroclasm presses.
+    const fedStatusOf = (mu) => mu.arms ?? (mu.kind === 'reset' && mu.instant?.status ? mu.instant.status : null);
+    const fedMu = new Set(cdMutations.filter((mu) => { const s = fedStatusOf(mu); return !!s && fedStatuses.has(s); }));
     // A RESET ON A ROLL THE WINDOW'S OWN PRESSES SAY CAME. A replay plays the
     // presses the window made, and a press the game took before the skill's
     // own cooldown was back says a reset came - here, a roll's (no row of its
@@ -3052,8 +3123,9 @@ function runFight(spec) {
     // what its rolls could give at all; the replay refused 35 Void Fangs,
     // 24 of them by under 3.6 s, and 108 of their throws. Read off the
     // presses it takes 27 of those Void Fangs and refuses 14, and 51 throws.
-    // (Not read this way: the spend rolls and the magic-crit ones, and a
-    // roll on a mark.)
+    // The spend rolls are read the same way (`spendCooldowns`): Temporal
+    // Compression's 2% a Spark point spent for a second off every weapon
+    // skill. (Not read this way: the magic-crit ones, and a roll on a mark.)
     const slackOn = !!scheduled;
     let rollsRead = 0;
     const slackFor = (i) => slackOn && !actives[i].recast && !actives[i].ult && scheduled.has(actives[i].prof.id)
@@ -5108,7 +5180,13 @@ function runFight(spec) {
         else if (back && p < 1) fire = back(mu.rollKey) < p ? 1 : 0;
         else { mu.credit += p; if (mu.credit >= 1 - 1e-12) { mu.credit = Math.max(0, mu.credit - 1); fire = 1; } }
         if (mu.group && !groupFire.has(mu.group)) groupFire.set(mu.group, fire);
-        if (!fire || mu.targetIdx === except) continue;
+        if (mu.targetIdx === except) continue;
+        // (...and what a roll that did not come could still have handed a
+        // cooling target, for a replay to read off its press: `slackOn`. A
+        // spend's roll is one roll whatever it drained, so it can hand its
+        // seconds once.)
+        if (!fire && slackOn && p < 1 && slackFor(mu.targetIdx)) state[mu.targetIdx].slack += mu.seconds;
+        if (!fire) continue;
         const stT = state[mu.targetIdx];
         if (stT.charges >= actives[mu.targetIdx].maxCharges) continue;   // nothing to give back
         stT.nextCharge -= mu.seconds;
@@ -6864,10 +6942,12 @@ function runFight(spec) {
     // came off, the fight does what that status's data says, at that
     // instant, and does not roll it itself:
     //   * the status a cooldown roll lays with its reset (`mu.arms`: Hand of
-    //     Frost, laid by the Freezing Cold roll that hands Ice Lance back)
-    //     going up, or up again, is that roll come up: the cooldown is handed
-    //     back, and the status's register opens. A roll whose status the
-    //     window has rows of is never rolled by the fight: no row, no reset;
+    //     Frost, laid by the Freezing Cold roll that hands Ice Lance back; or
+    //     the instant cast's status a reset comes with, `mu.instant.status`:
+    //     Pyroclasm's Proc - `fedStatusOf`) going up, or up again, is that
+    //     roll come up: the cooldown is handed back, and the status's
+    //     register opens. A roll whose status the window has rows of is never
+    //     rolled by the fight: no row, no reset;
     //   * a recast's status (`recast.status`: Snow Dance 2's and 3's) going up
     //     opens that recast, as its parent's press would;
     //   * the chain's arm (`chainSpend.status`: Chaincast's) going up arms it,
@@ -6932,7 +7012,7 @@ function runFight(spec) {
         }
         feedLastUp.set(f.status, f.t);
         for (const mu of fedMu) {
-          if (mu.arms !== f.status) continue;
+          if (fedStatusOf(mu) !== f.status) continue;
           if (mu.supply) {
             if (mu.mark && !(mu.markUntil > f.t)) mu.bank = 0;
             if (mu.bank <= 0) continue;
@@ -7297,6 +7377,22 @@ function runFight(spec) {
         if (held !== a.occupancy) a.heldPast = (a.heldPast ?? 0) + (held - a.occupancy);
         let occupancy = isInstant && a.occupancy - a.throwTime > 0 ? Math.max(a.prof.instant.occupancy, holdFloor) + a.throwTime + (held - a.occupancy) : held;
         const execOffset = isInstant ? Math.max(0, a.prof.instant.execOffset ?? 0) : a.execOffset;
+        // (Whether the schedule's next press cancels its cast, and where:
+        // `cutProf` above.)
+        let cancelAt = null;
+        if (policy?.ahead && !isInstant && a.prof.castCancel && !(a.throwTime > 0)) {
+          const win = a.prof.castCancel;
+          for (const nx of policy.ahead(t + win.to + 1e-9)) {
+            const at = nx.t - t;
+            if (at < win.from - 1e-9 || chainIds.has(nx.id)) continue;
+            if (at >= occupancy - 1e-9) break;
+            const j = actives.findIndex((x) => x.prof.id === nx.id || x.via === nx.id);
+            const sj = j >= 0 ? state[j] : null;
+            if (!sj || sj.charges > 0 || sj.nextCharge <= nx.t + 1e-9 || pendingReset.has(j)
+              || (sj.slack > 0 && sj.nextCharge - nx.t <= sj.slack + 1e-9)) { cancelAt = at; break; }
+          }
+        }
+        const pProf = cancelAt != null ? cutProf(a.prof, cancelAt, execOffset) : a.prof;
         const instantAdd = instants.reduce((sum, mu) => sum + (mu.instant.rider?.amount ?? 0), 0);
         for (const mu of instants) if (mu.instant.consumed) mu.instantUntil = -Infinity;
         if (isInstant) { a.instantCasts = (a.instantCasts ?? 0) + 1; a.instantSaved = (a.instantSaved ?? 0) + (held - occupancy); }
@@ -7547,7 +7643,7 @@ function runFight(spec) {
         // Its own control lands after it is priced (`ccLand` below).
         const hitAt = t + execOffset;
         if (ccOf) {
-          hitState = ccState(hitState, isInstant ? ccAt(hitAt) : ccOverHits(ccWins, t, execOffset, a.prof.hitTimes));
+          hitState = ccState(hitState, isInstant ? ccAt(hitAt) : ccOverHits(ccWins, t, execOffset, pProf.hitTimes));
           ccCount(a.prof.id, hitState.cc);
         }
         // A use rider that is ready is spent by this press, if its row can
@@ -7565,12 +7661,12 @@ function runFight(spec) {
         for (const [root, x] of Object.entries(chain?.castBracket ?? {})) (bracket ??= {})[root] = (bracket[root] ?? 0) + x;
         const plainOut = bracket && chargeBank && a.prof.id === chargeBank.skill
           ? (ctxAdd !== 0 || ctxCrit || tyA.add || tyA.critAdd || tyA.critAddBy
-            ? hit(a.prof, hitState, { bank, add: ctxAdd + tyA.add, crit: ctxCrit, critAdd: tyA.critAdd, critAddBy: tyA.critAddBy })
-            : bank > 0 ? hit(a.prof, hitState, bank) : hit(a.prof, hitState))
+            ? hit(pProf, hitState, { bank, add: ctxAdd + tyA.add, crit: ctxCrit, critAdd: tyA.critAdd, critAddBy: tyA.critAddBy })
+            : bank > 0 ? hit(pProf, hitState, bank) : hit(pProf, hitState))
           : null;
         let out = ctxAdd !== 0 || ctxCrit || tyA.add || tyA.critAdd || tyA.critAddBy || bracket
-          ? hit(a.prof, hitState, { bank, add: ctxAdd + tyA.add, crit: ctxCrit, critAdd: tyA.critAdd, critAddBy: tyA.critAddBy, bracket })
-          : bank > 0 ? hit(a.prof, hitState, bank) : hit(a.prof, hitState);
+          ? hit(pProf, hitState, { bank, add: ctxAdd + tyA.add, crit: ctxCrit, critAdd: tyA.critAdd, critAddBy: tyA.critAddBy, bracket })
+          : bank > 0 ? hit(pProf, hitState, bank) : hit(pProf, hitState);
         if (reg && reg.p > 0 && out.critRoll) {
           // The cast already decomposes as `fixed + base x (1 + p(cd-1))`, so a
           // guaranteed crit is that same expression at p = 1 and needs no
@@ -8003,7 +8099,10 @@ function runFight(spec) {
         // it, so its Chaos Mark was never laid and the Plunge after it was
         // refused.
         let end = t + occupancy;
-        if (policy?.peek && !(a.throwTime > 0)) {
+        if (cancelAt != null) {
+          end = t + cancelAt;
+          policy.cut?.('cancel', a.prof.id, cancelAt);
+        } else if (policy?.peek && !(a.throwTime > 0)) {
           const nx = policy.peek();
           const j = nx && nx.t > t + 0.05 && nx.t < end - 1e-9 ? actives.findIndex((x) => x.prof.id === nx.id || x.via === nx.id) : -1;
           const by = j >= 0 ? actives[j] : null;

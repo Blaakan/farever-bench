@@ -4613,8 +4613,13 @@ export function buildSkillPlan(cdb, ctx, cat, combat, { classSkillSlots = CLASS_
     // One laid behind `dmg.skillId == Skill.<attack>` marks a hit of its
     // attack; one laid behind the instigator test alone, and not behind a
     // consumed status, marks every hit of the golem's. Its burn ticks on its
-    // own clock, and the one cooldown cast it has is the rest.
-    golem.marks = { unit, skill: [], summon: [], dots: [], rest: casts.length === 1 ? casts[0].id : null };
+    // own clock, and the one cooldown cast it has is the rest. One laid
+    // behind the instigator test INSIDE a consumed status's block (`spent`:
+    // Magic Burn Mark's Burn, laid as a golem hit spends the Mark) proves the
+    // number after it a golem hit; its absence proves nothing, for a hit that
+    // finds no Mark lays none. `attack` is what such a number is where
+    // nothing else names it.
+    golem.marks = { unit, skill: [], summon: [], dots: [], rest: casts.length === 1 ? casts[0].id : null, attack: attack.id, spent: [], lands: [] };
     for (const tid of held) {
       const proxy = hookBody(liveScript(skills.get(tid)?.script ?? ''), 'onProxyDamage');
       if (!proxy) continue;
@@ -4623,9 +4628,46 @@ export function buildSkillPlan(cdb, ctx, cat, combat, { classSkillSlots = CLASS_
       for (const m of proxy.matchAll(/addStatus\s*\(\s*\w+\.target\s*,\s*Skill\.(\w+)/g)) {
         if (bySkill) golem.marks.skill.push({ status: m[1], skill: attack.id });
         else if (byGolem && !/consumeStatus\s*\(/.test(enclosingBlock(proxy.slice(0, m.index)))) golem.marks.summon.push(m[1]);
+        else if (byGolem && !golem.marks.spent.includes(m[1])) golem.marks.spent.push(m[1]);
       }
     }
     if (golem.burn) golem.marks.dots.push({ status: golem.burn.dot.status, tick: golem.burn.dot.tick, source: unit });
+    // ...and WHERE EACH OF ITS CASTS LANDS, from the cast's own end: the
+    // probe writes a skill_end row as each of the golem's casts ends
+    // (`skill_end,,<unit>#-1,<skill>`), and its numbers have no row of their
+    // own. A Projectile step on CastEnd flies at most its AI's cast range at
+    // its speed (`after`, in seconds: the Spark Bolt's 20 m at 40 m/s, the
+    // Overload twin's at 50 inside it); a looping Cast or Channel step on
+    // Start ticks `delay + k x tick` into the cast, every tick of its span,
+    // and the cast ends at its cast time (`ticks`, in seconds from the end:
+    // the Spark Beam's 0.2 s delay and 1 s of 0.25 s ticks in its 1.2 s are
+    // 1.0, 0.75, 0.5 and 0.25 s before it). A shape not read gives nothing.
+    // MEASURED on Emsay's 33 boss windows of 2026-12-03/04 (build 27121859):
+    // a bolt's number lands 40 ms before to 520 ms after its row, evenly over
+    // the flight; 1,631 beam ticks were found at those four offsets (within
+    // 60 ms) of 1,756 its 439 casts owed.
+    for (const us of unitRow?.skills ?? []) {
+      const sid = us.skill ?? us.ref;
+      const s = skills.get(sid);
+      if (!s) continue;
+      const vars = varsOf(sid, 1);
+      const num = (x) => (typeof x === 'number' ? x : typeof x === 'string' ? Number(vars[x]) : NaN);
+      const range = Number(s.aiProps?.castMaxRange) > 0 ? Number(s.aiProps.castMaxRange) : null;
+      let after = null;
+      const ticks = [];
+      for (const st of s.steps ?? []) {
+        const tn = stepTypeNames[st.type ?? -1] ?? '', on = stepOnNames[st.on ?? 0] ?? '';
+        const speed = Number(st.props?.projectile?.speed);
+        if (tn === 'Projectile' && on === 'CastEnd' && range != null && speed > 0) after = Math.max(after ?? 0, range / speed);
+        const tick = num(st.props?.loop?.tick), dur = num(st.duration);
+        if ((tn === 'Cast' || tn === 'Channel') && on === 'Start' && tick > 0 && dur > 0) {
+          const delay = num(st.delay) > 0 ? num(st.delay) : 0, end = castTimeOf(sid);
+          for (let k = 0; k * tick < dur - 1e-9; k++) ticks.push(+(delay + k * tick - end).toFixed(6));
+        }
+      }
+      if (ticks.length) golem.marks.lands.push({ skill: sid, ticks });
+      else if (after != null) golem.marks.lands.push({ skill: sid, after });
+    }
     // The names the fight's lines say, resolved here where the sheet is.
     golem.names = Object.fromEntries([root, ...held, attack.id, ...casts.map((c) => c.id), golem.feed?.status, golem.charge?.status,
       golem.overload?.status, golem.burn?.mark, golem.burn?.dot.status, ...golem.debuffs.map((x) => x.d.status)]
@@ -7680,8 +7722,8 @@ export function buildSkillPlan(cdb, ctx, cat, combat, { classSkillSlots = CLASS_
       // onProxyDamageEval and to nobody's onInflictDamageEval
       // (BaseSkill.evalDamage@6124 ops 9-13 `instigator != resolveProxy()`,
       // ops 14-70 the owner's skills and statuses through slot 29;
-      // BaseSkill.onInflictDamageEval@6126 ops 5-16 pick slot 29 for a proxy and 17
-      // otherwise). So a rider in that hook is the PET line's, and for a
+      // BaseSkill.onInflictDamageEval@6126 (build 25782799) ops 5-16 pick slot
+      // 29 for a proxy and 17 otherwise). So a rider in that hook is the PET line's, and for a
       // guard naming this pet it is always true there.
       //
       // The pet is spelled `instigatorUnit` or `skill.ownerUnit` and NOT
@@ -7706,17 +7748,24 @@ export function buildSkillPlan(cdb, ctx, cat, combat, { classSkillSlots = CLASS_
       // of `this.skill.getSummonSkill()`, which for a status is the skill
       // that applied it (Status.getSourceSkill@12267), and the summon step
       // files every bee under that same skill (SkillStep.doApply@48499 ops
-      // 1179 and 1311, 1190 and 1322 of doApply@48554 on build 27062809 - the client's copy, run when it simulates the
+      // 1179 and 1311, 1190 and 1322 of SkillStep.doApply@48554 on build 27062809 - the client's copy, run when it simulates the
       // server; GM_MassGrab_Passive_Status.onStacksChange@39621 calls the
       // extend at op 35): there it reaches every bee of an earlier cycle
       // still out whose Buzzing the same skill applied, and this refusal is
       // a FLOOR on that build, not a statement that nothing is extended.
-      // Crediting it stretched a 15-second bee to 16.75 and
-      // the fight's dps with it, which is the flattering direction on a rider
-      // the runtime does not appear to deliver. The capture would settle it -
-      // lifetimes clustered at 15s confirm, 18s or more refute - and no
-      // character in the modkit's dumps owns this weapon, so it stays refused
-      // and named.
+      // Build 27117741 keeps that reach and bounds it: the status's row
+      // lives `dur1` 10 (15 before) and extends by `time` 2 (3 before),
+      // and on build 27117741 GM_MassGrab_Passive_Status.onStacksChange@39717
+      // op 47 passes its new `dur2` 16 as a maximum to the extend
+      // (extendSummonDuration@39106 on build 27117741), whose op 27 hands it
+      // to Foe.addLifetime@20081 (build 27117741), which never raises the
+      // bee's lifetime attribute (#38) past that maximum less the bee's age
+      // (serverNow - spawnTime). Crediting it stretched a 15-second bee to 16.75 on
+      // build 27062809, and the fight's dps with it, which is the flattering
+      // direction on a rider the runtime does not appear to deliver. The
+      // capture would settle it - lifetimes clustered at the row's `dur1`
+      // confirm, longer ones refute - and no character in the modkit's
+      // dumps owns this weapon, so it stays refused and named.
       return {
         from: id, host: hostId, unit: unitId, count: st.props.summon.count ?? 1,
         // A concurrent cap where the step declares one: Eternal Flower Heart's
@@ -8334,6 +8383,15 @@ export function buildSkillPlan(cdb, ctx, cat, combat, { classSkillSlots = CLASS_
     // mark is not crowd control (its row carries no status type), so an
     // immune target wears it like any other. Read whole or not at all: the
     // hook must be exactly these two branches around one status.
+    //
+    // Build 27117741 puts `!isAlly(ctx.target) &&` in front of the marking
+    // test (Bow_BigGame_Passive.onInflictHit@39974: the `isAlly` call ahead
+    // of the weapon-skill test, SkillScript.isAlly@39039 asking
+    // GameObject.isAlly of the target against the script's source). The
+    // fight's target is a foe, never the striker's ally, so that conjunct is
+    // true on every hit the fight lands and is read as no condition at all.
+    // It is the one conjunct taken: any other in that place is not this
+    // shape.
     let comboRider = null;
     for (const id of seen) {
       if (typeOf(id) === 'Talent') continue;
@@ -8341,7 +8399,7 @@ export function buildSkillPlan(cdb, ctx, cat, combat, { classSkillSlots = CLASS_
       const body = liveScript(row?.script ?? '');
       const hit0 = hookBody(body, 'onInflictHit').replace(/\s+/g, '');
       if (!hit0) continue;
-      const m = /^if\((\w+)\.target\.hasStatus\((?:Skill\.)?(\w+)\)&&\(?\1\.(?:isFinalCombo|isFinalAttack\(\))\)?\)\{\1\.dmgMult\+=vars\.(\w+);(.*?)consumeStatus\(\1\.target,(?:Skill\.)?\2\);\}elseif\(\(?\1\.isWeaponSkill(?:\|\|\1\.skill\.isWeaponSkill\(\))?\)?\)\{addStatus\(\1\.target,(?:Skill\.)?\2\);\}$/.exec(hit0);
+      const m = /^if\((\w+)\.target\.hasStatus\((?:Skill\.)?(\w+)\)&&\(?\1\.(?:isFinalCombo|isFinalAttack\(\))\)?\)\{\1\.dmgMult\+=vars\.(\w+);(.*?)consumeStatus\(\1\.target,(?:Skill\.)?\2\);\}elseif\(\(?(?:!isAlly\(\1\.target\)&&\(?)?\1\.isWeaponSkill(?:\|\|\1\.skill\.isWeaponSkill\(\))?\)?\)?\)\{addStatus\(\1\.target,(?:Skill\.)?\2\);\}$/.exec(hit0);
       if (!m) continue;
       const statusId = aliasOf(body, m[2]);
       const statusRow = skills.get(statusId);

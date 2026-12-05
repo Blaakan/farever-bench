@@ -10301,11 +10301,16 @@ if (on) await (async () => { try {
       foe.every((id) => !granted.has(id)), foe.filter((id) => granted.has(id)).join(', '));
     // Named, so the next one is seen: three foe rows and the flask since
     // build 26790459 added the Bagon King's Frozen Cyclone, rank-gated (two
-    // foe rows and the flask before).
+    // foe rows and the flask before); four since build 27117741 gave
+    // Egglektra's Mines a rank override (var3 1, 2 from rank 2). Each build
+    // is held to its own list.
     const elsewhere = [...foe, ...(byFamily.get('a consumable\'s') ?? [])].sort();
-    ok('the rows outside weapon, talent and infusion rank stay a handful: three foe rows and the flask',
+    const mines = cdb.byId('skill').get('Egglektra_Mines');
+    const elsewhereWant = ['BagonKing_FrozenCyclone', 'ConsumeFlask', 'Ratsar_GreatSlam', 'Spongeblob_Skill2',
+      ...((mines?.props?.rankOverride ?? []).length ? ['Egglektra_Mines'] : [])].sort();
+    ok('the rows outside weapon, talent and infusion rank stay a handful: the foe rows and the flask',
       rankedElsewhere - infusionRows.length === elsewhere.length
-        && elsewhere.join() === 'BagonKing_FrozenCyclone,ConsumeFlask,Ratsar_GreatSlam,Spongeblob_Skill2',
+        && elsewhere.join() === elsewhereWant.join(),
       elsewhere.join(', '));
   }
   ok('runes live only on class and signature skills',
@@ -14191,11 +14196,17 @@ if (on) await (async () => { try {
     // seed and lookahead. And a main hand with a name in the data: a row with
     // none is no item a player holds (build 26790459 put an unnamed book
     // first, and a test row without a name sits among the candidates too).
+    // And one under which the empty lane IS pressed for Sunlight: a main hand
+    // whose own skills hold Sunlight up leaves it out, which is the WHETHER
+    // case below, not this one - on build 27117741 Frozen Ground's book, its
+    // steps shortened, is the first that ranks the runed lane low and also
+    // holds Sunlight by itself.
     const named = (id) => !!eng.cdb.byId('item').get(id)?.texts?.name;
     const shows = mains.map((i) => i.id).filter(named).find((main) => {
       const e = build(main, withLane, hitRune.id);
-      return !e.throughput.giveBack && kept(e)[lane] === 'tail' && asRanked(e).total < e.throughput.dps - 0.1
-        && !build(main, withLane).throughput.giveBack;
+      if (e.throughput.giveBack || kept(e)[lane] !== 'tail' || !(asRanked(e).total < e.throughput.dps - 0.1)) return false;
+      const bare = build(main, withLane);
+      return !bare.throughput.giveBack && line(bare, lane)?.casts > 0 && !kept(bare)[lane];
     });
     ok(`[lookahead ${lookahead}] some main hand shows the rune's lane ranked where it buys less`, !!shows, String(shows));
     ok(`[lookahead ${lookahead}] ...one with a name in the data`, !!shows && named(shows),
@@ -18330,7 +18341,9 @@ if (on) await (async () => { try {
   const body = thrill.script.replace(/\s+/g, '');
   ok('Thrill of the Hunter is still the two-branch hook: spend on the finisher, else mark on a weapon skill',
     /functiononInflictHit\((\w+)\)\{if\(\1\.target\.hasStatus\(mark\)&&\(\1\.isFinalCombo\)\)\{\1\.dmgMult\+=vars\.damage;/.test(body)
-      && /consumeStatus\(\w+\.target,mark\);\}elseif\(\(\w+\.isWeaponSkill\|\|\w+\.skill\.isWeaponSkill\(\)\)\)\{addStatus\(\w+\.target,mark\);\}/.test(body),
+      // Build 27117741 writes `!isAlly(ctx.target) &&` in front of the marking
+      // test; the reader takes that one conjunct as no condition against a foe.
+      && /consumeStatus\(\w+\.target,mark\);\}elseif\(\((?:!isAlly\(\w+\.target\)&&\()?\w+\.isWeaponSkill\|\|\w+\.skill\.isWeaponSkill\(\)\)\)?\)\{addStatus\(\w+\.target,mark\);\}/.test(body),
     thrill.script);
   const markId = /var\s+mark\s*=\s*Skill\.(\w+)\s*;/.exec(thrill.script)?.[1];
   const mark = row(markId);
@@ -21511,6 +21524,33 @@ if (on) await (async () => { try {
     const sure = play([{ t: 0, id: 'J' }, { t: 10, id: 'J' }], { muts: [{ ...muts[0], chance: 1, critGated: false, seconds: 0.1 }] });
     ok('...where a give-back that comes every time is no roll, and its press reads nothing', sure.casts('J') === 1 && !sure.tally.rollsRead, JSON.stringify(sure.tally));
   }
+  {
+    // A pool's spend at a chance (Temporal Compression's shape): each Spark
+    // point A spends is 1% of 3 s off B, so A's 25-point spend at 1 s is a
+    // quarter of a roll. At 13 s B is 2 s short of its 15: nothing at the
+    // rule's expectation, 3 s had the roll come. Read off the presses, the
+    // spend rolls took 11 of the 66 refusals left on Emsay's Reblochonk
+    // window of 2026-12-03 (build 27121859).
+    const Pc = (id, cooldown, extra = {}) => ({ id, name: id, cooldown, occupancy: 1, execOffset: 0, charges: 1, isCombo: false, isFiller: false, type: 'WeaponSkill', costs: [], ...extra });
+    const A = { prof: Pc('A', 10, { costs: [{ atb: 'Spark', amount: 25, spendOnly: true }] }), source: 't', applies: { self: [], target: [] } };
+    const B = { prof: Pc('B', 15), source: 't', applies: { self: [], target: [] } };
+    const spend = (presses) => {
+      const sc = replaySchedule(presses, { fight: 20 });
+      const r = simulate({
+        rotation: { active: [A, B], filler: [], triggered: [], passive: [], dots: [], unmodelled: [], runes: [], rank: 3,
+          cdMutations: [{ host: 'TC', target: 'B', on: 'spend', atb: 'Spark', perPoint: 0.01, seconds: 3, kind: 'reduce', chance: 1 }] },
+        cast: () => ({ damage: 1, heal: 0, shield: 0, hits: 1 }), dotOutput: () => ({ damage: 0, heal: 0 }), fight: 20, policy: sc.policy,
+        resources: { Spark: { max: 1000, start: 1000 } }, sparkGauge: { atb: 'Spark', ratio: 2, finisherCost: 0, residues: 0 },
+      });
+      return { tally: sc.tally, B: r.lines.find((x) => x.id === 'B')?.casts ?? 0 };
+    };
+    const paid = spend([{ t: 0, id: 'B' }, { t: 1, id: 'A' }, { t: 13, id: 'B' }]);
+    ok('a skill a spend\'s roll hands time back, pressed 2 s early after a spend whose roll could hand it 3, is taken',
+      paid.B === 2 && paid.tally.rollsReadBy.B === 1, JSON.stringify(paid));
+    const none = spend([{ t: 0, id: 'B' }, { t: 13, id: 'B' }]);
+    ok('...and with no spend between, or 4 s early, it stays refused',
+      none.B === 1 && none.tally.notReadyBy.B === 1 && spend([{ t: 0, id: 'B' }, { t: 1, id: 'A' }, { t: 11, id: 'B' }]).tally.notReadyBy.B === 1, JSON.stringify(none));
+  }
 } catch (e) { crashed(e); } })();
 
 // --- a status applied at a chance is the same roll --------------------------
@@ -23416,7 +23456,7 @@ if (on) await (async () => { try {
   ok('Havoc Reaper is a next-weapon-skill register armed by Raging Smash; Unbroken Streak a finisher bank, to its maxStacks; Combat Focus a spend counter',
     rot.wsRiders.some((r) => r.status === 'Warrior_Talent_Havoc_Reaper_Status' && r.armedBy.has('Warrior_Rage_Strike') && r.amount === varsAt('Warrior_Talent_Havoc_Reaper_Status', 2).damage)
       && rot.finisherBanks.some((b) => b.status === 'Warrior_Talent_Unbroken_Streak_Status' && b.cap === sk.get('Warrior_Talent_Unbroken_Streak_Status').props.status.maxStacks)
-      && rot.spendBanks.some((b) => b.from === 'Warrior_Talent_Combat_Focus' && b.every === 30 && b.seconds === varsAt('Warrior_Talent_Combat_Focus', 2).time),
+      && rot.spendBanks.some((b) => b.from === 'Warrior_Talent_Combat_Focus' && b.every === varsAt('Warrior_Talent_Combat_Focus', 2).var1 && b.seconds === varsAt('Warrior_Talent_Combat_Focus', 2).time),
     JSON.stringify({ ws: rot.wsRiders.map((r) => r.status), fb: rot.finisherBanks, sb: rot.spendBanks }));
   ok('the proc\'s step is the window\'s to price, not a question about live state', !(rot.unmodelled ?? []).some((u) => /Warrior_Talent_Slam/.test(u.id))
     && !(rot.unmodelled ?? []).some((u) => u.id === 'Warrior_Talent_Combat_Focus'), JSON.stringify((rot.unmodelled ?? []).map((u) => u.id)));
@@ -34289,9 +34329,14 @@ if (on) await (async () => { try {
   // carry. That is said with no direction in time - pointed at an older
   // build's copy, the code is not "changed since" - and each function once,
   // whatever spellings the row cites it under ("Hero.attack@N" and
-  // "ent.Hero.attack@N" are one read).
+  // "ent.Hero.attack@N" are one read). Both shapes a record holds are
+  // another's: with its listing shape (shape2) left as this install's, the
+  // gate reads the body as RECOMPILED - the same program - and no read
+  // changes. That held unseen while the accepted build was another than the
+  // install, whose listings differ too; on the accepted build itself it does not.
   const other = Object.fromEntries(Object.entries(fp?.citations ?? {})
-    .map(([k, r]) => [k, r && typeof r === 'object' && r.shape ? { ...r, shape: `not-${r.shape}` } : r]));
+    .map(([k, r]) => [k, r && typeof r === 'object' && r.shape
+      ? { ...r, shape: `not-${r.shape}`, ...(r.shape2 ? { shape2: `not-${r.shape2}` } : {}) } : r]));
   const fx2 = mkdtempSync(join(tmpdir(), 'bench-claims-fixture-'));
   try {
     cpSync(join(repoRoot, 'src'), join(fx2, 'src'), { recursive: true });
@@ -43348,8 +43393,14 @@ if (on) await (async () => { try {
 // item row that changed since the OTHER build, a walked sheet's note claims no
 // comparison between the two, and the first update's remedy names this run
 // first. Synthetic prints for the routing; the command on this install.
+// The sandboxes here and in the next two groups store a fingerprint whose data
+// is marked another build's (ANOTHER_BUILD, declared in each block): `bench
+// update` on the build its fingerprint was accepted on says "No drift" and
+// prints no acquisition line, so each command needs a drift to report,
+// whichever build is accepted when the suite runs.
 group('bench update --acquisition-from says the acquisition diff runs from the saved record, excuses no moved offer by the stored build\'s item rows, claims no comparison between the two builds, and is the remedy named first');
 if (on) await (async () => { try {
+  const ANOTHER_BUILD = { cdbSha: 'another-build-than-this-install' };
   const fp = buildFingerprint(cdb);
   // A stat-bearing row of this data, sold by one synthetic open merchant.
   const X = cdb.lines('item').find((i) => (i.aptitudes ?? []).length && typeof i.id === 'string')?.id;
@@ -43378,12 +43429,15 @@ if (on) await (async () => { try {
     !!note && note.why.includes('the acquisition diff runs from the record saved in shops-before.json (build 1)') && /between the stored fingerprint's build and that one is NOT compared/.test(note.why)
       && !note.why.includes('what its change moved in how items are obtained is in the acquisition items'), `${walkedSheet}: ${note?.why}`);
 
-  // The command, on this install, against a stored fingerprint that records
-  // no acquisition - the first update after the record existed. The committed
-  // one records it from the --accept of build 26297974 on, so the command runs
-  // in a sandbox holding src/ and bin/ and the committed fingerprint with its
-  // record taken out: the stand-in is said, and the walked line says what it
-  // did not compare; without it, the remedy names it first.
+  // The command, on this install, against a stored fingerprint of an earlier
+  // build that records no acquisition - the first update after the record
+  // existed. The committed one records it from the --accept of build 26297974
+  // on, so the command runs in a sandbox holding src/ and bin/ and the
+  // committed fingerprint with its record taken out and its data marked
+  // another build's (ANOTHER_BUILD): on the build it was accepted on the
+  // report is "No drift" and compares nothing, acquisition included. The
+  // stand-in is said, and the walked line says what it did not compare;
+  // without it, the remedy names it first.
   const repoRoot = fileURLToPath(new URL('..', import.meta.url));
   const committedFp = existsSync(join(repoRoot, 'model', 'fingerprint.json')) ? JSON.parse(readFileSync(join(repoRoot, 'model', 'fingerprint.json'), 'utf8')) : null;
   ok('premise: a committed fingerprint, whose record of how items are obtained a sandbox can take out', !!committedFp);
@@ -43395,10 +43449,11 @@ if (on) await (async () => { try {
       const sandbox = join(dir, 'repo');
       for (const d of ['src', 'bin', 'package.json']) cpSync(join(repoRoot, d), join(sandbox, d), { recursive: true });
       mkdirSync(join(sandbox, 'model'), { recursive: true });
-      writeFileSync(join(sandbox, 'model', 'fingerprint.json'), JSON.stringify({ ...committedFp, acquisition: undefined }, null, 1) + '\n');
+      writeFileSync(join(sandbox, 'model', 'fingerprint.json'), JSON.stringify({ ...committedFp, ...ANOTHER_BUILD, acquisition: undefined }, null, 1) + '\n');
       const storedFp = JSON.parse(readFileSync(join(sandbox, 'model', 'fingerprint.json'), 'utf8'));
-      ok('premise: the fingerprint the command runs against records no acquisition, and is the committed one otherwise',
-        !storedFp.acquisition && storedFp.cdbSha === committedFp.cdbSha && storedFp.bootSha === committedFp.bootSha);
+      ok('premise: the fingerprint the command runs against records no acquisition and another build\'s data, and is the committed one otherwise',
+        !storedFp.acquisition && storedFp.cdbSha !== cdb.meta.cdbSha && storedFp.bootSha === committedFp.bootSha
+          && JSON.stringify(storedFp.sheets) === JSON.stringify(committedFp.sheets));
       const file = join(dir, 'shops-before.json');
       writeFileSync(file, JSON.stringify({ install: { buildid: '12345678', branch: 'public', verdict: 'live' }, ...acquisitionRecord(cdb) }));
       const update = (...a) => spawnSync(process.execPath, [join(sandbox, 'bin', 'bench.mjs'), 'update', ...a],
@@ -43432,9 +43487,11 @@ if (on) await (async () => { try {
 // tools/custody.mjs names one. The stored side records no acquisition - the
 // first update after the record existed: the committed fingerprint records it
 // from the --accept of build 26297974 on, so the command runs in a sandbox
-// holding src/ and bin/ and the committed fingerprint with its record taken out.
+// holding src/ and bin/ and the committed fingerprint with its record taken out
+// and its data marked another build's (ANOTHER_BUILD).
 group('bench update --acquisition-from <a kept copy of the previous build> builds that build\'s record with this reader, where a record another version saved is not diffed');
 if (on) await (async () => { try {
+  const ANOTHER_BUILD = { cdbSha: 'another-build-than-this-install' };
   const repoRoot = fileURLToPath(new URL('..', import.meta.url));
   const committedFp = existsSync(join(repoRoot, 'model', 'fingerprint.json')) ? JSON.parse(readFileSync(join(repoRoot, 'model', 'fingerprint.json'), 'utf8')) : null;
   ok('premise: a committed fingerprint, whose record of how items are obtained a sandbox can take out', !!committedFp);
@@ -43446,10 +43503,11 @@ if (on) await (async () => { try {
       const sandbox = join(dir, 'repo');
       for (const d of ['src', 'bin', 'package.json']) cpSync(join(repoRoot, d), join(sandbox, d), { recursive: true });
       mkdirSync(join(sandbox, 'model'), { recursive: true });
-      writeFileSync(join(sandbox, 'model', 'fingerprint.json'), JSON.stringify({ ...committedFp, acquisition: undefined }, null, 1) + '\n');
+      writeFileSync(join(sandbox, 'model', 'fingerprint.json'), JSON.stringify({ ...committedFp, ...ANOTHER_BUILD, acquisition: undefined }, null, 1) + '\n');
       const storedFp = JSON.parse(readFileSync(join(sandbox, 'model', 'fingerprint.json'), 'utf8'));
-      ok('premise: the fingerprint the command runs against records no acquisition, and is the committed one otherwise',
-        !storedFp.acquisition && storedFp.cdbSha === committedFp.cdbSha && storedFp.bootSha === committedFp.bootSha);
+      ok('premise: the fingerprint the command runs against records no acquisition and another build\'s data, and is the committed one otherwise',
+        !storedFp.acquisition && storedFp.cdbSha !== cdb.meta.cdbSha && storedFp.bootSha === committedFp.bootSha
+          && JSON.stringify(storedFp.sheets) === JSON.stringify(committedFp.sheets));
       const kept = join(dir, '26000001_2026-11-20_manifest-1');
       mkdirSync(kept);
       writeFileSync(join(kept, 'res.light.pak'), tinyPak([['data.cdb', JSON.stringify(cdb.raw)]]));
@@ -43487,6 +43545,7 @@ if (on) await (async () => { try {
 // items are obtained is this install's, marked v2.
 group('bench update --acquisition-from replaces a committed record another version of the reader wrote, and says so, where a record this reader diffs is still what is diffed');
 if (on) await (async () => { try {
+  const ANOTHER_BUILD = { cdbSha: 'another-build-than-this-install' };
   const { cpSync } = await import('node:fs');
   const { acquisitionPrintOf, acquisitionRecord, ACQUISITION_VERSION } = await import('../src/sources.mjs');
   const repoRoot = fileURLToPath(new URL('..', import.meta.url));
@@ -43500,7 +43559,8 @@ if (on) await (async () => { try {
       const dir = join(parent, 'repo');
       for (const d of ['src', 'bin', 'package.json']) cpSync(join(repoRoot, d), join(dir, d), { recursive: true });
       mkdirSync(join(dir, 'model'), { recursive: true });
-      const store = (acquisition) => writeFileSync(join(dir, 'model', 'fingerprint.json'), JSON.stringify({ ...committedFp, acquisition }, null, 1) + '\n');
+      // (Marked another build's data: on its own build the report compares nothing - ANOTHER_BUILD.)
+      const store = (acquisition) => writeFileSync(join(dir, 'model', 'fingerprint.json'), JSON.stringify({ ...committedFp, ...ANOTHER_BUILD, acquisition }, null, 1) + '\n');
       const kept = join(parent, '26000001_2026-11-20_manifest-1');
       mkdirSync(kept);
       writeFileSync(join(kept, 'res.light.pak'), tinyPak([['data.cdb', JSON.stringify(cdb.raw)]]));
@@ -47067,7 +47127,12 @@ if (on) await (async () => { try {
   const { got, counts } = await read({ affinities });
   ok('each first tick is its own status\'s, 85 ms ahead of row + tick',
     got[0] === `2915:${VM}:dot` && got[1] === `3420:${DP}:dot`, got.slice(0, 2).join(' '));
-  ok('a number due on no clock inside the press is still the press\'s', got[2] === `3600:${SHOOT}:cast`, got[2]);
+  // (A press of a row that deals nothing - the shot's - owns no number its
+  // window holds, `deals`: Emsay's golem bolts went under her Dashes, Spark
+  // Shields and Blinks, about 1,000 of them on her 33 boss windows of
+  // 2026-12-03/04.)
+  ok('a number due on no clock inside the press of a row that deals nothing is not the press\'s: it stays unnamed',
+    affinities.none.has(SHOOT) && got[2] === '3600:-:-', got[2]);
   ok('the clocks run on from the ticks they named', got[3] === `4915:${VM}:dot` && got[4] === `5420:${DP}:dot`, `${got[3]} ${got[4]}`);
   ok('a number due on neither clock falls to the standing status, as before', got[5] === `6000:${DP}:status`, got[5]);
   ok('a refresh that restarts the loop moves the clock to its own phase',
@@ -48113,6 +48178,86 @@ if (on) await (async () => { try {
     READY_GRACE === 0.1 && again(1.95).replayed === 2 && again(1.95).notReady === 0 && again(1.5).notReady === 1, JSON.stringify([again(1.95), again(1.5)]));
 } catch (e) { crashed(e); } })();
 
+// A replay held its hero in a cast for the whole of the cast bar where the
+// next recorded press had cancelled it: any use but a base attack's stops a
+// running skill whose cast step is at least CastSkillCancelToleranceTime in
+// and CastEndCancelToleranceTime from its end (Skill.canInterruptOnUse ops
+// 14-19, Skill.canCastCancel). Emsay's Blazing Beams of 2026-12-03/04 ran
+// their full 3.25 s once in 380, and on her Reblochonk window the model,
+// holding every one, played 45 presses late behind them and lost the
+// Pyroclasm resets that came while those presses waited.
+group('verify: a replayed cast a recorded press cancels ends at that press and deals what it reached - the window read off the code and the constants');
+if (on) await (async () => { try {
+  const { readHlb, disasm } = await import('../src/lib/hl.mjs');
+  const { findBoot } = await import('../src/lib/game.mjs');
+  const code = readHlb(findBoot([]));
+  const listing = (name) => { const f = [...code.fnNames].find(([, n]) => n === name)?.[0]; return f != null ? disasm(code, f) : ''; };
+  const can = listing('st.skill.Skill.canInterruptOnUse');
+  ok('canInterruptOnUse lets a use that is not a base attack stop a running skill whose cast may be cancelled, before either row\'s style is asked',
+    /\d+: r(\d+) = st\.skill\.BaseSkill\.isBaseAttack@\d+\(r0\)[^\n]*\n\s*\d+: if r\1 -> \d+[^\n]*\n\s*\d+: NullCheck 1[^\n]*\n\s*\d+: r(\d+) = st\.skill\.Skill\.canCastCancel@\d+\(r1\)[^\n]*\n\s*\d+: if !r\2 -> \d+[^\n]*\n\s*\d+: r\2 = true[^\n]*\n\s*\d+: ret r\2/.test(can)
+      && can.indexOf('.canCastCancel@') < can.indexOf('.interruptStyle'), can.split('\n').slice(17, 26).join(' | '));
+  const cc = listing('st.skill.Skill.canCastCancel');
+  ok('...canCastCancel: the skill casting, at least CastSkillCancelToleranceTime into its cast step and at least CastEndCancelToleranceTime from its end',
+    /isCasting@/.test(cc)
+      && /getCastElapsed@\d+\(r0\)[^\n]*\n(?:[^\n]*\n){3}\s*\d+: r(\d+) = r\d+\.CastSkillCancelToleranceTime[^\n]*\n\s*\d+: if !\(r\d+ < r\1\) -> \d+/.test(cc)
+      && /getCastTimeLeft@\d+\(r0\)[^\n]*\n(?:[^\n]*\n){3}\s*\d+: r(\d+) = r\d+\.CastEndCancelToleranceTime[^\n]*\n\s*\d+: if !\(r\d+ < r\1\) -> \d+/.test(cc), cc.split('\n').length + ' lines');
+  const eng = createEngine({ quiet: true });
+  const T = eng.cdb.enumValues('skill@steps', 'type');
+  const ics = listing('$HSkill.isCastStep');
+  const yes = /(\d+): r(\d+) = true[^\n]*\n\s*\d+: ret r\2/.exec(ics)?.[1];
+  const cases = [...(/switch r\d+ \[([^\]]*)\]/.exec(ics)?.[1] ?? '').matchAll(/(\d+):(\d+)/g)].filter((m) => m[2] === yes).map((m) => T[Number(m[1])]);
+  ok('...a cast step is a Cast or a Channel step, and getCastStep takes the first whose static conditions hold',
+    JSON.stringify(cases) === '["Cast","Channel"]' && /checkStaticConds@/.test(listing('st.skill.Skill.getCastStep')) && /isCastStep@/.test(listing('st.skill.Skill.getCastStep')), JSON.stringify(cases));
+  const C1 = eng.cdb.constant('CastSkillCancelToleranceTime'), C2 = eng.cdb.constant('CastEndCancelToleranceTime');
+  ok('premise: both tolerances are rows of the constant sheet', typeof C1 === 'number' && typeof C2 === 'number' && C1 > 0 && C2 > 0, `${C1} ${C2}`);
+  const beam = eng.combat.profile('Staff_Craft_S2', 3, new Set());
+  const beamStep = (eng.cdb.byId('skill').get('Staff_Craft_S2').steps ?? []).find((st) => ['Cast', 'Channel'].includes(T[st.type]));
+  const beamDur = eng.cdb.byId('skill').get('Staff_Craft_S2').vars?.[beamStep?.duration] ?? beamStep?.duration;
+  near('Blazing Beam may be cancelled from its cast step\'s delay plus the first tolerance...', beam?.castCancel?.from, (beamStep?.delay ?? 0) + C1, 1e-9);
+  near('...to its end less the second', beam?.castCancel?.to, (beamStep?.delay ?? 0) + beamDur - C2, 1e-9);
+  ok('...its hits each say the step they land from', (beam?.hitTimes ?? []).length > 1 && beam.hitTimes.every((h) => Number.isInteger(h.step)), JSON.stringify(beam?.hitTimes?.slice(0, 2)));
+  ok('...and a skill whose cast is shorter than the two together has no window: Ice Lance', eng.combat.profile('Staff_Magefrost_Skill1', 3, new Set())?.castCancel === null);
+
+  // THE FIGHT. A: a 3.25 s cast, its six loop ticks (step 0) half a second
+  // apart from 0.25 s and a blast (step 1) at 3.25 s, the ticks worth 60
+  // and the blast 100; it may be cancelled from 0.5 to 3.0 s. B: a skill of
+  // 10 s. Dodge: a press the fight does not play.
+  const P = (id, more = {}) => ({ id, name: id, cooldown: 10, occupancy: 0.5, charges: 1, isCombo: false, isFiller: false, type: 'WeaponSkill', costs: [], ...more });
+  const entry = (prof) => ({ prof, source: 't', applies: { self: [], target: [] } });
+  const A = P('A', {
+    occupancy: 3.25, execOffset: 0.25, castCancel: { from: 0.5, to: 3.0 },
+    hitTimes: [...[0.25, 0.75, 1.25, 1.75, 2.25, 2.75].map((at) => ({ at, w: 1 / 6, step: 0 })), { at: 3.25, w: 1, step: 1 }],
+    effects: [{ kind: 'Damage', stepAt: 0, baseVal: 60, scaling: [] }, { kind: 'Damage', stepAt: 1, baseVal: 100, scaling: [] }],
+  });
+  const worth = (prof) => (prof.effects ?? []).reduce((s, e) => s + (e.baseVal ?? 0), 0) || 1;
+  const run = (presses, { policy = true } = {}) => {
+    const sc = replaySchedule(presses, { fight: 8 });
+    const r = simulate({
+      rotation: { active: [entry(A), entry(P('B'))], filler: [{ prof: { ...P('Swing'), cooldown: 0, type: 'Attack', isFiller: true }, applies: { self: [], target: [] } }], triggered: [], passive: [], dots: [], unmodelled: [], runes: [], rank: 3 },
+      cast: (prof) => ({ damage: worth(prof), heal: 0, shield: 0, hits: 1 }), dotOutput: () => ({ damage: 0, heal: 0 }), fight: 8, ...(policy ? { policy: sc.policy } : {}),
+    });
+    return { tally: sc.tally, dealt: r.lines.find((l) => l.id === 'A')?.total?.damage ?? 0 };
+  };
+  const cut = run([{ t: 0, id: 'A' }, { t: 1.5, id: 'B' }]);
+  ok('a press inside the window cancels the cast there: B goes off on time, and A deals the three ticks it reached and no blast',
+    cut.tally.cut.cancel === 1 && cut.tally.pressedLate === 0 && cut.tally.replayed === 2 && Math.abs(cut.dealt - 30) < 1e-9, JSON.stringify(cut));
+  const early = run([{ t: 0, id: 'A' }, { t: 0.3, id: 'B' }]);
+  ok('...a press before the window cancels nothing: A runs out whole and B waits for it',
+    early.tally.cut.cancel === 0 && Math.abs(early.dealt - 160) < 1e-9 && early.tally.pressedLate === 1, JSON.stringify(early));
+  const late = run([{ t: 0, id: 'A' }, { t: 3.1, id: 'B' }]);
+  ok('...nor one too near its end', late.tally.cut.cancel === 0 && Math.abs(late.dealt - 160) < 1e-9, JSON.stringify(late));
+  const dodge = run([{ t: 0, id: 'A' }, { t: 1.0, id: 'Dodge' }, { t: 2.0, id: 'B' }]);
+  ok('a press of a skill the fight does not play cancels it all the same: the rows say it was made',
+    dodge.tally.cut.cancel === 1 && Math.abs(dodge.dealt - 20) < 1e-9 && dodge.tally.unknown === 1, JSON.stringify(dodge));
+  const refused = run([{ t: 0, id: 'B' }, { t: 0.5, id: 'A' }, { t: 1.5, id: 'B' }, { t: 2.5, id: 'Dodge' }]);
+  ok('...and one the fight would refuse cancels nothing: the next press that goes off does',
+    refused.tally.cut.cancel === 1 && Math.abs(refused.dealt - 40) < 1e-9 && refused.tally.notReady === 1, JSON.stringify(refused));
+  const swing = run([{ t: 0, id: 'A' }, { t: 1.0, id: 'Swing' }]);
+  ok('a base attack never cancels it', swing.tally.cut.cancel === 0 && Math.abs(swing.dealt - 160) < 1e-9, JSON.stringify(swing));
+  const own = run([{ t: 0, id: 'A' }, { t: 1.5, id: 'B' }], { policy: false });
+  ok('...and a fight that chooses its own presses plays the cast whole', own.dealt > 0 && own.dealt % 160 === 0, JSON.stringify(own));
+} catch (e) { crashed(e); } })();
+
 // A press or a swing made at an add played on the fought foe's side, so a
 // Void Fangs throw's Chaos Mark on the add was never there for the Infernal
 // Plunge she pressed at it, and the Plunge after that was refused.
@@ -48353,6 +48498,26 @@ if (on) await (async () => { try {
   // reset lays logged 30 ms after the press it lets through.)
   const lead = run([{ t: 0, id: 'S' }, { t: 1, id: 'H' }, { t: 2, id: 'S' }], [{ t: 2.03, status: 'P', ev: 'on' }]);
   ok('...and a row logged just after the press it lets through is read at that press', lead.casts === 2 && lead.refused === 0, JSON.stringify(lead));
+  // ...and a reset that lays nothing of its own but comes with its target's
+  // instant cast (`instant.status`: Pyroclasm's rank-3 `addStatus(owner,
+  // Proc); resetCooldown();`) is read off that status's rows: H's 20% reset
+  // of S, with Q the instant cast's status. Emsay's 33 boss windows of
+  // 2026-12-03/04 put a Proc row ahead of 647 of her 914 Pyroclasms, and the
+  // replay, rolling the reset itself, refused 311 of her presses.
+  const proc = { ...mu, chance: 0.2, arms: undefined, instant: { status: 'Q', name: 'Q', window: 4, consumed: true, rider: null } };
+  const runProc = (presses, statusFeeds) => {
+    const s = replaySchedule(presses, { fight: 10 });
+    const r = simulate({ rotation: { active: [entry(P('S', 10)), entry(P('H', 1))], filler: [], triggered: [], passive: [], dots: [], unmodelled: [], runes: [], rank: 3, cdMutations: [proc] },
+      cast: () => ({ damage: 1, heal: 0, shield: 0, hits: 1 }), dotOutput: () => ({ damage: 0, heal: 0 }), fight: 10, policy: s.policy, statusFeeds });
+    return { casts: r.lines.find((l) => l.id === 'S')?.casts ?? 0, refused: s.tally.notReady };
+  };
+  const procPresses = [{ t: 0, id: 'S' }, { t: 1, id: 'H' }, { t: 2, id: 'S' }, { t: 3, id: 'H' }, { t: 6, id: 'S' }];
+  const unread = runProc(procPresses, [{ t: 5, status: 'Other', ev: 'on' }]);
+  ok('premise: with no row of its status the fight rolls the reset itself, on its credit: at 20% neither H hands S back, and both S after the first are refused',
+    unread.casts === 1 && unread.refused === 2, JSON.stringify(unread));
+  const procRead = runProc(procPresses, [{ t: 5, status: 'Q', ev: 'on' }]);
+  ok('with them, a reset that comes with an instant cast is where that cast\'s status went up: the S before it is refused, the one after lands',
+    procRead.casts === 2 && procRead.refused === 1, JSON.stringify(procRead));
   const simSrc = readFileSync(fileURLToPath(new URL('../src/sim.mjs', import.meta.url)), 'utf8');
   ok('a recast window the rows opened does not hold back the root press that laid it, played late',
     simSrc.includes('t < state[j].openUntil && !state[j].fedOpen)) continue;') && simSrc.includes('state[ci].fedOpen = true;') && simSrc.includes('state[ci].fedOpen = false;'));
@@ -48506,6 +48671,94 @@ if (on) await (async () => { try {
     JSON.stringify(counts));
   ok('...and a read handed no marks keeps the counts it always had',
     JSON.stringify(Object.keys(bare.counts)) === JSON.stringify(['attack', 'hit', 'proj', 'step', 'cast', 'none']), JSON.stringify(bare.counts));
+  rmSync(dir, { recursive: true, force: true });
+} catch (e) { crashed(e); } })();
+
+// A Mage whose talents lay no summon mark (Emsay's, 2026-12-03/04: Magic
+// Burn Mark, no Static Affliction) had her golem's hits read as her own
+// skills': 2,332 numbers of her 33 boss windows with no name, about 1,000
+// filed under Dash, Spark Shield, Withstand and Blink, and Blazing Beam -
+// which always crits from rank 2 - at 56% crits. The golem's casts write
+// their own skill_end row; where each lands from it, and the Burn laid as a
+// golem hit spends the Mark, name them (capture.mjs `summonEnd`, skills.mjs
+// `sparkGolemOf`: `owner`, `lands`, `spent`, `attack`).
+group("capture: a summon's casts are named from their own ends, and a status laid as its hit spends a mark proves the number after it the summon's");
+if (on) await (async () => { try {
+  const { streamCapture, aggregate } = await import('../src/capture.mjs');
+  const eng = createEngine({ quiet: true });
+  const talents = Object.fromEntries(['Chaincast:1', 'TemporalCompression:2', 'ExpandedSpirit:2', 'VelocityInflux:1', 'EtherealTether:1', 'SparkGolem:1', 'ProdigiousMind:2',
+    'InfiniteResources:1', 'Reverberate:1', 'ConcentratedPower:2', 'NimbleFingers:2', 'CadenceSurge:1', 'ConduitSparkExplosion:1', 'Discipline:1', 'MagicBurnMark:1', 'SparkShard:2', 'Amplification:1']
+    .map((s) => { const [k, v] = s.split(':'); return ['Mage_Talent_' + k, Number(v)]; }));
+  const golem = eng.plan.sparkGolemOf({ cls: 'Mage', talents, gear: {} }, { wield: { ranged: true } });
+  const BURN = 'Mage_Talent_MagicBurnMark_Burn', MARK = 'Mage_Talent_MagicBurnMark_Mark', G = 'Mage_SparkGolem#-1';
+  const BOLT = 'Mage_SparkGolem_Bolt', BEAM = 'Mage_SparkGolem_RayOfSpark';
+  const boltRow = eng.cdb.byId('skill').get(BOLT);
+  const T = eng.cdb.enumValues('skill@steps', 'type'), ON = eng.cdb.enumValues('skill@steps', 'on');
+  const flight = Math.max(...(boltRow.steps ?? []).filter((st) => T[st.type] === 'Projectile' && ON[st.on ?? 0] === 'CastEnd')
+    .map((st) => boltRow.aiProps.castMaxRange / st.props.projectile.speed));
+  ok('premise: the Burn is laid as a golem hit spends the Mark, and nothing of hers lays a summon mark',
+    JSON.stringify(golem?.marks?.spent) === JSON.stringify([BURN]) && golem.marks.summon.length === 0 && golem.marks.attack === BOLT, JSON.stringify(golem?.marks));
+  ok('...a bolt lands over its flight after its end, its cast range at its slower speed', golem.marks.lands.find((l) => l.skill === BOLT)?.after === flight && flight > 0,
+    JSON.stringify(golem.marks.lands));
+  ok('...and the Spark Beam\'s ticks, each a tick apart from its delay, before its end', JSON.stringify(golem.marks.lands.find((l) => l.skill === BEAM)?.ticks) === '[-1,-0.75,-0.5,-0.25]',
+    JSON.stringify(golem.marks.lands));
+  const dir = mkdtempSync(join(tmpdir(), 'bench-summon-ends-'));
+  const path = join(dir, 'golem.csv');
+  const n = (ts, amount, src = 'Emsay') => `${ts},inflict,${src},Boss#1,,${amount},0,,,affinity=Magic;attack=0`;
+  writeFileSync(path, [
+    'ts_ms,event,source,target,skill_id,amount,crit,stacks,max_stacks,extra',
+    `900,status_on,Emsay,Boss#1,${MARK},,,1,,ok=1;dur=6;refresh_dur=6`,
+    `1000,skill_end,,${G},${BOLT},,,,,`,
+    `1120,status_off,,Boss#1,${MARK},,,1,,reason=?`,
+    `1120,status_on,${G},Boss#1,${BURN},,,1,,ok=1;dur=4;refresh_dur=4`,
+    n(1120, 55),
+    `1500,status_on,Emsay,Boss#1,${MARK},,,1,,ok=1;dur=6;refresh_dur=6`,
+    `2085,status_off,,Boss#1,${MARK},,,1,,reason=?`,
+    `2085,status_refresh,,Boss#1,${BURN},,,1,,dur=4.97;refresh_dur=4`,
+    n(2085, 27),
+    '2600,press,Emsay,T:Boss#1,Dash_Base,,,,,kind=Dash_Base',
+    `2650,skill_end,,${G},${BOLT},,,,,`,
+    n(2700, 34, 'Other'),
+    n(2990, 55),
+    n(3082, 27),
+    '3200,skill_end,,Emsay,Dash_Base,,,,,',
+    n(3300, 61),
+    '3700,press,Emsay,T:Boss#1,Staff_Craft_S2,,,,,kind=Staff_Craft_S2',
+    n(3790, 113),
+    n(4082, 27),
+    `4300,skill_end,,${G},${BOLT},,,,,`,
+    n(4600, 42), n(4870, 42),
+    n(5082, 27),
+    n(5120, 42), n(5370, 42),
+    `5600,skill_end,,${G},${BEAM},,,,,`,
+    '5650,skill_end,,Emsay,Staff_Craft_S2,,,,,',
+    `6100,status_off,,Boss#1,${BURN},,,1,,reason=?`,
+    n(7082, 27),
+    '',
+  ].join('\n'));
+  const affinities = eng.combat.hitAffinities();
+  const read = async (marks) => {
+    const got = new Map();
+    await streamCapture(path, (row) => { if (row.event === 'inflict') got.set(`${row.source === 'Emsay' ? '' : row.source + ':'}${row.ts}`, `${row.skill || '-'}:${row.by ?? '-'}`); }, { marks, affinities });
+    return got;
+  };
+  const named = await read({ ...golem.marks, owner: 'Emsay' });
+  const say = [...named].map(([k, v]) => `${k}=${v}`).join(' ');
+  ok('a number a Burn row leads, as the Mark goes off, is the golem\'s: the bolt whose end it lands after',
+    named.get('1120') === `${BOLT}:summon`, say);
+  ok('...a tick of the Burn on its clock - laid by the golem, logged as hers, 35 ms early - is the Burn\'s',
+    named.get('2085') === `${BURN}:dot` && named.get('3082') === `${BURN}:dot` && named.get('4082') === `${BURN}:dot` && named.get('5082') === `${BURN}:dot`, say);
+  ok('...a number nothing leads, over a bolt\'s flight after its end, is that bolt, though Dash was pressed: Dash deals nothing',
+    named.get('2990') === `${BOLT}:summon`, say);
+  ok('...the Spark Beam\'s four ticks are named from its end, a second ahead', ['4600', '4870', '5120', '5370'].every((k) => named.get(k) === `${BEAM}:summon`), say);
+  ok('...a number of Blazing Beam\'s own, near no golem end or due tick, stays the cast\'s', named.get('3790') === 'Staff_Craft_S2:cast', say);
+  ok('...and what no signal reaches stays unnamed: another player\'s number, one in a window of a skill that deals nothing, and one after the Burn ended',
+    named.get('Other:2700') === '-:-' && named.get('3300') === '-:-' && named.get('7082') === '-:-', say);
+  const bare = await read(golem.marks);
+  ok('without an owner none of it runs', [...bare.values()].every((v) => !v.startsWith('Mage_SparkGolem')), [...bare].map(([k, v]) => `${k}=${v}`).join(' '));
+  const ag = await aggregate(path, { source: 'Emsay', marks: golem.marks, affinities });
+  const lines = new Map(ag.groups.map((g) => [g.key ?? g.skill ?? g.id, g.hits ?? g.count]));
+  ok('a read of one source hands the reader that source as the owner', lines.get(BOLT) === 2 && lines.get(BEAM) === 4 && lines.get(BURN) === 4, JSON.stringify([...lines]));
   rmSync(dir, { recursive: true, force: true });
 } catch (e) { crashed(e); } })();
 
@@ -55425,6 +55678,97 @@ if (on) await (async () => { try {
   }
 } catch (e) { crashed(e); } })();
 
+// A press whose hits struck only an add was replayed whole as one on the
+// target: the plain replay took every press as `{ t, id }`, where a window
+// fought instance by instance played it for the hero's side alone. MEASURED
+// on Emsay's 33 boss windows of build 27121859: Ratsar, Cleodora and a Robin
+// Hoof window read +20 to +24% over the live dps for it.
+group('verify --replay plays a press made at another unit than the target for the hero\'s side alone, named at an add or striking only one');
+if (on) await (async () => { try {
+  const { replaySchedule } = await import('../src/verify.mjs');
+  const { bootFacts } = await import('../src/capture.mjs');
+  const { dirname } = await import('node:path');
+  const s = replaySchedule([{ t: 0, id: 'S' }, { t: 1, id: 'S', away: true, unit: 'Crab#7' }, { t: 2, id: 'S', away: true }]);
+  ok('the schedule counts the presses made away, and keeps them in its sequence with their unit',
+    s.tally.away === 2 && s.seq.length === 3 && s.seq[1].unit === 'Crab#7' && s.seq[2].away === true && s.seq[2].unit === undefined, JSON.stringify(s.tally));
+  s.policy.reset();
+  ok('...a count of the schedule\'s, not of a fight\'s: a new fight keeps it', s.tally.away === 2);
+  const boot = bootFacts(dirname(requireBoot()));
+  const engine = createEngine({ quiet: true });
+  const aptOf = (unit) => engine.cat.classes.find((c) => c.unit === unit).aptitude;
+  let pick = null;
+  {
+    const seen = new Set();
+    for (const c of engine.cat.candidates('Slot_Weapon1', { aptitude: aptOf('Warrior'), charLevel: 25 })) {
+      if (seen.has(c.item.id)) continue;
+      seen.add(c.item.id);
+      const l = emptyLoadout(cat, 'Warrior', 25);
+      l.gear.Slot_Weapon1 = { item: c.item.id, rarity: c.rarity, stars: 0, level: 25 };
+      engine.plan.pruneSelection(l);
+      const rot = engine.plan.resolve(l, 3);
+      const a = (rot.active ?? []).find((x) => x.prof.cooldown > 0 && !x.via && engine.plan.typeOf(x.prof.id) === 'WeaponSkill');
+      const chainId = rot.filler?.[0]?.prof.id ?? null;
+      if (a && chainId) { pick = { c, a, chainId }; break; }
+    }
+  }
+  ok('a Warrior main hand with a chain and a weapon skill exists', !!pick);
+  if (pick) {
+    const armour = ['Slot_Head', 'Slot_Chest', 'Slot_Hands', 'Slot_Legs', 'Slot_Feet']
+      .map((slot) => engine.cat.candidates(slot, { aptitude: aptOf('Warrior'), charLevel: 25 })[0]).filter(Boolean);
+    const t0 = Math.max(Date.now(), boot.mtimeMs + 60_000);
+    const dir = mkdtempSync(join(tmpdir(), 'bench-replay-away-'));
+    const id = pick.a.prof.id;
+    const gap = Math.max(pick.a.prof.cooldown ?? 0, 4) + 2;
+    const presses = [0, 1, 2].map((i) => 1 + i * gap);
+    const at = (sec) => t0 + 1000 + Math.round(sec * 1000);
+    // `aims`: each press's `T:` and the unit its hits struck.
+    const yard = (name, aims) => {
+      const timed = [];
+      presses.forEach((p, i) => {
+        const [named, struck] = aims[i];
+        timed.push([at(p), `${at(p)},press,Tester,T:${named},${id},,,,,kind=${id}`]);
+        timed.push([at(p) + 300, `${at(p) + 300},hit,Tester,${struck},${id},,,,,n=1`]);
+        timed.push([at(p) + 400, `${at(p) + 400},inflict,Tester,${struck},${id},100,0,,,affinity=Physical;hits=1;tlvl=1`]);
+      });
+      for (let x = 0.5; x < presses[2] + 1; x += 2) timed.push([at(x), `${at(x)},inflict,Tester,Dummy#3,${pick.chainId},20,0,,,affinity=Physical;hits=1;tlvl=1`]);
+      timed.push([at(0.4), `${at(0.4)},go_state,,Tester,${pick.chainId},,,,,state=Skill`]);
+      timed.sort((x, y) => x[0] - y[0]);
+      const file = join(dir, name);
+      writeFileSync(file, [
+        'ts_ms,event,source,target,skill_id,amount,crit,stacks,max_stacks,extra',
+        `${t0},session,,,bench-probe,10,,,,probe=v10;boot_bytes=${boot.bytes};boot_mtime_ms=${Math.floor(boot.mtimeMs / 1000) * 1000}`,
+        `${t0 + 500},snap,Tester,,,,,,,level=25;key=k1`,
+        ...[pick.c, ...armour].map((g) => `${t0 + 500},snap_gear,Tester,,${g.item.id},,,,,upgrade=0;rarity=${g.rarity};level=25`),
+        ...timed.map((x) => x[1]), '',
+      ].join('\n'));
+      return file;
+    };
+    const run = (file, ...args) => spawnSync(process.execPath,
+      [fileURLToPath(new URL('../bin/bench.mjs', import.meta.url)), 'verify', '--character', 'Tester', '--class', 'Warrior', '--capture', file,
+        '--since', String(t0 + 1000), '--until', String(at(presses[2] + 3)), '--target', 'Dummy', '--replay', ...args],
+      { encoding: 'utf8', env: { ...process.env, NO_COLOR: '1', FAREVER_BENCH_UPLOAD_LINK: 'none' }, timeout: 120_000 });
+    const json = (r) => { try { return JSON.parse(r.stdout); } catch { return null; } };
+    const tail = (r) => (r.stderr || r.stdout || '').trim().split('\n').slice(-3).join(' | ');
+    // The same three presses: all at the target, or the second named at an
+    // add and the third named at nothing, both striking only the add.
+    const home = yard('home.csv', [['Dummy#3', 'Dummy#3'], ['Dummy#3', 'Dummy#3'], ['Dummy#3', 'Dummy#3']]);
+    const strays = yard('strays.csv', [['Dummy#3', 'Dummy#3'], ['Crab#7', 'Crab#7'], ['', 'Crab#7']]);
+    const a = json(run(home, '--json'));
+    const sr = run(strays, '--json');
+    const b = json(sr);
+    ok('both yards replay', !!a && !!b, tail(sr));
+    ok('the replay counts the press named at the add and the one that struck only it as made away, and still replays all three',
+      a?.replay?.away === 0 && b?.replay?.away === 2 && b.replay.total === 3 && b.replay.replayed === 3, JSON.stringify([a?.replay, b?.replay]));
+    const line = (j) => j?.rows?.find((r) => r.id === id);
+    const ha = line(a)?.modelHits, hb = line(b)?.modelHits;
+    ok('...and lays on the target what the one press made at it struck, a third of what the three did',
+      ha > 0 && Math.abs(hb * 3 - ha) <= 0.01 * ha, JSON.stringify([ha, hb]));
+    const shown = run(strays);
+    ok('the printed replay line says so', /2 made at another unit than the target played for Tester's side alone/.test(shown.stdout), tail(shown));
+    rmSync(dir, { recursive: true, force: true });
+  }
+} catch (e) { crashed(e); } })();
+
 // --- a mechanic's slots, read from the rows ---------------------------------------
 // Probe v10 could not read the Mage's conduit slots on build 25782799 and the
 // model filled them in turn: two Shard conduits the 2026-10-13 Mage did not
@@ -55828,7 +56172,16 @@ if (on) await (async () => { try {
   ok('the summon is found on the STATUS, not on the passive that applies it',
     !!sp && sp.host === 'GM_MassGrab_Passive_Status' && sp.unit === 'Summon_Bee',
     JSON.stringify(sp ? { from: sp.from, host: sp.host, unit: sp.unit } : null));
-  near('...with the Summon STEP\'s window, not the status row\'s', sp.duration, 15, 1e-9);
+  // The Summon step names its window by a var of the status row (`duration:
+  // "dur1"`). Build 27117741 lowered dur1 from 15 to 10, the counter row's
+  // own duration, so the value alone no longer tells the two apart: the
+  // window is held to the var the step names, at the rank asked.
+  const hive = eng.cdb.byId('skill').get('GM_MassGrab_Passive_Status');
+  const hiveStep = (hive.steps ?? []).find((x) => x.props?.summon?.unit === 'Summon_Bee');
+  const hiveWindow = eng.combat.profile('GM_MassGrab_Passive_Status', 3)?.vars?.[hiveStep?.duration];
+  ok('(the summon step names its window by a var of the row)',
+    typeof hiveStep?.duration === 'string' && hiveWindow > 0, JSON.stringify([hiveStep?.duration, hiveWindow]));
+  near('...with the Summon STEP\'s window, not the status row\'s', sp.duration, hiveWindow, 1e-9);
   ok('...on a damage-event roll at the authored chance and cap',
     sp.trigger?.on === 'damageEvent' && Math.abs(sp.trigger.chance - 0.2) < 1e-9
       && sp.trigger.stacks === 10 && sp.trigger.window === 10,
@@ -56272,14 +56625,19 @@ if (on) await (async () => { try {
     const m = new RegExp(`function\\s+${hook}\\s*\\([^)]*\\)\\s*\\{([^}]*)\\}`).exec(script);
     return m ? m[1].replace(/\s+/g, '') : null;
   };
-  ok('Mad Buzz runs the same statement on its own hits and on its summons\'',
-    bodyOf(hiveRow.script, 'onProxyDamage') != null
-      && bodyOf(hiveRow.script, 'onProxyDamage') === bodyOf(hiveRow.script, 'onInflictDamage'),
-    `${bodyOf(hiveRow.script, 'onProxyDamage')} / ${bodyOf(hiveRow.script, 'onInflictDamage')}`);
+  // Build 27117741 took Mad Buzz's onProxyDamage out (its onReceiveDamage
+  // now asks `dmg.target == owner` too): there the bees' own bolts roll
+  // nothing. The trigger follows the script on each build, and the fight's
+  // proxy-feed arithmetic keeps its own test below (feedRot).
+  const proxyFeed = bodyOf(hiveRow.script, 'onProxyDamage');
+  const sameOnProxy = proxyFeed != null && proxyFeed === bodyOf(hiveRow.script, 'onInflictDamage');
+  ok('Mad Buzz runs the same statement on its summons\' hits as on its own, where it declares the hook at all',
+    proxyFeed == null || sameOnProxy,
+    `${proxyFeed} / ${bodyOf(hiveRow.script, 'onInflictDamage')}`);
   const hive = (rank) => eng.evaluate(build('Warrior', 'GM_MassGrab'), { target, rank });
   const h3 = hive(3), h1 = hive(1);
   const bees = (h3.rotation.summons ?? []).find((x) => x.from === 'GM_MassGrab_Passive');
-  ok('...and the summon trigger says so', bees?.trigger?.alsoOnProxy === true, JSON.stringify(bees?.trigger ?? null));
+  ok('...and the summon trigger says so', !!bees?.trigger && bees.trigger.alsoOnProxy === sameOnProxy, JSON.stringify(bees?.trigger ?? null));
   // The enrage: read, refused, and named - with who applies the status, and
   // from which rank. It is a rider on the PET, so it is in no owner channel.
   const enrage = /hasStatus\s*\(\s*Skill\.(\w+)\s*\)[^}]*dmgMult\s*\+=\s*vars\.(\w+)/.exec(hiveRow.script);
@@ -63108,10 +63466,23 @@ if (on) await (async () => { try {
     sparkOf(mageLog([{ kind: 'status_removed', ...spark }])),
   ];
   const sparkApplied = sparkOf(mageLog([{ kind: 'status_applied', ...spark }], standing));
+  // Build 27117741's Beacon of Safety puts the same status on its owner
+  // (`addSparkShield()`: addStatus(owner, Skill.Mage_ShieldOfSpark_Status, ...)),
+  // so there the status is a talent's and a class skill's at once - several
+  // kinds, evidence of neither - and the skill is shown by its origin alone.
+  const beaconGives = /addStatus\s*\(\s*owner\s*,\s*Skill\.Mage_ShieldOfSpark_Status\b/
+    .test(liveScriptOf(cdb.row('skill', 'Mage_Talent_BeaconOfSafety')));
+  const sparkVia = beaconGives ? 'Mage_ShieldOfSpark' : 'Mage_ShieldOfSpark,Mage_ShieldOfSpark_Status';
   ok('a class skill\'s status standing before the fight - an initial entry, its removal, a hit it deals, a status_present among the events, or the removal of '
     + 'one the fight never applied - shows the skill, never strongly; applied during the fight, strongly',
-    stood.every((x) => x?.strong === false && x.via.join() === 'Mage_ShieldOfSpark,Mage_ShieldOfSpark_Status') && sparkApplied?.strong === true,
+    stood.every((x) => x?.strong === false && x.via.join() === sparkVia) && sparkApplied?.strong === true,
     says([...stood, sparkApplied]));
+  if (beaconGives) {
+    const bare = { skill: 'Mage_ShieldOfSpark_Status' };
+    ok('...and where a talent applies the same status, the status alone, with no origin, is evidence of neither',
+      fightEvidence(engine, mageLog([{ kind: 'status_applied', ...bare }]), { cls: 'Mage' })
+        .every((e) => !e.via.includes('Mage_ShieldOfSpark_Status')));
+  }
   // A link that acts on someone else is not strong in a solo fight either
   // (review #18): there, the party rule is not what keeps it weak.
   const soloPriest = read(Buffer.from([
