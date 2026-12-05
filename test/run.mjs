@@ -2314,6 +2314,66 @@ if (on) await (async () => { try {
   ok('...and a ProjectileHit step still counts the projectiles its row generates', eff('Staff_Censer_Combo', 'Hit')?.hits === 4);
 } catch (e) { crashed(e); } })();
 
+// Frozen Orb (Staff_Magefrost_Skill2) goes down on its target and drifts
+// away from it at vars.speed: an event lands while the area's circle still
+// touches the target's hit cylinder, so how many of its seven land is how
+// wide the boss is (`driftOf`, `reachedEffects`, `hitRadiusOf` in
+// damage.mjs). Build 27147161 cut its reach from 20 m to 7.
+group('an area that drifts away from its target lands the events in reach of it: Frozen Orb by the boss\'s width');
+if (on) await (async () => { try {
+  const eng = createEngine({ quiet: true, fight: { giveBackFights: 1 } });
+  const C = eng.combat;
+  const skills = eng.cdb.byId('skill');
+  const ORIGIN = eng.cdb.enumValues('skill@steps@props@position', 'origin');
+  const ORB = 'Staff_Magefrost_Skill2';
+  const ball = (skills.get(ORB)?.steps ?? []).find((s) => s.id === 'Ball');
+  if (!ball) { process.stdout.write('  (this build has no Frozen Orb Ball step: the drift is held on a build that has it)\n'); return; }
+  ok('premise: Frozen Orb\'s Ball is an Area placed at the aim, and its script moves it forward at vars.speed until it is removed',
+    ORIGIN[ball.props?.position?.origin] === 'AimPosition'
+      && /moveForward\s*\(\s*\w+\s*,\s*vars\.speed\s*,/.test(String(skills.get(ORB).script ?? '')),
+    JSON.stringify(ball.props?.position));
+  const orb = C.profile(ORB, 3);
+  const eff = orb?.effects.find((e) => e.stepId === 'Ball');
+  const range = eff?.drift?.range;
+  ok('...so its effect carries the drift: 2 m a second, the step\'s range, seven events from the spawn hit at 0 to 5.95 s',
+    eff?.drift?.speed === 2 && range > 0 && JSON.stringify(eff.drift.at) === JSON.stringify([0, 0.95, 1.95, 2.95, 3.95, 4.95, 5.95]),
+    JSON.stringify(eff?.drift));
+  ok('...and no other effect of it drifts', orb.effects.filter((e) => e.drift).length === 1);
+
+  // How wide a boss is: its model's hitRadius (or radius) times its skin's
+  // scale (Entity.resolveModel, Unit.resolveModel x Unit.getSkinScale). Read
+  // on build 27147161.
+  const width = (u) => C.foe(u, 35).hitRadius;
+  const WIDE = { Dummy: 1, Phrixes: 1.62, Golcano: 3.2, Ulserous: 3.6, Egglektra: 9.8 };
+  ok('a boss is as wide as its model\'s hit radius times its skin\'s scale',
+    Object.entries(WIDE).every(([u, r]) => Math.abs(width(u) - r) < 1e-6),
+    JSON.stringify(Object.fromEntries(Object.keys(WIDE).map((u) => [u, width(u)]))));
+  ok('...and a target that is no unit has no width', width('reference') === null && width('none') === null);
+
+  const onIt = (u) => C.reached(orb.effects, C.foe(u, 35)).find((e) => e.stepId === 'Ball');
+  const landed = Object.fromEntries(Object.keys(WIDE).map((u) => [u, onIt(u).ticks]));
+  if (range === 7) {
+    ok('at 7 m it lands 5 of its 7 events on a boss up to 2.9 m wide, 6 up to 4.9 m, and all 7 past that',
+      JSON.stringify(landed) === JSON.stringify({ Dummy: 5, Phrixes: 5, Golcano: 6, Ulserous: 6, Egglektra: 7 }), JSON.stringify(landed));
+    ok('...its hits cut with them, and it says so', Math.abs(onIt('Phrixes').hits - eff.hits * 5 / 7) < 1e-9
+      && onIt('Phrixes').reach?.of === 7 && onIt('Phrixes').reach?.landed === 5, JSON.stringify(onIt('Phrixes')));
+  } else {
+    ok(`at ${range} m every event lands on every boss`, Object.values(landed).every((n) => n === 7), JSON.stringify(landed));
+  }
+  ok('a target with no width lands the effect untouched', onIt('reference') === eff);
+  ok('...and the reach touches no other effect', C.reached(orb.effects, C.foe('Phrixes', 35)).every((e, i) => e === orb.effects[i] || e.stepId === 'Ball'));
+
+  // The fight takes it: the cast's line lands what is in reach, per cast.
+  const l = emptyLoadout(eng.cat, 'Mage', 35);
+  l.gear.Slot_Weapon1 = { item: 'Staff_Magefrost', rarity: 'Rare', stars: 0, level: 35 };
+  eng.plan.pruneSelection(l);
+  const perCast = (u) => { const x = eng.evaluate(l, { rank: 3, target: C.foe(u, 35) }).throughput.lines.find((y) => y.id === ORB); return x ? x.hits / x.casts : null; };
+  const fought = Object.fromEntries(['Phrixes', 'Golcano', 'Egglektra', 'reference'].map((u) => [u, perCast(u)]));
+  ok('the fight\'s Frozen Orb line lands what is in reach of each boss, a cast at a time',
+    Math.abs(fought.Phrixes - landed.Phrixes) < 1e-9 && Math.abs(fought.Golcano - landed.Golcano) < 1e-9
+      && Math.abs(fought.Egglektra - 7) < 1e-9 && Math.abs(fought.reference - 7) < 1e-9, JSON.stringify(fought));
+} catch (e) { crashed(e); } })();
+
 // --- hit counts, areas and the fight ---------------------------------------
 // Everything in this group used to read as exactly one hit on exactly one
 // target, which is why the tool's dps sat at a third of what a meter shows.

@@ -1416,6 +1416,112 @@ export function buildCombat(cdb, ctx, assume = {}) {
     return { ticks, spread, projectiles, mult: (spread ? spreadMult : ticks) * projectiles, spawn: spawnHits };
   }
 
+  // WHEN EACH EVENT OF A LOOPING STEP LANDS, from the step's start, in
+  // seconds: event k of `ticks`, the first `spawn` of them the instantiated
+  // area's spawn hit (at 0), the rest the loop's - 0.95 of a tick in and a
+  // tick apart, or on a DirectStart loop at 0 and 1.05 of a tick in, then a
+  // tick apart (SkillStep.start ops 113-142; `hitTimesOf`).
+  function loopEventAt(k, spawn, direct, tick) {
+    if (k < spawn) return 0;
+    const j = k - spawn;
+    return (direct ? (j === 0 ? 0 : 0.05 + j) : 0.95 + j) * tick;
+  }
+
+  // AN AREA THAT DRIFTS AWAY FROM ITS TARGET. Frozen Orb (Staff_Magefrost_
+  // Skill2) is the shape:
+  //
+  //   steps    Ball   Area, on CastEnd, position.origin AimPosition, loop.tick 1,
+  //                   duration `dur2` (6), range 7 (20 before build 27147161)
+  //   script   onAreaStart(area) { skill.waitUntil((dt) -> {
+  //              if (!area.removed) { moveForward(area, vars.speed, dt, false); return false; }
+  //              return true; }); }
+  //
+  // READ on build 27147161. The area is set where the step's targeting puts
+  // it: AimPosition is the skill context's aimPosition (SkillStep.
+  // getTargetingInfo@48668, position-origin case 4), which a context given a
+  // target and no point takes from that target's position ($SkillContext.
+  // __constructor__@48517 ops 59-79), and which SkillStep.update@48712 ops
+  // 224-255 moves onto the aimed target every frame of the cast while it
+  // turns the hero to face it. So with a target the area goes down on its
+  // centre, facing away from the hero. ScriptBase.moveForward@38798 moves it
+  // `speed x dt` along its own heading each frame from its start until it is
+  // removed. It strikes a unit while its circle of the step's range touches
+  // the unit's hit cylinder (`hitRadiusOf`): an event at t seconds after the
+  // area's start lands while speed x t < range + the unit's hit radius.
+  // Frozen Orb at 2 m a second over seven events (the spawn hit and 0.95,
+  // 1.95 ... 5.95 s, so 0, 1.9, 3.9 ... 11.9 m out) lands 4 of them on a
+  // unit of hit radius up to 0.9 m, 5 up to 2.9 m, 6 up to 4.9 m and all 7
+  // past that: of the bosses Emsay fought, Phrixes, Nepsilon, Marylyn,
+  // Yetiri, Yetina, SpongeBlob and Gatsbee take 5, Golcano, BagonKing and
+  // Reblochonk 6, and Egglektra (9.8 m) all 7.
+  //
+  // ASSUMED: the target stands still, and the cast has it aimed - a point
+  // aimed on the ground, or a target moving with or against the drift, holds
+  // it longer or shorter, which no row records. MEASURED on build 27147161
+  // (Emsay, 736 Frozen Orb presses in 33 fights on 11 bosses, against 482
+  // in 33 on build 27121859, where the 20 m reach held every event), hits a
+  // press: where both builds logged the boss, it took the rule's share of
+  // its old count - Reblochonk 5.80 against 5.65, Yetina 4.53 against 4.51,
+  // Yetiri 5.46 against 4.87 - and Marylyn 4.67 and BagonKing 5.41 against
+  // the rule's share of the pooled old count (4.6, 5.52). The two
+  // underwater bosses took about one more than their width gives, Nepsilon
+  // 5.94 and SpongeBlob 5.84 against 4.6; nothing in their rows says why.
+  // Over the 33 fights the model reads -0.4% (+4.2% counting every event),
+  // mean fight error 5.5% (6.0%); a flat factor on the line fitted to the
+  // same fights does no better (5.5%, and +1.9%). (A press's hit rows mix
+  // orbs: the skill holds charges, and two orbs drift at once.)
+  //
+  // { speed, range, at: [event times from the area's start] } or null: not
+  // an instantiated looping Area step, not placed at the aim, a row that
+  // scales its areas (AutoScale) or a step that scales its range (rangeScale)
+  // or follows something (follow) or thins its re-hits (targetCooldown), or
+  // a script that is not this shape.
+  const positionOriginNames = (() => { try { return cdb.enumValues('skill@steps@props@position', 'origin'); } catch { return []; } })();
+  function driftOf(skill, step, stepTypeName, hits) {
+    if (stepTypeName !== 'Area' || !areaInstantiated(skill, step, stepTypeName)) return null;
+    const tick = step.props?.loop?.tick != null ? skillVal(step.props.loop.tick, skill, 0.5) : 0;
+    if (!(tick > 0) || !(hits.ticks > 1)) return null;
+    if (positionOriginNames[step.props?.position?.origin ?? -1] !== 'AimPosition') return null;
+    const area = step.props?.area ?? {};
+    if (area.rangeScale != null || area.follow != null || areaTargetCooldown(area) > 0) return null;
+    let flags = [];
+    try { flags = cdb.flagNames('skill', 'flags', skill.flags ?? 0); } catch { return null; }
+    if (flags.includes('AutoScale')) return null;
+    const c = liveScript(skill.script ?? '').replace(/\s+/g, '');
+    const head = /functiononAreaStart\((\w+)\)\{/.exec(c);
+    if (!head) return null;
+    const a = head[1];
+    const m = new RegExp(`^skill\\.waitUntil\\(\\((\\w+)\\)->\\{if\\(!${a}\\.removed\\)\\{moveForward\\(${a},vars\\.(\\w+),\\1(?:,false)?\\);returnfalse;\\}returntrue;\\}\\);\\}`)
+      .exec(c.slice(head.index + head[0].length));
+    if (!m) return null;
+    const speed = Number(skill.vars?.[m[2]]);
+    const range = skillVal(step.range, skill, 0);
+    if (!(speed > 0) || !(range > 0)) return null;
+    const direct = ((step.props?.loop?.flags ?? 0) & LOOP_DIRECT_START) !== 0;
+    const at = [];
+    for (let k = 0; k < hits.ticks; k++) at.push(loopEventAt(k, hits.spawn ?? 0, direct, tick));
+    return { speed, range, at };
+  }
+  // ...and how many of a drifting effect's events land on `target`: the
+  // effect as it lands there, its hits and ticks cut to the events in reach
+  // (`reach: { of, landed }` where any is lost). A target with no width (no
+  // unit, or one with no model) lands them all.
+  function reachedEffects(effects, target) {
+    const R = target?.hitRadius;
+    if (typeof R !== 'number' || !(R >= 0) || !effects.some((e) => e.drift)) return effects;
+    return effects.map((e) => {
+      if (!e.drift) return e;
+      const { speed, range, at } = e.drift;
+      const landed = at.filter((t) => speed * t < range + R).length;
+      if (landed === at.length) return e;
+      return {
+        ...e, hits: (e.hits ?? 1) * landed / at.length, ticks: landed,
+        ...(e.spawn ? { spawn: landed > 0 ? e.spawn : 0 } : {}),
+        reach: { of: at.length, landed },
+      };
+    });
+  }
+
   // How long the actor is committed to a cast.
   //
   // Two things were wrong here and between them they cost half the model's
@@ -2197,6 +2303,9 @@ export function buildCombat(cdb, ctx, assume = {}) {
 
       const stepType = stepTypeNames[st.type ?? -1] ?? null;
       const hits = hitsOf(sv, st, stepType, ownDuration, stepLives);
+      // An area that drifts away from its target lands what is in reach of
+      // it, which castOutput asks of the target (`driftOf`).
+      const drift = driftOf(sv, st, stepType, hits);
       const area = st.props?.area;
       // The tripwire. `props.hitCount` is read AFTER the Mono default inside
       // areaHit, so it WINS - and it is a countdown that the priority hit
@@ -2286,6 +2395,10 @@ export function buildCombat(cdb, ctx, assume = {}) {
           // ...of which the spawn hit an instantiated area lands as it goes
           // down: once a life of a status, not once a tick (sim.mjs).
           ...(hits.spawn ? { spawn: hits.spawn } : {}),
+          // ...and where the area drifts away from its target, when each of
+          // those events lands and how far out (`driftOf`): castOutput keeps
+          // the ones in reach of the target it prices on.
+          ...(drift ? { drift } : {}),
           spread: hits.spread,
           projectiles: hits.projectiles,
           // Whether extra targets standing in the shape also take it.
@@ -3386,6 +3499,47 @@ export function buildCombat(cdb, ctx, assume = {}) {
     ...(heroicNamed ? { heroic: { unit: heroicNamed.unit, label: 'heroic dungeon boss', mode: 'heroic' } } : {}),
   };
 
+  // HOW WIDE A UNIT IS TO AN AREA, in metres: the radius of the cylinder an
+  // area's own shape is tested against. AreaStep.areaHit@48737 (build
+  // 27147161) finds what an area strikes through a closure (fn@48736) that
+  // keeps each object whose checkCollideShape holds against the area's shape;
+  // GameObject.checkCollideShape@12702 tests the object's getHitShape@12701, a
+  // cylinder at its position of radius `hitRadius` and height `height`, and
+  // $HCollision.checkCollideShapes@3695 ops 44-69 has two cylinders touch
+  // where their heights overlap and the distance between their axes is under
+  // the SUM of the radii. Entity.resolveModel@12390 sets hitRadius to the
+  // model row's hitRadius, its radius where that is null, and
+  // Unit.resolveModel@12863 multiplies it by the skin's scale
+  // (Unit.getSkinScale@12949: the `scale` of the unit's models entry, else
+  // 1). The skin is models[skin] (Unit.getSkin@12810), the first unless the
+  // unit is given another; a foe whose phases name one wears that phase's
+  // (Foe.getSkin@20094; Unit.getPhases@13181 reads props.phases.phases, or
+  // its heroicPhases in Heroic), which no fight here plays: the first is
+  // read, and `hitRadiusWhy` says when a phase names another (Phrixes wears
+  // its scale-1.2 skin in its fourth phase). Null where the unit has no
+  // models entry or its model row neither radius.
+  const modelRows = (() => { try { return cdb.byId('model'); } catch { return new Map(); } })();
+  function hitRadiusOf(unitId) {
+    let row = units.get(unitId);
+    for (const seen = new Set(); row && !(row.models?.length) && !seen.has(row.id);) {
+      seen.add(row.id);
+      const up = (row.inherit ?? [])[0]?.ref;
+      row = up ? units.get(up) : null;
+    }
+    const skin = row?.models?.[0];
+    const model = skin?.ref ? modelRows.get(skin.ref) : null;
+    const own = model?.hitRadius ?? model?.radius;
+    if (!(Number(own) > 0)) return { hitRadius: null, why: model ? `model ${model.id} has no radius` : 'no model on the unit row' };
+    const scale = Number(skin.scale ?? 1);
+    const phases = [...(row.props?.phases?.phases ?? []), ...(row.props?.phases?.heroicPhases ?? [])];
+    const phased = phases.some((p) => p.props?.skin != null && p.props.skin !== 0);
+    return {
+      hitRadius: Number(own) * scale,
+      why: `model ${model.id}: ${model.hitRadius != null ? 'hitRadius' : 'radius'} ${own} x skin scale ${scale}`
+        + (phased ? '; a phase of this unit wears another skin, not read' : ''),
+    };
+  }
+
   // `level` is the ATTACKER's level; the level the foe stands at is a
   // separate dial because the game's formula uses both: the pool is built at
   // the target's level and divided at the striker's, so "authored 0.40" is
@@ -3512,11 +3666,15 @@ export function buildCombat(cdb, ctx, assume = {}) {
         ? `unit row: ${refusals.join(', ')}`
         : `unit row: no NoStun, not type ${STATUS_DEAF_TYPE}, not Invulnerable, none of ${CC_IMMUNE_FLAGS.join(', ')}`;
     }
+    const width = unitId ? hitRadiusOf(unitId) : { hitRadius: null, why: 'not a unit: no model, so no width' };
 
     return {
       name: label + lvlNote,
       unit: unitId,
       mode: modeToken,
+      // How wide it is to an area (`hitRadiusOf`), or null: a drifting area
+      // then lands every event, as it did before its reach was read.
+      hitRadius: width.hitRadius, hitRadiusWhy: width.why,
       physReduction: S.phys / (1 + S.phys), magicReduction: S.mag / (1 + S.mag),
       level, spawnLevel: at, levelWhy,
       armor: pool(S.phys, intent?.physLevelMultiplier),
@@ -4073,7 +4231,9 @@ export function buildCombat(cdb, ctx, assume = {}) {
     // 0.18 * MaxSpark, so the amount needs the sheet exactly the way damage
     // does - which is why it is computed here rather than at plan time.
     let gains = null;
-    for (const e of prof.effects) {
+    // (An area that drifts away from the target lands the events in its
+    // reach: `reachedEffects`.)
+    for (const e of reachedEffects(prof.effects, target)) {
       if (e.kind === 'GainAtb') {
         if (!e.atb) continue;
         const got = amountOf(e, wpSheet, swing, null, itemRatio, wpKeep) * (e.hits ?? 1);
@@ -8801,6 +8961,9 @@ export function buildCombat(cdb, ctx, assume = {}) {
 
   return {
     profile, foe, foes: Object.keys(NAMED), namedTargets: NAMED, targetsByUnit, armourIntent, armourSplits,
+    // A profile's effects as they land on a target: a drifting area's events
+    // cut to those in reach of it (`reachedEffects`).
+    reached: (effects, target) => reachedEffects(effects, target),
     // The target side's own reads, for `bench targets` and for anything that
     // has to ask what a unit is: its merged stat rows per mode, its merged
     // flags by name, the modes a target name can carry, the heroic bosses.

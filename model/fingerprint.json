@@ -1,5 +1,5 @@
 {
- "at": "2026-12-05T17:10:37.889Z",
+ "at": "2026-12-05T20:26:36.647Z",
  "cdbSha": "fc2a9a7b428d81a26d70395348016e88a2bfe9086928e9c16d2ea146599c0aaf",
  "bootSha": "f0979546a7b5ff2158805b70b00e674af10574c8abc8367d9710fde536085636",
  "hashVersion": 2,
@@ -30871,6 +30871,51 @@
    "listing": 4,
    "trailing": []
   },
+  "getTargetingInfo@48668": {
+   "findex": 48668,
+   "qualified": "st.skill.SkillStep.getTargetingInfo",
+   "ops": 1192,
+   "shape": "83046067b9e3",
+   "shape2": "dd11e0aec0a2",
+   "listing": 4,
+   "trailing": [
+    "ent.GameObject.checkGround: 2 nulls last",
+    "st.LayerDebugHelper.clientsDebugCross: 2 nulls last",
+    "st.skill.BaseSkill.getCtx: 1 null last",
+    "world.World.getZ: 1 null last"
+   ]
+  },
+  "__constructor__@48517": {
+   "findex": 48517,
+   "qualified": "st.skill.$SkillContext.__constructor__",
+   "ops": 94,
+   "shape": "2e3dd2c87b9e",
+   "shape2": "0715439f3c8b",
+   "listing": 4,
+   "trailing": []
+  },
+  "SkillStep.update@48712": {
+   "findex": 48712,
+   "qualified": "st.skill.SkillStep.update",
+   "ops": 286,
+   "shape": "d741387bc410",
+   "shape2": "19a965bf8ab2",
+   "listing": 4,
+   "trailing": [
+    "st.skill.SkillStep.getTargetingInfo: 2 nulls last"
+   ]
+  },
+  "ScriptBase.moveForward@38798": {
+   "findex": 38798,
+   "qualified": "script.ScriptBase.moveForward",
+   "ops": 63,
+   "shape": "1e627c443319",
+   "shape2": "dae16524df87",
+   "listing": 4,
+   "trailing": [
+    "world.World.getZ: 1 null last"
+   ]
+  },
   "BaseSkill.update@6206": {
    "findex": 12139,
    "qualified": "st.skill.BaseSkill.update",
@@ -31903,6 +31948,101 @@
    "ops": 21,
    "shape": "5faf7cd128ae",
    "shape2": "e084b4a7fcff",
+   "listing": 4,
+   "trailing": []
+  },
+  "AreaStep.areaHit@48737": {
+   "findex": 48737,
+   "qualified": "st.skill.AreaStep.areaHit",
+   "ops": 570,
+   "shape": "228bd5dc2650",
+   "shape2": "2a884317a5eb",
+   "listing": 4,
+   "trailing": [
+    "hl.types.ArrayObj.indexOf: 1 null last",
+    "st.skill.SkillStep.hitEntity: 1 null last"
+   ]
+  },
+  "GameObject.checkCollideShape@12702": {
+   "findex": 12702,
+   "qualified": "ent.GameObject.checkCollideShape",
+   "ops": 4,
+   "shape": "880a88069f42",
+   "shape2": "f18e7f5901c7",
+   "listing": 4,
+   "trailing": [
+    "$HCollision.checkCollideShapes: 1 null last"
+   ]
+  },
+  "getHitShape@12701": {
+   "findex": 12701,
+   "qualified": "ent.GameObject.getHitShape",
+   "ops": 5,
+   "shape": "2d51c8354e15",
+   "shape2": "cbcb2dee4a89",
+   "listing": 4,
+   "trailing": []
+  },
+  "$HCollision.checkCollideShapes@3695": {
+   "findex": 3695,
+   "qualified": "$HCollision.checkCollideShapes",
+   "ops": 516,
+   "shape": "1ae229945af2",
+   "shape2": "bff23b29e9e3",
+   "listing": 4,
+   "trailing": []
+  },
+  "Entity.resolveModel@12390": {
+   "findex": 12390,
+   "qualified": "ent.Entity.resolveModel",
+   "ops": 30,
+   "shape": "75334bee1037",
+   "shape2": "c7a5ba9a1ce8",
+   "listing": 4,
+   "trailing": []
+  },
+  "Unit.resolveModel@12863": {
+   "findex": 12863,
+   "qualified": "ent.Unit.resolveModel",
+   "ops": 30,
+   "shape": "de167b0be1d7",
+   "shape2": "824ce666fc4e",
+   "listing": 4,
+   "trailing": []
+  },
+  "Unit.getSkinScale@12949": {
+   "findex": 12949,
+   "qualified": "ent.Unit.getSkinScale",
+   "ops": 11,
+   "shape": "175b87456351",
+   "shape2": "2458a3ef6494",
+   "listing": 4,
+   "trailing": []
+  },
+  "Unit.getSkin@12810": {
+   "findex": 12810,
+   "qualified": "ent.Unit.getSkin",
+   "ops": 13,
+   "shape": "78ebfeeee8f6",
+   "shape2": "6c689c398668",
+   "listing": 4,
+   "trailing": []
+  },
+  "Foe.getSkin@20094": {
+   "findex": 20094,
+   "qualified": "ent.Foe.getSkin",
+   "ops": 75,
+   "shape": "7703c3d8a0a3",
+   "shape2": "84fc1b37ad06",
+   "listing": 4,
+   "trailing": []
+  },
+  "Unit.getPhases@13181": {
+   "findex": 13181,
+   "qualified": "ent.Unit.getPhases",
+   "ops": 53,
+   "shape": "5b3b941d564b",
+   "shape2": "378a87ad72f9",
    "listing": 4,
    "trailing": []
   },
@@ -37853,6 +37993,17 @@
    "of": 1,
    "at": "src/DataCache.hx:331"
   },
+  "fn@48736": {
+   "findex": 48736,
+   "anon": true,
+   "ops": 154,
+   "shape": "d95f959e16ee",
+   "listing": 4,
+   "owner": "st.skill.AreaStep.areaHit",
+   "nth": 1,
+   "of": 1,
+   "at": "src/st/skill/SkillStep.hx:2223"
+  },
   "fn@45590": {
    "findex": 40715,
    "anon": true,
@@ -39710,6 +39861,7 @@
   "methods": {
    "$DataCache": "checkFileExists getAnimFX getDynamicObjectiveTargets getFowZoneIndex getJobCrafts getStatInfo getTgtAffinity initAchievements initAffinities initCrafts initDataFiles initGatherables initItemTypes initItems initModels initSkills initTriggerZones initUnits initZones listFiles listFilesPaths loadDataFiles loadGameObjects loadGameObjectsRec loadTools loadUnitsData measure parseData parseGear reload reloadAnimations reloadFXs resetTargetMaps unloadGameObjects",
    "$HAttributes": "getAtbId getAtbLevelScaling getExpectedAttributeAtAptitudesLevel getResistanceLevelScaling isItemScaling",
+   "$HCollision": "checkCollideShapes drawColShape getBounds getClosestPointToShape getHeight getMaxRadius getNormalFromShapePoint getOrigin getShapeHeight getVisibleBoundsRec getZ",
    "$HData": "checkStatus getAchValue getDate getDateTime getDuration getTAttribute getToday getTodayTime getZoneType hasZoneAncestor iterUnits",
    "$HInfusion": "canBeInfused checkGearInfusionCompatibility getAllInfusions getCostInventories getGearInventories getInfusionBonusAptitude getInfusionCost getInfusionFaction getInfusionPattern getPatternSkill getRankFromStacks pickInfusionBonusStat tryFetchPatterns",
    "$HItem": "canAugment computeAtbScaling convertDataAfxToAfxDesc generateItem generateItemAffixes generateItemDefAffixes generateLootTable generateRecipeDef generateSellPrice getAllItemsFromTable getAptitude getAugmentTypes getBaseILevel getCollectionType getCombinedAptitude getConsumableInputSlot getConsumableSlotInput getCraft getCraftCategory getFactionLootTable getFactionOrigin getGearModelPath getGearType getGearTypeSound getGenderPath getGfx getILevel getItemExpectedScalings getItemLuckCounter getLootAmountRange getMaxMasteries getName getNoEquipReason getRarity getRecipeCraft getRequiredAptitudes getRequiredLevel getStackSize getUseSkill getWeaponBaseAttackText getWorldLoot hasAttackText hasCharges hasUnitAptitude isEquipment isEquippable isHandItem isMount isOneHandedWeapon isRecipe isSameType isTwoHandedWeapon isType isWorldLoot recipeDesc recipeName weapon2UnlockLevel weaponMaxPoints",
@@ -39768,6 +39920,7 @@
    "st.skill.$BaseSkillContext": "__constructor__ copy",
    "st.skill.$DamageResult": "__constructor__",
    "st.skill.$ScriptHitData": "__constructor__ copy",
+   "st.skill.$SkillContext": "__constructor__",
    "st.skill.$SkillStep": "__constructor__ isAreaStep make matchFXShape matchFXToStep",
    "st.skill.$Status": "__constructor__ create doSerialize doUnserialize",
    "st.skill.AreaStep": "applyHitStrategy areaHit canHitTarget createArea doApply getCollisionShape getExpectedTicks getOrientationMatrix get_areaProps init initTicks isEffectSpreadOverTicks onSkillStart reset",

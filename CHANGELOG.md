@@ -21,6 +21,31 @@ them together and refuses to run when they disagree.
 
 ### Fixed
 
+- **Frozen Orb lands what is in reach of the boss.** Build 27147161 cut
+  the orb's reach from 20 metres to 7, and the fight still counted all
+  seven of its hits on the target (0.7.0's known issue). The orb goes down
+  on its target and drifts away from it at 2 metres a second; a hit lands
+  while the orb's 7-metre circle still touches the boss's own width (its
+  model's hit radius times its skin's scale, read from the game's
+  collision code). So a boss up to 2.9 metres wide takes 5 of the 7 hits,
+  one up to 4.9 metres 6, and a wider one all 7: High Inquisitor Chakram,
+  Nepsilon, Mary'Lyn Monrowl, Yet'Iri Anri, Yet'Ina Turr'ner, Sponge
+  Blob, Gatsbee and the training dummy take 5; Golcano, Yet'Ibear the
+  Frostbound, Reblochonk and ul'Serous (the default `boss` target) 6; and
+  Egglektra 7. The orb gives back a quarter second of its cooldown on
+  each hit from rank 2, and now only on the hits that land. A target that
+  is not a unit (`reference`, `none`) has no width and takes all 7.
+  Measured against 33 boss fights logged on this build (736 orbs), each
+  boss whose fights were also logged on the build before took about the
+  rule's share of what it took at 20 metres: Reblochonk 5.8 hits a cast
+  against 5.65, Yet'Ina Turr'ner 4.53 against 4.51. Over the 33 fights the
+  Mage reads 0.4% low, where it read 4.2% high counting every hit, and the
+  mean fight error falls from 6.0% to 5.5%. Two underwater bosses take
+  about one hit more than their width gives (Nepsilon 5.9, Sponge Blob
+  5.8, against 4.6), and nothing in their rows says why, so Frozen Orb's
+  own line still reads 14% low over these fights and stays owed an
+  in-game check in `model/worklog.json`. A flat cut fitted to the same
+  fights instead did no better (also 5.5%).
 - **Release notes longer than GitHub takes.** GitHub refused 0.7.0's first
   run: its notes ran to 158,931 characters, past the 125,000 a release may
   carry. Notes that long now keep every heading and all the prose, and
