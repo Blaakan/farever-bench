@@ -281,7 +281,10 @@ node tools/suite-diff.mjs before.json after.json [--ref <another run.json>]
 failure. Never compare runs made on two different installs. While working,
 `node test/run.mjs --only "<regex>"` runs the groups a change touches
 (`--list` prints the titles). A full run is long: run it with nothing else
-heavy on the machine.
+heavy on the machine. `node test/run.mjs --shards 4` spreads it over four
+processes, dealt by what each group took the last time it ran on this
+machine (`.cache/suite-times.json`), and writes the stamp when every group
+passed; it says which groups took longest.
 
 ```bash
 node tools/smoke.mjs --quick        # every command a patch day relies on, minus the long searches

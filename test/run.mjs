@@ -129,10 +129,11 @@ const ONLY = (() => {
   process.exit(2);
 })();
 {
-  const known = new Set(['--list', '--only', '--failures']);
-  const stray = ARGV.filter((a, i) => !known.has(a) && ARGV[i - 1] !== '--only' && ARGV[i - 1] !== '--failures');
+  const valued = new Set(['--only', '--failures', '--shards', '--groups', '--report']);
+  const known = new Set(['--list', ...valued]);
+  const stray = ARGV.filter((a, i) => !known.has(a) && !valued.has(ARGV[i - 1]));
   if (stray.length) {
-    console.error(`test/run.mjs: unknown argument ${stray.join(' ')} - the suite takes --only "<regex>", --list and --failures <file.json>`);
+    console.error(`test/run.mjs: unknown argument ${stray.join(' ')} - the suite takes --only "<regex>", --list, --failures <file.json> and --shards <n>`);
     process.exit(2);
   }
 }
@@ -171,6 +172,55 @@ const FAILURES_OUT = (() => {
   }
   return p;
 })();
+// --shards <n>: one run of the whole file, spread over n processes of it. Each
+// is dealt a share of the groups and the counts are added up into one summary
+// and, when every group ran and passed in one of them, on one game build, with
+// the tree the same at the end as at the start, into the same stamp a run in
+// one process writes. The shares are dealt by what each group took the last
+// time it ran here (.cache/suite-times.json, this machine's own, never
+// committed): longest first, each to the share with the least so far; a group
+// never timed counts as the middle of those that were. With --only, the
+// groups it matches are the ones spread, and no stamp is written.
+// --groups <file.json> and --report <file.json> are how a share is started:
+// the places in this file of the groups it runs (0 is the first title), and
+// where it says what it did. --groups takes no --only and no --shards.
+function flagValue(flag) {
+  const i = ARGV.indexOf(flag);
+  if (i < 0) return null;
+  const v = ARGV[i + 1];
+  if (ARGV.indexOf(flag, i + 1) >= 0 || v == null || v.startsWith('--')) {
+    console.error(`test/run.mjs: ${flag} is given once, with its value after it - got ${JSON.stringify(v ?? null)}`);
+    process.exit(2);
+  }
+  return v;
+}
+const SHARDS = (() => {
+  const v = flagValue('--shards');
+  if (v == null) return null;
+  const n = Number(v);
+  if (!Number.isInteger(n) || n < 1 || n > 32) {
+    console.error(`test/run.mjs: --shards takes a whole number of processes from 1 to 32, got ${JSON.stringify(v)}`);
+    process.exit(2);
+  }
+  return n;
+})();
+const GROUPS = (() => {
+  const p = flagValue('--groups');
+  if (p == null) return null;
+  try {
+    const list = JSON.parse(readFileSync(p, 'utf8'));
+    if (!Array.isArray(list) || !list.length || !list.every((x) => Number.isInteger(x) && x >= 0)) throw new Error('it is not a list of group places');
+    return new Set(list);
+  } catch (e) {
+    console.error(`test/run.mjs: --groups ${p}: ${e.message}`);
+    process.exit(2);
+  }
+})();
+const REPORT = flagValue('--report');
+if ((GROUPS && (ONLY || SHARDS || LIST)) || (SHARDS && (LIST || REPORT))) {
+  console.error('test/run.mjs: --groups is one share of a --shards run, with no --only, --shards or --list beside it; --shards takes no --list and no --report');
+  process.exit(2);
+}
 // This module's own name as a stack frame spells it, taken from a frame rather
 // than from import.meta.url so that a copy of the file still finds its lines.
 const SELF = /(?:\()?(\S+?):\d+:\d+\)?\s*$/.exec(String(new Error().stack).split('\n')[1] ?? '')?.[1] ?? '';
@@ -182,6 +232,9 @@ let groupsRun = 0, groupsSeen = 0;
 // belongs to; and what the running group had counted when it began.
 const groupLines = [];
 let running = null;
+// What each group that ran took, as it closed: {index, title, ms} - said in
+// --report, and how --shards deals the groups the next time.
+const groupTimes = [];
 
 function ok(name, cond, detail = '') {
   if (cond) { pass++; return; }
@@ -195,6 +248,29 @@ function writeFailures(...extra) {
     writeFileSync(FAILURES_OUT, `${JSON.stringify([...failureRows, ...extra], null, 2)}\n`);
   } catch (e) {
     process.stderr.write(`test/run.mjs: --failures ${FAILURES_OUT} could not be written: ${e.message}\n`);
+    process.exitCode = 2;
+  }
+}
+// --report: what this run did, as JSON, written once as it ends - for the
+// --shards run that started it. `died` is where a death outside a block
+// happened, or null; `build` the game files it read (null under --list, or
+// when it died before reading them); under --list, `titles` too.
+function writeReport(died = null) {
+  if (!REPORT) return;
+  let build = null;
+  if (!LIST) {
+    try {
+      build = { cdbSha: cdb.meta.cdbSha, bootSha: cdb.meta.bootSha ?? null, levelsSha: drift.installLevelsSha(cdb) };
+    } catch { /* it died before the game was read */ }
+  }
+  try {
+    writeFileSync(REPORT, `${JSON.stringify({
+      passed: pass, failed: failures.length, groupsRun, groupsSeen, died, build,
+      ran: groupTimes.map((g) => g.index), times: groupTimes, failures: failureRows,
+      ...(LIST ? { titles: groupLines.map((g) => g.title) } : {}),
+    }, null, 1)}\n`);
+  } catch (e) {
+    process.stderr.write(`test/run.mjs: --report ${REPORT} could not be written: ${e.message}\n`);
     process.exitCode = 2;
   }
 }
@@ -222,6 +298,7 @@ function ownLine(stack) {
 // loop found nothing to ask - is a failure of its own. Asked when the next
 // title is read and once more before the summary.
 function closeGroup() {
+  if (running) groupTimes.push({ index: running.index, title: running.title, ms: Math.round(performance.now() - running.t0) });
   if (running && pass + failures.length === running.counted) {
     failures.push(`[${running.title}] the group ran and asserted nothing`);
     failureRows.push({ group: running.title, name: 'the group ran and asserted nothing', detail: '' });
@@ -234,10 +311,10 @@ function group(heading) {
   groupsSeen++;
   groupLines.push({ title: heading, line: ownLine(new Error().stack) });
   if (LIST) { on = false; console.log(heading); return; }
-  on = !ONLY || ONLY.test(heading);
+  on = GROUPS ? GROUPS.has(groupsSeen - 1) : (!ONLY || ONLY.test(heading));
   if (!on) return;
   groupsRun++;
-  running = { title: heading, counted: pass + failures.length };
+  running = { title: heading, counted: pass + failures.length, index: groupsSeen - 1, t0: performance.now() };
   process.stdout.write(`\n${heading}\n`);
 }
 /**
@@ -280,8 +357,156 @@ process.on('uncaughtException', (e) => {
     for (const f of failures) console.log('  - ' + f);
   }
   writeFailures({ group: '(run)', name: 'the run DIED outside a block', detail: `${diedIn(e)} - ${String(e?.stack ?? e).split('\n')[0]}` });
+  writeReport(`${diedIn(e)} - ${String(e?.stack ?? e).split('\n')[0]}`);
   process.exit(1);
 });
+
+// --- --shards: the run over several processes ---------------------------------
+// This process reads no game: it asks the file for its titles (--list), deals
+// them, starts each share (--groups, --report) with its output in a log of
+// its own, and adds up what the shares report. Everything a run in one
+// process would refuse, this refuses: a share that died, a share that ran
+// other groups than it was dealt or read another count of titles (the file
+// changed under the run), shares that read different game files, and a tree
+// that changed while they ran. The stamp is written by the same call, with
+// the same facts, as at the foot of the file.
+async function runShards(n) {
+  const { spawn } = await import('node:child_process');
+  const { openSync, closeSync } = await import('node:fs');
+  const self = fileURLToPath(import.meta.url);
+  const repoRoot = fileURLToPath(new URL('..', import.meta.url));
+  const t0 = performance.now();
+  const clock = (ms) => {
+    const s = Math.round(ms / 1000);
+    return s >= 3600 ? `${Math.floor(s / 3600)} h ${String(Math.floor(s / 60) % 60).padStart(2, '0')} min`
+      : s >= 60 ? `${Math.floor(s / 60)} min ${String(s % 60).padStart(2, '0')} s` : `${s} s`;
+  };
+  const treeAtStart = drift.treeHash(repoRoot);
+  const work = mkdtempSync(join(tmpdir(), 'bench-shards-'));
+  const listed = join(work, 'titles.json');
+  const ls = spawnSync(process.execPath, [...process.execArgv, self, '--list', '--report', listed], { encoding: 'utf8', maxBuffer: 256 << 20 });
+  let titles = null;
+  try { titles = JSON.parse(readFileSync(listed, 'utf8')).titles; } catch { titles = null; }
+  if (ls.status !== 0 || !Array.isArray(titles) || !titles.length) {
+    console.error(`test/run.mjs --shards: the file did not list its groups (exit ${ls.status}): ${String(ls.stderr ?? '').trim().split('\n').slice(-3).join(' | ')}`);
+    process.exit(1);
+  }
+  const chosen = titles.map((_, i) => i).filter((i) => !ONLY || ONLY.test(titles[i]));
+  if (!chosen.length) {
+    console.error(`test/run.mjs: no group title matches ${ONLY} (--list prints the ${titles.length} titles)`);
+    process.exit(2);
+  }
+  // What each group took the last time, and the deal: longest first, each to
+  // the share with the least so far.
+  const timesFile = join(repoRoot, '.cache', 'suite-times.json');
+  let before = {};
+  try { before = JSON.parse(readFileSync(timesFile, 'utf8')).byTitle ?? {}; } catch { before = {}; }
+  const timed = chosen.map((i) => before[titles[i]]).filter(Number.isFinite).sort((a, b) => a - b);
+  const middle = timed.length ? timed[Math.floor(timed.length / 2)] : 1000;
+  // (A group that took no time at all still counts one millisecond, and of
+  // two shares with as much the one with fewer groups is dealt to: two
+  // groups timed at 0 went to one share and left the other nothing to run.)
+  const cost = (i) => Math.max(1, Number.isFinite(before[titles[i]]) ? before[titles[i]] : middle);
+  const dealt = Array.from({ length: Math.min(n, chosen.length) }, () => ({ groups: [], est: 0 }));
+  for (const i of [...chosen].sort((a, b) => cost(b) - cost(a) || a - b)) {
+    const least = dealt.reduce((m, s) => (s.est < m.est || (s.est === m.est && s.groups.length < m.groups.length) ? s : m));
+    least.groups.push(i);
+    least.est += cost(i);
+  }
+  const shares = dealt.filter((s) => s.groups.length);
+  for (const s of shares) s.groups.sort((a, b) => a - b);
+  console.log(`${chosen.length} group${chosen.length === 1 ? '' : 's'}${ONLY ? ` of ${titles.length} (--only ${ONLY})` : ''} over ${shares.length} processes`
+    + `${timed.length ? `, dealt by the times of ${timed.length} of them the last time they ran here` : ', dealt with no times known yet'}; each share's output is in ${work}`);
+
+  const children = new Set();
+  const stop = (signal) => { for (const c of children) { try { c.kill(); } catch { /* gone */ } } process.exit(signal === 'SIGINT' ? 130 : 143); };
+  process.once('SIGINT', () => stop('SIGINT'));
+  process.once('SIGTERM', () => stop('SIGTERM'));
+  const done = await Promise.all(shares.map((s, k) => new Promise((resolve) => {
+    const tag = `share ${k + 1}`;
+    const groupsFile = join(work, `share-${k + 1}.groups.json`);
+    const report = join(work, `share-${k + 1}.report.json`);
+    const log = join(work, `share-${k + 1}.log`);
+    writeFileSync(groupsFile, JSON.stringify(s.groups));
+    const out = openSync(log, 'w');
+    const child = spawn(process.execPath, [...process.execArgv, self, '--groups', groupsFile, '--report', report], { stdio: ['ignore', out, out] });
+    children.add(child);
+    console.log(`  ${tag}: ${s.groups.length} group${s.groups.length === 1 ? '' : 's'}${timed.length ? `, about ${clock(s.est)} by the last times` : ''}`);
+    let settled = false;
+    const end = (code, signal, error = null) => {
+      if (settled) return;
+      settled = true;
+      children.delete(child);
+      try { closeSync(out); } catch { /* closed */ }
+      let r = null;
+      try { r = JSON.parse(readFileSync(report, 'utf8')); } catch { r = null; }
+      const ms = performance.now() - t0;
+      console.log(`  ${tag} ended after ${clock(ms)}: ${r ? `${r.passed} passed, ${r.failed} failed${r.died ? ', and it DIED' : ''}` : `no report (exit ${code}${signal ? `, ${signal}` : ''}${error ? `, ${error.message}` : ''})`}`);
+      resolve({ k, tag, code, r, log, s });
+    };
+    child.on('error', (e) => end(null, null, e));
+    child.on('exit', (code, signal) => end(code, signal));
+  })));
+
+  // Added up, and held to what a run in one process would be.
+  let passed = 0;
+  const rows = [];
+  const problems = [];
+  const builds = new Set();
+  const times = [];
+  for (const d of done) {
+    if (!d.r) { problems.push(`${d.tag} wrote no report (exit ${d.code}) - its output is in ${d.log}`); continue; }
+    passed += d.r.passed;
+    rows.push(...d.r.failures);
+    times.push(...d.r.times);
+    if (d.r.died) problems.push(`${d.tag} DIED outside a block, ${d.r.died} - its output is in ${d.log}`);
+    if (d.r.groupsSeen !== titles.length) problems.push(`${d.tag} read ${d.r.groupsSeen} titles where the list had ${titles.length}: the file changed under the run`);
+    if ([...d.r.ran].sort((a, b) => a - b).join(',') !== d.s.groups.join(',')) problems.push(`${d.tag} ran other groups than it was dealt`);
+    if (d.code !== 0 && !d.r.failed && !d.r.died) problems.push(`${d.tag} exited ${d.code} with nothing failed - its output is in ${d.log}`);
+    if (!d.r.build && !d.r.died) problems.push(`${d.tag} says no game files`);
+    if (d.r.build) builds.add(JSON.stringify(d.r.build));
+  }
+  if (builds.size > 1) problems.push(`the shares read different game files: ${[...builds].join(' / ')}`);
+  for (const p of problems) rows.push({ group: '(shards)', name: p, detail: '' });
+  // The times, kept for the next deal.
+  for (const t of times) before[t.title] = t.ms;
+  try {
+    mkdirSync(join(repoRoot, '.cache'), { recursive: true });
+    writeFileSync(timesFile, `${JSON.stringify({ at: new Date().toISOString(), byTitle: before }, null, 1)}\n`);
+  } catch (e) { console.error(`test/run.mjs --shards: ${timesFile} could not be written: ${e.message}`); }
+
+  const wall = performance.now() - t0;
+  const sum = times.reduce((a, t) => a + t.ms, 0);
+  console.log(`\nThe longest groups: ${[...times].sort((a, b) => b.ms - a.ms).slice(0, 8).map((t) => `${clock(t.ms)} "${t.title.length > 70 ? `${t.title.slice(0, 67)}...` : t.title}"`).join('; ')}`);
+  console.log(`${clock(wall)} on ${shares.length} processes; the groups took ${clock(sum)} between them`);
+  console.log(`\n${passed} passed, ${rows.length} failed`);
+  if (ONLY) console.log(`(${chosen.length} of ${titles.length} groups: --only ${ONLY}. A filtered run says nothing about the rest and writes no stamp.)`);
+  failureRows.push(...rows);
+  writeFailures();
+  if (rows.length) {
+    console.log('\nFAILURES');
+    for (const f of rows) console.log(`  - [${f.group}] ${f.name}${f.detail ? ` - ${f.detail}` : ''}`);
+    console.log(`\nEach share's output is in ${work}`);
+    process.exit(1);
+  }
+  rmSync(work, { recursive: true, force: true });
+  // Every group, once, green, on one build: the stamp a run in one process
+  // writes - when this is the file itself, run whole, and the tree it read is
+  // still the tree.
+  const ranAs = String(process.argv[1] ?? '').split('\\').join('/').toLowerCase();
+  if (!ONLY && ranAs && self.split('\\').join('/').toLowerCase() === ranAs) {
+    if (drift.treeHash(repoRoot) !== treeAtStart) {
+      console.log('\nThe tree changed while the shares ran: no stamp is written for a tree no share read whole.');
+      process.exit(1);
+    }
+    const b = JSON.parse([...builds][0]);
+    if (drift.writeSuiteStamp(repoRoot, { cdbSha: b.cdbSha, bootSha: b.bootSha, levelsSha: b.levelsSha, passed })) {
+      console.log(`\nmodel/suite-pass.json now says this tree passed on cdb ${b.cdbSha.slice(0, 12)} - commit it with the tree.`);
+    }
+  }
+  process.exit(0);
+}
+if (SHARDS) await runShards(SHARDS);
 
 const cdb = loadCdb();
 const ctx = buildContext(cdb);
@@ -386,6 +611,8 @@ if (on) await (async () => { try {
   } else if (drill === 'io') {
     ok('counted before the fault', true);
     import('node:fs/promises').then((fs) => fs.readFile(join(tmpdir(), 'farever-bench-no-such-file-for-the-drill')));
+  } else if (drill === 'fail') {
+    ok('a drill that fails on purpose', false, 'as asked');
   } else {
     ok('no drill was asked for', drill === '', drill);
   }
@@ -439,6 +666,36 @@ if (on) await (async () => { try {
   ok('the summary and the stamp are inside the beforeExit handler, in that order', handler > tail && summary > handler && stamp > summary
     && src[src.length - 1 - (src[src.length - 1] === '' ? 1 : 0)] === '});', `${tail} ${handler} ${summary} ${stamp}`);
   ok('...and nothing after the last group awaits a turn of the loop in place of it', !src.slice(tail).some((l) => /await new Promise|setImmediate/.test(l)));
+} catch (e) { crashed(e); } })();
+
+// --- one run over several processes --------------------------------------------
+// --shards adds up shares of the file run in processes of their own. What it
+// adds up has to come to what one process counts, and nothing a share went
+// wrong at may come out green: the drill above, run in one share, fails and
+// dies as it does alone.
+group('the suite: --shards counts what one process counts, and a share that fails or dies fails the run');
+if (on) await (async () => { try {
+  const self = fileURLToPath(import.meta.url);
+  const DRILL = 'the suite: a fault drill for the run itself';
+  const OTHER = 'the suite: every block is guarded and nothing asserts outside one';
+  const pick = `^${DRILL}$|^${OTHER}$`;
+  const run = (args, drill = '') => spawnSync(process.execPath, [self, ...args], { encoding: 'utf8', env: { ...process.env, SUITE_DRILL: drill } });
+  const lines = (r) => String(r.stdout ?? '').split(/\r?\n/);
+  const counts = (r) => lines(r).find((l) => /^\d+ passed, \d+ failed$/.test(l)) ?? null;
+  const one = run(['--only', pick]);
+  const two = run(['--shards', '2', '--only', pick]);
+  ok('two shares count what one process counts, and say what they spread', one.status === 0 && two.status === 0 && !!counts(one) && counts(two) === counts(one)
+    && lines(two).some((l) => /^2 groups of \d+ \(--only .*\) over 2 processes/.test(l)), `${counts(one)} / ${counts(two)}: ${String(two.stdout).slice(-400)}`);
+  ok('...and a filtered spread writes no stamp', lines(two).some((l) => /^\(2 of \d+ groups: --only .*writes no stamp\.\)$/.test(l)) && !/suite-pass\.json now says/.test(two.stdout));
+  const failed = run(['--shards', '2', '--only', pick], 'fail');
+  ok('a failure in a share fails the run, named by its group', failed.status === 1 && /^\d+ passed, 1 failed$/m.test(failed.stdout)
+    && lines(failed).includes(`  - [${DRILL}] a drill that fails on purpose - as asked`), `${failed.status}: ${String(failed.stdout).slice(-500)}`);
+  const died = run(['--shards', '2', '--only', pick], 'floating');
+  ok('a share that dies fails the run and says where', died.status === 1 && !/^\d+ passed, 0 failed$/m.test(died.stdout)
+    && lines(died).some((l) => /^ {2}- \[\(shards\)\] share \d DIED outside a block, .*drill: a rejection nobody awaits/.test(l)), `${died.status}: ${String(died.stdout).slice(-500)}`);
+  const refused = [['--shards', '0'], ['--shards', '2', '--list'], ['--shards'], ['--groups', join(tmpdir(), 'no-such-share.json')]].map((a) => run(a));
+  ok('a count of processes that is no count, or a share with no list of groups, is refused before anything runs',
+    refused.every((r) => r.status === 2 && !/passed/.test(r.stdout ?? '')), refused.map((r) => `${r.status}: ${String(r.stderr).trim()}`).join(' | '));
 } catch (e) { crashed(e); } })();
 
 // --- what a block holds, and when it lets go -----------------------------------
@@ -68563,9 +68820,13 @@ if (on) await (async () => { try {
 } catch (e) { crashed(e); } })();
 
 // --- summary ---------------------------------------------------------------
-if (LIST) process.exit(0);
+if (LIST) { writeReport(); process.exit(0); }
 if (ONLY && groupsRun === 0) {
   console.error(`test/run.mjs: no group title matches ${ONLY} (--list prints the ${groupsSeen} titles)`);
+  process.exit(2);
+}
+if (GROUPS && groupsRun === 0) {
+  console.error(`test/run.mjs: --groups names no place among the ${groupsSeen} titles`);
   process.exit(2);
 }
 // The file has been read to its end; what a block left pending has not
@@ -68579,7 +68840,9 @@ process.once('beforeExit', () => {
   closeGroup();
   console.log(`\n${pass} passed, ${failures.length} failed`);
   if (ONLY) console.log(`(${groupsRun} of ${groupsSeen} groups: --only ${ONLY}. A filtered run says nothing about the rest and writes no stamp.)`);
+  if (GROUPS) console.log(`(${groupsRun} of ${groupsSeen} groups: one share of a --shards run, which adds the shares up and writes the stamp itself.)`);
   writeFailures();
+  writeReport();
   if (failures.length) {
     console.log('\nFAILURES');
     for (const f of failures) console.log('  - ' + f);
@@ -68591,7 +68854,7 @@ process.once('beforeExit', () => {
   // run. Written only by THIS file run to its end - a filtered or instrumented
   // copy of the suite proves nothing about the whole of it.
   const ranAs = String(process.argv[1] ?? '').split('\\').join('/').toLowerCase();
-  if (!ONLY && ranAs && fileURLToPath(import.meta.url).split('\\').join('/').toLowerCase() === ranAs) {
+  if (!ONLY && !GROUPS && ranAs && fileURLToPath(import.meta.url).split('\\').join('/').toLowerCase() === ranAs) {
     const repoRoot = fileURLToPath(new URL('..', import.meta.url));
     if (drift.writeSuiteStamp(repoRoot, { cdbSha: cdb.meta.cdbSha, bootSha: cdb.meta.bootSha ?? null, levelsSha: drift.installLevelsSha(cdb), passed: pass })) {
       console.log(`\nmodel/suite-pass.json now says this tree passed on cdb ${cdb.meta.cdbSha.slice(0, 12)} - commit it with the tree.`);

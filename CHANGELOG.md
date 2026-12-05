@@ -8,6 +8,27 @@ them together and refuses to run when they disagree.
 
 ## [Unreleased]
 
+### Added
+
+- **The suite runs over several processes at once.** `node test/run.mjs
+  --shards <n>` deals the groups to n processes of the suite, longest
+  first by what each took the last time it ran on this machine, and adds
+  their counts up into one summary. A whole run that passes this way
+  writes the same stamp a release checks as a run in one process, and it
+  refuses to: when a process failed, died, ran other groups than it was
+  dealt, or read other game files than the rest, and when the tree changed
+  while they ran. It says which groups took longest.
+
+### Fixed
+
+- **Release notes longer than GitHub takes.** GitHub refused 0.7.0's first
+  run: its notes ran to 158,931 characters, past the 125,000 a release may
+  carry. Notes that long now keep every heading and all the prose, and
+  only the longest lists are shortened, each ending at a whole entry with
+  the count it left out and a link to the whole entry in the changelog,
+  which keeps everything. An unverified cut of a version whose entry
+  already carries the warning says it once.
+
 ## [0.7.0] - 2026-12-05
 
 > **Unverified release.** Cut with `--unverified`: no run of `test/run.mjs` vouches for this tree against the game build the model is accepted on.

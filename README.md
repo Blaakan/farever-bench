@@ -66,7 +66,10 @@ node bin/bench.mjs optimize --class Warrior
 
 `node test/run.mjs --list` prints the suite's group titles and `--only
 "<regex>"` runs the groups whose title matches. A group that asserts
-nothing fails, and a throw costs only its own group.
+nothing fails, and a throw costs only its own group. `--shards <n>` runs
+the same groups over n processes at once and adds them up into one result
+(each takes a few GB of memory); a whole green run that way writes the
+same stamp a release checks as a run in one process.
 
 **The numbers are your patch's, and the tool says when it has not caught up
 with it.** Every command opens with the fingerprint of the game files it
