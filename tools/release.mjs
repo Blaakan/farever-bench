@@ -374,6 +374,81 @@ function installedHashes() {
   return installedCache;
 }
 
+// GitHub refuses a release whose notes are longer than 125000 characters
+// (HTTP 422 "body is too long": 0.7.0's first run, whose entry covered seven
+// weeks of work in 158931). The workflow sets a preamble of about 2600 in
+// front of what this writes, so the notes are held to NOTES_BUDGET. A longer
+// entry keeps every heading and every paragraph of prose; its lists are cut,
+// each at the end of an item, to the one length that lets them all fit, so a
+// short list stays whole and only the longest lose their tails - and a list
+// that was cut says how many items it left out and where the whole entry is.
+// CHANGELOG.md itself always keeps everything.
+const NOTES_BUDGET = 115000;
+function fitNotes(text, whole) {
+  if (text.length <= NOTES_BUDGET) return text;
+  const lenOf = (ls) => ls.reduce((n, l) => n + l.length + 1, 0);
+  // The text before the first `### ` heading, then each subsection: its
+  // heading, its prose, and its items - a top-level `- ` line with every
+  // line under it up to the next one.
+  const parts = [{ head: null, lines: [] }];
+  for (const l of text.split('\n')) {
+    if (/^### /.test(l)) parts.push({ head: l, lines: [] });
+    else parts[parts.length - 1].lines.push(l);
+  }
+  for (const p of parts) {
+    const first = p.lines.findIndex((l) => /^[-*] /.test(l));
+    p.prose = first < 0 ? p.lines : p.lines.slice(0, first);
+    p.items = [];
+    if (first >= 0) {
+      for (const l of p.lines.slice(first)) {
+        if (/^[-*] /.test(l)) p.items.push([l]);
+        else p.items[p.items.length - 1].push(l);
+      }
+    }
+  }
+  const left = (n) => `- *...and ${n} more, left out of these notes for length: the whole entry is in ${whole}.*`;
+  const fixed = parts.reduce((n, p) => n + (p.head ? p.head.length + 1 : 0) + lenOf(p.prose) + left(0).length + 16, 0);
+  const sizes = parts.map((p) => lenOf(p.items.flat()));
+  const room = NOTES_BUDGET - fixed;
+  // The largest length every list may keep with all of them fitting.
+  let lo = 0, hi = Math.max(0, ...sizes);
+  while (lo < hi) {
+    const mid = Math.ceil((lo + hi) / 2);
+    if (sizes.reduce((n, s) => n + Math.min(s, mid), 0) <= room) lo = mid;
+    else hi = mid - 1;
+  }
+  const out = [];
+  for (const p of parts) {
+    if (p.head) out.push(p.head);
+    out.push(...p.prose);
+    let used = 0, kept = 0;
+    for (const it of p.items) {
+      if (used + lenOf(it) > lo) break;
+      used += lenOf(it);
+      kept++;
+    }
+    for (const it of p.items.slice(0, kept)) out.push(...it);
+    if (kept < p.items.length) out.push(left(p.items.length - kept), '');
+  }
+  let fitted = out.join('\n');
+  // Prose alone past the budget: cut at a line, and say so.
+  if (fitted.length > NOTES_BUDGET) {
+    const cut = `\n\n*...cut here for length: the whole entry is in ${whole}.*\n`;
+    fitted = fitted.slice(0, fitted.lastIndexOf('\n', NOTES_BUDGET - cut.length)) + cut;
+  }
+  return fitted;
+}
+// Where the whole entry is, for a list cut above: the changelog at this
+// version's tag, on the repository the workflow runs in (or origin's, run
+// by hand), else the file by name.
+function wholeEntryAt(version) {
+  const env = process.env.GITHUB_SERVER_URL && process.env.GITHUB_REPOSITORY
+    ? `${process.env.GITHUB_SERVER_URL}/${process.env.GITHUB_REPOSITORY}` : null;
+  const origin = env ? null : /^https:\/\/[^\s]+?(?=\.git$|$)/.exec(git(['remote', 'get-url', 'origin'], { soft: true }) ?? '')?.[0] ?? null;
+  const repo = env ?? origin;
+  return repo ? `[CHANGELOG.md](${repo}/blob/v${version}/CHANGELOG.md)` : 'CHANGELOG.md, in the repository and in the zip';
+}
+
 const UNVERIFIED_NOTE = '> **Unverified release.** Cut with `--unverified`: no run of `test/run.mjs` '
   + 'vouches for this tree against the game build the model is accepted on.';
 
@@ -688,7 +763,8 @@ if (args.bump !== 'none') {
 if (args.notesOut) {
   const written = args.bump === 'none' ? sectionOf(changelog, next) : null;
   const warned = !!written && written.trimStart().startsWith(UNVERIFIED_NOTE);
-  writeFileSync(args.notesOut, written ? (args.unverified && !warned ? `${UNVERIFIED_NOTE}\n\n${written}` : written) : body);
+  const notes = written ? (args.unverified && !warned ? `${UNVERIFIED_NOTE}\n\n${written}` : written) : body;
+  writeFileSync(args.notesOut, fitNotes(notes, wholeEntryAt(next)));
 }
 
 // Last, so the package.json and the CHANGELOG.md inside the zip are the ones

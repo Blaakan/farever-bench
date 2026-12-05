@@ -45052,6 +45052,31 @@ if (on) await (async () => { try {
     const nf = readFileSync(f.notes, 'utf8');
     ok('none on a section that already opens with the warning says it once',
       !!note && rf.status === 0 && nf.startsWith(WARN) && nf.split(WARN).length === 2 && nf.trim().endsWith('\n\nThe old entry.'), `exit ${rf.status}: ${nf}`);
+    // An entry past what GitHub takes (125000 characters: 0.7.0's first run
+    // was refused at 158931): the notes keep every heading and all the prose,
+    // the longest lists are cut at an item's end and say how many they left
+    // out, the short ones stay whole, and the changelog keeps everything.
+    const BUDGET = Number(/const NOTES_BUDGET = (\d+);/.exec(src)?.[1]);
+    const item = (k, n) => `- **Entry ${k}.${n}.** ${'x'.repeat(150)}\n  ${'y'.repeat(60)}`;
+    const list = (k, n) => Array.from({ length: n }, (_, i) => item(k, i)).join('\n');
+    const huge = `Top prose that stays.\n\n### Changed\n\nIts own prose.\n\n${list('c', 400)}\n\n### Added\n\n${list('a', 20)}\n\n`
+      + `### Fixed\n\n${list('f', 500)}\n\n### Known issues\n\n${list('k', 10)}\n`;
+    const g = sandbox(`${HEAD}\n## [Unreleased]\n\n${huge}\n${OLD}`);
+    const rg = g.release(['minor', '--unverified']);
+    const ng = readFileSync(g.notes, 'utf8');
+    const cg = section(g.read('CHANGELOG.md'), '0.4.0') ?? '';
+    const said = [...ng.matchAll(/^- \*\.\.\.and (\d+) more, left out of these notes for length: the whole entry is in (?:CHANGELOG\.md, in the repository and in the zip|\[CHANGELOG\.md\]\([^)]*\/blob\/v0\.4\.0\/CHANGELOG\.md\))\.\*$/gm)].map((m) => Number(m[1]));
+    const kept = (text, k) => (text.match(new RegExp(`^- \\*\\*Entry ${k}\\.\\d+\\.\\*\\* x{150}\\n  y{60}$`, 'gm')) ?? []).length;
+    ok('notes longer than GitHub takes are held under its limit, with every heading, the prose and the warning kept',
+      rg.status === 0 && BUDGET > 0 && BUDGET < 125000 && ng.length <= BUDGET && ng.startsWith(WARN)
+        && ['### Changed', '### Added', '### Fixed', '### Known issues'].every((h) => ng.includes(`\n${h}\n`))
+        && ng.includes('Top prose that stays.') && ng.includes('Its own prose.'), `exit ${rg.status}, ${ng.length} of ${BUDGET}: ${rg.stderr.slice(-300)}`);
+    ok('...the two long lists cut at an item\'s end, each saying how many it left out, the short ones whole',
+      said.length === 2 && kept(ng, 'c') + said[0] === 400 && kept(ng, 'f') + said[1] === 500 && kept(ng, 'c') > 0 && kept(ng, 'f') > 0
+        && kept(ng, 'a') === 20 && kept(ng, 'k') === 10 && !/x{150}\n(?!  y{60})/.test(ng),
+      `said ${said.join(',')}; kept c ${kept(ng, 'c')}, f ${kept(ng, 'f')}, a ${kept(ng, 'a')}, k ${kept(ng, 'k')}`);
+    ok('...and the changelog entry keeps every item', kept(cg, 'c') === 400 && kept(cg, 'f') === 500 && kept(cg, 'a') === 20 && kept(cg, 'k') === 10,
+      `c ${kept(cg, 'c')}, f ${kept(cg, 'f')}`);
   } finally {
     for (const p of made) rmSync(p, { recursive: true, force: true });
   }
