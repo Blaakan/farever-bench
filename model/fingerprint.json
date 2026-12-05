@@ -1,5 +1,5 @@
 {
- "at": "2026-12-05T08:06:05.647Z",
+ "at": "2026-12-05T17:10:37.889Z",
  "cdbSha": "fc2a9a7b428d81a26d70395348016e88a2bfe9086928e9c16d2ea146599c0aaf",
  "bootSha": "f0979546a7b5ff2158805b70b00e674af10574c8abc8367d9710fde536085636",
  "hashVersion": 2,
@@ -31330,6 +31330,64 @@
    "listing": 4,
    "trailing": []
   },
+  "BaseSkill.update@12139": {
+   "findex": 12139,
+   "qualified": "st.skill.BaseSkill.update",
+   "ops": 184,
+   "shape": "0d4689c8104d",
+   "shape2": "8999a1321d6c",
+   "listing": 4,
+   "trailing": [
+    "lib.$Log.logErrorDB: 3 nulls last",
+    "st.LayerDebugHelper.clientsDebugCross: 1 null last",
+    "stop: 1 null last"
+   ]
+  },
+  "BaseSkill.shouldCancel@12140": {
+   "findex": 12140,
+   "qualified": "st.skill.BaseSkill.shouldCancel",
+   "ops": 119,
+   "shape": "f50660caa7cc",
+   "shape2": "61c6563a598f",
+   "listing": 4,
+   "trailing": []
+  },
+  "Skill.hasMoveCancel@16755": {
+   "findex": 16755,
+   "qualified": "st.skill.Skill.hasMoveCancel",
+   "ops": 9,
+   "shape": "f50bda3f6ad5",
+   "shape2": "4e6eabbb056f",
+   "listing": 4,
+   "trailing": []
+  },
+  "Skill.canMoveThroughCast@16754": {
+   "findex": 16754,
+   "qualified": "st.skill.Skill.canMoveThroughCast",
+   "ops": 26,
+   "shape": "d4a2d3257e30",
+   "shape2": "053244c7967b",
+   "listing": 4,
+   "trailing": []
+  },
+  "Skill.isHeld@16820": {
+   "findex": 16820,
+   "qualified": "st.skill.Skill.isHeld",
+   "ops": 44,
+   "shape": "1793397653de",
+   "shape2": "baff5e8234ff",
+   "listing": 4,
+   "trailing": []
+  },
+  "SkillStep.shouldApplyOnStart@48703": {
+   "findex": 48703,
+   "qualified": "st.skill.SkillStep.shouldApplyOnStart",
+   "ops": 61,
+   "shape": "8c718d54309f",
+   "shape2": "5b6eee7e3621",
+   "listing": 4,
+   "trailing": []
+  },
   "SkillStep.checkStaticConds@5991": {
    "findex": 48634,
    "qualified": "st.skill.SkillStep.checkStaticConds",
@@ -36550,19 +36608,6 @@
    "listing": 4,
    "trailing": [
     "st.skill.BaseSkill.getCtx: 1 null last"
-   ]
-  },
-  "BaseSkill.update@12139": {
-   "findex": 12139,
-   "qualified": "st.skill.BaseSkill.update",
-   "ops": 184,
-   "shape": "0d4689c8104d",
-   "shape2": "8999a1321d6c",
-   "listing": 4,
-   "trailing": [
-    "lib.$Log.logErrorDB: 3 nulls last",
-    "st.LayerDebugHelper.clientsDebugCross: 1 null last",
-    "stop: 1 null last"
    ]
   },
   "Skill.update@16819": {

@@ -38950,10 +38950,16 @@ if (on) await (async () => { try {
         && /--preview/.test(plain.stdout) && files() === before, `exit ${plain.status}: ${plain.stdout.split('\n').slice(-3).join(' | ')}`);
     }
     // Every changed formula needs its re-read on the record first: the copy's
-    // own report names them, and one --reread run records them all.
+    // own report names them, and one --reread run records them all. A
+    // citation written since the last --accept is one of them only on another
+    // build than the fingerprint's: on that same build there is one body to
+    // have read, and --accept records it with no re-read (unreadCitations).
     const report = join(box, 'drift.json');
     bench('--json', report);
-    const changedFns = [...new Set(JSON.parse(readFileSync(report, 'utf8')).citations.filter((c) => (c.body === 'CHANGED' || c.unrecorded) && c.state !== 'STUB' && c.qualified).map((c) => c.qualified))];
+    const sameBoot = !!drift.loadFingerprint(box)?.bootSha && drift.loadFingerprint(box).bootSha === cdb.meta.bootSha;
+    const cited = JSON.parse(readFileSync(report, 'utf8')).citations.filter((c) => c.state !== 'STUB' && c.qualified);
+    const changedFns = [...new Set(cited.filter((c) => c.body === 'CHANGED' || (c.unrecorded && !sameBoot)).map((c) => c.qualified))];
+    const recordedHere = [...new Set(cited.filter((c) => c.unrecorded && sameBoot).map((c) => c.qualified))];
     if (changedFns.length) {
       const unread = bench('--accept', '--preview', '--with-stale-citations');
       ok(`${changedFns.length} cited functions changed: --accept is refused until each has a re-read on the record, and says how to record one`,
@@ -38986,6 +38992,11 @@ if (on) await (async () => { try {
     ok('the next bench update reads it back and prints it, on the build it was accepted on', again.status === 0 && /^No drift/m.test(again.stdout)
       && new RegExp(`^OWED {7}${drift.owedItems(ledger, null).counts.open} items? left open by the acceptances? of .*${String(stamp?.at).slice(0, 10)}`, 'm').test(again.stdout),
     again.stdout.split('\n').filter((l) => /^OWED|^No drift/.test(l)).join(' | '));
+    if (recordedHere.length) {
+      ok(`${recordedHere.length} functions cited since the last --accept, on the build it was made on: --accept records their bodies with no re-read, and the next report owes none`,
+        !/never recorded/.test(again.stdout) && !/not what this version would write/.test(again.stdout),
+        again.stdout.split('\n').filter((l) => /bodies |not what this version/.test(l)).join(' | '));
+    }
     if (changedFns.length) {
       // The re-reads it stood on are listed after it too, for review, until marked.
       const ourNote = 'the suite: a sandbox acceptance, nothing was read';
