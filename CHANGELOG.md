@@ -71,13 +71,22 @@ and that pass is on the record.
   its close comparisons over 64 and 512 (`--settle-seeds`, `settleSeeds` in
   `optimize()`, settles every seed's too). A seed climbed over 8 timelines
   may climb to another build than one settled over 512, so the answer can
-  differ from the slower search's. Measured on build 27121859: a default
-  Priest found the same build at the same 1,876.2 dps, its whole `--json`
-  the same; a level-10
-  Warrior over 512 timelines the same build at the same score in 192
-  seconds, against 954, on two workers; a default Mage searched in 2 hours
-  8 minutes on three workers, where its first seed alone had taken 53
-  minutes and the line read some 15 hours left for the rest.
+  differ from the slower search's. Held to the search before these changes
+  on build 27121859 (one thread there, two workers here), `--settle-seeds`
+  found its build on every case tried: a default Priest in 42 minutes
+  against 75, a level-10 Warrior in 15 against 31, a level-10 Mage in 3
+  against 4, a level-10 Rogue in 38 against 88. The default found the same
+  score on each, in 42, 5, 2 and 8 minutes: the same build for the Priest,
+  the Mage and the Warrior, and for the Rogue another ring at the same
+  score to the last digit, a tie the first ring met keeps. On a search cut
+  to one seed and one pass (a level-10 Warrior, two slots open) it climbed
+  to another build, scoring 0.4% higher. Measured on build 27121859 before
+  that comparison: a default Priest found the same build at the same
+  1,876.2 dps, its whole `--json` the same; a level-10 Warrior over 512
+  timelines the same build at the same score in 192 seconds, against 954,
+  on two workers; a default Mage searched in 2 hours 8 minutes on three
+  workers, where its first seed alone had taken 53 minutes and the line
+  read some 15 hours left for the rest.
 - **The polish tells two builds apart over 64 timelines when their paired
   timelines already do.** Of two builds priced over different counts, the
   one over more keeps its timelines from each count it climbed through.
