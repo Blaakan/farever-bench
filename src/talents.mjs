@@ -1265,7 +1265,7 @@ export function buildTalentPlan(cdb, ctx, cat, combat, plan) {
    * bought first, each by the fewest points that open it (see below); one
    * that cannot be held comes back in `unmet`, with why.
    */
-  function suggest(unitId, { level, points = null, granted = new Set(), value = null, must = [] } = {}) {
+  function suggest(unitId, { level, points = null, granted = new Set(), value = null, must = [], prefetch = null } = {}) {
     const tree = treeFor(unitId);
     const budget = pointsAt(level, points);
     let spent = 0;
@@ -1435,7 +1435,12 @@ export function buildTalentPlan(cdb, ctx, cat, combat, plan) {
     while (spent < budget) {
       // Every point that could legally be bought right now: a root, a fresh
       // node of an open tree whose tier is open, or a second rank in a node
-      // already held.
+      // already held. A caller that prices points ahead of need is told
+      // which it is about to be asked for (`prefetch`: [node, rank, ranks]),
+      // which changes nothing of what is bought.
+      if (value && prefetch) {
+        prefetch(offered.filter(canBuy).map((n) => [n.skill, (ranks.get(n.skill) ?? 0) + 1, ranks]));
+      }
       const legal = [];
       for (const n of offered) {
         if (!canBuy(n)) continue;

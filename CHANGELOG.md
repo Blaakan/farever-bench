@@ -86,7 +86,59 @@ No fight has been logged on it yet.
   (`GameObject.receiveHit`, `GameObject.update`, `BaseSkill.onHit`) skip a
   hit with no instigator or a skill with no data row; every hit the fight
   prices has both.
-
+- **`bench optimize` searches its seeds over its own count of timelines,
+  and settles the winner's.** A default search climbs from some 18 seeds,
+  and it settled every close comparison of every one of them over 64 and then
+  512 timelines: 77% of a level-35 Mage's first seed went on pricing close
+  pairs over 512 timelines, 4.2 s a price where 8 take 0.07 s, for builds the
+  final ranking then threw away. Each seed's ascent now compares its builds
+  over the search's 8 timelines, dealt the same rolls; the seeds' builds are
+  ranked over the engine's 512 as before, and the winner's polish settles
+  its close comparisons over 64 and 512 (`--settle-seeds`, `settleSeeds` in
+  `optimize()`, settles every seed's too). A seed climbed over 8 timelines
+  may climb to another build than one settled over 512, so the answer can
+  differ from the slower search's. Held to the search before these changes
+  on build 27121859 (one thread there, two workers here), `--settle-seeds`
+  found its build on every case tried: a default Priest in 42 minutes
+  against 75, a level-10 Warrior in 15 against 31, a level-10 Mage in 3
+  against 4, a level-10 Rogue in 38 against 88. The default found the same
+  score on each, in 42, 5, 2 and 8 minutes: the same build for the Priest,
+  the Mage and the Warrior, and for the Rogue another ring at the same
+  score to the last digit, a tie the first ring met keeps. On a search cut
+  to one seed and one pass (a level-10 Warrior, two slots open) it climbed
+  to another build, scoring 0.4% higher. Measured on build 27121859 before
+  that comparison: a default Priest found the same build at the same
+  1,876.2 dps, its whole `--json` the same; a level-10 Warrior over 512
+  timelines the same build at the same score in 192 seconds, against 954,
+  on two workers; a default Mage searched in 2 hours 8 minutes on three
+  workers, where its first seed alone had taken 53 minutes and the line
+  read some 15 hours left for the rest.
+- **The polish tells two builds apart over 64 timelines when their paired
+  timelines already do.** Of two builds priced over different counts, the
+  one over more keeps its timelines from each count it climbed through.
+  Held to them pair by pair, dealt the same rolls, a candidate over 64
+  timelines that already parts from it by four of the pairs' own errors, the
+  same way round as their scores, is not priced again over 512. Anything
+  closer climbs as before, and so do pairs that differ by one amount on
+  every timeline - a roll none of the 64 happened to roll - whose spread of
+  nothing parts nothing. `--settle-unpaired` (`settleUnpaired`) turns the
+  rule off; with `--settle-seeds` too the search is the one before both
+  rules. The verbose search line counts the pairs so parted, and
+  `auditParted` in `optimize()` prices each of them over 512 as well and
+  says whether 512 order it the same. Measured on build 27121859, on a level-35 Mage's
+  first seed searched with every comparison settled, 107 of 140 such
+  candidates were parted at 64, and the 512 ranked each of the 107 the
+  same way. A default Mage then found the same build, its whole `--json`
+  the same, in 1 hour 24 minutes against 2 hours 8: its polish priced 191
+  builds over 512 timelines where it had priced 696, and took some 25
+  minutes against an hour. A level-10 Warrior over 512 timelines found the
+  same build at the same score in 143 seconds against 192. A default
+  Priest prices no build over 512 in its search, so the rule leaves it as
+  it was. On the same build a default Warrior searched in 1 hour 32
+  minutes on seven workers (its seeds an hour, its polish 32 minutes) and a
+  default Rogue in 4 hours 27 on ten (its seeds 3 hours, its polish 1 hour
+  27): the search before these changes had run each of them, and the Mage,
+  for 17 hours on one thread without an answer.
 - **Live build 27117741, and its hotfix 27121859.** Thrill of the Hunter marks only a foe now (its
   script tests `!isAlly` first); the fight's target is a foe, so nothing
   moves. Pocket Hive's status lasts 10 seconds (15 before) and its rank-3
@@ -94,7 +146,6 @@ No fight has been logged on it yet.
   extension stays refused, a floor, as on the preview. Mad Buzz lost its
   `onProxyDamage`, so its bees' bolts roll no Buzzing and a summon's hit
   feeds two of the owner's scripts, not three.
-
 - **A stacking status's value is rounded where the build rounds it.** On
   27062809 `getStackFactor` passes a status's value through its
   instigator's `flattenAtbScaling` before the stack multiply and before the
@@ -995,6 +1046,32 @@ No fight has been logged on it yet.
 
 ### Added
 
+- **`bench optimize` says where it is, and prices on every core.** A default
+  search printed nothing for an hour or more. It now writes its progress to
+  stderr: the seed and pass (or polish round), the builds priced at each
+  count of timelines, the best score a finished seed reached, the time spent,
+  and the time left once a seed has been timed (`unknown` before that). On a
+  terminal it is one line redrawn in place; elsewhere, a plain line at each
+  seed and once a minute. stdout and `--json` are unchanged. The UI's
+  optimize log shows the same. The builds are priced on worker threads
+  (`--workers <n>`, by default one a core but one, a gigabyte each out of
+  half the free memory; `0` for one thread). The search still takes every
+  decision on its own thread, in its own order, from the same prices: a price
+  is one evaluation of a build at one count of timelines, and the fight's
+  rolls are seeded. The workers price ahead of need: the moves a pass will
+  try, and, as prices come back, the re-pricings over 64 and 512 timelines
+  that close comparisons in the current step will ask for. Each worker's first
+  price is priced again on the search's own engine and must match it to the
+  bit, or the search runs on one thread as before; a worker whose first
+  price fails is checked on its next. A worker that stops answering is let
+  go alone and its price handed to another, and the closing line counts the
+  workers that priced (`on 2 of 3 worker threads (1 never priced a build)`).
+  The UI's search prices on as many workers as the command line's, sends
+  every change of phase, seed, pass or round through its throttle, and says
+  what its time left covers: the seeds' alone until the polish starts. On
+  build 27121859 a default Priest search took 36 minutes on three workers,
+  against 76 on one thread, and found the same build at the same 1,876.2
+  dps; a level-10 Warrior's took 262 seconds on four, against 805.
 - **The live build and a test branch's, priced side by side.** Build
   26297974 (the live one) and 26954612 (the public test branch's) are each
   read from their own code and data. Where the two clients spell a rule

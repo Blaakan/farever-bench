@@ -55,6 +55,7 @@ async function main() {
   const url = (p) => pathToFileURL(join(benchRoot, p)).href;
   const { createEngine } = await import(url('src/engine.mjs'));
   const { optimize } = await import(url('src/optimize.mjs'));
+  const { defaultPoolSize } = await import(url('src/evalpool.mjs'));
   const { buildView, buildEnvelope, sanitizeLoadout, withheldItems } = await import(url('ui/view.mjs'));
   // The two printers a view needs for its infusion lines (an affix through
   // the game's own template, a text with its links named) - the same pair the
@@ -112,13 +113,19 @@ async function main() {
       : options.infusions === 'none' ? [] : options.infusions;
 
   // Progress: cumulative evaluation count, throttled so a 6-25s search does
-  // not turn into thousands of SSE frames.
-  let lastEmit = 0;
-  const onProgress = (n) => {
+  // not turn into thousands of SSE frames - and with it what the search says
+  // of itself (optimize.mjs "progress"): its phase, seed and pass, the best
+  // score a finished seed reached, and the time left where it can be said.
+  // A change of phase, seed, pass or polish round is always sent: the
+  // throttle passes over repeats of where the search is, never a step of it.
+  let lastEmit = 0, lastWhere = null;
+  const onProgress = (n, st) => {
     const now = Date.now();
-    if (now - lastEmit < 250) return;
+    const where = st ? `${st.phase}/${st.seed}/${st.pass}/${st.round}` : null;
+    if (now - lastEmit < 250 && where === lastWhere) return;
     lastEmit = now;
-    emit({ type: 'progress', evals: n });
+    lastWhere = where;
+    emit({ type: 'progress', evals: n, status: st ?? null });
   };
 
   try {
@@ -161,6 +168,9 @@ async function main() {
       allowEmpty: options.allowEmpty ?? true,
       restarts: options.restarts ?? 3,
       onProgress,
+      // Priced on worker threads as the CLI's search is, by its default count
+      // (evalpool.mjs `defaultPoolSize`): the answer is the same at any count.
+      workers: defaultPoolSize(),
     });
 
     emit({ type: 'progress', evals: result.evaluations });

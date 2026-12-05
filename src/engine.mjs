@@ -4907,5 +4907,10 @@ export function createEngine({ game, assume = {}, fight = {}, quiet = false, cla
     cdb, ctx, cat, combat, plan, talents, profiles, opts, audit,
     baseStatsFor, evaluate, makeScorer, statusTypesUp, socketsOf: (l) => socketsOf(cat, l),
     meta: cdb.meta,
+    // What another engine needs to be built as this one was, beside `opts`
+    // (which carries the assumptions and the fight as they stand now): the
+    // install it read and the one argument `opts` does not keep. The search's
+    // pricing workers build theirs from it (evalpool.mjs).
+    recipe: { game: cdb.meta.game, classSkillSlots },
   };
 }

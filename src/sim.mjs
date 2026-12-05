@@ -163,10 +163,15 @@ function splitTally(s, out, weight = 1, scale = 1, events = null) {
   }
   return cr.p * n;
 }
+// (The field names are looked up, not built: a name built by a template at
+// every hit was 3% of a search's time.)
+const SPLIT_LO = { nc: 'ncLo', c: 'cLo', p: 'pLo' };
+const SPLIT_HI = { nc: 'ncHi', c: 'cHi', p: 'pHi' };
 function splitExtreme(sp, half, v) {
   if (!Number.isFinite(v)) return;
-  if (sp[`${half}Lo`] == null || v < sp[`${half}Lo`]) sp[`${half}Lo`] = v;
-  if (sp[`${half}Hi`] == null || v > sp[`${half}Hi`]) sp[`${half}Hi`] = v;
+  const lo = SPLIT_LO[half], hi = SPLIT_HI[half];
+  if (sp[lo] == null || v < sp[lo]) sp[lo] = v;
+  if (sp[hi] == null || v > sp[hi]) sp[hi] = v;
 }
 // Two tallies of one line folded into one (`into` is changed): the sums add,
 // and each half's extremes are the wider of the two - kept only where every
@@ -570,7 +575,11 @@ export function giveBackDie(seed, k, K, shared) {
     let sh = shared.get(key);
     if (!sh) shared.set(key, (sh = { s: warmRng(scrambled((keyHash(key) ^ seed) >>> 0)), perms: [] }));
     while (sh.perms.length <= o.i) {
-      const a = Array.from({ length: K }, (_, j) => j);
+      // (Filled by a plain loop: Array.from with a callback took 14 us a
+      // permutation of 512 where this takes half of one, and a fight over
+      // 512 timelines draws one per roll.)
+      const a = new Array(K);
+      for (let j = 0; j < K; j++) a[j] = j;
       for (let j = K - 1; j > 0; j--) { const r = Math.floor(sh.s() * (j + 1)); const t = a[j]; a[j] = a[r]; a[r] = t; }
       sh.perms.push(a);
     }

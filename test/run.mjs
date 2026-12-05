@@ -22163,6 +22163,190 @@ if (on) await (async () => { try {
 
 } catch (e) { crashed(e); } })();
 
+// --- the search on worker threads, and what it says while it runs ----------
+// The workers only price (src/evalpool.mjs): every decision is the search's,
+// in its own order, so the answer on two workers is the answer on one thread,
+// to the byte - asked here of a search small enough for the suite that still
+// prices close pairs again over more timelines. And the progress it hands
+// its caller reads as src/progress.mjs prints it, on a terminal and off one.
+group('the search prices its builds on worker threads and answers exactly as on one, and says on stderr where it is');
+if (on) await (async () => { try {
+  const { progressReporter } = await import('../src/progress.mjs');
+  const { defaultPoolSize } = await import('../src/evalpool.mjs');
+  // Two slots open, every other piece pinned to the first a level-10 Warrior
+  // can wear, one pass, the engine's 64 timelines to the search's 8.
+  const eng = createEngine({ quiet: true, fight: { giveBackFights: 64 } });
+  const level = 10;
+  const seed = emptyLoadout(eng.cat, 'Warrior', level);
+  const aptitude = eng.cat.classes.find((c) => c.unit === 'Warrior').aptitude;
+  const open = new Set(['Slot_Weapon1', 'Slot_Head']);
+  const pinnedGear = new Set();
+  for (const sl of eng.cat.combatSlots()) {
+    if (open.has(sl.id)) continue;
+    const c = eng.cat.candidates(sl.id, { aptitude, charLevel: level })[0];
+    if (!c) continue;
+    seed.gear[sl.id] = { item: c.item.id, rarity: c.rarity, stars: 0 };
+    pinnedGear.add(sl.id);
+  }
+  const target = eng.combat.foe('boss', level, null);
+  const statuses = [];
+  const run = (workers, onProgress = null) => optimize(eng, {
+    loadout: JSON.parse(JSON.stringify(seed)), goal: 'dps', target, rank: 3, restarts: 1, maxPasses: 1, pinnedGear, workers, onProgress,
+  });
+  const one = run(0, (n, st) => statuses.push({ n, ...st }));
+  const two = run(2);
+  const answer = (r) => JSON.stringify({
+    loadout: r.loadout, score: r.score, before: r.scoreBeforeTalents, trace: r.trace, talents: r.talentAlloc,
+    evaluations: r.evaluations, timelines: r.timelines, indifferent: r.indifferent, dps: r.evaluation.throughput.dps,
+  });
+  const counts = (r) => JSON.stringify(Object.fromEntries(Object.entries(r.profile.priced).map(([k, e]) => [k, e.n])));
+  // (Each seed's build is priced over the engine's 64 to be ranked, whatever
+  // else happens: a close pair priced again is a raise past those.)
+  ok('(the search climbed: close pairs were priced again over 64 timelines, past the one price each seed\'s build takes to be ranked)',
+    (one.timelines.raised[64] ?? 0) > one.trace.length, `${JSON.stringify(one.timelines.raised)} for ${one.trace.length} seeds`);
+  ok('two workers find the build one thread finds, at the same score, by the same steps', answer(one) === answer(two));
+  ok('...pricing each build at each count of timelines exactly as often', counts(one) === counts(two), `${counts(one)} / ${counts(two)}`);
+  // (How many of the two were checked and priced depends on how soon each
+  // started on this machine: one slow to start may never be handed a price.)
+  const pool = two.profile.workers?.pool;
+  ok('the workers priced, each one that did checked against this thread first, and none was lost or stopped',
+    two.profile.workers?.size === 2 && !two.profile.workers.stopped && pool.priced > 0 && pool.checked >= 1 && pool.checked <= 2
+      && pool.lost === 0 && pool.failed === 0,
+    JSON.stringify(two.profile.workers));
+  ok('a search on one thread starts no workers', one.profile.workers === null);
+  // A worker whose first price fails (a build the engine refuses: this thread
+  // meets the same error when it prices it itself) is checked on its next,
+  // not left unchecked and idle for the rest of the search.
+  {
+    const { createEvalPool, priceRecord, samePrice } = await import('../src/evalpool.mjs');
+    const opts = { target, rank: 3, mix: 0.5, goal: 'dps' };
+    const ref = JSON.parse(JSON.stringify(seed));
+    const scorer = eng.makeScorer({ goal: 'dps', weights: null, target, rank: 3, mix: 0.5, ref: eng.evaluate(ref, opts) });
+    const got = new Map();
+    const pool = createEvalPool({
+      size: 1, engine: eng,
+      search: { target, rank: 3, mix: 0.5, goal: 'dps', weights: null, simGoal: 'dps', refLoadout: ref, full: 64 },
+      onPrice: (key, count, r) => got.set(key, r),
+      check: (key, count, r, l) => samePrice(r, priceRecord(scorer, eng.evaluate(l, { ...opts, giveBackFights: count }))),
+    });
+    try {
+      pool.request('bad', 8, { ...ref, class: 'Nobody' }, { tier: 'now' });
+      const answered = pool.wait('bad', 8);
+      ok('a worker\'s first price that fails comes back failed, and nothing is taken from it',
+        answered && !got.has('bad') && pool.stats.failed === 1 && pool.stats.checked === 0, JSON.stringify(pool.stats));
+      const idle = pool.idle;
+      ok('...and the worker is offered the next price, as its check', idle === 1, `${idle} idle`);
+      if (idle === 1) {
+        pool.request('good', 8, ref, { tier: 'now' });
+        ok('...which it prices, checked against this thread', pool.wait('good', 8) && got.has('good') && pool.stats.checked === 1 && !pool.disabled,
+          JSON.stringify(pool.stats));
+      }
+    } finally { pool.close(); }
+  }
+  const n = defaultPoolSize();
+  ok('the default count of workers is a whole number from 0 to 15', Number.isInteger(n) && n >= 0 && n <= 15, String(n));
+
+  // What it says while it runs (optimize.mjs "progress").
+  const phases = [...new Set(statuses.map((st) => st.phase))];
+  ok('the search says its phases in order: the seeds, the polish, the final checks, done',
+    JSON.stringify(phases) === JSON.stringify(['seeds', 'polish', 'final', 'done']), phases.join(' > '));
+  ok('...its count of evaluations never goes back', statuses.every((st, i) => i === 0 || st.n >= statuses[i - 1].n));
+  // (The last word of the first seed is said once it is timed.)
+  const first = statuses.filter((st) => st.phase === 'seeds' && st.seed === 1);
+  const second = statuses.filter((st) => st.phase === 'seeds' && st.seed === 2);
+  ok('...its time left is unknown, not guessed, until a seed has been timed - then a number of seconds',
+    first.slice(0, -1).every((st) => st.remaining === null) && [first.at(-1), ...second].every((st) => Number.isFinite(st?.remaining)),
+    JSON.stringify([...first.slice(-2), ...second.slice(0, 2)].map((st) => [st.seed, st.remaining])));
+  ok('...and once the first seed is timed, the second is reckoned at its length, not at nothing',
+    first.at(-1).remaining > 0 && Math.abs(first.at(-1).remaining - second[0].remaining) <= 0.05 * first.at(-1).remaining + 0.5,
+    `${first.at(-1).remaining} / ${second[0].remaining}`);
+  const plain = [], drawn = [];
+  const off = progressReporter({ stream: { isTTY: false, write: (x) => plain.push(x) } });
+  const onTerm = progressReporter({ stream: { isTTY: true, columns: 100, write: (x) => drawn.push(x) } });
+  for (const st of statuses) { off.onProgress(st.n, st); onTerm.onProgress(st.n, st); }
+  off.finish(one);
+  onTerm.finish(two);
+  const lines = plain.join('').split('\n').filter(Boolean);
+  ok('off a terminal: plain lines, one a seed and a phase, none redrawn, and a closing line saying what the search took',
+    !plain.join('').includes('\r') && lines.filter((l) => /: seed \d+ of \d+/.test(l)).length >= 2
+      && /^optimize: searched in \S+, [\d,]+ evaluations .*, on one thread$/.test(lines.at(-1)),
+    lines.join(' / '));
+  const onTwo = pool.checked === 2 ? ', on 2 worker threads\n' : `, on ${pool.checked} of 2 worker threads (${2 - pool.checked} never priced a build)\n`;
+  ok('on a terminal: one line redrawn in place, never wider than the terminal, cleared before the closing line - which counts the workers that priced',
+    drawn.slice(0, -2).every((x) => x.startsWith('\r\x1b[2K') && !x.includes('\n') && x.length <= 5 + 99)
+      && drawn.at(-2) === '\r\x1b[2K' && drawn.at(-1).endsWith(onTwo),
+    JSON.stringify(drawn.slice(-2)));
+
+  // --workers is the search's: a count, and refused by every other command.
+  const bench = (...args) => spawnSync(process.execPath, [fileURLToPath(new URL('../bin/bench.mjs', import.meta.url)), ...args],
+    { encoding: 'utf8', env: { ...process.env, NO_COLOR: '1' }, timeout: 120_000 });
+  const elsewhere = bench('sheet', '--class', 'Warrior', '--workers', '2');
+  ok('--workers outside bench optimize is refused, not ignored',
+    elsewhere.status !== 0 && /--workers is read by `bench optimize` only/.test(elsewhere.stderr), elsewhere.stderr.trim());
+  const notACount = bench('optimize', '--class', 'Warrior', '--workers', 'two');
+  ok('--workers that is not a whole number is refused',
+    notACount.status !== 0 && /--workers needs a whole number/.test(notACount.stderr), notACount.stderr.trim());
+  for (const flag of ['--settle-seeds', '--settle-unpaired']) {
+    const r = bench('sheet', '--class', 'Warrior', flag);
+    ok(`${flag} outside bench optimize is refused, not ignored`,
+      r.status !== 0 && r.stderr.includes(`${flag} is read by \`bench optimize\` only`), r.stderr.trim());
+  }
+} catch (e) { crashed(e); } })();
+
+// --- the search's two shortcuts, each with its way back ----------------------
+// Two rules buy the search its time (optimize.mjs): each seed is climbed over
+// the search's own 8 timelines, and a close pair priced over 64 is not priced
+// again over 512 where its paired 64 already part it. `settleSeeds` and
+// `settleUnpaired` turn each off; with both the search is the one before them.
+// Asked here of a level-10 Warrior, two slots open, over the engine's 512
+// timelines of a 30-second fight.
+group('the search parts a close pair on its paired 64 timelines only where they have a spread, each part ordered as 512 order it, and each shortcut can be turned off');
+if (on) await (async () => { try {
+  const { pairsPart, SETTLE_SE } = await import('../src/optimize.mjs');
+  // The rule itself, on made-up timelines.
+  const base = Array.from({ length: 64 }, (_, i) => 1000 + 37 * Math.sin(i * 1.7));
+  const flat = base.map((v) => v + 5);
+  const fuzz = base.map((v, i) => v + 5 + (i % 2 ? 1e-12 : -1e-12));
+  const real = base.map((v, i) => v + 5 + Math.cos(i * 2.3));
+  ok('pairs that differ by one amount on every timeline part nothing, at any gap: no spread is no evidence',
+    !pairsPart(flat, base, 1005, 1000) && !pairsPart(base.map((v) => v + 500), base, 1500, 1000), String(pairsPart(flat, base, 1005, 1000)));
+  ok('...nor do pairs whose spread is a float\'s rounding', !pairsPart(fuzz, base, 1005, 1000));
+  ok(`pairs whose mean difference is past ${SETTLE_SE} of its own error part, the way round their scores are`,
+    pairsPart(real, base, 1005, 1000) && !pairsPart(real, base, 995, 1000) && !pairsPart(base, real, 1005, 1000));
+
+  const eng = createEngine({ quiet: true, fight: { seconds: 30 } });
+  const level = 10;
+  const seed = emptyLoadout(eng.cat, 'Warrior', level);
+  const aptitude = eng.cat.classes.find((c) => c.unit === 'Warrior').aptitude;
+  const pinnedGear = new Set();
+  for (const sl of eng.cat.combatSlots()) {
+    if (sl.id === 'Slot_Weapon1' || sl.id === 'Slot_Head') continue;
+    const c = eng.cat.candidates(sl.id, { aptitude, charLevel: level })[0];
+    if (!c) continue;
+    seed.gear[sl.id] = { item: c.item.id, rarity: c.rarity, stars: 0 };
+    pinnedGear.add(sl.id);
+  }
+  const target = eng.combat.foe('boss', level, null);
+  const run = (extra = {}) => optimize(eng, {
+    loadout: JSON.parse(JSON.stringify(seed)), goal: 'dps', target, rank: 3, restarts: 1, maxPasses: 1, pinnedGear, ...extra,
+  });
+  const answer = (r) => JSON.stringify({ loadout: r.loadout, score: r.score, trace: r.trace, talents: r.talentAlloc });
+  const plain = run(), audited = run({ auditParted: true }), unpaired = run({ settleUnpaired: true }), seeds = run({ settleSeeds: true });
+  const t = (r) => JSON.stringify({ raised: r.timelines.raised, parted: r.timelines.parted });
+  ok('(the search parted close pairs on their paired 64 timelines)', plain.timelines.parted > 0, t(plain));
+  ok('...and every one it parted, priced over 512 as well, stands in the order 512 give it',
+    audited.timelines.audit?.agree === audited.timelines.parted && audited.timelines.audit.disagree.length === 0, JSON.stringify(audited.timelines.audit));
+  ok('...an audit that changes nothing the search finds', answer(audited) === answer(plain) && t(audited) === t(plain));
+  ok('settleUnpaired parts no pair at 64: each close pair is priced again over 512',
+    unpaired.timelines.parted === 0 && (unpaired.timelines.raised[512] ?? 0) > (plain.timelines.raised[512] ?? 0), `${t(unpaired)} / ${t(plain)}`);
+  ok('...and finds here the build the rule finds, at the same score, by the same steps', answer(unpaired) === answer(plain));
+  ok('settleSeeds settles each seed\'s close comparisons too: more pairs priced again, at each count',
+    Object.entries(plain.timelines.raised).every(([k, n]) => (seeds.timelines.raised[k] ?? 0) > n), `${t(seeds)} / ${t(plain)}`);
+  // (Its seeds may climb to other builds - here it ends on another, its score
+  // within a tenth of a percent of the default's - so the two answers are not
+  // held equal here. The changelog has how they compare on whole searches.)
+} catch (e) { crashed(e); } })();
+
 // --- ...and named on the fight line, with an engine or without ---------------
 // The sheet's fight line names each give-back the timelines rolled by its
 // skill's name, which it asks the engine for. A caller that prints a bare

@@ -47,6 +47,8 @@ import { createEngine, GOALS, FERVOR_SCOPES, TICK_SOURCES, BEHIND_SHARE } from '
 import { GIVE_BACK_FIGHTS } from '../src/sim.mjs';
 import { emptyLoadout, classOf } from '../src/loadout.mjs';
 import { optimize, rankSlot } from '../src/optimize.mjs';
+import { progressReporter } from '../src/progress.mjs';
+import { defaultPoolSize } from '../src/evalpool.mjs';
 import {
   makePolicy, derivedApl, repairApl, searchApl, vocabularyFor, condLabel,
 } from '../src/rotation.mjs';
@@ -2829,8 +2831,24 @@ const commands = {
     // search loop run zero times and surface as a null dereference inside
     // optimize() rather than as a message.
     const restarts = s.numFlag('restarts', 3, { integer: true });
+    // The worker threads the search prices its builds on (src/evalpool.mjs):
+    // one a core but this one, as free memory allows. The answer is the same
+    // at any count - the workers only price, and the search decides as it
+    // always did, in its own order - so 0 is the one-thread search, slower.
+    let workers = defaultPoolSize();
+    if (args.flags.workers != null) {
+      if (args.flags.workers === true) die('--workers needs a value: how many threads to price on, 0 for this one alone');
+      workers = Number(args.flags.workers);
+      if (!Number.isInteger(workers) || workers < 0) die(`--workers needs a whole number, 0 or more, not ${args.flags.workers}`);
+    }
 
     const t0 = Date.now();
+    // The search's progress on stderr - redrawn in place on a terminal, plain
+    // lines off one - so a run of an hour says where it is (progress.mjs).
+    // stdout, and the --json file, are the same with it as without.
+    const progress = progressReporter({
+      label: 'optimize', unit: s.weights || s.goal === 'mixed' ? 'score' : s.goal,
+    });
     const res = optimize(s.engine, {
       policy: s.policy ?? null,
       loadout, ...pins, goal: s.goal, weights: s.weights, target,
@@ -2838,9 +2856,13 @@ const commands = {
       exclude: s.exclude, rarityRoll: s.rarityRoll, rarityCap: s.rarityCap, pinnedSkills: pins.pinnedSkills,
       talentPoints: s.talentPoints,
       allowEmpty: !args.flags['no-empty'], restarts,
-      onProgress: process.stderr.isTTY ? (n) => process.stderr.write(`\r  ${n} evaluations...`) : null,
+      onProgress: progress.onProgress, workers,
+      // The search as it ran before it searched its seeds over its own count
+      // (--settle-seeds) and parted close pairs on their paired timelines at
+      // the lower count (--settle-unpaired): both together are that search.
+      settleSeeds: !!args.flags['settle-seeds'], settleUnpaired: !!args.flags['settle-unpaired'],
     });
-    if (process.stderr.isTTY) process.stderr.write('\r' + ' '.repeat(30) + '\r');
+    progress.finish(res);
 
     console.log(f.header(s.engine, VERSION) + '\n');
     const goalLabel = s.weights
@@ -2886,6 +2908,9 @@ const commands = {
         (Object.keys(res.timelines?.raised ?? {}).length
           ? `; priced over ${res.timelines.search} timelines, and again over more where those could not tell two apart: `
             + Object.entries(res.timelines.raised).map(([k, n]) => `${n} over ${k}`).join(', ')
+            + (res.timelines.parted
+              ? `; ${res.timelines.parted} close pair${res.timelines.parted === 1 ? '' : 's'} told apart on their paired timelines at the lower count`
+              : '')
           : '')));
     }
     console.log('');
@@ -9991,6 +10016,19 @@ Common flags
                           (bench shops) the shut offers and every shape too
   --no-empty              (optimize, rotation) the search may not leave a slot
                           empty - the off hand excepted
+  --workers <n>           (optimize) how many worker threads the search prices
+                          its builds on at once (default one a core but one,
+                          at most 15, a gigabyte each out of half the memory
+                          free when it starts). The answer is the same at any
+                          count: workers only price builds, and the search
+                          decides in its own order. 0 prices every build on
+                          one thread
+  --settle-seeds          (optimize) settle every seed's close comparisons over
+                          more timelines, not the winner's polish alone:
+                          slower. With --settle-unpaired, the search as it ran
+                          before it was made faster in 2026-12
+  --settle-unpaired       (optimize) price every close pair again over more
+                          timelines: none is told apart on its paired 64
   --target <t>            none | dummy | reference | trash | small | big | elite
                           | boss | dungeon | heroic | any unit id   (default
                           boss, 0.40/0.40 at your own level). \`none\` mitigates
@@ -10529,6 +10567,13 @@ async function main(argv) {
   }
   // --branch names the server `bench shops` judges offers for. Every other
   // command models the live server, and would take it without a word.
+  // --workers is the optimize search's; no other command prices on workers.
+  // ...and so are --settle-seeds and --settle-unpaired.
+  for (const flag of ['workers', 'settle-seeds', 'settle-unpaired']) {
+    if (args.flags[flag] != null && cmd !== 'optimize') {
+      die(`--${flag} is read by \`bench optimize\` only. \`bench ${cmd}\` would ignore it.`);
+    }
+  }
   if (args.flags.branch != null && cmd !== 'shops') {
     die(`--branch is read by \`bench shops\` only. \`bench ${cmd}\` would ignore it: every other command judges what is obtainable on the live server.`);
   }

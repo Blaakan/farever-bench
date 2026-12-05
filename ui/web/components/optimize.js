@@ -185,8 +185,19 @@ function subscribe(job) {
     if (evals) evals.textContent = fmtInt(d?.evals ?? 0);
     const log = card.querySelector('.plog');
     if (log) {
+      // Where the search is, when it says (optimize.mjs "progress").
+      const where = d?.phase === 'seeds' && d.seed ? ` · seed ${d.seed}/${d.seeds}${d.pass ? `, pass ${d.pass}` : ''}`
+        : d?.phase === 'polish' ? ` · polish${d.round ? ` round ${d.round}/${d.rounds}` : ''}`
+          : d?.phase === 'final' ? ' · final checks' : '';
+      const best = Number.isFinite(d?.best) ? ` · best ${fmt1(d.best)}` : '';
+      // The time left is the seeds' until they are done (the polish after
+      // them is not reckoned until it starts), then at most the polish's.
+      const mins = Number.isFinite(d?.remaining) ? `~${Math.ceil(d.remaining / 60)} min` : null;
+      const left = mins == null ? (d?.phase === 'seeds' || d?.phase === 'polish' ? ' · time left unknown so far' : '')
+        : d?.remainingNote === 'seeds' ? ` · ${mins} left for the seeds, then the polish`
+          : d?.remainingNote === 'at most' ? ` · at most ${mins} left` : ` · ${mins} left`;
       log.appendChild(el('div', null,
-        `${fmt1(d?.elapsed)}s · ${fmtInt(d?.evals ?? 0)} evaluations`));
+        `${fmt1(d?.elapsed)}s · ${fmtInt(d?.evals ?? 0)} evaluations${where}${best}${left}`));
       while (log.childElementCount > 60) log.firstElementChild.remove();
       log.scrollTop = log.scrollHeight;
     }

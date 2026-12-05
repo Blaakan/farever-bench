@@ -673,6 +673,28 @@ refusal, the talent coverage note, and the assumptions-and-gaps list. `--json
 reproduces the run — its recorded goal, target, level, fight and pins become
 the defaults, so a saved build is a starting point as well as a record.
 
+A default search runs for many minutes, so it says where it is on stderr:
+the seed and pass (or the polish round), the builds priced at each count of
+timelines, the best score a finished seed reached, the time spent, and the
+time left once a seed has been timed - `unknown` before that, never a guess.
+On a terminal it is one line redrawn in place; anywhere else, a plain line at
+each seed and once a minute. stdout and `--json` are the same with it as
+without. The builds are priced on worker threads, one a core but one, a
+gigabyte each out of half the free memory (`--workers <n>`; `0` for one
+thread). The search still takes every decision itself, in its own order,
+from the same prices, so the answer is the same at any count; only the wait
+is shorter. Each seed is climbed over the search's own 8 timelines; the
+seeds' builds are ranked over the engine's 512, and the winner's polish
+prices each comparison 8 cannot tell apart over 64 and then 512. A build
+over 64 that its paired timelines already part from one over 512 is not
+priced again over 512, unless the pairs differ by one amount on every
+timeline: that is no spread to judge by, and it climbs. Both rules buy time;
+on every case measured (the changelog has them) the search found the same
+answer without them. Each can be turned off: `--settle-seeds` settles
+every seed's comparisons as the winner's are, and `--settle-unpaired` prices
+every close pair again over 512. With both, the search runs as it did before
+these rules, slower.
+
 ### `bench sheet`
 
 The stat sheet a build produces, with the rating→percent conversions.
