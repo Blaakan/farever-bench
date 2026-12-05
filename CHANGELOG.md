@@ -8,6 +8,10 @@ them together and refuses to run when they disagree.
 
 ## [Unreleased]
 
+## [0.7.0] - 2026-12-05
+
+> **Unverified release.** Cut with `--unverified`: no run of `test/run.mjs` vouches for this tree against the game build the model is accepted on.
+
 A fight sent to the project is its combat log and the build it was fought
 in, as programs that read the game wrote them, and the bench now checks
 both before anything leaves: it sends no build of its own, refuses a sheet
