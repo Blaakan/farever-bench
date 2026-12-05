@@ -11198,6 +11198,10 @@ export function buildSkillPlan(cdb, ctx, cat, combat, { classSkillSlots = CLASS_
         }
         // (The hook's own text up to the site, for the roll's locals - `rollOf`.)
         let rollHook = hookUpTo(body, m.index);
+        // (The step an onStep site was reached through, where it was played
+        // from another hook of this script: the fan below reads what onStep
+        // asks of the target it was played at.)
+        let hopStep = null;
         // ONE indirection through onStep. Sunlight's shape: onInflictDamage
         // plays Steps.Trigger, and onStep - gated `s.kind == Steps.Trigger` -
         // plays Steps.Damage. The Damage step's real event is wherever Trigger
@@ -11219,6 +11223,7 @@ export function buildSkillPlan(cdb, ctx, cat, combat, { classSkillSlots = CLASS_
               hook = hook2;
               scope = enclosingBlock(before2) + ' ' + scope.replace(kindGate[0], ' ');
               rollHook = hookUpTo(body, site.index) + ' ' + rollHook;
+              hopStep = parentStep;
             }
           } else if (parentStep) {
             // ...or the step the gate names is one the CAST plays, which no
@@ -11336,7 +11341,40 @@ export function buildSkillPlan(cdb, ctx, cat, combat, { classSkillSlots = CLASS_
             const alias = (n) => new RegExp(`\\bvar\\s+${n}\\s*=\\s*Skill\\.(\\w+)\\s*;`).exec(body)?.[1] ?? n;
             const stId = skills.get(fan[2]) ? fan[2] : alias(fan[2]);
             const stName = skillName(cdb, stId);
-            const perStack = new RegExp('\\.dmgMult\\s*\\*?=\\s*' + fan[3] + '\\.stacks\\b').test(blockAround(body, m.index));
+            // ...WHERE THE FAN PLAYS A STEP AT EACH WEARER and onStep plays
+            // this one at that wearer, reading what it wears. Heat Emission
+            // since build 27147161:
+            //
+            //   function onProc(ctx) { owner.forAllInstigatedStatuses(
+            //     Skill.Scepter_Flamie_Flamie, s -> { playStep(Steps.Trigger, s.owner); }); }
+            //   function onStep(step) { if (step.kind == Steps.Trigger) {
+            //     var t = step.curCtx.aimTarget;
+            //     var statusCount = step.curCtx.aimTarget.getStatusCount(Skill.Scepter_Flamie_Flamie, owner);
+            //     if (statusCount > 0) { var pos = t.position;
+            //       var ctx = playStep(Steps.Burst, null, pos); ...
+            //       ctx.dmgMult = statusCount; } } }
+            //
+            // The count is that wearer's S from this owner: its stacks, or 0
+            // where it wears none (GameObject.getStatusCount@12647 on build
+            // 27147161: getStatus(kind, instigator), the first status of that
+            // kind the instigator laid, and its `stacks`). The fan visits
+            // only S this owner laid, each at its wearer, so the test holds
+            // on every play and the multiplier is that S's stacks - the
+            // reading the loop's `s.stacks` had.
+            let wornCount = null;
+            if (hopStep) {
+              const atEachWearer = new RegExp(`playStep\\s*\\(\\s*Steps\\.${hopStep}\\s*,\\s*${fan[3]}\\.owner\\s*\\)`).test(body);
+              const onStepBody = hookBody(body, 'onStep') ?? '';
+              const param = /function\s+onStep\s*\(\s*(\w+)/.exec(body)?.[1] ?? 'step';
+              const aim = `${param}\\.curCtx\\.aimTarget`;
+              const aimVar = new RegExp(`\\bvar\\s+(\\w+)\\s*=\\s*${aim}\\s*;`).exec(onStepBody)?.[1] ?? null;
+              const cnt = new RegExp(`\\bvar\\s+(\\w+)\\s*=\\s*(?:${aim}${aimVar ? `|${aimVar}` : ''})\\s*\\.\\s*getStatusCount\\s*\\(\\s*(?:Skill\\.)?(\\w+)\\s*,\\s*owner\\s*\\)\\s*;`).exec(onStepBody);
+              if (atEachWearer && cnt && (skills.get(cnt[2]) ? cnt[2] : alias(cnt[2])) === stId) {
+                wornCount = cnt[1];
+                scope = scope.replace(cnt[0], ' ').replace(new RegExp(`\\b${wornCount}\\s*>\\s*0\\b`), ' ');
+              }
+            }
+            const perStack = new RegExp('\\.dmgMult\\s*\\*?=\\s*(?:' + fan[3] + '\\.stacks' + (wornCount ? `|${wornCount}` : '') + ')\\b').test(blockAround(body, m.index));
             const cap = maxStacksOf(stId, opts.rank ?? 1);
             const keeper = opts.wornAlways?.(stId) ?? null;
             const enabled = hookBody(body, 'checkEnabled');
@@ -11369,6 +11407,47 @@ export function buildSkillPlan(cdb, ctx, cat, combat, { classSkillSlots = CLASS_
                 ? `; and each play is centred on the ${stName}'s wearer with a reach of ${Number(stepRow.range)}, so `
                   + 'yours lands only on a target that close to you'
                 : '');
+            // ...and the step the fan plays at each wearer played from
+            // ANOTHER row's script, as the global step it declares
+            // (props.stepGlobal.globalId; SkillScript.playGlobalStep plays it
+            // on the caster's own row of it - the instigator handed in):
+            // those plays are not in the line, and the line says so with
+            // the test in front of them. Build 27147161's Flamie plays Heat
+            // Emission's Trigger from its onSkillProc, behind `s2rank >= 3 &&
+            // ctx.isFinalCombo && !status.isInfinite()`: a wearer's final
+            // combo while it wears a Flamie that is not the passive's
+            // permanent one, at your Hot, hot, hot! rank 3.
+            const gid = hopStep ? (s?.steps ?? []).find((x) => x.id === hopStep)?.props?.stepGlobal?.globalId ?? null : null;
+            if (fanNote && gid) {
+              const GRE = new RegExp(`playGlobalStep\\s*\\(\\s*StepGlobal\\.${gid}\\b`);
+              const others = [];
+              for (const o of cdb.lines('skill')) {
+                if (o.id === skillId || !o.script) continue;
+                const ob = liveScript(o.script);
+                const gm = GRE.exec(ob);
+                if (!gm) continue;
+                const conds = ifConds(enclosingBlock(ob.slice(0, gm.index))).map((c) => (c.exits ? `!(${bare(c.cond)})` : bare(c.cond)).replace(/\s+/g, ' '));
+                const hk = [...ob.slice(0, gm.index).matchAll(/function\s+(\w+)\s*\(/g)].pop()?.[1] ?? null;
+                // (What a local those tests read stands for, two deep: `s2rank`
+                // is `s2Skill?.rank ?? 1`, and `s2Skill` the instigator's skill.)
+                const hb = hk ? hookBody(ob, hk) ?? '' : '';
+                const means = [];
+                const meanOf = (text, depth) => {
+                  for (const v of new Set(text.match(/(?<![\w.$])[A-Za-z_]\w*/g) ?? [])) {
+                    if (means.some((x) => x.v === v)) continue;
+                    const e = new RegExp(String.raw`\bvar\s+${v}\s*=\s*([^;]+?)\s*;`).exec(hb)?.[1];
+                    if (!e) continue;
+                    means.push({ v, e: e.replace(/\s+/g, ' ') });
+                    if (depth > 1) meanOf(e, depth - 1);
+                  }
+                };
+                meanOf(conds.join(' '), 2);
+                others.push(`the script of ${skillNameOrNull(cdb, o.id) ?? o.id} (${o.id}) plays the same ${hopStep} step from `
+                  + `${hk ?? 'its top level'}${conds.length ? `, behind \`${conds.join('` and `')}\`` : ''}`
+                  + (means.length ? ` (where ${means.map((x) => `\`${x.v}\` is \`${x.e}\``).join(', and ')})` : ''));
+              }
+              if (others.length) fanNote += `. ${others.join('; ').replace(/^t/, 'T')} - those plays are not in this line either`;
+            }
           }
         }
         // "The last projectile of the cast" is once per cast, not live state.
@@ -18985,8 +19064,18 @@ export function buildSkillPlan(cdb, ctx, cat, combat, { classSkillSlots = CLASS_
    *   playStep(Steps.S), S a step that lays a status on you (hitFilter with
    *     Self) - that status, at its own row's life (Luon Shield's shield);
    *   addStatus(owner, Skill.Z)                 - Z.
-   * Returns { resets: [{ on, target | mainWeapon }], statuses: [{ on, status,
-   * via }] }; nothing else in the block is read.
+   * A reset inside `wait(<seconds>, () -> { ... })` is `deferred`: it runs
+   * from the row's own wait list, not in the call that entered the status
+   * (SkillScript.wait@39084 on build 27147161 hands the closure to
+   * BaseSkill.wait, which pushes it on the skill's WaitEvent; hxd.WaitEvent
+   * fires it once the time handed in has run down past 0, from
+   * BaseSkill.update@12139 ops 26-30 - run on every update, running or not,
+   * from Skill.update@16819 op 63). So a deferred reset lands after any
+   * charge the press that entered the status spends in that same call.
+   * Nova of Absolution's reset of Judgment is written that way since build
+   * 27147161.
+   * Returns { resets: [{ on, target | mainWeapon, deferred? }], statuses:
+   * [{ on, status, via }] }; nothing else in the block is read.
    */
   function gainRidersOf(skillId) {
     const s = skills.get(skillId);
@@ -18998,7 +19087,14 @@ export function buildSkillPlan(cdb, ctx, cat, combat, { classSkillSlots = CLASS_
     for (const blk of kindBlocks(fn.text, fn.params[0], alias)) {
       for (const m of blk.text.matchAll(/(?<![\w.])resetCooldown\s*\(\s*((?:Skill\.)?\w+)\s*\)/g)) {
         const id = stateNamed(alias, m[1]);
-        if (id) out.resets.push({ on: blk.status, target: id });
+        // (Inside a `wait(t, () -> {` whose closure has not closed by the call.)
+        const before = blk.text.slice(0, m.index);
+        let deferred = false;
+        for (const w of before.matchAll(/\bwait\s*\(\s*[^,()]+\s*,\s*(?:function\s*\(\s*\)|\(\s*\)\s*->)\s*\{/g)) {
+          const inner = before.slice(w.index + w[0].length);
+          if ((inner.match(/\{/g) ?? []).length >= (inner.match(/\}/g) ?? []).length) deferred = true;
+        }
+        if (id) out.resets.push({ on: blk.status, target: id, ...(deferred ? { deferred: true } : {}) });
       }
       if (/doAllSkills\s*\(\s*(\w+)\s*->\s*\{\s*if\s*\(\s*isMainWeaponSkill\s*\(\s*\1\s*\)\s*\)\s*\{?\s*resetCooldown\s*\(\s*\1\.kind\s*\)/.test(blk.text)) {
         out.resets.push({ on: blk.status, mainWeapon: true });

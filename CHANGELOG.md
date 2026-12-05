@@ -58,7 +58,34 @@ Every function the bench cites that either build changed is re-read, on
 the record. The whole test suite passes on 27121859 in one unbroken run,
 and that pass is on the record.
 
+A second hotfix, build 27147161 of 2026-12-04, is the build the bench now
+reads. It rewrites three scripts the fight plays (Heat Emission, the Flamie
+status and Nova of Absolution), shortens Frozen Orb's reach from 20 metres
+to 7, and in code guards a missing instigator or data row in three
+functions.
+Every function the bench cites that it changed is re-read, on the record.
+No fight has been logged on it yet.
+
 ### Changed
+
+- **Hotfix 27147161.** Nova of Absolution now resets Judgment inside a
+  `wait(0, ...)`, so the reset runs on the row's next update, after the
+  press that entered Ascendancy has spent its charge. Judgment's own
+  release now hands its charge back where on 27121859 it gave nothing. On
+  the suite's level-35 Priest (Flamie and Benediction, Ascendancy's root)
+  Nova of Absolution now gives 22 Judgments where it gave 17, and 206.2 dps
+  where it gave 199.6. Heat Emission now counts each wearer's Flamie with
+  `getStatusCount` and plays its Burst at that wearer. The fan reader reads
+  that form as the stack count it read before, so the line prices as it did.
+  The Flamie status now plays Heat Emission's Trigger from its own
+  `onSkillProc` at Hot, hot, hot! rank 3, on a wearer's final combo while
+  it wears a Flamie that is not the passive's permanent one. Those plays
+  are not priced, and the line's note says so with the test in front of
+  them. Beacon of Safety's status no longer persists after death, which
+  changes nothing in a fight the hero survives. The code guards
+  (`GameObject.receiveHit`, `GameObject.update`, `BaseSkill.onHit`) skip a
+  hit with no instigator or a skill with no data row; every hit the fight
+  prices has both.
 
 - **Live build 27117741, and its hotfix 27121859.** Thrill of the Hunter marks only a foe now (its
   script tests `!isAlly` first); the fight's target is a foe, so nothing
@@ -1192,6 +1219,53 @@ and that pass is on the record.
 
 ### Fixed
 
+- **What a boss lays on itself is read off its own rows.** Yetiri takes
+  300% more damage for 20 seconds after its charge breaks a cube
+  (`SpaBoss_Charge_Stunned`, DamageTakenModifier ARatio 3). A replay now
+  stands each status a foe laid on itself from its row up to its row off,
+  when the status's own row changes the foe's Armor, MagicArmor or
+  DamageTakenModifier. Every hit and tick in between is priced against it,
+  and the replay says which statuses stood and for how long. Emsay's
+  numbers on Yetiri inside its five stuns read 4.21 times those outside
+  them, and 91 s of the 367 s window held 58% of her damage. Her Yetiri
+  window read -42.9%; it now reads -0.9%. A status the foe laid on itself
+  does not count among the hero's own statuses on it. NOT CARRIED: a
+  script rider of such a status (Mokshi's Chrysalis zeroes damage over
+  time; it stood before her Mokshi windows, not in them).
+- **A replay that read the hero's status rows takes a missing row as a
+  roll that never came.** Hand of Frost and Pyroclasm's Proc go up on the
+  Mage only on the roll that hands their skill back, and the probe writes
+  every status that goes up on her. The replay rolled such a roll on its
+  own dice wherever the window had no row of its status. On her Yetiri
+  window, 59 Ice Lances and not one Hand of Frost row: the fight no longer
+  hands Ice Lance back there.
+- **A replayed cast the Mage moved out of ends where its own row ends it.**
+  A running skill stops when its owner asks to move, once it has run
+  0.1 s, if `hasMoveCancel` holds (`BaseSkill.shouldCancel`, from
+  `BaseSkill.update`). It holds while the cast step runs with
+  `CastEndCancelToleranceTime` or more left, for a skill that is not held
+  and whose cast step carries none of BlockMove, AllowMove and Hold.
+  Blazing Beam carries none of them. A cast cancelled this way writes its
+  own `skill_end` row; one a press interrupts writes none. A replayed press
+  now carries the first end row of its skill after it, and a cast a move
+  may cancel ends there, dealing what it reached. On Emsay's 33 boss
+  windows of build 27121859 the replay ends 162 casts this way, and the
+  replay line counts them. Blazing Beam's damage read +10.8% over the
+  rows; it reads +1.5%.
+- **A DirectStart loop ticks at its step's start.** `SkillStep.start` runs
+  a loop flagged DirectStart once as it starts, then 1.05 ticks in, then
+  every tick; a plain loop first ticks 0.95 of a tick in
+  (`SkillStep.shouldApplyOnStart`). Spark Beam's channel is DirectStart.
+- **The Spark Golem casts where its own rows end its casts.** A replay with
+  the golem's `skill_end` rows plays each of its 3,239 bolts and beams over
+  Emsay's 33 windows where its row ends it, instead of on the golem's own
+  cadence. Its bolts read +39.8% more hits than the rows name; they read
+  +24.4% (see Known issues).
+
+  Over the 33 windows, with the four entries above, the model reads +1.6%
+  dps where it read -0.8%, and its mean window error is 4.7%, down from
+  6.0%. 20 windows are within 5%, against 23 before; Known issues lists
+  the ones outside it.
 - **A cast that a recorded press cancels ends at that press, and deals what
   it reached.** The use of any skill but a base attack cancels a running cast
   once its cast step is 0.25 s in and until 0.25 s before its end, whatever
@@ -2135,6 +2209,15 @@ and that pass is on the record.
 
 ### Known issues
 
+- **Frozen Orb's shorter reach is not priced.** On build 27147161 the
+  orb's Ball strikes within 7 metres, not 20. The orb is set at the aim
+  position and drifts forward at 2 metres a second for 6 seconds, so it
+  leaves 7 metres of where it was set after 3.5 seconds. The fight does not
+  follow the drift: it counts every tick of the orb on the target, as it
+  did at 20 metres, where the whole 12-metre path stayed in reach. How many
+  ticks a boss now takes depends on where the orb is set and how large the
+  boss is, and no fight has been logged on this build yet. It is owed an
+  in-game measurement in `model/worklog.json`.
 - **How often a bouncing tornado passes its target is assumed.** The fight
   takes one pass for each chord: a diameter through the target, the
   caster at the ground's centre facing it. That is 0.75 passes a second,
@@ -2210,27 +2293,36 @@ and that pass is on the record.
   Divine Aura's aura is laid only when Ascendancy is added while it stands.
   Luminescent Cleave is named, not priced. Thousand Blades' free Knives
   Tempest pays its Combo Point and spends no charge. Each line says so.
-- **The golem's Spark Bolt lands 12 to 43% more often in a replay than in
-  the game**, after its pause. The rule behind the rest was not found. On
-  Emsay's 33 boss windows of build 27121859, now that its bolts are named,
-  the replay lands 40% more of them than her rows hold. Its beam lands 14%
-  more, and its Spark Burn 10% more.
-- **Blazing Beam lands 21% more ticks in a replay than in the game.** A
-  Beam also ends with no press when the Mage moves: its cast flags do not
-  let her move through it (`Skill.canMoveThroughCast`). 79 of Emsay's 380
-  Beams wrote their end early with no press made. The replay plays such a
-  Beam to its end.
-- **Spark damage reads 9 to 14% low a hit**: Spark Beam, the golem's bolt
-  and beam, and the Spark Burn. Pyroclasm, the conduit and Frozen Orb read
-  within 4.4% on the same windows. What is missing was not found.
-- **The Yeti pair reads apart from every other boss.** On Emsay's Yetiri
-  window, every line but Ice Lance and the base-attack chain reads 41 to
-  50% low a hit. On Yetiri and Yetina together, Ice Lance crits 18% of the
-  time, against 88% on her other 31 windows and the model's 85%. Neither
-  was traced.
-- **Six of Emsay's boss windows still read 10 to 21% high**: Munster
-  Chuck's fifth +21.0%, Bagon King +14.1%, Yetina +13.0%, Ratsar +10.9%,
-  Reblochonk's second +10.2% and Munster Chuck's first +10.0%. Not traced.
+- **The golem's casts land more numbers in a replay than the rows name.**
+  Played where its own rows end them, its bolts land 24% more hits than
+  the reader names on the boss over Emsay's 33 windows of build 27121859,
+  and its beam 8% more. A cast whose number no row names on the boss did
+  not always miss: playing only the casts with a named number on the boss
+  read every window 5 to 10% lower, so some of the golem's numbers are
+  named to the Mage's own lines. Which ones was not traced.
+- **Blazing Beam lands 11% more ticks in a replay than in the game**, now
+  that a Beam she moved out of ends at its own row. What ends the rest
+  early was not found.
+- **The Mage's lines read up to 11% apart a hit.** Over Emsay's 33
+  windows, with Yetiri's stun stood, the ordinary hit reads -3.5% on Spark
+  Beam, -6.4% on the golem's bolt, -6.1% on its beam and -7.6% on the
+  Spark Burn; +6.1% on Pyroclasm and +10.7% on the frost staff's combo
+  attack. The conduit, Frozen Orb and Ice Lance read within 2.5%. What is
+  missing was not found.
+- **Emsay's Ice Lance was below rank 3 on her two Yeti windows.** Ice Lance
+  crits for certain only at rank 3, on ten stacks spent or Hand of Frost.
+  On Yetina she pressed it 39 times with Hand of Frost up and it crit on
+  11 of its 61 hits; on Ratsar, a day later, on 92% of them. On Yetiri no
+  Hand of Frost went up at all in 59 presses, so Freezing Cold was below
+  rank 3 there too. The snapshot holds no weapon-skill rank, and the bench
+  prices rank 3: Ice Lance reads +48.6% on Yetiri and +53.3% on Yetina.
+- **Four of Emsay's 33 boss windows read more than 10% apart**: Munster
+  Chuck's fifth +15.0%, Bagon King +12.1%, Egglektra's seventh -12.3% and
+  fourteenth -11.5%. Reblochonk's second reads +8.8%, Ratsar +7.6%,
+  Munster Chuck's first +7.3% and Yetina +6.6%. Ratsar's Sparkling Shield
+  makes it Invulnerable for 11 s three times a window, yet the rows still
+  log her hits on it at full value, so the shield is not what lifts it.
+  Not traced.
 - **Ice Lance finds Hand of Frost on fewer casts than in the game**: on
   about half of a replay of Emsay's 2026-11-28 window, where the rows show
   46 casts of 70. Snow Dance's two recasts lay 86 of the window's 290

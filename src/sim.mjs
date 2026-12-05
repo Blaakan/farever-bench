@@ -661,6 +661,7 @@ export const FIGHT_STORES = {
   groundHosts: 'fixed', groundsUp: 'foe', throwsOut: 'foe', FIRST_TICK: 'fixed', boltSt: 'hero',
   landingTally: 'report', swapNext: 'hero', lastReadyAt: 'hero', rowStepAt: 'hero', foeNow: 'hero', foeBags: 'hero', awayBags: 'hero', FRESH_MARK: 'fixed', FRESH_POOL: 'fixed',
   fedStatuses: 'fixed', fedMu: 'fixed', scheduled: 'fixed', pressReads: 'fixed', pendingReset: 'hero', resetsRead: 'report', slackOn: 'fixed', rollsRead: 'report', fedRegs: 'fixed', fedRecasts: 'fixed', heldRecasts: 'fixed', statusFeedAt: 'hero', feedOffs: 'hero', fedShards: 'fixed', chargeExt: 'hero', feedLastUp: 'hero', FEED_LEAD: 'fixed', rowSpans: 'fixed', spanAt: 'hero',
+  foeWearAt: 'hero', rowsAnswer: 'fixed', golemRec: 'fixed',
   dotTicks: 'scratch', meanState: 'scratch',
   shardSt: { side: 'hero', line: ['fires', 'shards', 'damage', 'pillars', 'pillarDamage', 'capped', 'ss', 'ps'] },
   acSt: { side: 'hero', line: ['fires', 'laid', 'lost', 'crits', 'damage', 'ss'] },
@@ -719,6 +720,10 @@ function runFight(spec) {
     // The hero's own status rows a replay read ({ t, status, ev: 'on' | 'refresh' | 'off' }, in order):
     // `statusFeeds` in runOne.
     statusFeeds = [],
+    // The statuses the foe laid on itself that change what it takes, where a
+    // replay's rows stand them ({ from, to, d }, in order of `from`):
+    // `foeWears` in runOne.
+    foeWears = [],
     // The steps a replay's rows show played from a hook the fight never
     // raises, where they struck its foe ({ t, statuses }, in order): `rowSteps`
     // in runOne.
@@ -2916,6 +2921,8 @@ function runFight(spec) {
       let banked = 0;
       for (const [b, exp] of upFoe) {
         if (!(exp > at) || b.status === except.status) continue;
+        // (A status the foe laid on itself is not one of the hero's: `foeWears`.)
+        if (b.foeOwn) continue;
         if (b.bankFoe) banked += bkFoeShare(b, at); else foeIds.add(b.status ?? b);
       }
       for (const p of poolDots) if (p.owed > 0 && p.expires > at && wornByFoe(p)) foeIds.add(p.status);
@@ -3074,7 +3081,18 @@ function runFight(spec) {
     // after a Proc row since her previous cast, and the replay, rolling the
     // reset on its own dice, refused 311 of her Pyroclasm presses.
     const fedStatusOf = (mu) => mu.arms ?? (mu.kind === 'reset' && mu.instant?.status ? mu.instant.status : null);
-    const fedMu = new Set(cdMutations.filter((mu) => { const s = fedStatusOf(mu); return !!s && fedStatuses.has(s); }));
+    // ...and a window whose rows of the hero's statuses the replay read at
+    // all answers every such roll, a roll with no row of its status
+    // included: the probe writes every status that goes up on the hero
+    // (Hand of Frost and Pyroclasm's Proc are both laid on the owner, and
+    // read with `hasStatus(owner, ...)`), so a status with no row in the
+    // window never went up in it, and the roll that lays it never came up.
+    // MEASURED on Emsay's Yetiri window of build 27121859: 59 Ice Lances, 60
+    // of her hit rows, and not one Hand of Frost row (46 on her Yetina
+    // window an hour later, 25 on Ratsar's); her Ice Lance crit on 11 of the
+    // 60, where a fight that rolled Hand of Frost itself crit it on 85.6%.
+    const rowsAnswer = (statusFeeds ?? []).length > 0;
+    const fedMu = new Set(cdMutations.filter((mu) => { const s = fedStatusOf(mu); return !!s && (rowsAnswer || fedStatuses.has(s)); }));
     // A RESET ON A ROLL THE WINDOW'S OWN PRESSES SAY CAME. A replay plays the
     // presses the window made, and a press the game took before the skill's
     // own cooldown was back says a reset came - here, a roll's (no row of its
@@ -3590,21 +3608,23 @@ function runFight(spec) {
         if (++golSt.overCount >= g.overload.every) { golSt.overCount = 0; golSt.overUntil = e.t + g.overload.duration; }
       }
     };
-    const golemStart = (at) => {
+    // (A cooldown cast `k` started at `at`, and the attack: what golemStart
+    // plays, and a replayed golem's recorded casts below.)
+    const golemCast = (at, k) => {
       const g = golem;
-      const k = golSt.ready.findIndex((r) => r <= at);
-      if (k >= 0) {
-        const c = g.casts[k];
-        golSt.ready[k] = at + c.cooldown;
-        const L = golSt.lines.get(c.id);
-        L.casts++;
-        const out = golemPrice(golemProfs.casts[k], g.castAdd?.amount ?? 0);
-        const n = Math.max(1, Math.round(out.hits ?? 1));
-        const delay = c.prof.execOffset > 0 ? Math.min(c.prof.execOffset, c.castTime) : 0;
-        const step = n > 1 ? (c.castTime - delay) / n : 0;
-        for (let i = 0; i < n; i++) golSt.hits.push({ t: at + delay + i * step, line: L, out, share: 1 / n, attack: false });
-        return at + c.castTime + golemPause;
-      }
+      const c = g.casts[k];
+      golSt.ready[k] = at + c.cooldown;
+      const L = golSt.lines.get(c.id);
+      L.casts++;
+      const out = golemPrice(golemProfs.casts[k], g.castAdd?.amount ?? 0);
+      const n = Math.max(1, Math.round(out.hits ?? 1));
+      const delay = c.prof.execOffset > 0 ? Math.min(c.prof.execOffset, c.castTime) : 0;
+      const step = n > 1 ? (c.castTime - delay) / n : 0;
+      for (let i = 0; i < n; i++) golSt.hits.push({ t: at + delay + i * step, line: L, out, share: 1 / n, attack: false });
+      return at + c.castTime + golemPause;
+    };
+    const golemAttack = (at, hitAt = null) => {
+      const g = golem;
       // The attack: its use spends a charge and counts toward Cadence Surge.
       const stacks = g.feed && golSt.feedUntil > at ? golSt.feedStacks : 0;
       const castTime = Math.max(0, g.attack.castTime - (g.feed ? stacks * g.feed.per : 0));
@@ -3620,9 +3640,41 @@ function runFight(spec) {
         }
       }
       golSt.lines.get(g.attack.id).casts++;
-      golSt.hits.push({ t: at + castTime, line: golSt.lines.get(g.attack.id), attack: true, charged });
+      golSt.hits.push({ t: hitAt ?? at + castTime, line: golSt.lines.get(g.attack.id), attack: true, charged });
       return at + castTime + golemPause;
     };
+    const golemStart = (at) => {
+      const k = golSt.ready.findIndex((r) => r <= at);
+      return k >= 0 ? golemCast(at, k) : golemAttack(at);
+    };
+    // A REPLAYED GOLEM casts where its own rows say (`policy.golemCasts`,
+    // bin/bench.mjs: capture.mjs `summonCasts`, each skill_end row of its
+    // unit in the window, { t, id } on the fight's clock). Each cast ends at
+    // its row: the attack's hit lands there, a cooldown cast's ticks run up
+    // to it from its cast time before. What it hears of yours, its charges
+    // and stacks are the fight's, as above. A row of a skill it has no line
+    // for is passed over. MEASURED on Emsay's 33 boss windows of build
+    // 27121859: the rows hold 2,798 Spark Bolts and 441 Spark Beams of the
+    // golem's in 5,640 s, with 767 s in gaps of more than 2 s between two of
+    // its casts (it is summoned, it follows the boss); cast back to back,
+    // the fight landed 3,171 bolts where the rows name 2,268 hits.
+    const golemRec = golem && typeof policy?.golemCasts === 'function' ? policy.golemCasts() : null;
+    const golemRecIdx = (r) => (r.id === golem.attack.id ? -1 : golem.casts.findIndex((c) => c.id === r.id));
+    const golemRecKnown = (r) => r.id === golem.attack.id || golemRecIdx(r) >= 0;
+    const golemRecStart = (i) => {
+      while (i < golemRec.length && !golemRecKnown(golemRec[i])) i++;
+      golSt.rec = i;
+      if (i >= golemRec.length) return Infinity;
+      const r = golemRec[i], k = golemRecIdx(r);
+      return Math.max(0, r.t - (k < 0 ? golem.attack.castTime : golem.casts[k].castTime));
+    };
+    const golemReplay = (at) => {
+      const r = golemRec[golSt.rec], k = golemRecIdx(r);
+      if (k < 0) golemAttack(at, Math.max(at, r.t));
+      else golemCast(Math.max(0, r.t - golem.casts[k].castTime), k);
+      return golemRecStart(golSt.rec + 1);
+    };
+    if (golemRec) golSt.next = golemRecStart(0);
     const golemHit = (h) => {
       const g = golem;
       if (h.attack) {
@@ -3663,7 +3715,7 @@ function runFight(spec) {
         if (!(tn <= end)) break;
         if (tq === tn) { golemOwner(golSt.queue.shift()); continue; }
         if (th === tn) { golemHit(golSt.hits.shift()); continue; }
-        golSt.next = golemStart(golSt.next);
+        golSt.next = golemRec ? golemReplay(golSt.next) : golemStart(golSt.next);
       }
     };
     // What a golem line says it played.
@@ -3672,7 +3724,8 @@ function runFight(spec) {
       const nm = (id) => skillName(id);
       const parts = [];
       if (isAttack) {
-        parts.push(`your ${g.name}'s own ${L.name}, cast back to back for the whole fight whenever no cooldown cast of its is ready: `
+        parts.push((golemRec ? `your ${g.name}'s own ${L.name}, cast where the window's own rows end one of its casts (its skill_end rows): `
+          : `your ${g.name}'s own ${L.name}, cast back to back for the whole fight whenever no cooldown cast of its is ready: `)
           + `${L.casts} casts of ${g.attack.castTime}s`
           + (g.feed ? `, less ${g.feed.per}s a stack of ${nm(g.feed.status)} standing at the use (a combo finisher adds one, up to ${g.feed.cap}, for ${g.feed.duration}s)` : ''));
         if (g.castAdd) parts.push(`+${+(g.castAdd.amount * 100).toFixed(2)}% on each from ${nm(g.castAdd.from)}`);
@@ -3695,9 +3748,9 @@ function runFight(spec) {
         if (g.heal) parts.push(`${+(g.heal.share * 100).toFixed(2)}% of the golem's damage healed back (${nm(g.heal.from)})`);
       } else {
         const c = g.casts.find((x) => x.id === L.key);
-        parts.push(`your ${g.name}'s ${L.name} (${nm(L.from)}), cast the moment its cooldown is up and the golem's cast in hand ends: ${L.casts} casts`
+        parts.push(`your ${g.name}'s ${L.name} (${nm(L.from)}), ${golemRec ? "cast where the window's own rows end one of its casts (its skill_end rows)" : "cast the moment its cooldown is up and the golem's cast in hand ends"}: ${L.casts} casts`
           + (g.castAdd ? `, +${+(g.castAdd.amount * 100).toFixed(2)}% from ${nm(g.castAdd.from)}` : ''));
-        if (c?.nearer) {
+        if (c?.nearer && !golemRec) {
           parts.push(`its AI casts it from within ${c.range} m (aiProps.castMaxRange; the ${g.attack.name}'s is ${g.attack.range}), so the ${c.cooldown}s cadence ASSUMES the golem closes to ${c.range} m of the target, which its AI decides on the server`);
         }
       }
@@ -3708,7 +3761,7 @@ function runFight(spec) {
       const paused = g.recovery?.pause > 0
         ? `, and ${+g.recovery.pause.toFixed(3)}s after each cast before the next, the pause the 2026-11-27 rows show (MEASURED: 1,212 bolt-to-bolt intervals, the cast time plus 0.093s on average; no field authors it)`
         : '';
-      parts.push(g.recovery?.authored?.length
+      if (!golemRec) parts.push(g.recovery?.authored?.length
         ? `a recovery time is authored on ${g.recovery.authored.join(', ')} (Foe.getSkillRecoveryTime@20089) and the fight does not play it, so the cadence is the authored clock${paused}`
         : `no recovery time applies between its casts (Foe.getSkillRecoveryTime@20089: none authored on its skills or its unit, and 0 for a hero's summon), so the cadence is the authored clock${paused}`);
       return parts.join('; ');
@@ -3922,7 +3975,27 @@ function runFight(spec) {
       stackSync(ss, at);
     };
 
+    // A STATUS THE FOE WEARS OF ITS OWN (spec `foeWears`, a replay's: { from,
+    // to, d }, in order of `from`): a status the foe laid on itself, read off
+    // its own rows, that changes what the hero's hits take off it - Yetiri's
+    // Stunned (SpaBoss_Charge_Stunned: DamageTakenModifier ARatio 3, "Takes
+    // 300% more damage", 20 s after its charge breaks a cube). The fight
+    // stands it on the foe from its row's up to its row's down, among the
+    // statuses the hero put there (`upFoe`), so every hit and every tick in
+    // between is priced against it (damage.mjs `targetState`). MEASURED on
+    // Emsay's Yetiri window of build 27121859: her numbers on Yetiri inside
+    // its five stuns read x4.21 a hit (334 rows, 311 against 74) and x3.86 a
+    // critical one (122 rows) of those outside them; 91 s of the 367 s
+    // window held 58% of her damage.
+    let foeWearAt = 0;
+    const wearTo = (at) => {
+      while (foeWearAt < foeWears.length && foeWears[foeWearAt].from <= at + 1e-9) {
+        const w = foeWears[foeWearAt++];
+        if (w.to > at) { upFoe.set(w.d, w.to); stateDirty = true; }
+      }
+    };
     const refresh = (at) => {
+      if (foeWears.length) wearTo(at);
       for (const ss of selfStacks) stackSync(ss, at);
       for (const fr of foeRolls.values()) foeRollSync(fr, at);
       for (const [b, exp] of upSelf) if (exp <= at) { upSelf.delete(b); stateDirty = true; }
@@ -4828,6 +4901,8 @@ function runFight(spec) {
     const foeAt = [];
     const tickOutput = (d, st, at) => {
       if (!st.snap || st.fixedOut) return st.out;
+      // (A status the foe wears of its own that has gone up by this tick: `foeWears`.)
+      if (foeWears.length) wearTo(at);
       foeAt.length = 0;
       for (const [x, exp] of upFoe) if (exp > at) foeAt.push(x);
       const cc = ccOf ? ccAt(at) : null;
@@ -7383,6 +7458,29 @@ function runFight(spec) {
               || (sj.slack > 0 && sj.nextCharge - nx.t <= sj.slack + 1e-9)) { cancelAt = at; break; }
           }
         }
+        // A CAST THE HERO MOVED OUT OF (damage.mjs `moveCancelOf`: a cast
+        // step a move may cancel, from 0.1 s after the press to 0.25 s from
+        // the cast step's end). A cast stopped that way writes its own
+        // skill_end row, where a cast a press interrupts writes none, so a
+        // replayed press carries the recorded end of the cast it started
+        // (`policy.lastEndAt`, bin/bench.mjs). The cast lasts as long after
+        // the fight's press as it did after the recorded one (`policy.lastAt`),
+        // so a press the fight takes a little late keeps the cast it had.
+        // Where that comes inside the window and before any press cancels
+        // it, the cast ends there and deals what it reached (`cutProf`). A
+        // step on CastEnd is cut with it, as a press-cancel cuts it: none of
+        // the 33 windows below holds a rank-3 Blast to check that on.
+        // MEASURED on Emsay's 33 boss windows of build 27121859: 114 of her
+        // 380 Blazing Beams ended so, at a median 1.45 s, with 6.0 hit rows
+        // each where the 22 that ran their whole 3.25 s had 13.6. The replay
+        // played every one of them whole.
+        let movedAt = null;
+        const endAt = policy?.lastEndAt?.() ?? null, pressedAt = policy?.lastAt?.() ?? null;
+        if (endAt != null && pressedAt != null && !isInstant && a.prof.moveCancel && !(a.throwTime > 0)) {
+          const win = a.prof.moveCancel;
+          const at = endAt - pressedAt;
+          if (at >= win.from - 1e-9 && at <= win.to + 1e-9 && at < occupancy - 1e-9 && (cancelAt == null || at < cancelAt - 1e-9)) { cancelAt = at; movedAt = at; }
+        }
         const pProf = cancelAt != null ? cutProf(a.prof, cancelAt, execOffset) : a.prof;
         const instantAdd = instants.reduce((sum, mu) => sum + (mu.instant.rider?.amount ?? 0), 0);
         for (const mu of instants) if (mu.instant.consumed) mu.instantUntil = -Infinity;
@@ -8092,7 +8190,7 @@ function runFight(spec) {
         let end = t + occupancy;
         if (cancelAt != null) {
           end = t + cancelAt;
-          policy.cut?.('cancel', a.prof.id, cancelAt);
+          policy.cut?.(movedAt != null ? 'moved' : 'cancel', a.prof.id, cancelAt);
         } else if (policy?.peek && !(a.throwTime > 0)) {
           const nx = policy.peek();
           const j = nx && nx.t > t + 0.05 && nx.t < end - 1e-9 ? actives.findIndex((x) => x.prof.id === nx.id || x.via === nx.id) : -1;

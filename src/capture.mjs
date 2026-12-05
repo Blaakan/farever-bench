@@ -1612,6 +1612,12 @@ export async function aggregate(path, {
   // against that one, and left its hit out. Waiting: the presses, oldest first.
   const unnamed = [];
   const homeOf = new Map();
+  // WHERE A PRESS'S CAST ENDED ON ITS OWN ROW (`endTs`): the first skill_end
+  // row of the hero's that names the skill after her latest press of it. A
+  // cast a press interrupts writes none, so its end is the next press's.
+  // The row names her as its target and no source. (sim.mjs, A CAST THE
+  // HERO MOVED OUT OF; bin/bench.mjs reads the same rows for a plain replay.)
+  const lastPressOf = new Map();
   // ...and the presses made while nothing was being fought (`fought` null:
   // before the window's first instance, or after a session row), filed to
   // no instance unless one of their own hits files them (`unfiled`):
@@ -1699,6 +1705,11 @@ export async function aggregate(path, {
   const track = (r) => {
     if (r.ts !== momentTs) { settle(); momentTs = r.ts; }
     if (r.event === 'session') { fought = null; return; }
+    if (r.event === 'skill_end' && r.target === source && r.ts != null) {
+      const p = lastPressOf.get(r.skill);
+      if (p && p.endTs == null && r.ts >= p.ts) p.endTs = r.ts;
+      return;
+    }
     if (r.source !== source) return;
     if (r.event === 'press') {
       const m = /^T:(.+#\d+)$/.exec(r.target ?? '');
@@ -1706,6 +1717,7 @@ export async function aggregate(path, {
       if (r.ts != null && (since === null || r.ts >= since) && (until === null || r.ts <= until) && inWindows(r.ts)) {
         const p = { ts: r.ts, id: r.skill, ...(m ? { named: m[1] } : {}) };
         momentPresses.push(p);
+        lastPressOf.set(r.skill, p);
         if (!m) unnamed.push(p);
       }
     } else if (r.event === 'inflict' && archetype(r.target) === target && follow.isBaseAttack(r.skill)) {
@@ -1752,7 +1764,13 @@ export async function aggregate(path, {
     }
   };
 
+  // THE SUMMON'S OWN CASTS, by their skill_end rows in the window (`marks.unit`,
+  // skills.mjs `sparkGolemOf`): where a replay plays them (sim.mjs, A
+  // REPLAYED GOLEM).
+  const summonCasts = [];
   const receipt = await streamCapture(path, (r) => {
+    if (r.event === 'skill_end' && marks?.unit && r.ts != null && r.skill && archetype(r.target) === marks.unit
+      && (since === null || r.ts >= since) && (until === null || r.ts <= until) && inWindows(r.ts)) summonCasts.push({ ts: r.ts, id: r.skill });
     if (follow) track(r);
     if (event && r.event !== event) return;
     if (r.source === UNATTRIBUTED) { unattributed++; return; }
@@ -1832,6 +1850,9 @@ export async function aggregate(path, {
     // ...and the presses filed to none of them, made while nothing was being
     // fought (`unfiled` above), read the same way, in time order.
     unfiled: follow ? unfiled.map(filedAs).sort((a, b) => a.ts - b.ts) : [],
+    // ...and the summon's casts by their ends ({ ts, id }, in time order;
+    // empty without `marks.unit`).
+    summonCasts: summonCasts.sort((a, b) => a.ts - b.ts),
     // ...and the source's link hits on each instance, in time order
     // ({ instance: [ts] }; empty without `follow.isSwing`).
     swingHits: follow ? Object.fromEntries([...swingHits].map(([k, l]) => [k, l.sort((a, b) => a - b)])) : {},

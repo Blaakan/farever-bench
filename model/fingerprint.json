@@ -1,7 +1,7 @@
 {
- "at": "2026-12-03T18:22:25.395Z",
- "cdbSha": "d59eab725c42c94abbd302cfce25b453404528348060614541ceaa81985da416",
- "bootSha": "f197d9e1d203694a9cb5f5a2b5272982832608e77541807e6f8ae6396971a986",
+ "at": "2026-12-05T08:06:05.647Z",
+ "cdbSha": "fc2a9a7b428d81a26d70395348016e88a2bfe9086928e9c16d2ea146599c0aaf",
+ "bootSha": "f0979546a7b5ff2158805b70b00e674af10574c8abc8367d9710fde536085636",
  "hashVersion": 2,
  "sheets": {
   "skill": {
@@ -281,13 +281,13 @@
    "Scepter_Start_Skill2_Shield": "12bebe4041bb",
    "Scepter_Flamie_Combo": "d6ef533d5e96",
    "Scepter_Flamie_Combo_Status": "3d35d7881389",
-   "Scepter_Flamie_Skill1": "0b400a121176",
+   "Scepter_Flamie_Skill1": "fdab50777bad",
    "Scepter_Flamie_Skill1_Area": "c3a2ccf1f96e",
    "Scepter_Flamie_Skill1_Shield": "040aa31ce6d2",
    "Scepter_Flamie_S2": "952226f59ed6",
    "Scepter_Flamie_S2_R2": "a7c820dfe3a1",
    "Scepter_Flamie_P": "e6bfeb50bb67",
-   "Scepter_Flamie_Flamie": "2cf2f0d1f57f",
+   "Scepter_Flamie_Flamie": "49e1313c62af",
    "Scepter_Storm_Combo": "96f2dcbae7ad",
    "Scepter_Storm_Combo_Buff": "60028d7f0afe",
    "Scepter_Storm_Skill1": "f6b48de84706",
@@ -336,7 +336,7 @@
    "Crescent_Dance_Skill1_Recast2_Proc": "65d585419e51",
    "Crescent_Dance_Skill2": "4a33669ef3ad",
    "Crescent_Dance_Skill2_Buff": "a2cb5f574e27",
-   "Crescent_Dance_Skill2_Shield": "9aa37c6e5977",
+   "Crescent_Dance_Skill2_Shield": "041fd8dcfce5",
    "Crescent_Dance_Passive": "0f4866f47b02",
    "Crescent_Dance_Passive_Buff": "c77fea3411f9",
    "Crescent_Dance_Passive_Debuff": "1c1266f8cfd6",
@@ -438,7 +438,7 @@
    "Staff_Magefrost_Combo_Counter": "f0486b96bc44",
    "Staff_Magefrost_Combo_Pillar": "0d48e37f6eff",
    "Staff_Magefrost_Skill1": "8260bd23d1a6",
-   "Staff_Magefrost_Skill2": "384c54e23c0b",
+   "Staff_Magefrost_Skill2": "5a7c002881cf",
    "Staff_Magefrost_Skill2_Debuff": "4d044dda8ea0",
    "Staff_Magefrost_Passive": "9bbb4fb506c1",
    "Staff_Magefrost_Passive_Stack": "5e2d0ca3c28f",
@@ -801,7 +801,7 @@
    "Priest_Talent_InquisitorsHaste": "b03fc12e12b0",
    "Priest_Talent_SkillfulPrayer": "3af9d28c6d83",
    "Priest_Talent_SkillfulPrayer_Buff": "b78ef527e360",
-   "Priest_Talent_NovaOfAbsolution": "684bdde42e64",
+   "Priest_Talent_NovaOfAbsolution": "d2d2ee43df0f",
    "Priest_Talent_LuonHand": "d69ebcf74c96",
    "Priest_Talent_LuonHand_Shield": "e98b74584868",
    "Priest_Talent_ShatteredSmite": "dc8cec159491",
@@ -909,7 +909,7 @@
    "Mage_Talent_RedirectionCore_Shield": "a07d7be2dd08",
    "Mage_Talent_CatalystRecovery": "333193d82db4",
    "Mage_Talent_BeaconOfSafety": "400a92ce8942",
-   "Mage_Talent_BeaconOfSafety_Status": "fcc4ae7034c2",
+   "Mage_Talent_BeaconOfSafety_Status": "d288f54102a6",
    "FighterManFish_Auto": "bf21c830beec",
    "FighterManfish_Skill1": "7f34ddd2f960",
    "SpearManfish_Auto": "c0bf5bf26334",
@@ -1138,7 +1138,7 @@
    "Volture_Elite_Attack": "f101a6d2373d",
    "Volture_Skill": "0e3d6f928333",
    "Worm_Auto": "ad645119cfef",
-   "Worm_Skill": "05bf2b4fadc7",
+   "Worm_Skill": "71b9d0469fc9",
    "ManfishBoss_Auto": "e0ee2da08bcf",
    "ManfishBoss_Aoe": "472b9b838884",
    "ManfishBoss_WaterVolley": "fb80a7013d78",
@@ -1206,7 +1206,7 @@
    "Cleodora_RoyalSmash": "e1d3c26c741b",
    "Cleodora_RoyalSmashArea": "ff64130a7ab6",
    "Cleodora_SparkAfllux_Start": "6e90f8bfd77d",
-   "Cleodora_SparkAfllux_End": "ba09b136a71c",
+   "Cleodora_SparkAfllux_End": "9758e400a887",
    "CleodoraEgg_Cast": "94dbb6dfb995",
    "CleodoraChamp_Spawn": "d238c6710591",
    "CleodoraChamp_Tornado": "adc4c8897bba",
@@ -2886,7 +2886,7 @@
    "Pike": "8f39d0aa830c",
    "Fat": "7c0bd9d2c4e9",
    "Cheese_Z2": "6964d7b4958a",
-   "Cheese_Z4": "87378a15e7c4",
+   "Cheese_Z4": "f8de705834a7",
    "CrabEgg": "e45154ad3024",
    "Wheat": "f9f2d87a0da2",
    "Pumpkin": "ec05823f1cba",
@@ -4246,13 +4246,14 @@
    "BaseNPC_01": "bf4b31c30c28",
    "BaseNPC": "9429f99c910f",
    "WanderingMerchant": "36835ba77569",
-   "HildaLambert": "7f5c672c0082",
+   "HildaLambert": "1d44cbe5013d",
    "StableMaster": "5c264f987d55",
    "ProfessionTrainer": "df1f6652cf9c",
    "DemonHunterRumi": "6b13f796edb3",
    "DemonHunterZoey": "1751a5d8a76a",
    "DemonHunterMira": "37b709c379b5",
-   "MedalogGloryTrader": "79214e4f4f33",
+   "MedalogGloryTrader": "4781ecd36449",
+   "ActuAlli": "2c624f0f7815",
    "Abigail": "4bc9444d0566",
    "HunterShepherd": "75f72d69adfc",
    "YellowRabbits": "5be35f33bbe7",
@@ -5248,7 +5249,7 @@
    "FormulaFeetCritical_Z4": "59b2ebf59a59",
    "FormulaFeetFervor_Z4": "58ef70d8019d",
    "FormulaFeetMagicPen_Z4": "f5b20a88ac3a",
-   "FormulaHandsVitality_Z4": "51972b39fc6a",
+   "FormulaHandsVitality_Z4": "a41e3d5f2aba",
    "FormulaHandsDexterity_Z4": "589ba4422ee0",
    "FormulaHandsFaith_Z4": "477c1a31bf78",
    "FormulaHandsIntelligence_Z4": "6d1490bc02a9",
@@ -6442,7 +6443,7 @@
    "Scepter_Start_Skill2_Shield": "c7f9bc3b8337",
    "Scepter_Flamie_Combo": "5fa4c22b8198",
    "Scepter_Flamie_Combo_Status": "9ece49ed4423",
-   "Scepter_Flamie_Skill1": "f2487ead9c32",
+   "Scepter_Flamie_Skill1": "3bb30d63dd3f",
    "Scepter_Flamie_Skill1_Area": "ec73c92de007",
    "Scepter_Flamie_Skill1_Shield": "75f68d16f3cc",
    "Scepter_Flamie_S2": "4369cb5338af",
@@ -6599,7 +6600,7 @@
    "Staff_Magefrost_Combo_Counter": "2f2f301d5c7d",
    "Staff_Magefrost_Combo_Pillar": "2a841c08468c",
    "Staff_Magefrost_Skill1": "8776a17d2835",
-   "Staff_Magefrost_Skill2": "fc7793e54378",
+   "Staff_Magefrost_Skill2": "317def1e9bc4",
    "Staff_Magefrost_Skill2_Debuff": "c4bd26339d53",
    "Staff_Magefrost_Passive": "23c8ed026fa2",
    "Staff_Magefrost_Passive_Stack": "d36f8967028b",
@@ -7070,7 +7071,7 @@
    "Mage_Talent_RedirectionCore_Shield": "8e2b69c1753e",
    "Mage_Talent_CatalystRecovery": "d5398daa4e09",
    "Mage_Talent_BeaconOfSafety": "b487cc601c5b",
-   "Mage_Talent_BeaconOfSafety_Status": "f739b15847af",
+   "Mage_Talent_BeaconOfSafety_Status": "f3dc42dc4f49",
    "FighterManFish_Auto": "d76ff4e6362e",
    "FighterManfish_Skill1": "7e898b3a3058",
    "SpearManfish_Auto": "8789016de502",
@@ -7299,7 +7300,7 @@
    "Volture_Elite_Attack": "984ee403c9f1",
    "Volture_Skill": "5a3fa7f98ea3",
    "Worm_Auto": "524b2e68ee3f",
-   "Worm_Skill": "626fe63b20bf",
+   "Worm_Skill": "47014e967418",
    "ManfishBoss_Auto": "6a7b4f42dc66",
    "ManfishBoss_Aoe": "f5761e7933cc",
    "ManfishBoss_WaterVolley": "5a86f9a68957",
@@ -9047,7 +9048,7 @@
    "Pike": "32827191a743",
    "Fat": "de61e5108b8c",
    "Cheese_Z2": "99a718ddd384",
-   "Cheese_Z4": "3a46158b6f2f",
+   "Cheese_Z4": "4b3debdd1d86",
    "CrabEgg": "8d8a380db495",
    "Wheat": "d8a1a76f0ee8",
    "Pumpkin": "afff5604b7aa",
@@ -10414,6 +10415,7 @@
    "DemonHunterZoey": "0853d676d739",
    "DemonHunterMira": "2119729ce943",
    "MedalogGloryTrader": "19320ee61768",
+   "ActuAlli": "581fa1ce6cfc",
    "Abigail": "6917dc36cab5",
    "HunterShepherd": "966b9c743ad5",
    "YellowRabbits": "0afed634dcfc",
@@ -11409,7 +11411,7 @@
    "FormulaFeetCritical_Z4": "59b2ebf59a59",
    "FormulaFeetFervor_Z4": "58ef70d8019d",
    "FormulaFeetMagicPen_Z4": "f5b20a88ac3a",
-   "FormulaHandsVitality_Z4": "51972b39fc6a",
+   "FormulaHandsVitality_Z4": "a41e3d5f2aba",
    "FormulaHandsDexterity_Z4": "589ba4422ee0",
    "FormulaHandsFaith_Z4": "477c1a31bf78",
    "FormulaHandsIntelligence_Z4": "6d1490bc02a9",
@@ -13661,7 +13663,7 @@
    "Pike": "32827191a743",
    "Fat": "de61e5108b8c",
    "Cheese_Z2": "99a718ddd384",
-   "Cheese_Z4": "3a46158b6f2f",
+   "Cheese_Z4": "4b3debdd1d86",
    "CrabEgg": "8d8a380db495",
    "Wheat": "d8a1a76f0ee8",
    "Pumpkin": "afff5604b7aa",
@@ -15010,10 +15012,10 @@
   "Scepter_Start_Skill1": "32978cc444da",
   "Scepter_Start_Skill2": "6eac2cad7c19",
   "Scepter_Flamie_Combo": "10125ee1d725",
-  "Scepter_Flamie_Skill1": "e7d962874cc2",
+  "Scepter_Flamie_Skill1": "eb58e3b1a912",
   "Scepter_Flamie_S2": "687779c3453e",
   "Scepter_Flamie_P": "9b4e8dc9ac9e",
-  "Scepter_Flamie_Flamie": "638867251645",
+  "Scepter_Flamie_Flamie": "27928b1c553a",
   "Scepter_Storm_Skill1": "4e9e7f857dd0",
   "Scepter_Storm_Skill2": "0bd48842ae9d",
   "Scepter_Storm_Skill2_Debuff": "ce125d503c2a",
@@ -15304,7 +15306,7 @@
   "Priest_Talent_InquisitorsHaste": "40241ec519ef",
   "Priest_Talent_SkillfulPrayer": "4f2eef0d7229",
   "Priest_Talent_SkillfulPrayer_Buff": "2823cd9594d5",
-  "Priest_Talent_NovaOfAbsolution": "6709abd69e37",
+  "Priest_Talent_NovaOfAbsolution": "6f7bdc4cf82a",
   "Priest_Talent_LuonHand": "4dc10cb04bc0",
   "Priest_Talent_ShatteredSmite": "ed3944efec1d",
   "Priest_Talent_UnstoppableZealot": "eefea1b3efd0",
@@ -15373,7 +15375,7 @@
   "Mage_Talent_RedirectionCore_Status": "e98a2f70a997",
   "Mage_Talent_CatalystRecovery": "6539252a3c10",
   "Mage_Talent_BeaconOfSafety": "aeb6a6732e92",
-  "Mage_Talent_BeaconOfSafety_Status": "56341798f344",
+  "Mage_Talent_BeaconOfSafety_Status": "754bfd8ef507",
   "TankManfish_Block": "89a3be1b67fa",
   "KoboldOverseer_MadRun": "55ab5c5b5b59",
   "Demon_Claws_Shield_Shield": "007df65f9370",
@@ -15449,7 +15451,7 @@
   "Cleodora_ChampionSummon": "eccba1fe7051",
   "Cleodora_SparkRay": "36f5f4aba524",
   "Cleodora_SparkAfllux_Start": "ea7b3f534c0b",
-  "Cleodora_SparkAfllux_End": "7ef78bfef1f5",
+  "Cleodora_SparkAfllux_End": "3815cca1a53d",
   "CleodoraEgg_Cast": "367bb9e6e0bf",
   "CleodoraChamp_TornadoArea": "5207b17e4596",
   "Cleodora_Summon_Barrage": "8a19a6d070f6",
@@ -16201,7 +16203,8 @@
    "onProc"
   ],
   "Scepter_Flamie_Skill1": [
-   "onProc"
+   "onProc",
+   "onStep"
   ],
   "Scepter_Flamie_S2": [
    "onRegUpdate"
@@ -18868,7 +18871,7 @@
   "notify": "da9cb2b890cb",
   "reason": "2a902170c67b",
   "anim": "f76e134ee69e",
-  "unitGroup": "09fe0b008fd7",
+  "unitGroup": "e6ea1a164472",
   "unitType": "5cb3f7b539f6",
   "job": "d7e059bbc65c",
   "gatherable": "74f50177574f",
@@ -18881,12 +18884,12 @@
   "model": "a48a006fad28",
   "bodyPart": "63a1ce073333",
   "gradient": "438a0516dfb4",
-  "fxSet": "209025fb65f8",
-  "zone": "52c84bac39b5",
+  "fxSet": "4450a334e70f",
+  "zone": "accf488a60d5",
   "sound": "79f2a9d7557b",
   "kit": "95aee28ecd35",
-  "biome": "5a0cc014f991",
-  "ambient": "09eb68388f4e",
+  "biome": "5ae4e29879f4",
+  "ambient": "de81b3662b35",
   "day": "90c2a69d6e64",
   "propsCategories": "519bffa06e97",
   "editorCommand": "fa461f8bcfd9",
@@ -20250,7 +20253,7 @@
     "gatherable": "6:gatherable",
     "objective": "17",
     "track": "17",
-    "flags": "10:DieOnInteract,PlayerContext,NoTooltip,Volatile,NoCollision,InteractOnlyIfActivable",
+    "flags": "10:DieOnInteract,PlayerContext,NoTooltip,Volatile,NoCollision,InteractOnlyIfActivable,LockZoneBaked",
     "dispenser": "17",
     "interactible": "17",
     "destructible": "17",
@@ -27940,8 +27943,7 @@
    "element:MountRush_Checkpoint releaseStatus": "Development",
    "element:MountRush_Start releaseStatus": "Development",
    "element:PTR_Chest_LEVELUP releaseStatus": "Beta",
-   "element:PTR_Chest_LEVELUP_1 releaseStatus": "Beta",
-   "element:W1_Siagarta_Obelisk_5 releaseStatus": "Development"
+   "element:PTR_Chest_LEVELUP_1 releaseStatus": "Beta"
   },
   "shops": {
    "element:DemonHuntMira_NPC_Azuram": "7:894ecf67c696",
@@ -27984,14 +27986,14 @@
    "element:Riftstalker_Intendant": "9:822d2ba59dea",
    "element:Riftstalker_Mira": "7:4bcbc40a5ce2",
    "element:Riftstalker_Zoey": "33:4a2fd95152ac",
-   "element:WanderingMerchant_NPC_1": "16:0af70567abad",
+   "element:WanderingMerchant_NPC_1": "16:725acc6e63aa",
    "element:WanderingMerchant_NPC_Meridion": "1:490a88234978",
    "element:WanderingMerchant_NPC_Primevalley_1": "4:77dfb6224672",
    "element:WanderingMerchant_Npc_Azuram": "16:0186390a4f89",
    "element:WanderingMerchant_Npc_Crimson": "16:2bf31b52ff6b"
   },
   "levels": {
-   "(templates)": "142:a38cedba499a",
+   "(templates)": "144:bf467fffa663",
    "Level/Extra/MenuScene.dat": "1:9f3afa52761f",
    "Level/POI/Event/Arena_PVP.dat": "7:27e3723e87f5",
    "Level/POI/Event/Snow_Battleground.dat": "8:c7460980df7f",
@@ -28019,7 +28021,7 @@
    "Level/POI/Z4Levels/Z4_POI_Dungeon_RailsCrystalCave.dat": "20:b32595055cb3",
    "Level/POI/Z4Levels/Z4_POI_Dungon_PilgrimAirship.dat": "2:a5aaef06606d",
    "Level/POI/Z4Levels/Z4_POI_Dungon_SvarowlNest.dat": "23:bca9d3e79176",
-   "Level/World/W1_Siagarta.dat": "1750:86e8dcadb80f"
+   "Level/World/W1_Siagarta.dat": "1751:d2068b9887eb"
   },
   "names": {
    "activity:Bee_Hive": "Trunk of the Hivetree",
@@ -29517,21 +29519,21 @@
     "UpgradeEpic_2": "09f8c5433a0a|DemonicSoul"
    },
    "element:WanderingMerchant_NPC_1": {
-    "Book_Start": "57661ff0872f^|Gold",
-    "Bow_Craft": "ba61b5001bc2^|Gold",
-    "Daggers_Start": "57661ff0872f^|Gold",
-    "GA_Craft": "ba61b5001bc2^|Gold",
+    "Book_Start": "992f8be608a0^|Gold",
+    "Bow_Craft": "07cd821b6f82^|Gold",
+    "Daggers_Start": "992f8be608a0^|Gold",
+    "GA_Craft": "07cd821b6f82^|Gold",
     "Net_Basic": "f61441d06383|Gold",
     "Paper_Z1": "4d43f47e379d|Gold",
-    "Scepter_Start": "57661ff0872f^|Gold",
-    "Shield_Craft": "ba61b5001bc2^|Gold",
-    "Shield_Start": "57661ff0872f^|Gold",
+    "Scepter_Start": "992f8be608a0^|Gold",
+    "Shield_Craft": "07cd821b6f82^|Gold",
+    "Shield_Start": "992f8be608a0^|Gold",
     "SilverTray": "30ffee39f833|Gold",
     "SimpleCauldron": "30ffee39f833|Gold",
     "SmallPouch": "08bc8e8d0299|Gold",
-    "Staff_Craft": "ba61b5001bc2^|Gold",
-    "Sword_Craft": "ba61b5001bc2^|Gold",
-    "Sword_Start": "57661ff0872f^|Gold",
+    "Staff_Craft": "07cd821b6f82^|Gold",
+    "Sword_Craft": "07cd821b6f82^|Gold",
+    "Sword_Start": "992f8be608a0^|Gold",
     "Vial": "0781ac5ef783|Gold"
    },
    "element:WanderingMerchant_NPC_Meridion": {
@@ -29712,7 +29714,7 @@
  },
  "citations": {
   "SkillScript.chainStep@39038": {
-   "findex": 39133,
+   "findex": 39136,
    "qualified": "script.SkillScript.chainStep",
    "ops": 179,
    "shape": "ee6a27e5252c",
@@ -29742,7 +29744,7 @@
    "trailing": []
   },
   "st.item.Gear.getSkills@9762": {
-   "findex": 47032,
+   "findex": 47037,
    "qualified": "st.item.Gear.getSkills",
    "ops": 135,
    "shape": "599f60dc11b5",
@@ -29753,7 +29755,7 @@
    ]
   },
   "st.item.Weapon.canGiveSlotSkills@9839": {
-   "findex": 47170,
+   "findex": 47175,
    "qualified": "st.item.Weapon.canGiveSlotSkills",
    "ops": 10,
    "shape": "391e89ccccb7",
@@ -29762,7 +29764,7 @@
    "trailing": []
   },
   "st.item.Gear.canGiveSlotSkills@9774": {
-   "findex": 47047,
+   "findex": 47052,
    "qualified": "st.item.Gear.canGiveSlotSkills",
    "ops": 2,
    "shape": "9209c0ee0989",
@@ -29771,7 +29773,7 @@
    "trailing": []
   },
   "ent.Element.getBuyTransaction@7643": {
-   "findex": 19762,
+   "findex": 19764,
    "qualified": "ent.Element.getBuyTransaction",
    "ops": 140,
    "shape": "621a410ff05e",
@@ -29782,7 +29784,7 @@
    ]
   },
   "st.Activity.getLevel@10293": {
-   "findex": 44583,
+   "findex": 44588,
    "qualified": "st.Activity.getLevel",
    "ops": 59,
    "shape": "73e7c56db6ed",
@@ -29793,7 +29795,7 @@
    ]
   },
   "GainItem.getSourceItemLevel@32110": {
-   "findex": 48259,
+   "findex": 48264,
    "qualified": "st.skill.GainItem.getSourceItemLevel",
    "ops": 41,
    "shape": "f5d37a377717",
@@ -29802,7 +29804,7 @@
    "trailing": []
   },
   "Gear.updateInf@9757": {
-   "findex": 47025,
+   "findex": 47030,
    "qualified": "st.item.Gear.updateInf",
    "ops": 14,
    "shape": "807fd46b0865",
@@ -29820,7 +29822,7 @@
    "trailing": []
   },
   "ent.Hero.generateWorldLootItem@7947": {
-   "findex": 13536,
+   "findex": 13538,
    "qualified": "ent.Hero.generateWorldLootItem",
    "ops": 3,
    "shape": "6c3a78eb6755",
@@ -29856,7 +29858,7 @@
    "trailing": []
   },
   "st.$Item.create@8806": {
-   "findex": 45137,
+   "findex": 45142,
    "qualified": "st.$Item.create",
    "ops": 125,
    "shape": "47e3aaa592da",
@@ -29867,7 +29869,7 @@
    ]
   },
   "st.item.$Gear.__constructor__@9828": {
-   "findex": 47024,
+   "findex": 47029,
    "qualified": "st.item.$Gear.__constructor__",
    "ops": 11,
    "shape": "9657a716a93d",
@@ -29876,7 +29878,7 @@
    "trailing": []
   },
   "Gear.getILevel@9760": {
-   "findex": 47030,
+   "findex": 47035,
    "qualified": "st.item.Gear.getILevel",
    "ops": 57,
    "shape": "9b14fbef8330",
@@ -29896,7 +29898,7 @@
    ]
   },
   "ent.Hero.makeLootItem@7953": {
-   "findex": 13543,
+   "findex": 13545,
    "qualified": "ent.Hero.makeLootItem",
    "ops": 575,
    "shape": "4579e3ef8082",
@@ -29908,7 +29910,7 @@
    ]
   },
   "st.Player.dropLoot@8181": {
-   "findex": 45923,
+   "findex": 45928,
    "qualified": "st.Player.dropLoot",
    "ops": 3,
    "shape": "db14b05c82a4",
@@ -29923,7 +29925,7 @@
    }
   },
   "st.item.Weapon.set_rarity@9846": {
-   "findex": 47177,
+   "findex": 47182,
    "qualified": "st.item.Weapon.set_rarity",
    "ops": 6,
    "shape": "ea663cee4a57",
@@ -29932,7 +29934,7 @@
    "trailing": []
   },
   "st.skill.GainItem.onStartStep@32109": {
-   "findex": 48258,
+   "findex": 48263,
    "qualified": "st.skill.GainItem.onStartStep",
    "ops": 175,
    "shape": "3984efa976b8",
@@ -29945,7 +29947,7 @@
    ]
   },
   "makeLootItem@7953": {
-   "findex": 13543,
+   "findex": 13545,
    "qualified": "ent.Hero.makeLootItem",
    "ops": 575,
    "shape": "4579e3ef8082",
@@ -29957,7 +29959,7 @@
    ]
   },
   "st.Player.rollLuck@8178": {
-   "findex": 45919,
+   "findex": 45924,
    "qualified": "st.Player.rollLuck",
    "ops": 106,
    "shape": "b1b0f2a758f3",
@@ -29995,7 +29997,7 @@
    "trailing": []
   },
   "ent.Hero.refreshInfusions@7739": {
-   "findex": 13301,
+   "findex": 13303,
    "qualified": "ent.Hero.refreshInfusions",
    "ops": 54,
    "shape": "9cf5635eff80",
@@ -30004,7 +30006,7 @@
    "trailing": []
   },
   "st.item.Gear.getInfusionBonusAffix@9767": {
-   "findex": 47039,
+   "findex": 47044,
    "qualified": "st.item.Gear.getInfusionBonusAffix",
    "ops": 59,
    "shape": "ecb6265e5cd7",
@@ -30015,7 +30017,7 @@
    ]
   },
   "st.item.Gear.isInfusionBonusActive@9766": {
-   "findex": 47038,
+   "findex": 47043,
    "qualified": "st.item.Gear.isInfusionBonusActive",
    "ops": 24,
    "shape": "6f356a43291d",
@@ -30063,7 +30065,7 @@
    ]
   },
   "isInfusionBonusActive@9766": {
-   "findex": 47038,
+   "findex": 47043,
    "qualified": "st.item.Gear.isInfusionBonusActive",
    "ops": 24,
    "shape": "6f356a43291d",
@@ -30107,7 +30109,7 @@
    ]
   },
   "Gear.getAffixes@9768": {
-   "findex": 47040,
+   "findex": 47045,
    "qualified": "st.item.Gear.getAffixes",
    "ops": 22,
    "shape": "4703006cd5ea",
@@ -30279,7 +30281,7 @@
    ]
   },
   "shiro.loc.$Declensions.getDeclension@21860": {
-   "findex": 13702,
+   "findex": 13704,
    "qualified": "shiro.loc.$Declensions.getDeclension",
    "ops": 26,
    "shape": "42d05437b5a8",
@@ -30308,7 +30310,7 @@
    "trailing": []
   },
   "ent.Hero.flattenAtbScaling@13373": {
-   "findex": 13402,
+   "findex": 13404,
    "qualified": "ent.Hero.flattenAtbScaling",
    "ops": 2,
    "shape": "5dc60d0fdfe5",
@@ -30317,7 +30319,7 @@
    "trailing": []
   },
   "ent.GameObject.flattenAtbScaling@12557": {
-   "findex": 12581,
+   "findex": 12583,
    "qualified": "ent.GameObject.flattenAtbScaling",
    "ops": 2,
    "shape": "62753e91e345",
@@ -30353,7 +30355,7 @@
    "trailing": []
   },
   "ent.Unit.computeDamage@4920": {
-   "findex": 12972,
+   "findex": 12974,
    "qualified": "ent.Unit.computeDamage",
    "ops": 161,
    "shape": "bb6261909e5d",
@@ -30364,7 +30366,7 @@
    ]
   },
   "ent.GameObject.getDamageRatio@4577": {
-   "findex": 12583,
+   "findex": 12585,
    "qualified": "ent.GameObject.getDamageRatio",
    "ops": 12,
    "shape": "a20253c62c0e",
@@ -30386,7 +30388,7 @@
    ]
   },
   "ent.Unit.applyDamage@4914": {
-   "findex": 12963,
+   "findex": 12965,
    "qualified": "ent.Unit.applyDamage",
    "ops": 3,
    "shape": "5231cef6faab",
@@ -30401,7 +30403,7 @@
    }
   },
   "ent.Unit.receiveDamage@4913": {
-   "findex": 12962,
+   "findex": 12964,
    "qualified": "ent.Unit.receiveDamage",
    "ops": 3,
    "shape": "8c12a7935fec",
@@ -30416,7 +30418,7 @@
    }
   },
   "ent.Unit.applyEffect@4912": {
-   "findex": 12961,
+   "findex": 12963,
    "qualified": "ent.Unit.applyEffect",
    "ops": 3,
    "shape": "85e99305c925",
@@ -30449,7 +30451,7 @@
    "trailing": []
   },
   "GameObject.isUnderAnyCC@4635": {
-   "findex": 12650,
+   "findex": 12652,
    "qualified": "ent.GameObject.isUnderAnyCC",
    "ops": 39,
    "shape": "51add5247b41",
@@ -30458,7 +30460,7 @@
    "trailing": []
   },
   "AreaStep.areaHit@6077": {
-   "findex": 48732,
+   "findex": 48737,
    "qualified": "st.skill.AreaStep.areaHit",
    "ops": 570,
    "shape": "228bd5dc2650",
@@ -30470,7 +30472,7 @@
    ]
   },
   "st.skill.AreaStep.areaHit@48586": {
-   "findex": 48732,
+   "findex": 48737,
    "qualified": "st.skill.AreaStep.areaHit",
    "ops": 570,
    "shape": "228bd5dc2650",
@@ -30482,7 +30484,7 @@
    ]
   },
   "st.skill.AreaStep.areaHit@48642": {
-   "findex": 48732,
+   "findex": 48737,
    "qualified": "st.skill.AreaStep.areaHit",
    "ops": 570,
    "shape": "228bd5dc2650",
@@ -30494,7 +30496,7 @@
    ]
   },
   "isAreaStep@6066": {
-   "findex": 48606,
+   "findex": 48611,
    "qualified": "st.skill.$SkillStep.isAreaStep",
    "ops": 9,
    "shape": "4517acb756b8",
@@ -30503,7 +30505,7 @@
    "trailing": []
   },
   "AreaStep.canHitTarget@6074": {
-   "findex": 48728,
+   "findex": 48733,
    "qualified": "st.skill.AreaStep.canHitTarget",
    "ops": 67,
    "shape": "74b7d9cedd43",
@@ -30521,7 +30523,7 @@
    "trailing": []
   },
   "st.skill.Skill.canInterruptOnUse@9638": {
-   "findex": 16816,
+   "findex": 16818,
    "qualified": "st.skill.Skill.canInterruptOnUse",
    "ops": 83,
    "shape": "d8844d59e64b",
@@ -30530,7 +30532,7 @@
    "trailing": []
   },
   "canCastCancel@9574": {
-   "findex": 16750,
+   "findex": 16752,
    "qualified": "st.skill.Skill.canCastCancel",
    "ops": 22,
    "shape": "19db0ea3a628",
@@ -30539,7 +30541,7 @@
    "trailing": []
   },
   "requestInterrupt@9637": {
-   "findex": 16815,
+   "findex": 16817,
    "qualified": "st.skill.Skill.requestInterrupt",
    "ops": 13,
    "shape": "670e050d1803",
@@ -30557,7 +30559,7 @@
    "trailing": []
   },
   "get_isAttack@5192": {
-   "findex": 48294,
+   "findex": 48299,
    "qualified": "st.skill.BaseSkillAccess.get_isAttack",
    "ops": 12,
    "shape": "17c827466119",
@@ -30575,7 +30577,7 @@
    "trailing": []
   },
   "get_isFinalCombo@5191": {
-   "findex": 48293,
+   "findex": 48298,
    "qualified": "st.skill.BaseSkillAccess.get_isFinalCombo",
    "ops": 4,
    "shape": "2dbc71d9cba1",
@@ -30593,7 +30595,7 @@
    "trailing": []
   },
   "SkillStep.isBaseAttack@6027": {
-   "findex": 48678,
+   "findex": 48683,
    "qualified": "st.skill.SkillStep.isBaseAttack",
    "ops": 18,
    "shape": "24041572987b",
@@ -30604,9 +30606,9 @@
   "BaseSkill.onHit@6233": {
    "findex": 12167,
    "qualified": "st.skill.BaseSkill.onHit",
-   "ops": 127,
-   "shape": "c075edb3b334",
-   "shape2": "bf01bb5c0b17",
+   "ops": 128,
+   "shape": "2d8211249b3b",
+   "shape2": "be822e2f74b3",
    "listing": 4,
    "trailing": [
     "onSkillScripts: 1 null last",
@@ -30623,7 +30625,7 @@
    "trailing": []
   },
   "criticalRoll@6320": {
-   "findex": 48340,
+   "findex": 48345,
    "qualified": "st.skill.HitData.criticalRoll",
    "ops": 15,
    "shape": "7d23ae38c6f8",
@@ -30632,7 +30634,7 @@
    "trailing": []
   },
   "Infusion_Crimson_Support.onInflictDamageEval@45102": {
-   "findex": 40171,
+   "findex": 40175,
    "qualified": "script.skills.Infusion_Crimson_Support.onInflictDamageEval",
    "ops": 25,
    "shape": "58a23f314161",
@@ -30641,7 +30643,7 @@
    "trailing": []
   },
   "Infusion_Kobold_DPS.onInflictDamageEval@45091": {
-   "findex": 40160,
+   "findex": 40164,
    "qualified": "script.skills.Infusion_Kobold_DPS.onInflictDamageEval",
    "ops": 27,
    "shape": "1b66c50bd85d",
@@ -30650,7 +30652,7 @@
    "trailing": []
   },
   "getAffinityDamageReduction@4582": {
-   "findex": 12589,
+   "findex": 12591,
    "qualified": "ent.GameObject.getAffinityDamageReduction",
    "ops": 333,
    "shape": "8e5652bc7b54",
@@ -30661,7 +30663,7 @@
    ]
   },
   "Warrior_Talent_Slam.onDamageEval@40230": {
-   "findex": 40309,
+   "findex": 40313,
    "qualified": "script.skills.Warrior_Talent_Slam.onDamageEval",
    "ops": 23,
    "shape": "26982f289e6f",
@@ -30670,7 +30672,7 @@
    "trailing": []
   },
   "ScriptBase.getAtb@6650": {
-   "findex": 38767,
+   "findex": 38770,
    "qualified": "script.ScriptBase.getAtb",
    "ops": 13,
    "shape": "9349ae6be328",
@@ -30681,7 +30683,7 @@
    ]
   },
   "GameObject.atbVal@4571": {
-   "findex": 12577,
+   "findex": 12579,
    "qualified": "ent.GameObject.atbVal",
    "ops": 37,
    "shape": "71fce31b0b19",
@@ -30701,7 +30703,7 @@
    "trailing": []
   },
   "SkillScript.isCrowdControlled@6918": {
-   "findex": 39108,
+   "findex": 39111,
    "qualified": "script.SkillScript.isCrowdControlled",
    "ops": 3,
    "shape": "7330836a37ce",
@@ -30710,7 +30712,7 @@
    "trailing": []
   },
   "isCrowdControlled@6918": {
-   "findex": 39108,
+   "findex": 39111,
    "qualified": "script.SkillScript.isCrowdControlled",
    "ops": 3,
    "shape": "7330836a37ce",
@@ -30719,7 +30721,7 @@
    "trailing": []
   },
   "isUnderAnyCC@4635": {
-   "findex": 12650,
+   "findex": 12652,
    "qualified": "ent.GameObject.isUnderAnyCC",
    "ops": 39,
    "shape": "51add5247b41",
@@ -30728,7 +30730,7 @@
    "trailing": []
   },
   "Halos_Demon_Skill1.onDamageEval@44841": {
-   "findex": 39846,
+   "findex": 39850,
    "qualified": "script.skills.Halos_Demon_Skill1.onDamageEval",
    "ops": 22,
    "shape": "e3589508cecc",
@@ -30737,7 +30739,7 @@
    "trailing": []
   },
   "Foe.isCCImmune@7071": {
-   "findex": 20170,
+   "findex": 20173,
    "qualified": "ent.Foe.isCCImmune",
    "ops": 25,
    "shape": "bb893727a364",
@@ -30746,7 +30748,7 @@
    "trailing": []
   },
   "GameObject.canReceiveStatus@4634": {
-   "findex": 12649,
+   "findex": 12651,
    "qualified": "ent.GameObject.canReceiveStatus",
    "ops": 16,
    "shape": "e0e63572bafe",
@@ -30755,7 +30757,7 @@
    "trailing": []
   },
   "GameObject.hasStatusType@4626": {
-   "findex": 12639,
+   "findex": 12641,
    "qualified": "ent.GameObject.hasStatusType",
    "ops": 51,
    "shape": "2284ad002c7f",
@@ -30764,7 +30766,7 @@
    "trailing": []
   },
   "Status.isType@15821": {
-   "findex": 12255,
+   "findex": 12256,
    "qualified": "st.skill.Status.isType",
    "ops": 67,
    "shape": "71405898531c",
@@ -30775,7 +30777,7 @@
    ]
   },
   "Priest_Talent_Supremacy.onInflictDamageEval@40542": {
-   "findex": 40621,
+   "findex": 40625,
    "qualified": "script.skills.Priest_Talent_Supremacy.onInflictDamageEval",
    "ops": 34,
    "shape": "4a3f8db134a8",
@@ -30784,7 +30786,7 @@
    "trailing": []
   },
   "st.skill.SkillStep.isEffectSpreadOverTicks@48550": {
-   "findex": 48695,
+   "findex": 48700,
    "qualified": "st.skill.SkillStep.isEffectSpreadOverTicks",
    "ops": 86,
    "shape": "ea6fc875fae7",
@@ -30793,7 +30795,7 @@
    "trailing": []
   },
   "AreaStep.init@48576": {
-   "findex": 48721,
+   "findex": 48726,
    "qualified": "st.skill.AreaStep.init",
    "ops": 135,
    "shape": "974ccb6bae6f",
@@ -30802,7 +30804,7 @@
    "trailing": []
   },
   "SkillStep.start@5988": {
-   "findex": 48626,
+   "findex": 48631,
    "qualified": "st.skill.SkillStep.start",
    "ops": 176,
    "shape": "9b3e48bf6bd8",
@@ -30816,7 +30818,7 @@
    ]
   },
   "SkillArea.startHit__impl@5263": {
-   "findex": 48428,
+   "findex": 48433,
    "qualified": "st.skill.SkillArea.startHit__impl",
    "ops": 17,
    "shape": "fe31ec68bdf7",
@@ -30843,7 +30845,7 @@
    "trailing": []
   },
   "AreaStep.getExpectedTicks@6076": {
-   "findex": 48730,
+   "findex": 48735,
    "qualified": "st.skill.AreaStep.getExpectedTicks",
    "ops": 44,
    "shape": "3bc2d15bc174",
@@ -30852,7 +30854,7 @@
    "trailing": []
   },
   "SkillStep.initTicks@5985": {
-   "findex": 48622,
+   "findex": 48627,
    "qualified": "st.skill.SkillStep.initTicks",
    "ops": 45,
    "shape": "3fb7e2ae7aac",
@@ -30861,7 +30863,7 @@
    "trailing": []
   },
   "AreaStep.initTicks@6070": {
-   "findex": 48722,
+   "findex": 48727,
    "qualified": "st.skill.AreaStep.initTicks",
    "ops": 5,
    "shape": "a40d696bcb02",
@@ -30883,7 +30885,7 @@
    ]
   },
   "SkillStep.isPreventingStop@5996": {
-   "findex": 48634,
+   "findex": 48639,
    "qualified": "st.skill.SkillStep.isPreventingStop",
    "ops": 19,
    "shape": "9c6d4d5e57e3",
@@ -30892,7 +30894,7 @@
    "trailing": []
   },
   "isPlanned@5994": {
-   "findex": 48632,
+   "findex": 48637,
    "qualified": "st.skill.SkillStep.isPlanned",
    "ops": 33,
    "shape": "9e69dae80f64",
@@ -30903,7 +30905,7 @@
    ]
   },
   "needsUpdate@5995": {
-   "findex": 48633,
+   "findex": 48638,
    "qualified": "st.skill.SkillStep.needsUpdate",
    "ops": 22,
    "shape": "e1b93a204f3c",
@@ -30954,7 +30956,7 @@
    "trailing": []
   },
   "Hero.attack@7840": {
-   "findex": 13413,
+   "findex": 13415,
    "qualified": "ent.Hero.attack",
    "ops": 37,
    "shape": "0928b145dd48",
@@ -30963,7 +30965,7 @@
    "trailing": []
   },
   "GameObject.canUseSkill@4614": {
-   "findex": 12627,
+   "findex": 12629,
    "qualified": "ent.GameObject.canUseSkill",
    "ops": 18,
    "shape": "2ba1369864af",
@@ -30972,7 +30974,7 @@
    "trailing": []
   },
   "Hero.canAttack@7839": {
-   "findex": 13412,
+   "findex": 13414,
    "qualified": "ent.Hero.canAttack",
    "ops": 17,
    "shape": "41e8da8372bb",
@@ -30984,7 +30986,7 @@
    ]
   },
   "Skill.checkUse@9621": {
-   "findex": 16797,
+   "findex": 16799,
    "qualified": "st.skill.Skill.checkUse",
    "ops": 38,
    "shape": "8a9e90d261d4",
@@ -31031,7 +31033,7 @@
    ]
   },
   "GameObject.createSkill@4613": {
-   "findex": 12626,
+   "findex": 12628,
    "qualified": "ent.GameObject.createSkill",
    "ops": 6,
    "shape": "d3d40af97a69",
@@ -31040,11 +31042,11 @@
    "trailing": []
   },
   "GameObject.update@4536": {
-   "findex": 12546,
+   "findex": 12548,
    "qualified": "ent.GameObject.update",
-   "ops": 27,
-   "shape": "2b80116b3d20",
-   "shape2": "ce931ac5f052",
+   "ops": 29,
+   "shape": "45bec1028b6e",
+   "shape2": "f6a063b23ed9",
    "listing": 4,
    "trailing": []
   },
@@ -31078,7 +31080,7 @@
    "trailing": []
   },
   "getCDStyle@9582": {
-   "findex": 16758,
+   "findex": 16760,
    "qualified": "st.skill.Skill.getCDStyle",
    "ops": 23,
    "shape": "56ccf4e486bf",
@@ -31087,7 +31089,7 @@
    "trailing": []
   },
   "Skill.onStartStep@9630": {
-   "findex": 16806,
+   "findex": 16808,
    "qualified": "st.skill.Skill.onStartStep",
    "ops": 12,
    "shape": "527391d65929",
@@ -31096,7 +31098,7 @@
    "trailing": []
   },
   "tryConsumeCharge@9631": {
-   "findex": 16807,
+   "findex": 16809,
    "qualified": "st.skill.Skill.tryConsumeCharge",
    "ops": 189,
    "shape": "f5c6503d564f",
@@ -31143,7 +31145,7 @@
    "trailing": []
   },
   "ent.GameObject.doUseSkill@4651": {
-   "findex": 12667,
+   "findex": 12669,
    "qualified": "ent.GameObject.doUseSkill",
    "ops": 94,
    "shape": "0905f8868a12",
@@ -31173,7 +31175,7 @@
    "trailing": []
   },
   "GameObject.useSkill@4736": {
-   "findex": 12761,
+   "findex": 12763,
    "qualified": "ent.GameObject.useSkill",
    "ops": 119,
    "shape": "47c285337502",
@@ -31185,7 +31187,7 @@
    ]
   },
   "GameObject.useSkill__impl@4652": {
-   "findex": 12668,
+   "findex": 12670,
    "qualified": "ent.GameObject.useSkill__impl",
    "ops": 29,
    "shape": "23a64fe1168b",
@@ -31194,7 +31196,7 @@
    "trailing": []
   },
   "rpcForceUseSkill__impl@4653": {
-   "findex": 12669,
+   "findex": 12671,
    "qualified": "ent.GameObject.rpcForceUseSkill__impl",
    "ops": 29,
    "shape": "23a64fe1168b",
@@ -31203,7 +31205,7 @@
    "trailing": []
   },
   "PriestComponent.divineInterventionProc@30855": {
-   "findex": 21279,
+   "findex": 21282,
    "qualified": "ent.hero.PriestComponent.divineInterventionProc",
    "ops": 92,
    "shape": "0f79ae09b5e7",
@@ -31238,7 +31240,7 @@
    "trailing": []
   },
   "Skill.update@9639": {
-   "findex": 16817,
+   "findex": 16819,
    "qualified": "st.skill.Skill.update",
    "ops": 65,
    "shape": "14abf8e3399d",
@@ -31249,7 +31251,7 @@
    ]
   },
   "MageComponent.triggerAllConduits@30806": {
-   "findex": 21226,
+   "findex": 21229,
    "qualified": "ent.hero.MageComponent.triggerAllConduits",
    "ops": 27,
    "shape": "bc14066560db",
@@ -31260,7 +31262,7 @@
    ]
   },
   "MageComponent.triggerConduits@21171": {
-   "findex": 21227,
+   "findex": 21230,
    "qualified": "ent.hero.MageComponent.triggerConduits",
    "ops": 7,
    "shape": "a5f6948c921e",
@@ -31275,7 +31277,7 @@
    }
   },
   "Skill.playInstantly@9626": {
-   "findex": 16802,
+   "findex": 16804,
    "qualified": "st.skill.Skill.playInstantly",
    "ops": 10,
    "shape": "70ce927f518c",
@@ -31284,7 +31286,7 @@
    "trailing": []
   },
   "SkillStep.get_duration@5998": {
-   "findex": 48636,
+   "findex": 48641,
    "qualified": "st.skill.SkillStep.get_duration",
    "ops": 43,
    "shape": "a0ad1a16b845",
@@ -31293,7 +31295,7 @@
    "trailing": []
   },
   "SkillStep.canStart@5993": {
-   "findex": 48631,
+   "findex": 48636,
    "qualified": "st.skill.SkillStep.canStart",
    "ops": 50,
    "shape": "41f6da706b9f",
@@ -31302,7 +31304,7 @@
    "trailing": []
   },
   "get_isInstantCast@5236": {
-   "findex": 48515,
+   "findex": 48520,
    "qualified": "st.skill.SkillContext.get_isInstantCast",
    "ops": 7,
    "shape": "d100de8ed622",
@@ -31311,7 +31313,7 @@
    "trailing": []
   },
   "Skill.evalDuration@9569": {
-   "findex": 16745,
+   "findex": 16747,
    "qualified": "st.skill.Skill.evalDuration",
    "ops": 21,
    "shape": "1920a36d2bf4",
@@ -31329,7 +31331,7 @@
    "trailing": []
   },
   "SkillStep.checkStaticConds@5991": {
-   "findex": 48629,
+   "findex": 48634,
    "qualified": "st.skill.SkillStep.checkStaticConds",
    "ops": 121,
    "shape": "4802f0e09db2",
@@ -31338,7 +31340,7 @@
    "trailing": []
   },
   "Hero.getMoveSet@7830": {
-   "findex": 13403,
+   "findex": 13405,
    "qualified": "ent.Hero.getMoveSet",
    "ops": 10,
    "shape": "8f75d9a2f3b5",
@@ -31347,7 +31349,7 @@
    "trailing": []
   },
   "get_activeWeapon@7720": {
-   "findex": 13280,
+   "findex": 13282,
    "qualified": "ent.Hero.get_activeWeapon",
    "ops": 2,
    "shape": "a9cf0020f46e",
@@ -31356,7 +31358,7 @@
    "trailing": []
   },
   "checkStaticConds@5991": {
-   "findex": 48629,
+   "findex": 48634,
    "qualified": "st.skill.SkillStep.checkStaticConds",
    "ops": 121,
    "shape": "4802f0e09db2",
@@ -31398,7 +31400,7 @@
    }
   },
   "SkillStep.doApply@6002": {
-   "findex": 48644,
+   "findex": 48649,
    "qualified": "st.skill.SkillStep.doApply",
    "ops": 1441,
    "shape": "6a0db11c9e0b",
@@ -31421,7 +31423,7 @@
    ]
   },
   "hitEntity@6061": {
-   "findex": 48714,
+   "findex": 48719,
    "qualified": "st.skill.SkillStep.hitEntity",
    "ops": 139,
    "shape": "d7281dc44af5",
@@ -31444,7 +31446,7 @@
    ]
   },
   "applyStatus@5999": {
-   "findex": 48640,
+   "findex": 48645,
    "qualified": "st.skill.SkillStep.applyStatus",
    "ops": 327,
    "shape": "a2b33f2bf775",
@@ -31456,7 +31458,7 @@
    ]
   },
   "applyHitStrategy@6079": {
-   "findex": 48735,
+   "findex": 48740,
    "qualified": "st.skill.AreaStep.applyHitStrategy",
    "ops": 72,
    "shape": "e4daca33c85a",
@@ -31465,7 +31467,7 @@
    "trailing": []
   },
   "st.skill.AreaStep.applyHitStrategy@48589": {
-   "findex": 48735,
+   "findex": 48740,
    "qualified": "st.skill.AreaStep.applyHitStrategy",
    "ops": 72,
    "shape": "e4daca33c85a",
@@ -31483,7 +31485,7 @@
    "trailing": []
   },
   "ent.Unit.applyKnock@4949": {
-   "findex": 13007,
+   "findex": 13009,
    "qualified": "ent.Unit.applyKnock",
    "ops": 7,
    "shape": "9c42a0fee139",
@@ -31498,7 +31500,7 @@
    }
   },
   "ent.Unit.rpcApplyKnock__impl@4952": {
-   "findex": 13010,
+   "findex": 13012,
    "qualified": "ent.Unit.rpcApplyKnock__impl",
    "ops": 82,
    "shape": "fff2446f3e35",
@@ -31510,7 +31512,7 @@
    ]
   },
   "SkillStep.apply@6001": {
-   "findex": 48642,
+   "findex": 48647,
    "qualified": "st.skill.SkillStep.apply",
    "ops": 94,
    "shape": "263b54aa71fe",
@@ -31522,7 +31524,7 @@
    ]
   },
   "st.skill.$BaseSkillContext.__constructor__@48164": {
-   "findex": 48306,
+   "findex": 48311,
    "qualified": "st.skill.$BaseSkillContext.__constructor__",
    "ops": 32,
    "shape": "c76eb0b63d8c",
@@ -31531,7 +31533,7 @@
    "trailing": []
   },
   "SkillContext.initVars@5241": {
-   "findex": 48520,
+   "findex": 48525,
    "qualified": "st.skill.SkillContext.initVars",
    "ops": 57,
    "shape": "d28bb4cacb38",
@@ -31542,7 +31544,7 @@
    ]
   },
   "Skill.onStartStep@16719": {
-   "findex": 16806,
+   "findex": 16808,
    "qualified": "st.skill.Skill.onStartStep",
    "ops": 12,
    "shape": "527391d65929",
@@ -31551,7 +31553,7 @@
    "trailing": []
   },
   "ScriptHitData.get_isBaseAttack@6292": {
-   "findex": 48312,
+   "findex": 48317,
    "qualified": "st.skill.ScriptHitData.get_isBaseAttack",
    "ops": 10,
    "shape": "bd68f01b49a3",
@@ -31587,7 +31589,7 @@
    "trailing": []
   },
   "st.GameLayer.isHeroicMode@7661": {
-   "findex": 44986,
+   "findex": 44991,
    "qualified": "st.GameLayer.isHeroicMode",
    "ops": 18,
    "shape": "03cf51750588",
@@ -31614,7 +31616,7 @@
    "trailing": []
   },
   "ent.Foe.isCCImmune@7071": {
-   "findex": 20170,
+   "findex": 20173,
    "qualified": "ent.Foe.isCCImmune",
    "ops": 25,
    "shape": "bb893727a364",
@@ -31623,7 +31625,7 @@
    "trailing": []
   },
   "ent.GameObject.isCCImmune@4643": {
-   "findex": 12658,
+   "findex": 12660,
    "qualified": "ent.GameObject.isCCImmune",
    "ops": 8,
    "shape": "cc8a007f30b3",
@@ -31634,7 +31636,7 @@
    ]
   },
   "ent.GameObject.isCCImmune@12666": {
-   "findex": 12658,
+   "findex": 12660,
    "qualified": "ent.GameObject.isCCImmune",
    "ops": 8,
    "shape": "cc8a007f30b3",
@@ -31645,7 +31647,7 @@
    ]
   },
   "ent.GameObject.isCCImmune@12634": {
-   "findex": 12658,
+   "findex": 12660,
    "qualified": "ent.GameObject.isCCImmune",
    "ops": 8,
    "shape": "cc8a007f30b3",
@@ -31656,7 +31658,7 @@
    ]
   },
   "ent.Unit.canReceiveStatus@4922": {
-   "findex": 12976,
+   "findex": 12978,
    "qualified": "ent.Unit.canReceiveStatus",
    "ops": 72,
    "shape": "ebcf31e91d67",
@@ -31665,7 +31667,7 @@
    "trailing": []
   },
   "ent.GameObject.canReceiveStatus@4634": {
-   "findex": 12649,
+   "findex": 12651,
    "qualified": "ent.GameObject.canReceiveStatus",
    "ops": 16,
    "shape": "e0e63572bafe",
@@ -31683,7 +31685,7 @@
    "trailing": []
   },
   "ent.Unit.canReceiveStatus@12983": {
-   "findex": 12976,
+   "findex": 12978,
    "qualified": "ent.Unit.canReceiveStatus",
    "ops": 72,
    "shape": "ebcf31e91d67",
@@ -31701,7 +31703,7 @@
    "trailing": []
   },
   "ent.GameObject.spawnFoe@4698": {
-   "findex": 12719,
+   "findex": 12721,
    "qualified": "ent.GameObject.spawnFoe",
    "ops": 33,
    "shape": "76da8242ca2e",
@@ -31721,7 +31723,7 @@
    ]
   },
   "st.skill.SkillStep.doApply@6002": {
-   "findex": 48644,
+   "findex": 48649,
    "qualified": "st.skill.SkillStep.doApply",
    "ops": 1441,
    "shape": "6a0db11c9e0b",
@@ -31744,7 +31746,7 @@
    ]
   },
   "ent.GameObject.summonFoe@4699": {
-   "findex": 12720,
+   "findex": 12722,
    "qualified": "ent.GameObject.summonFoe",
    "ops": 22,
    "shape": "43abe426095f",
@@ -31753,7 +31755,7 @@
    "trailing": []
   },
   "script.SkillScript.requestSummonFoe@6899": {
-   "findex": 39085,
+   "findex": 39088,
    "qualified": "script.SkillScript.requestSummonFoe",
    "ops": 39,
    "shape": "6117214c2e73",
@@ -31762,7 +31764,7 @@
    "trailing": []
   },
   "script.SkillScript.spawnFoe@6900": {
-   "findex": 39086,
+   "findex": 39089,
    "qualified": "script.SkillScript.spawnFoe",
    "ops": 48,
    "shape": "1f7b41bc0937",
@@ -31771,7 +31773,7 @@
    "trailing": []
   },
   "script.UnitScript.summonFoe@15676": {
-   "findex": 39325,
+   "findex": 39328,
    "qualified": "script.UnitScript.summonFoe",
    "ops": 18,
    "shape": "363688ecf892",
@@ -31789,7 +31791,7 @@
    "trailing": []
   },
   "ent.Unit.getAtbLevelScaling@4882": {
-   "findex": 12932,
+   "findex": 12934,
    "qualified": "ent.Unit.getAtbLevelScaling",
    "ops": 210,
    "shape": "f641f61191e6",
@@ -31798,7 +31800,7 @@
    "trailing": []
   },
   "ent.FoeGenerator.spawnUnit@7528": {
-   "findex": 20257,
+   "findex": 20260,
    "qualified": "ent.FoeGenerator.spawnUnit",
    "ops": 177,
    "shape": "0d3248752f80",
@@ -31809,16 +31811,16 @@
    ]
   },
   "ent.GameObject.receiveHit@4540": {
-   "findex": 12552,
+   "findex": 12554,
    "qualified": "ent.GameObject.receiveHit",
-   "ops": 27,
-   "shape": "3d053e9e64cb",
-   "shape2": "07d3d9e5c1ce",
+   "ops": 19,
+   "shape": "1d279bfc90d2",
+   "shape2": "a04fcbec6e9a",
    "listing": 4,
    "trailing": []
   },
   "spawnUnit@7528": {
-   "findex": 20257,
+   "findex": 20260,
    "qualified": "ent.FoeGenerator.spawnUnit",
    "ops": 177,
    "shape": "0d3248752f80",
@@ -31829,7 +31831,7 @@
    ]
   },
   "ent.$Unit.__constructor__@15927": {
-   "findex": 12788,
+   "findex": 12790,
    "qualified": "ent.$Unit.__constructor__",
    "ops": 195,
    "shape": "ceac12d40159",
@@ -31847,7 +31849,7 @@
    "trailing": []
   },
   "Unit.getAtbLevelScaling@4882": {
-   "findex": 12932,
+   "findex": 12934,
    "qualified": "ent.Unit.getAtbLevelScaling",
    "ops": 210,
    "shape": "f641f61191e6",
@@ -31856,7 +31858,7 @@
    "trailing": []
   },
   "computeDamage@4920": {
-   "findex": 12972,
+   "findex": 12974,
    "qualified": "ent.Unit.computeDamage",
    "ops": 161,
    "shape": "bb6261909e5d",
@@ -31889,7 +31891,7 @@
    ]
   },
   "script.SkillScript.addStatus@38985": {
-   "findex": 39064,
+   "findex": 39067,
    "qualified": "script.SkillScript.addStatus",
    "ops": 23,
    "shape": "319b5e37f897",
@@ -31931,7 +31933,7 @@
    "trailing": []
   },
   "Status.postInit@15818": {
-   "findex": 12252,
+   "findex": 12253,
    "qualified": "st.skill.Status.postInit",
    "ops": 36,
    "shape": "06f5222d7acf",
@@ -31943,7 +31945,7 @@
    ]
   },
   "Status.getSourceObject@15807": {
-   "findex": 12239,
+   "findex": 12240,
    "qualified": "st.skill.Status.getSourceObject",
    "ops": 8,
    "shape": "df685e8cad73",
@@ -31961,7 +31963,7 @@
    "trailing": []
   },
   "GameObject.getDamageRatio@4577": {
-   "findex": 12583,
+   "findex": 12585,
    "qualified": "ent.GameObject.getDamageRatio",
    "ops": 12,
    "shape": "a20253c62c0e",
@@ -31972,7 +31974,7 @@
    ]
   },
   "getDamageScale@5238": {
-   "findex": 48517,
+   "findex": 48522,
    "qualified": "st.skill.SkillContext.getDamageScale",
    "ops": 77,
    "shape": "2700ce6aebba",
@@ -31992,7 +31994,7 @@
    "trailing": []
   },
   "Status.getSourceSkill@15829": {
-   "findex": 12266,
+   "findex": 12267,
    "qualified": "st.skill.Status.getSourceSkill",
    "ops": 7,
    "shape": "fb36872c9426",
@@ -32001,7 +32003,7 @@
    "trailing": []
   },
   "SkillStep.isEffectSpreadOverTicks@6044": {
-   "findex": 48695,
+   "findex": 48700,
    "qualified": "st.skill.SkillStep.isEffectSpreadOverTicks",
    "ops": 86,
    "shape": "ea6fc875fae7",
@@ -32010,7 +32012,7 @@
    "trailing": []
   },
   "SkillStep.isEffectSpreadOverTicks@48550": {
-   "findex": 48695,
+   "findex": 48700,
    "qualified": "st.skill.SkillStep.isEffectSpreadOverTicks",
    "ops": 86,
    "shape": "ea6fc875fae7",
@@ -32019,7 +32021,7 @@
    "trailing": []
   },
   "$BaseSkillContext.copy@5232": {
-   "findex": 48305,
+   "findex": 48310,
    "qualified": "st.skill.$BaseSkillContext.copy",
    "ops": 31,
    "shape": "827bf0c6f9f5",
@@ -32028,7 +32030,7 @@
    "trailing": []
   },
   "$ScriptHitData.__constructor__@6318": {
-   "findex": 48311,
+   "findex": 48316,
    "qualified": "st.skill.$ScriptHitData.__constructor__",
    "ops": 12,
    "shape": "612858859947",
@@ -32050,7 +32052,7 @@
    ]
   },
   "GameObject.getCooldownModifier@4600": {
-   "findex": 12608,
+   "findex": 12610,
    "qualified": "ent.GameObject.getCooldownModifier",
    "ops": 11,
    "shape": "b72d83402a6a",
@@ -32070,7 +32072,7 @@
    "trailing": []
   },
   "SkillContext.getDamageScale@5238": {
-   "findex": 48517,
+   "findex": 48522,
    "qualified": "st.skill.SkillContext.getDamageScale",
    "ops": 77,
    "shape": "2700ce6aebba",
@@ -32081,7 +32083,7 @@
    ]
   },
   "Status.refresh@15820": {
-   "findex": 12254,
+   "findex": 12255,
    "qualified": "st.skill.Status.refresh",
    "ops": 3,
    "shape": "91f475490293",
@@ -32096,7 +32098,7 @@
    }
   },
   "getDamageScale@48372": {
-   "findex": 48517,
+   "findex": 48522,
    "qualified": "st.skill.SkillContext.getDamageScale",
    "ops": 77,
    "shape": "2700ce6aebba",
@@ -32107,7 +32109,7 @@
    ]
   },
   "SkillArea.initData@48276": {
-   "findex": 48418,
+   "findex": 48423,
    "qualified": "st.skill.SkillArea.initData",
    "ops": 105,
    "shape": "ab7aa7ce348a",
@@ -32120,7 +32122,7 @@
    ]
   },
   "ent.GameObject.getStatusesCount@4632": {
-   "findex": 12647,
+   "findex": 12649,
    "qualified": "ent.GameObject.getStatusesCount",
    "ops": 32,
    "shape": "06326dadab4d",
@@ -32129,7 +32131,7 @@
    "trailing": []
   },
   "BaseSkillAccess.isStatusType@5188": {
-   "findex": 48290,
+   "findex": 48295,
    "qualified": "st.skill.BaseSkillAccess.isStatusType",
    "ops": 20,
    "shape": "6e258b7ab21c",
@@ -32138,7 +32140,7 @@
    "trailing": []
   },
   "ent.Unit.computeDamage@12979": {
-   "findex": 12972,
+   "findex": 12974,
    "qualified": "ent.Unit.computeDamage",
    "ops": 161,
    "shape": "bb6261909e5d",
@@ -32178,7 +32180,7 @@
    "trailing": []
   },
   "Status.__constructor__@12233": {
-   "findex": 12232,
+   "findex": 12233,
    "qualified": "st.skill.$Status.__constructor__",
    "ops": 29,
    "shape": "48152f8b7ef9",
@@ -32209,7 +32211,7 @@
    ]
   },
   "ent.Foe.init@6948": {
-   "findex": 20041,
+   "findex": 20043,
    "qualified": "ent.Foe.init",
    "ops": 31,
    "shape": "34ea3c1f2a18",
@@ -32218,7 +32220,7 @@
    "trailing": []
   },
   "ent.Foe.setHeroicScaling@7094": {
-   "findex": 20192,
+   "findex": 20195,
    "qualified": "ent.Foe.setHeroicScaling",
    "ops": 3,
    "shape": "40ff9b80f388",
@@ -32255,7 +32257,7 @@
    ]
   },
   "getMaxStacks@15831": {
-   "findex": 12269,
+   "findex": 12270,
    "qualified": "st.skill.Status.getMaxStacks",
    "ops": 21,
    "shape": "2668f0a016ef",
@@ -32264,7 +32266,7 @@
    "trailing": []
   },
   "Rogue_Talent_LethalPoison.onInflictHitNewTarget@45254": {
-   "findex": 40413,
+   "findex": 40417,
    "qualified": "script.skills.Rogue_Talent_LethalPoison.onInflictHitNewTarget",
    "ops": 38,
    "shape": "9dbe1bbde0d8",
@@ -32273,7 +32275,7 @@
    "trailing": []
   },
   "checkDoses@45258": {
-   "findex": 40420,
+   "findex": 40424,
    "qualified": "script.skills.Rogue_Talent_LethalPoison.checkDoses",
    "ops": 49,
    "shape": "d3840eba637d",
@@ -32285,7 +32287,7 @@
    ]
   },
   "GameObject.addStatus@4636": {
-   "findex": 12651,
+   "findex": 12653,
    "qualified": "ent.GameObject.addStatus",
    "ops": 11,
    "shape": "0a6890ff03b5",
@@ -32300,7 +32302,7 @@
    }
   },
   "GameObject.onApplyStatus@4602": {
-   "findex": 12610,
+   "findex": 12612,
    "qualified": "ent.GameObject.onApplyStatus",
    "ops": 3,
    "shape": "9a9ec2c78f58",
@@ -32318,7 +32320,7 @@
    }
   },
   "Status.start@15819": {
-   "findex": 12253,
+   "findex": 12254,
    "qualified": "st.skill.Status.start",
    "ops": 2,
    "shape": "f90299b0c2f4",
@@ -32327,7 +32329,7 @@
    "trailing": []
   },
   "Status.start@12254": {
-   "findex": 12253,
+   "findex": 12254,
    "qualified": "st.skill.Status.start",
    "ops": 2,
    "shape": "f90299b0c2f4",
@@ -32336,7 +32338,7 @@
    "trailing": []
   },
   "Status.refresh@12255": {
-   "findex": 12254,
+   "findex": 12255,
    "qualified": "st.skill.Status.refresh",
    "ops": 3,
    "shape": "91f475490293",
@@ -32351,7 +32353,7 @@
    }
   },
   "Status.extendDuration@12251": {
-   "findex": 12250,
+   "findex": 12251,
    "qualified": "st.skill.Status.extendDuration",
    "ops": 3,
    "shape": "25f9221b3326",
@@ -32366,7 +32368,7 @@
    }
   },
   "SkillScript.extendStatusDuration@38935": {
-   "findex": 39030,
+   "findex": 39033,
    "qualified": "script.SkillScript.extendStatusDuration",
    "ops": 9,
    "shape": "61300df15a09",
@@ -32377,7 +32379,7 @@
    ]
   },
   "hl.types.ArrayObj.sort@28263": {
-   "findex": 28354,
+   "findex": 28357,
    "qualified": "hl.types.ArrayObj.sort",
    "ops": 3,
    "shape": "30b4c74c68fb",
@@ -32386,7 +32388,7 @@
    "trailing": []
   },
   "haxe.ds.$ArraySort.rec@27389": {
-   "findex": 27480,
+   "findex": 27483,
    "qualified": "haxe.ds.$ArraySort.rec",
    "ops": 40,
    "shape": "dfa3b1a443f3",
@@ -32404,7 +32406,7 @@
    "trailing": []
   },
   "Warrior_Talent_Slam.onInflictDamage@40228": {
-   "findex": 40307,
+   "findex": 40311,
    "qualified": "script.skills.Warrior_Talent_Slam.onInflictDamage",
    "ops": 85,
    "shape": "d3a4adc6eea4",
@@ -32434,7 +32436,7 @@
    "trailing": []
   },
   "Warrior_Talent_Slam.onSkillProc@40229": {
-   "findex": 40308,
+   "findex": 40312,
    "qualified": "script.skills.Warrior_Talent_Slam.onSkillProc",
    "ops": 55,
    "shape": "d78313853b00",
@@ -32445,7 +32447,7 @@
    ]
   },
   "Status.applySkillOverride@12262": {
-   "findex": 12261,
+   "findex": 12262,
    "qualified": "st.skill.Status.applySkillOverride",
    "ops": 98,
    "shape": "bd705a313510",
@@ -32454,7 +32456,7 @@
    "trailing": []
   },
   "bounceInArea@39036": {
-   "findex": 39131,
+   "findex": 39134,
    "qualified": "script.SkillScript.bounceInArea",
    "ops": 55,
    "shape": "4a429153af9b",
@@ -32463,7 +32465,7 @@
    "trailing": []
   },
   "Entity.set_posx@12335": {
-   "findex": 12334,
+   "findex": 12336,
    "qualified": "ent.Entity.set_posx",
    "ops": 44,
    "shape": "84f09927f9db",
@@ -32472,7 +32474,7 @@
    "trailing": []
   },
   "resetLife@48304": {
-   "findex": 48446,
+   "findex": 48451,
    "qualified": "st.skill.SkillArea.resetLife",
    "ops": 21,
    "shape": "64d631631d41",
@@ -32481,7 +32483,7 @@
    "trailing": []
   },
   "shouldApplyOnStart@48553": {
-   "findex": 48698,
+   "findex": 48703,
    "qualified": "st.skill.SkillStep.shouldApplyOnStart",
    "ops": 61,
    "shape": "8c718d54309f",
@@ -32490,7 +32492,7 @@
    "trailing": []
   },
   "SkillStep.start@48481": {
-   "findex": 48626,
+   "findex": 48631,
    "qualified": "st.skill.SkillStep.start",
    "ops": 176,
    "shape": "9b3e48bf6bd8",
@@ -32504,7 +32506,7 @@
    ]
   },
   "Skill.onTriggerCD@9634": {
-   "findex": 16811,
+   "findex": 16813,
    "qualified": "st.skill.Skill.onTriggerCD",
    "ops": 17,
    "shape": "ec5ced2832ed",
@@ -32513,7 +32515,7 @@
    "trailing": []
   },
   "getEffectiveCooldown@9605": {
-   "findex": 16781,
+   "findex": 16783,
    "qualified": "st.skill.Skill.getEffectiveCooldown",
    "ops": 5,
    "shape": "60573535a13c",
@@ -32522,7 +32524,7 @@
    "trailing": []
   },
   "Weapon.getWeaponUpgradeSkill@9837": {
-   "findex": 47168,
+   "findex": 47173,
    "qualified": "st.item.Weapon.getWeaponUpgradeSkill",
    "ops": 40,
    "shape": "4905c1113908",
@@ -32533,7 +32535,7 @@
    ]
   },
   "Weapon.updateInf@9829": {
-   "findex": 47156,
+   "findex": 47161,
    "qualified": "st.item.Weapon.updateInf",
    "ops": 28,
    "shape": "13f5a69f780e",
@@ -32542,7 +32544,7 @@
    "trailing": []
   },
   "Item.getILevel@8739": {
-   "findex": 45162,
+   "findex": 45167,
    "qualified": "st.Item.getILevel",
    "ops": 17,
    "shape": "8474ff61649b",
@@ -32551,7 +32553,7 @@
    "trailing": []
   },
   "getSparkCost@9623": {
-   "findex": 16799,
+   "findex": 16801,
    "qualified": "st.skill.Skill.getSparkCost",
    "ops": 24,
    "shape": "15db0039a63e",
@@ -32560,7 +32562,7 @@
    "trailing": []
   },
   "Mage_SparkMaster.onPreSkillProc@45397": {
-   "findex": 40676,
+   "findex": 40681,
    "qualified": "script.skills.Mage_SparkMaster.onPreSkillProc",
    "ops": 89,
    "shape": "93b7ede22a19",
@@ -32572,7 +32574,7 @@
    ]
   },
   "SkillScript.forAllWeaponSkills@6870": {
-   "findex": 39049,
+   "findex": 39052,
    "qualified": "script.SkillScript.forAllWeaponSkills",
    "ops": 22,
    "shape": "97cccf3d8f2c",
@@ -32590,7 +32592,7 @@
    "trailing": []
   },
   "Skill.reduceCooldown@9609": {
-   "findex": 16785,
+   "findex": 16787,
    "qualified": "st.skill.Skill.reduceCooldown",
    "ops": 18,
    "shape": "6420dc279ad1",
@@ -32599,7 +32601,7 @@
    "trailing": []
   },
   "Skill.reduceCooldown@16698": {
-   "findex": 16785,
+   "findex": 16787,
    "qualified": "st.skill.Skill.reduceCooldown",
    "ops": 18,
    "shape": "6420dc279ad1",
@@ -32608,7 +32610,7 @@
    "trailing": []
   },
   "Unit.addResource@4885": {
-   "findex": 12935,
+   "findex": 12937,
    "qualified": "ent.Unit.addResource",
    "ops": 112,
    "shape": "3f08bb07273c",
@@ -32617,7 +32619,7 @@
    "trailing": []
   },
   "checkProba@6619": {
-   "findex": 38736,
+   "findex": 38739,
    "qualified": "script.ScriptBase.checkProba",
    "ops": 11,
    "shape": "378bfbcfa315",
@@ -32626,7 +32628,7 @@
    "trailing": []
   },
   "Mage_ChronoReset.onStart@45431": {
-   "findex": 40712,
+   "findex": 40717,
    "qualified": "script.skills.Mage_ChronoReset.onStart",
    "ops": 26,
    "shape": "fbbdcc45d770",
@@ -32635,7 +32637,7 @@
    "trailing": []
   },
   "SkillScript.resetCooldown@6849": {
-   "findex": 39028,
+   "findex": 39031,
    "qualified": "script.SkillScript.resetCooldown",
    "ops": 23,
    "shape": "9418a22e8e5c",
@@ -32644,7 +32646,7 @@
    "trailing": []
   },
   "Skill.resetCooldown@9615": {
-   "findex": 16791,
+   "findex": 16793,
    "qualified": "st.skill.Skill.resetCooldown",
    "ops": 15,
    "shape": "5d66c15cb33c",
@@ -32653,7 +32655,7 @@
    "trailing": []
   },
   "Skill.resetCooldown@16704": {
-   "findex": 16791,
+   "findex": 16793,
    "qualified": "st.skill.Skill.resetCooldown",
    "ops": 15,
    "shape": "5d66c15cb33c",
@@ -32662,7 +32664,7 @@
    "trailing": []
   },
   "ent.hero.MageComponent.triggerAllConduits@30806": {
-   "findex": 21226,
+   "findex": 21229,
    "qualified": "ent.hero.MageComponent.triggerAllConduits",
    "ops": 27,
    "shape": "bc14066560db",
@@ -32673,7 +32675,7 @@
    ]
   },
   "triggerAllConduits@21170": {
-   "findex": 21226,
+   "findex": 21229,
    "qualified": "ent.hero.MageComponent.triggerAllConduits",
    "ops": 27,
    "shape": "bc14066560db",
@@ -32684,7 +32686,7 @@
    ]
   },
   "triggerConduits@21171": {
-   "findex": 21227,
+   "findex": 21230,
    "qualified": "ent.hero.MageComponent.triggerConduits",
    "ops": 7,
    "shape": "a5f6948c921e",
@@ -32699,7 +32701,7 @@
    }
   },
   "Skill.getCDStyle@9582": {
-   "findex": 16758,
+   "findex": 16760,
    "qualified": "st.skill.Skill.getCDStyle",
    "ops": 23,
    "shape": "56ccf4e486bf",
@@ -32708,7 +32710,7 @@
    "trailing": []
   },
   "st.skill.Status.getSkillTypeOverride@16749": {
-   "findex": 12284,
+   "findex": 12285,
    "qualified": "st.skill.Status.getSkillTypeOverride",
    "ops": 74,
    "shape": "57ba68aa88bc",
@@ -32717,7 +32719,7 @@
    "trailing": []
   },
   "ent.GameObject.getActiveSkillByType@4805": {
-   "findex": 12673,
+   "findex": 12675,
    "qualified": "ent.GameObject.getActiveSkillByType",
    "ops": 36,
    "shape": "775a57b39344",
@@ -32726,7 +32728,7 @@
    "trailing": []
   },
   "DS_Bladeleaf_Combo.onHit@44592": {
-   "findex": 39500,
+   "findex": 39503,
    "qualified": "script.skills.DS_Bladeleaf_Combo.onHit",
    "ops": 30,
    "shape": "1d2db302cc43",
@@ -32737,7 +32739,7 @@
    ]
   },
   "DS_Bladeleaf_Combo_Status.onSkillProc@44594": {
-   "findex": 39502,
+   "findex": 39505,
    "qualified": "script.skills.DS_Bladeleaf_Combo_Status.onSkillProc",
    "ops": 19,
    "shape": "55f9322420b1",
@@ -32748,7 +32750,7 @@
    ]
   },
   "DS_Bladeleaf_Combo_Status.onUseSkill@44598": {
-   "findex": 39506,
+   "findex": 39509,
    "qualified": "script.skills.DS_Bladeleaf_Combo_Status.onUseSkill",
    "ops": 22,
    "shape": "4994056086ca",
@@ -32777,7 +32779,7 @@
    "trailing": []
   },
   "Status.consume@15836": {
-   "findex": 12272,
+   "findex": 12273,
    "qualified": "st.skill.Status.consume",
    "ops": 9,
    "shape": "d9d1b23baa74",
@@ -32788,7 +32790,7 @@
    ]
   },
   "GameObject.doUseSkill@4651": {
-   "findex": 12667,
+   "findex": 12669,
    "qualified": "ent.GameObject.doUseSkill",
    "ops": 94,
    "shape": "0905f8868a12",
@@ -32809,7 +32811,7 @@
    "trailing": []
   },
   "limitSkillObjects@39059": {
-   "findex": 39154,
+   "findex": 39157,
    "qualified": "script.SkillScript.limitSkillObjects",
    "ops": 20,
    "shape": "e390f2696da2",
@@ -32818,7 +32820,7 @@
    "trailing": []
   },
   "get_isFinalCombo@48151": {
-   "findex": 48293,
+   "findex": 48298,
    "qualified": "st.skill.BaseSkillAccess.get_isFinalCombo",
    "ops": 4,
    "shape": "2dbc71d9cba1",
@@ -32845,7 +32847,7 @@
    "trailing": []
   },
   "GameObject.addStatus@12659": {
-   "findex": 12651,
+   "findex": 12653,
    "qualified": "ent.GameObject.addStatus",
    "ops": 11,
    "shape": "0a6890ff03b5",
@@ -32860,7 +32862,7 @@
    }
   },
   "GameObject.addStacks@12660": {
-   "findex": 12652,
+   "findex": 12654,
    "qualified": "ent.GameObject.addStacks",
    "ops": 7,
    "shape": "5a9dc73fcc10",
@@ -32887,7 +32889,7 @@
    "trailing": []
   },
   "Status.getAffixMultiplier@15810": {
-   "findex": 12244,
+   "findex": 12245,
    "qualified": "st.skill.Status.getAffixMultiplier",
    "ops": 3,
    "shape": "e22de110adca",
@@ -32911,7 +32913,7 @@
    }
   },
   "GameObject.addStacks@4637": {
-   "findex": 12652,
+   "findex": 12654,
    "qualified": "ent.GameObject.addStacks",
    "ops": 7,
    "shape": "5a9dc73fcc10",
@@ -32929,7 +32931,7 @@
    }
   },
   "Skill.tryConsumeCharge@9631": {
-   "findex": 16807,
+   "findex": 16809,
    "qualified": "st.skill.Skill.tryConsumeCharge",
    "ops": 189,
    "shape": "f5c6503d564f",
@@ -32940,7 +32942,7 @@
    ]
   },
   "Status.getMaxStacks@15831": {
-   "findex": 12269,
+   "findex": 12270,
    "qualified": "st.skill.Status.getMaxStacks",
    "ops": 21,
    "shape": "2668f0a016ef",
@@ -32949,7 +32951,7 @@
    "trailing": []
   },
   "Staff_Magefrost_Passive.onInflictDamage@39999": {
-   "findex": 40095,
+   "findex": 40099,
    "qualified": "script.skills.Staff_Magefrost_Passive.onInflictDamage",
    "ops": 48,
    "shape": "735aff6da7f5",
@@ -32969,7 +32971,7 @@
    "trailing": []
   },
   "Staff_Magefrost_Skill1.onProc@39991": {
-   "findex": 40087,
+   "findex": 40091,
    "qualified": "script.skills.Staff_Magefrost_Skill1.onProc",
    "ops": 26,
    "shape": "a426d56f2304",
@@ -32978,7 +32980,7 @@
    "trailing": []
   },
   "Staff_Magefrost_Skill1.onDamageEval@39992": {
-   "findex": 40088,
+   "findex": 40092,
    "qualified": "script.skills.Staff_Magefrost_Skill1.onDamageEval",
    "ops": 83,
    "shape": "05068c3f21ca",
@@ -32987,7 +32989,7 @@
    "trailing": []
   },
   "SkillScript.getStatusCount@38981": {
-   "findex": 39076,
+   "findex": 39079,
    "qualified": "script.SkillScript.getStatusCount",
    "ops": 12,
    "shape": "8d8b047e005d",
@@ -32996,7 +32998,7 @@
    "trailing": []
   },
   "GameObject.getStatusCount@12653": {
-   "findex": 12645,
+   "findex": 12647,
    "qualified": "ent.GameObject.getStatusCount",
    "ops": 12,
    "shape": "cca3308b9611",
@@ -33005,7 +33007,7 @@
    "trailing": []
   },
   "HitData.criticalRoll@48198": {
-   "findex": 48340,
+   "findex": 48345,
    "qualified": "st.skill.HitData.criticalRoll",
    "ops": 15,
    "shape": "7d23ae38c6f8",
@@ -33014,7 +33016,7 @@
    "trailing": []
   },
   "Skill.reset@9627": {
-   "findex": 16803,
+   "findex": 16805,
    "qualified": "st.skill.Skill.reset",
    "ops": 6,
    "shape": "6c3c616de004",
@@ -33023,7 +33025,7 @@
    "trailing": []
   },
   "get_isSkill@5193": {
-   "findex": 48295,
+   "findex": 48300,
    "qualified": "st.skill.BaseSkillAccess.get_isSkill",
    "ops": 16,
    "shape": "674e9b05278f",
@@ -33032,7 +33034,7 @@
    "trailing": []
   },
   "script.SkillScript.onDamage@6742": {
-   "findex": 38904,
+   "findex": 38907,
    "qualified": "script.SkillScript.onDamage",
    "ops": 1,
    "shape": "ed0f65fcca23",
@@ -33041,7 +33043,7 @@
    "trailing": []
   },
   "Unit.receiveDamage@4913": {
-   "findex": 12962,
+   "findex": 12964,
    "qualified": "ent.Unit.receiveDamage",
    "ops": 3,
    "shape": "8c12a7935fec",
@@ -33056,7 +33058,7 @@
    }
   },
   "SkillScript.onDamageEval@6731": {
-   "findex": 38892,
+   "findex": 38895,
    "qualified": "script.SkillScript.onDamageEval",
    "ops": 1,
    "shape": "880841548233",
@@ -33065,7 +33067,7 @@
    "trailing": []
   },
   "GameObject.getStatusCount@4630": {
-   "findex": 12645,
+   "findex": 12647,
    "qualified": "ent.GameObject.getStatusCount",
    "ops": 12,
    "shape": "cca3308b9611",
@@ -33074,7 +33076,7 @@
    "trailing": []
   },
   "SkillScript.removeStatus@6890": {
-   "findex": 39074,
+   "findex": 39077,
    "qualified": "script.SkillScript.removeStatus",
    "ops": 14,
    "shape": "6c2af19973bb",
@@ -33083,7 +33085,7 @@
    "trailing": []
   },
   "GameObject.resolveProxy@4618": {
-   "findex": 12631,
+   "findex": 12633,
    "qualified": "ent.GameObject.resolveProxy",
    "ops": 9,
    "shape": "fdde7e9ad89a",
@@ -33092,7 +33094,7 @@
    "trailing": []
   },
   "Foe.getSkillProxy@6996": {
-   "findex": 20093,
+   "findex": 20096,
    "qualified": "ent.Foe.getSkillProxy",
    "ops": 8,
    "shape": "4a72bf541462",
@@ -33101,7 +33103,7 @@
    "trailing": []
   },
   "extendSummonDuration@6916": {
-   "findex": 39106,
+   "findex": 39109,
    "qualified": "script.SkillScript.extendSummonDuration",
    "ops": 30,
    "shape": "d8079cc5be88",
@@ -33110,7 +33112,7 @@
    "trailing": []
   },
   "extendSummonDuration@39011": {
-   "findex": 39106,
+   "findex": 39109,
    "qualified": "script.SkillScript.extendSummonDuration",
    "ops": 30,
    "shape": "d8079cc5be88",
@@ -33119,7 +33121,7 @@
    "trailing": []
   },
   "SkillStep.doApply@48499": {
-   "findex": 48644,
+   "findex": 48649,
    "qualified": "st.skill.SkillStep.doApply",
    "ops": 1441,
    "shape": "6a0db11c9e0b",
@@ -33142,7 +33144,7 @@
    ]
   },
   "extendSummonDuration@39106": {
-   "findex": 39106,
+   "findex": 39109,
    "qualified": "script.SkillScript.extendSummonDuration",
    "ops": 30,
    "shape": "d8079cc5be88",
@@ -33151,7 +33153,7 @@
    "trailing": []
   },
   "Foe.addLifetime@20081": {
-   "findex": 20081,
+   "findex": 20083,
    "qualified": "ent.Foe.addLifetime",
    "ops": 41,
    "shape": "aa7a20b639ec",
@@ -33178,7 +33180,7 @@
    "trailing": []
   },
   "ScriptHitData.get_source@6294": {
-   "findex": 48315,
+   "findex": 48320,
    "qualified": "st.skill.ScriptHitData.get_source",
    "ops": 7,
    "shape": "e7dc796acff9",
@@ -33187,7 +33189,7 @@
    "trailing": []
   },
   "applyDamage@4914": {
-   "findex": 12963,
+   "findex": 12965,
    "qualified": "ent.Unit.applyDamage",
    "ops": 3,
    "shape": "5231cef6faab",
@@ -33202,7 +33204,7 @@
    }
   },
   "Foe.getDamageRatio@20073": {
-   "findex": 20126,
+   "findex": 20129,
    "qualified": "ent.Foe.getDamageRatio",
    "ops": 12,
    "shape": "ee9192f8e82d",
@@ -33213,7 +33215,7 @@
    ]
   },
   "Foe.useSummonerStats@20077": {
-   "findex": 20130,
+   "findex": 20133,
    "qualified": "ent.Foe.useSummonerStats",
    "ops": 14,
    "shape": "323edb42dc0b",
@@ -33222,7 +33224,7 @@
    "trailing": []
   },
   "Foe.getSkillRecoveryTime@20089": {
-   "findex": 20142,
+   "findex": 20145,
    "qualified": "ent.Foe.getSkillRecoveryTime",
    "ops": 71,
    "shape": "5accfc4cbdc8",
@@ -33231,7 +33233,7 @@
    "trailing": []
   },
   "GameObject.standaloneSummons@12723": {
-   "findex": 12716,
+   "findex": 12718,
    "qualified": "ent.GameObject.standaloneSummons",
    "ops": 2,
    "shape": "05fab640a2da",
@@ -33240,7 +33242,7 @@
    "trailing": []
   },
   "Element.standaloneSummons@19669": {
-   "findex": 19720,
+   "findex": 19722,
    "qualified": "ent.Element.standaloneSummons",
    "ops": 2,
    "shape": "896d0ca771d7",
@@ -33249,7 +33251,7 @@
    "trailing": []
   },
   "MageComponent.getAllConduits@21169": {
-   "findex": 21225,
+   "findex": 21228,
    "qualified": "ent.hero.MageComponent.getAllConduits",
    "ops": 18,
    "shape": "3fa6be3f04a5",
@@ -33258,7 +33260,7 @@
    "trailing": []
   },
   "SkillScript.consumeStatus@38972": {
-   "findex": 39067,
+   "findex": 39070,
    "qualified": "script.SkillScript.consumeStatus",
    "ops": 11,
    "shape": "2efb4d44b8b1",
@@ -33267,7 +33269,7 @@
    "trailing": []
   },
   "GameObject.consumeStatus@12662": {
-   "findex": 12654,
+   "findex": 12656,
    "qualified": "ent.GameObject.consumeStatus",
    "ops": 7,
    "shape": "86f5b06903f8",
@@ -33282,7 +33284,7 @@
    }
   },
   "GameObject.consumeStatus@4564": {
-   "findex": 12654,
+   "findex": 12656,
    "qualified": "ent.GameObject.consumeStatus",
    "ops": 7,
    "shape": "86f5b06903f8",
@@ -33297,7 +33299,7 @@
    }
   },
   "SkillScript.getSource@38909": {
-   "findex": 39004,
+   "findex": 39007,
    "qualified": "script.SkillScript.getSource",
    "ops": 34,
    "shape": "57c018629e69",
@@ -33306,7 +33308,7 @@
    "trailing": []
   },
   "triggerAllConduits@30760": {
-   "findex": 21226,
+   "findex": 21229,
    "qualified": "ent.hero.MageComponent.triggerAllConduits",
    "ops": 27,
    "shape": "bc14066560db",
@@ -33317,7 +33319,7 @@
    ]
   },
   "BaseSkillAccess.get_isSkill@5193": {
-   "findex": 48295,
+   "findex": 48300,
    "qualified": "st.skill.BaseSkillAccess.get_isSkill",
    "ops": 16,
    "shape": "674e9b05278f",
@@ -33344,7 +33346,7 @@
    "trailing": []
   },
   "Hero.doUseSkill@7817": {
-   "findex": 13392,
+   "findex": 13394,
    "qualified": "ent.Hero.doUseSkill",
    "ops": 109,
    "shape": "f2d46639cf97",
@@ -33353,7 +33355,7 @@
    "trailing": []
   },
   "Hero.doUseSkill@13363": {
-   "findex": 13392,
+   "findex": 13394,
    "qualified": "ent.Hero.doUseSkill",
    "ops": 109,
    "shape": "f2d46639cf97",
@@ -33362,7 +33364,7 @@
    "trailing": []
   },
   "Skill.start@9625": {
-   "findex": 16801,
+   "findex": 16803,
    "qualified": "st.skill.Skill.start",
    "ops": 27,
    "shape": "554425b38498",
@@ -33373,7 +33375,7 @@
    ]
   },
   "Skill.start@16714": {
-   "findex": 16801,
+   "findex": 16803,
    "qualified": "st.skill.Skill.start",
    "ops": 27,
    "shape": "554425b38498",
@@ -33384,7 +33386,7 @@
    ]
   },
   "Daggers_Demondash_Skill2.onHit@46599": {
-   "findex": 39621,
+   "findex": 39624,
    "qualified": "script.skills.Daggers_Demondash_Skill2.onHit",
    "ops": 32,
    "shape": "61c9959d62a0",
@@ -33395,7 +33397,7 @@
    ]
   },
   "GA_Craft_Passive.onTryAddStatus@44727": {
-   "findex": 39675,
+   "findex": 39678,
    "qualified": "script.skills.GA_Craft_Passive.onTryAddStatus",
    "ops": 19,
    "shape": "1371d38dc9a2",
@@ -33406,7 +33408,7 @@
    ]
   },
   "GA_Craft_Passive_Proc.onSkillProc@44730": {
-   "findex": 39678,
+   "findex": 39681,
    "qualified": "script.skills.GA_Craft_Passive_Proc.onSkillProc",
    "ops": 21,
    "shape": "a8a3bd95a82f",
@@ -33417,7 +33419,7 @@
    ]
   },
   "SkillScript.addStatus@6879": {
-   "findex": 39064,
+   "findex": 39067,
    "qualified": "script.SkillScript.addStatus",
    "ops": 23,
    "shape": "319b5e37f897",
@@ -33428,7 +33430,7 @@
    ]
   },
   "GA_Craft_Passive.onInflictDamageEval@44728": {
-   "findex": 39676,
+   "findex": 39679,
    "qualified": "script.skills.GA_Craft_Passive.onInflictDamageEval",
    "ops": 21,
    "shape": "4f38db8b4ab6",
@@ -33437,7 +33439,7 @@
    "trailing": []
   },
   "st.skill.SkillStep.hitEntity@6061": {
-   "findex": 48714,
+   "findex": 48719,
    "qualified": "st.skill.SkillStep.hitEntity",
    "ops": 139,
    "shape": "d7281dc44af5",
@@ -33450,9 +33452,9 @@
   "st.skill.BaseSkill.onHit@6233": {
    "findex": 12167,
    "qualified": "st.skill.BaseSkill.onHit",
-   "ops": 127,
-   "shape": "c075edb3b334",
-   "shape2": "bf01bb5c0b17",
+   "ops": 128,
+   "shape": "2d8211249b3b",
+   "shape2": "be822e2f74b3",
    "listing": 4,
    "trailing": [
     "onSkillScripts: 1 null last",
@@ -33460,7 +33462,7 @@
    ]
   },
   "GameObject.stopActiveSkill@4655": {
-   "findex": 12671,
+   "findex": 12673,
    "qualified": "ent.GameObject.stopActiveSkill",
    "ops": 6,
    "shape": "06aa33dda6d1",
@@ -33498,7 +33500,7 @@
    ]
   },
   "SkillScript.hasStatusType@6885": {
-   "findex": 39070,
+   "findex": 39073,
    "qualified": "script.SkillScript.hasStatusType",
    "ops": 4,
    "shape": "3530982868c3",
@@ -33509,7 +33511,7 @@
    ]
   },
   "Bow_BigGame_Passive.onInflictHit@44944": {
-   "findex": 39974,
+   "findex": 39978,
    "qualified": "script.skills.Bow_BigGame_Passive.onInflictHit",
    "ops": 94,
    "shape": "f180fe0c1afe",
@@ -33523,11 +33525,11 @@
    ]
   },
   "SkillScript.playGlobalStep@6839": {
-   "findex": 39017,
+   "findex": 39020,
    "qualified": "script.SkillScript.playGlobalStep",
-   "ops": 76,
-   "shape": "93b75a74846d",
-   "shape2": "21d50a9a37c9",
+   "ops": 85,
+   "shape": "10f1d5fccfd7",
+   "shape2": "0d1e844fbab8",
    "listing": 4,
    "trailing": [],
    "stub": {
@@ -33541,7 +33543,7 @@
    }
   },
   "getCooldown@9604": {
-   "findex": 16780,
+   "findex": 16782,
    "qualified": "st.skill.Skill.getCooldown",
    "ops": 2,
    "shape": "ef0164d599ee",
@@ -33550,7 +33552,7 @@
    "trailing": []
   },
   "SkillScript.getPartyHeroesWithinRange@6861": {
-   "findex": 39040,
+   "findex": 39043,
    "qualified": "script.SkillScript.getPartyHeroesWithinRange",
    "ops": 86,
    "shape": "467183b5a329",
@@ -33559,7 +33561,7 @@
    "trailing": []
   },
   "Status.setShield@15840": {
-   "findex": 12277,
+   "findex": 12278,
    "qualified": "st.skill.Status.setShield",
    "ops": 21,
    "shape": "c1f7ec4b8289",
@@ -33570,7 +33572,7 @@
    ]
   },
   "GameObject.onSkillScripts@4624": {
-   "findex": 12637,
+   "findex": 12639,
    "qualified": "ent.GameObject.onSkillScripts",
    "ops": 64,
    "shape": "fde53d57b6c0",
@@ -33588,7 +33590,7 @@
    "trailing": []
   },
   "canStart@5993": {
-   "findex": 48631,
+   "findex": 48636,
    "qualified": "st.skill.SkillStep.canStart",
    "ops": 50,
    "shape": "41f6da706b9f",
@@ -33597,7 +33599,7 @@
    "trailing": []
   },
   "GameObject.getSpellCastTimeModifier@4599": {
-   "findex": 12607,
+   "findex": 12609,
    "qualified": "ent.GameObject.getSpellCastTimeModifier",
    "ops": 11,
    "shape": "4597af5a0333",
@@ -33608,7 +33610,7 @@
    ]
   },
   "Skill.getPlayRate@9584": {
-   "findex": 16760,
+   "findex": 16762,
    "qualified": "st.skill.Skill.getPlayRate",
    "ops": 28,
    "shape": "5f05a1994e23",
@@ -33635,7 +33637,7 @@
    "trailing": []
   },
   "Hero.flattenAtbScaling@7829": {
-   "findex": 13402,
+   "findex": 13404,
    "qualified": "ent.Hero.flattenAtbScaling",
    "ops": 2,
    "shape": "5dc60d0fdfe5",
@@ -33657,7 +33659,7 @@
    ]
   },
   "DS_Bladeleaf_Passive.onUseSkill@44612": {
-   "findex": 39520,
+   "findex": 39523,
    "qualified": "script.skills.DS_Bladeleaf_Passive.onUseSkill",
    "ops": 31,
    "shape": "7fe7ee655b4c",
@@ -33666,7 +33668,7 @@
    "trailing": []
   },
   "canDoMagicDamage@6930": {
-   "findex": 39123,
+   "findex": 39126,
    "qualified": "script.SkillScript.canDoMagicDamage",
    "ops": 12,
    "shape": "c781e618ebc2",
@@ -33675,7 +33677,7 @@
    "trailing": []
   },
   "$DamageResult.__constructor__@15281": {
-   "findex": 48364,
+   "findex": 48369,
    "qualified": "st.skill.$DamageResult.__constructor__",
    "ops": 69,
    "shape": "468497bfb625",
@@ -33699,7 +33701,7 @@
    }
   },
   "HitData.criticalRoll@6320": {
-   "findex": 48340,
+   "findex": 48345,
    "qualified": "st.skill.HitData.criticalRoll",
    "ops": 15,
    "shape": "7d23ae38c6f8",
@@ -33708,7 +33710,7 @@
    "trailing": []
   },
   "Unit.atb@4875": {
-   "findex": 12925,
+   "findex": 12927,
    "qualified": "ent.Unit.atb",
    "ops": 58,
    "shape": "ac409b826a7a",
@@ -33728,7 +33730,7 @@
    ]
   },
   "script.ScriptBase.checkProba@6819": {
-   "findex": 38736,
+   "findex": 38739,
    "qualified": "script.ScriptBase.checkProba",
    "ops": 11,
    "shape": "378bfbcfa315",
@@ -33737,7 +33739,7 @@
    "trailing": []
   },
   "Mage_Talent_NimbleFingers.onSkillProc@47700": {
-   "findex": 40735,
+   "findex": 40740,
    "qualified": "script.skills.Mage_Talent_NimbleFingers.onSkillProc",
    "ops": 27,
    "shape": "ae5c84ec2718",
@@ -33746,7 +33748,7 @@
    "trailing": []
   },
   "SkillScript.forAllWeaponSkills@7095": {
-   "findex": 39049,
+   "findex": 39052,
    "qualified": "script.SkillScript.forAllWeaponSkills",
    "ops": 22,
    "shape": "97cccf3d8f2c",
@@ -33755,7 +33757,7 @@
    "trailing": []
   },
   "Mage_Talent_TemporalCompression.onOwnerConsumeResource@47687": {
-   "findex": 40722,
+   "findex": 40727,
    "qualified": "script.skills.Mage_Talent_TemporalCompression.onOwnerConsumeResource",
    "ops": 27,
    "shape": "2345575ebe7e",
@@ -33764,7 +33766,7 @@
    "trailing": []
   },
   "Priest_Talent_Prosecutor.onInflictDamage@47574": {
-   "findex": 40605,
+   "findex": 40609,
    "qualified": "script.skills.Priest_Talent_Prosecutor.onInflictDamage",
    "ops": 43,
    "shape": "fec941e6494d",
@@ -33818,7 +33820,7 @@
    "trailing": []
   },
   "Unit.canReceiveStatus@4922": {
-   "findex": 12976,
+   "findex": 12978,
    "qualified": "ent.Unit.canReceiveStatus",
    "ops": 72,
    "shape": "ebcf31e91d67",
@@ -33907,7 +33909,7 @@
    "trailing": []
   },
   "Weapon.applySkills@9836": {
-   "findex": 47167,
+   "findex": 47172,
    "qualified": "st.item.Weapon.applySkills",
    "ops": 58,
    "shape": "e3461a923099",
@@ -33925,7 +33927,7 @@
    "trailing": []
   },
   "Skill.doConsumeCharge@16747": {
-   "findex": 16809,
+   "findex": 16811,
    "qualified": "st.skill.Skill.doConsumeCharge",
    "ops": 32,
    "shape": "c0071a8f3fe3",
@@ -33934,7 +33936,7 @@
    "trailing": []
   },
   "Skill.resetCooldown@16729": {
-   "findex": 16791,
+   "findex": 16793,
    "qualified": "st.skill.Skill.resetCooldown",
    "ops": 15,
    "shape": "5d66c15cb33c",
@@ -33943,7 +33945,7 @@
    "trailing": []
   },
   "Skill.doConsumeCharge@16722": {
-   "findex": 16809,
+   "findex": 16811,
    "qualified": "st.skill.Skill.doConsumeCharge",
    "ops": 32,
    "shape": "c0071a8f3fe3",
@@ -33952,7 +33954,7 @@
    "trailing": []
   },
   "getKnockRatio@4589": {
-   "findex": 12596,
+   "findex": 12598,
    "qualified": "ent.GameObject.getKnockRatio",
    "ops": 6,
    "shape": "17581fefc76a",
@@ -33963,7 +33965,7 @@
    ]
   },
   "ent.GameObject.getSkillByType@4804": {
-   "findex": 12672,
+   "findex": 12674,
    "qualified": "ent.GameObject.getSkillByType",
    "ops": 62,
    "shape": "5837548fc0c6",
@@ -33972,7 +33974,7 @@
    "trailing": []
   },
   "ent.Hero.getNextAttackSkill@7811": {
-   "findex": 13384,
+   "findex": 13386,
    "qualified": "ent.Hero.getNextAttackSkill",
    "ops": 122,
    "shape": "1a0253a746fb",
@@ -33983,7 +33985,7 @@
    ]
   },
   "ent.Hero.updateSkillCache@7812": {
-   "findex": 13386,
+   "findex": 13388,
    "qualified": "ent.Hero.updateSkillCache",
    "ops": 152,
    "shape": "a71d83343cc9",
@@ -34001,7 +34003,7 @@
    "trailing": []
   },
   "ent.Hero.attack@7840": {
-   "findex": 13413,
+   "findex": 13415,
    "qualified": "ent.Hero.attack",
    "ops": 37,
    "shape": "0928b145dd48",
@@ -34010,7 +34012,7 @@
    "trailing": []
   },
   "st.Item.getMainSkillList@8735": {
-   "findex": 45158,
+   "findex": 45163,
    "qualified": "st.Item.getMainSkillList",
    "ops": 67,
    "shape": "ee847aa51326",
@@ -34021,7 +34023,7 @@
    ]
   },
   "st.Item.applySkills@8736": {
-   "findex": 45159,
+   "findex": 45164,
    "qualified": "st.Item.applySkills",
    "ops": 3,
    "shape": "165ac095761d",
@@ -34036,7 +34038,7 @@
    }
   },
   "st.Item.getSkills@8734": {
-   "findex": 45157,
+   "findex": 45162,
    "qualified": "st.Item.getSkills",
    "ops": 75,
    "shape": "767695cb9976",
@@ -34056,7 +34058,7 @@
    "trailing": []
   },
   "BaseSkillAccess.get_isAttack@5192": {
-   "findex": 48294,
+   "findex": 48299,
    "qualified": "st.skill.BaseSkillAccess.get_isAttack",
    "ops": 12,
    "shape": "17c827466119",
@@ -34065,7 +34067,7 @@
    "trailing": []
   },
   "st.skill.Skill.isCooldownBlocked@9600": {
-   "findex": 16776,
+   "findex": 16778,
    "qualified": "st.skill.Skill.isCooldownBlocked",
    "ops": 8,
    "shape": "17396e11bd39",
@@ -34074,7 +34076,7 @@
    "trailing": []
   },
   "canIgnoreCd@9601": {
-   "findex": 16777,
+   "findex": 16779,
    "qualified": "st.skill.Skill.canIgnoreCd",
    "ops": 27,
    "shape": "401ff8e86b6f",
@@ -34083,7 +34085,7 @@
    "trailing": []
   },
   "canForceCast@9647": {
-   "findex": 16825,
+   "findex": 16827,
    "qualified": "st.skill.Skill.canForceCast",
    "ops": 4,
    "shape": "aa8c3c1ee243",
@@ -34092,7 +34094,7 @@
    "trailing": []
   },
   "doConsumeCharge@9633": {
-   "findex": 16809,
+   "findex": 16811,
    "qualified": "st.skill.Skill.doConsumeCharge",
    "ops": 32,
    "shape": "c0071a8f3fe3",
@@ -34101,7 +34103,7 @@
    "trailing": []
   },
   "onTriggerCD@9634": {
-   "findex": 16811,
+   "findex": 16813,
    "qualified": "st.skill.Skill.onTriggerCD",
    "ops": 17,
    "shape": "ec5ced2832ed",
@@ -34110,7 +34112,7 @@
    "trailing": []
   },
   "Skill.getEffectiveSkill@16759": {
-   "findex": 16822,
+   "findex": 16824,
    "qualified": "st.skill.Skill.getEffectiveSkill",
    "ops": 18,
    "shape": "d74412ce30c3",
@@ -34119,7 +34121,7 @@
    "trailing": []
   },
   "Crescent_Dance_Skill1.getOverrideSkill@39793": {
-   "findex": 39889,
+   "findex": 39893,
    "qualified": "script.skills.Crescent_Dance_Skill1.getOverrideSkill",
    "ops": 30,
    "shape": "4afc65fa9f2b",
@@ -34128,7 +34130,7 @@
    "trailing": []
   },
   "Weapon.applySkills@47031": {
-   "findex": 47167,
+   "findex": 47172,
    "qualified": "st.item.Weapon.applySkills",
    "ops": 58,
    "shape": "e3461a923099",
@@ -34137,7 +34139,7 @@
    "trailing": []
   },
   "PriestComponent.chargePrayer@30856": {
-   "findex": 21280,
+   "findex": 21283,
    "qualified": "ent.hero.PriestComponent.chargePrayer",
    "ops": 101,
    "shape": "55232db2545d",
@@ -34146,7 +34148,7 @@
    "trailing": []
   },
   "divineInterventionProc@30855": {
-   "findex": 21279,
+   "findex": 21282,
    "qualified": "ent.hero.PriestComponent.divineInterventionProc",
    "ops": 92,
    "shape": "0f79ae09b5e7",
@@ -34157,7 +34159,7 @@
    ]
   },
   "SkillStep.hitEntity@6061": {
-   "findex": 48714,
+   "findex": 48719,
    "qualified": "st.skill.SkillStep.hitEntity",
    "ops": 139,
    "shape": "d7281dc44af5",
@@ -34168,7 +34170,7 @@
    ]
   },
   "Hero.isAllyWith@7835": {
-   "findex": 13408,
+   "findex": 13410,
    "qualified": "ent.Hero.isAllyWith",
    "ops": 89,
    "shape": "840e07af7556",
@@ -34179,7 +34181,7 @@
    ]
   },
   "PriestComponent.getChargedPrayerCount@30854": {
-   "findex": 21278,
+   "findex": 21281,
    "qualified": "ent.hero.PriestComponent.getChargedPrayerCount",
    "ops": 31,
    "shape": "10109261dad8",
@@ -34188,7 +34190,7 @@
    "trailing": []
   },
   "PriestComponent.divineInterventionProc@21223": {
-   "findex": 21279,
+   "findex": 21282,
    "qualified": "ent.hero.PriestComponent.divineInterventionProc",
    "ops": 92,
    "shape": "0f79ae09b5e7",
@@ -34199,7 +34201,7 @@
    ]
   },
   "Mokshi_ChrysalisStatus.onReceiveStatusEval@41006": {
-   "findex": 41111,
+   "findex": 41116,
    "qualified": "script.skills.Mokshi_ChrysalisStatus.onReceiveStatusEval",
    "ops": 12,
    "shape": "4bb3c7efc6a4",
@@ -34208,7 +34210,7 @@
    "trailing": []
   },
   "script.skills.Priest_Talent_DivineAura.onReceiveStatus@40592": {
-   "findex": 40671,
+   "findex": 40676,
    "qualified": "script.skills.Priest_Talent_DivineAura.onReceiveStatus",
    "ops": 23,
    "shape": "b14f12a63b57",
@@ -34219,7 +34221,7 @@
    ]
   },
   "Priest_Talent_Supremacy.onInflictDamage@40543": {
-   "findex": 40622,
+   "findex": 40626,
    "qualified": "script.skills.Priest_Talent_Supremacy.onInflictDamage",
    "ops": 30,
    "shape": "429d66e439b9",
@@ -34230,7 +34232,7 @@
    ]
   },
   "SparkSurge.onInflictHit@44473": {
-   "findex": 39365,
+   "findex": 39368,
    "qualified": "script.skills.SparkSurge.onInflictHit",
    "ops": 13,
    "shape": "3d2cb8b44ad0",
@@ -34239,7 +34241,7 @@
    "trailing": []
   },
   "Hero.gainSparkParticle@7958": {
-   "findex": 13548,
+   "findex": 13550,
    "qualified": "ent.Hero.gainSparkParticle",
    "ops": 37,
    "shape": "4babea9c4a22",
@@ -34250,7 +34252,7 @@
    ]
   },
   "SparkSurge.checkEnabled@31985": {
-   "findex": 48741,
+   "findex": 48746,
    "qualified": "st.skill.SparkSurge.checkEnabled",
    "ops": 9,
    "shape": "76500f0ca559",
@@ -34259,7 +34261,7 @@
    "trailing": []
   },
   "getSparkInfo@31984": {
-   "findex": 48740,
+   "findex": 48745,
    "qualified": "st.skill.SparkSurge.getSparkInfo",
    "ops": 71,
    "shape": "5479173141ba",
@@ -34270,7 +34272,7 @@
    ]
   },
   "SparkSurge.start@31987": {
-   "findex": 48743,
+   "findex": 48748,
    "qualified": "st.skill.SparkSurge.start",
    "ops": 50,
    "shape": "a5ae2cbd4cd3",
@@ -34281,7 +34283,7 @@
    ]
   },
   "Group.get_isSolo@8456": {
-   "findex": 45046,
+   "findex": 45051,
    "qualified": "st.Group.get_isSolo",
    "ops": 12,
    "shape": "40ab1c82cd38",
@@ -34290,7 +34292,7 @@
    "trailing": []
   },
   "GameObject.refreshSkills@4676": {
-   "findex": 12696,
+   "findex": 12698,
    "qualified": "ent.GameObject.refreshSkills",
    "ops": 22,
    "shape": "826c42321a86",
@@ -34299,7 +34301,7 @@
    "trailing": []
   },
   "SparkSurgeGauge.init@31981": {
-   "findex": 16548,
+   "findex": 16550,
    "qualified": "ui.hud.SparkSurgeGauge.init",
    "ops": 61,
    "shape": "a95c97332d40",
@@ -34311,7 +34313,7 @@
    ]
   },
   "Foe.getSkillRecoveryTime@7043": {
-   "findex": 20142,
+   "findex": 20145,
    "qualified": "ent.Foe.getSkillRecoveryTime",
    "ops": 71,
    "shape": "5accfc4cbdc8",
@@ -34320,7 +34322,7 @@
    "trailing": []
   },
   "st.item.Gear.updateInf@9757": {
-   "findex": 47025,
+   "findex": 47030,
    "qualified": "st.item.Gear.updateInf",
    "ops": 14,
    "shape": "807fd46b0865",
@@ -34329,7 +34331,7 @@
    "trailing": []
   },
   "ent.Hero.resolveLootItem@7952": {
-   "findex": 13542,
+   "findex": 13544,
    "qualified": "ent.Hero.resolveLootItem",
    "ops": 3,
    "shape": "8f2b1e3002a6",
@@ -34344,7 +34346,7 @@
    }
   },
   "Unit.applyEffect@4912": {
-   "findex": 12961,
+   "findex": 12963,
    "qualified": "ent.Unit.applyEffect",
    "ops": 3,
    "shape": "85e99305c925",
@@ -34359,7 +34361,7 @@
    }
   },
   "Unit.computeHeal@4955": {
-   "findex": 13013,
+   "findex": 13015,
    "qualified": "ent.Unit.computeHeal",
    "ops": 21,
    "shape": "974b10e84990",
@@ -34398,7 +34400,7 @@
    ]
   },
   "ent.Hero.makeLootItem@13541": {
-   "findex": 13543,
+   "findex": 13545,
    "qualified": "ent.Hero.makeLootItem",
    "ops": 575,
    "shape": "4579e3ef8082",
@@ -34410,7 +34412,7 @@
    ]
   },
   "st.Player.rollLuck@45785": {
-   "findex": 45919,
+   "findex": 45924,
    "qualified": "st.Player.rollLuck",
    "ops": 106,
    "shape": "b1b0f2a758f3",
@@ -34430,7 +34432,7 @@
    "trailing": []
   },
   "ent.GameObject.addStacks@4637": {
-   "findex": 12652,
+   "findex": 12654,
    "qualified": "ent.GameObject.addStacks",
    "ops": 7,
    "shape": "5a9dc73fcc10",
@@ -34448,7 +34450,7 @@
    }
   },
   "ent.GameObject.hasStatusType@4626": {
-   "findex": 12639,
+   "findex": 12641,
    "qualified": "ent.GameObject.hasStatusType",
    "ops": 51,
    "shape": "2284ad002c7f",
@@ -34457,7 +34459,7 @@
    "trailing": []
   },
   "st.skill.BaseSkillAccess.isStatusType@5188": {
-   "findex": 48290,
+   "findex": 48295,
    "qualified": "st.skill.BaseSkillAccess.isStatusType",
    "ops": 20,
    "shape": "6e258b7ab21c",
@@ -34466,7 +34468,7 @@
    "trailing": []
   },
   "SkillScript.isCrowdControl@6938": {
-   "findex": 39139,
+   "findex": 39142,
    "qualified": "script.SkillScript.isCrowdControl",
    "ops": 3,
    "shape": "51a8e16ef772",
@@ -34475,7 +34477,7 @@
    "trailing": []
   },
   "rpcApplyKnock__impl@4952": {
-   "findex": 13010,
+   "findex": 13012,
    "qualified": "ent.Unit.rpcApplyKnock__impl",
    "ops": 82,
    "shape": "fff2446f3e35",
@@ -34487,7 +34489,7 @@
    ]
   },
   "ent.Unit.canBePushedBy@4907": {
-   "findex": 12956,
+   "findex": 12958,
    "qualified": "ent.Unit.canBePushedBy",
    "ops": 86,
    "shape": "56794b392a41",
@@ -34505,7 +34507,7 @@
    "trailing": []
   },
   "Infusion_Crimson_Support.onInflictDamage@45101": {
-   "findex": 40170,
+   "findex": 40174,
    "qualified": "script.skills.Infusion_Crimson_Support.onInflictDamage",
    "ops": 66,
    "shape": "a271b3455b71",
@@ -34538,7 +34540,7 @@
    ]
   },
   "ent.GameObject.getActiveSkillByType@12681": {
-   "findex": 12673,
+   "findex": 12675,
    "qualified": "ent.GameObject.getActiveSkillByType",
    "ops": 36,
    "shape": "775a57b39344",
@@ -34556,7 +34558,7 @@
    "trailing": []
   },
   "st.skill.Status.applySkillOverride@16729": {
-   "findex": 12261,
+   "findex": 12262,
    "qualified": "st.skill.Status.applySkillOverride",
    "ops": 98,
    "shape": "bd705a313510",
@@ -34565,7 +34567,7 @@
    "trailing": []
   },
   "st.skill.ScriptHitData.blockHit@6312": {
-   "findex": 48333,
+   "findex": 48338,
    "qualified": "st.skill.ScriptHitData.blockHit",
    "ops": 82,
    "shape": "3d1d9fb9c64d",
@@ -34574,7 +34576,7 @@
    "trailing": []
   },
   "st.skill.Block.onReceiveDamageEval@26730": {
-   "findex": 48234,
+   "findex": 48239,
    "qualified": "st.skill.Block.onReceiveDamageEval",
    "ops": 165,
    "shape": "9d50e6a681dc",
@@ -34586,7 +34588,7 @@
    ]
   },
   "ent.Unit.emitGameBeat@4924": {
-   "findex": 12981,
+   "findex": 12983,
    "qualified": "ent.Unit.emitGameBeat",
    "ops": 8,
    "shape": "fe051bb14199",
@@ -34597,7 +34599,7 @@
    ]
   },
   "st.skill.SkillArea.detectPresence@48306": {
-   "findex": 48448,
+   "findex": 48453,
    "qualified": "st.skill.SkillArea.detectPresence",
    "ops": 40,
    "shape": "25f0c03d9a3e",
@@ -34606,7 +34608,7 @@
    "trailing": []
   },
   "Status.getSkillOverride@15847": {
-   "findex": 12285,
+   "findex": 12286,
    "qualified": "st.skill.Status.getSkillOverride",
    "ops": 44,
    "shape": "a93962a20afb",
@@ -34615,7 +34617,7 @@
    "trailing": []
   },
   "Progress.getWeaponSkillRank@9384": {
-   "findex": 48064,
+   "findex": 48069,
    "qualified": "st.player.Progress.getWeaponSkillRank",
    "ops": 13,
    "shape": "c4e612be1a63",
@@ -34624,7 +34626,7 @@
    "trailing": []
   },
   "getInfusionBonusAffix@9767": {
-   "findex": 47039,
+   "findex": 47044,
    "qualified": "st.item.Gear.getInfusionBonusAffix",
    "ops": 59,
    "shape": "ecb6265e5cd7",
@@ -34644,7 +34646,7 @@
    "trailing": []
   },
   "ent.Unit.getAtbScaling@4880": {
-   "findex": 12930,
+   "findex": 12932,
    "qualified": "ent.Unit.getAtbScaling",
    "ops": 154,
    "shape": "ac3bf5765f50",
@@ -34656,7 +34658,7 @@
    ]
   },
   "ent.Unit.atb@4875": {
-   "findex": 12925,
+   "findex": 12927,
    "qualified": "ent.Unit.atb",
    "ops": 58,
    "shape": "ac409b826a7a",
@@ -34665,7 +34667,7 @@
    "trailing": []
   },
   "ent.Unit.atb@12901": {
-   "findex": 12925,
+   "findex": 12927,
    "qualified": "ent.Unit.atb",
    "ops": 58,
    "shape": "ac409b826a7a",
@@ -34674,7 +34676,7 @@
    "trailing": []
   },
   "ent.GameObject.getAffinityDamageReduction@4582": {
-   "findex": 12589,
+   "findex": 12591,
    "qualified": "ent.GameObject.getAffinityDamageReduction",
    "ops": 333,
    "shape": "8e5652bc7b54",
@@ -34685,7 +34687,7 @@
    ]
   },
   "ent.AffixManager.aggregateAfxVals@7225": {
-   "findex": 19550,
+   "findex": 19552,
    "qualified": "ent.AffixManager.aggregateAfxVals",
    "ops": 53,
    "shape": "4d5854eff7a7",
@@ -34694,7 +34696,7 @@
    "trailing": []
   },
   "ent.AffixManager.aggregateAfxVals@19463": {
-   "findex": 19550,
+   "findex": 19552,
    "qualified": "ent.AffixManager.aggregateAfxVals",
    "ops": 53,
    "shape": "4d5854eff7a7",
@@ -34703,7 +34705,7 @@
    "trailing": []
   },
   "ent.GameObject.getAfxVal@4577": {
-   "findex": 12568,
+   "findex": 12570,
    "qualified": "ent.GameObject.getAfxVal",
    "ops": 16,
    "shape": "a245973e8efc",
@@ -34712,7 +34714,7 @@
    "trailing": []
   },
   "ent.AffixManager.getAffectingApps@7234": {
-   "findex": 19563,
+   "findex": 19565,
    "qualified": "ent.AffixManager.getAffectingApps",
    "ops": 37,
    "shape": "f8017dd1c49d",
@@ -34721,7 +34723,7 @@
    "trailing": []
   },
   "ent.GameObject.getAfxVal@12544": {
-   "findex": 12568,
+   "findex": 12570,
    "qualified": "ent.GameObject.getAfxVal",
    "ops": 16,
    "shape": "a245973e8efc",
@@ -34730,7 +34732,7 @@
    "trailing": []
   },
   "ent.AffixManager.getAfxVal@19468": {
-   "findex": 19555,
+   "findex": 19557,
    "qualified": "ent.AffixManager.getAfxVal",
    "ops": 26,
    "shape": "dd4259a89d85",
@@ -34739,7 +34741,7 @@
    "trailing": []
   },
   "ent.AffixManager.refreshValTargetCache@19466": {
-   "findex": 19553,
+   "findex": 19555,
    "qualified": "ent.AffixManager.refreshValTargetCache",
    "ops": 63,
    "shape": "dc26abc8005b",
@@ -34748,7 +34750,7 @@
    "trailing": []
   },
   "ent.AffixManager.getAffectingApps@19476": {
-   "findex": 19563,
+   "findex": 19565,
    "qualified": "ent.AffixManager.getAffectingApps",
    "ops": 37,
    "shape": "f8017dd1c49d",
@@ -34757,7 +34759,7 @@
    "trailing": []
   },
   "ent.AffixManager.addRawApplication@19472": {
-   "findex": 19559,
+   "findex": 19561,
    "qualified": "ent.AffixManager.addRawApplication",
    "ops": 99,
    "shape": "b8a6595db8f1",
@@ -34768,7 +34770,7 @@
    ]
   },
   "ent.AffixManager.removeByUID@19473": {
-   "findex": 19560,
+   "findex": 19562,
    "qualified": "ent.AffixManager.removeByUID",
    "ops": 53,
    "shape": "e5803d1bd4ec",
@@ -34777,7 +34779,7 @@
    "trailing": []
   },
   "atbValModMul@4874": {
-   "findex": 12924,
+   "findex": 12926,
    "qualified": "ent.Unit.atbValModMul",
    "ops": 46,
    "shape": "43bc58b44478",
@@ -34786,7 +34788,7 @@
    "trailing": []
   },
   "ent.Unit.atbValModMul@12900": {
-   "findex": 12924,
+   "findex": 12926,
    "qualified": "ent.Unit.atbValModMul",
    "ops": 46,
    "shape": "43bc58b44478",
@@ -34795,7 +34797,7 @@
    "trailing": []
   },
   "rollLuck@8178": {
-   "findex": 45919,
+   "findex": 45924,
    "qualified": "st.Player.rollLuck",
    "ops": 106,
    "shape": "b1b0f2a758f3",
@@ -34815,7 +34817,7 @@
    "trailing": []
   },
   "st.Equipment.refreshAllItemSkills@10520": {
-   "findex": 44797,
+   "findex": 44802,
    "qualified": "st.Equipment.refreshAllItemSkills",
    "ops": 1,
    "shape": "4a35b8f0c173",
@@ -34824,7 +34826,7 @@
    "trailing": []
   },
   "Rogue_ComboPoints.tryGetComboPoint@45222": {
-   "findex": 40378,
+   "findex": 40382,
    "qualified": "script.skills.Rogue_ComboPoints.tryGetComboPoint",
    "ops": 40,
    "shape": "2c2b54e2a4aa",
@@ -34833,7 +34835,7 @@
    "trailing": []
   },
   "Unit.addAtb@4876": {
-   "findex": 12926,
+   "findex": 12928,
    "qualified": "ent.Unit.addAtb",
    "ops": 28,
    "shape": "ac0b863da1d3",
@@ -34844,7 +34846,7 @@
    ]
   },
   "enforceStatusCount@6887": {
-   "findex": 39072,
+   "findex": 39075,
    "qualified": "script.SkillScript.enforceStatusCount",
    "ops": 30,
    "shape": "9c3b3af60360",
@@ -34855,7 +34857,7 @@
    ]
   },
   "enforceStatusCount@38977": {
-   "findex": 39072,
+   "findex": 39075,
    "qualified": "script.SkillScript.enforceStatusCount",
    "ops": 30,
    "shape": "9c3b3af60360",
@@ -34866,7 +34868,7 @@
    ]
   },
   "Status.getSourceSkill@12267": {
-   "findex": 12266,
+   "findex": 12267,
    "qualified": "st.skill.Status.getSourceSkill",
    "ops": 7,
    "shape": "fb36872c9426",
@@ -34875,7 +34877,7 @@
    "trailing": []
   },
   "stopActiveSkill@4655": {
-   "findex": 12671,
+   "findex": 12673,
    "qualified": "ent.GameObject.stopActiveSkill",
    "ops": 6,
    "shape": "06aa33dda6d1",
@@ -34893,7 +34895,7 @@
    "trailing": []
   },
   "Mage_Talent_Chaincast.onSkillProc@45436": {
-   "findex": 40715,
+   "findex": 40720,
    "qualified": "script.skills.Mage_Talent_Chaincast.onSkillProc",
    "ops": 78,
    "shape": "dfd23ad66904",
@@ -34904,7 +34906,7 @@
    ]
   },
   "SkillContext.initVars@48375": {
-   "findex": 48520,
+   "findex": 48525,
    "qualified": "st.skill.SkillContext.initVars",
    "ops": 57,
    "shape": "d28bb4cacb38",
@@ -34926,7 +34928,7 @@
    ]
   },
   "triggerAllConduits@30806": {
-   "findex": 21226,
+   "findex": 21229,
    "qualified": "ent.hero.MageComponent.triggerAllConduits",
    "ops": 27,
    "shape": "bc14066560db",
@@ -34937,7 +34939,7 @@
    ]
   },
   "Mage_Talent_Chaincast.onMageChainCast@45437": {
-   "findex": 40717,
+   "findex": 40722,
    "qualified": "script.skills.Mage_Talent_Chaincast.onMageChainCast",
    "ops": 14,
    "shape": "c06e7c7e16c7",
@@ -34948,7 +34950,7 @@
    ]
   },
   "SkillStep.applyStatus@5999": {
-   "findex": 48640,
+   "findex": 48645,
    "qualified": "st.skill.SkillStep.applyStatus",
    "ops": 327,
    "shape": "a2b33f2bf775",
@@ -34960,7 +34962,7 @@
    ]
   },
   "Status.postInit@12253": {
-   "findex": 12252,
+   "findex": 12253,
    "qualified": "st.skill.Status.postInit",
    "ops": 36,
    "shape": "06f5222d7acf",
@@ -34972,7 +34974,7 @@
    ]
   },
   "getStackableStatus@4629": {
-   "findex": 12644,
+   "findex": 12646,
    "qualified": "ent.GameObject.getStackableStatus",
    "ops": 3,
    "shape": "e1091a7942e0",
@@ -34990,7 +34992,7 @@
    }
   },
   "Status.stacksWith@15830": {
-   "findex": 12268,
+   "findex": 12269,
    "qualified": "st.skill.Status.stacksWith",
    "ops": 3,
    "shape": "07947945f033",
@@ -35008,7 +35010,7 @@
    }
   },
   "Skill.canInterruptOnUse@9638": {
-   "findex": 16816,
+   "findex": 16818,
    "qualified": "st.skill.Skill.canInterruptOnUse",
    "ops": 83,
    "shape": "d8844d59e64b",
@@ -35017,7 +35019,7 @@
    "trailing": []
   },
   "getNextAttackSkill@7811": {
-   "findex": 13384,
+   "findex": 13386,
    "qualified": "ent.Hero.getNextAttackSkill",
    "ops": 122,
    "shape": "1a0253a746fb",
@@ -35028,7 +35030,7 @@
    ]
   },
   "BaseSkillAccess.get_isAttack@48152": {
-   "findex": 48294,
+   "findex": 48299,
    "qualified": "st.skill.BaseSkillAccess.get_isAttack",
    "ops": 12,
    "shape": "17c827466119",
@@ -35037,7 +35039,7 @@
    "trailing": []
   },
   "Mage_Talent_ChainStrike.onInflictDamageEval@45453": {
-   "findex": 40732,
+   "findex": 40737,
    "qualified": "script.skills.Mage_Talent_ChainStrike.onInflictDamageEval",
    "ops": 29,
    "shape": "8c5800aba2cd",
@@ -35046,7 +35048,7 @@
    "trailing": []
   },
   "$BaseSkillContext.__constructor__@5233": {
-   "findex": 48306,
+   "findex": 48311,
    "qualified": "st.skill.$BaseSkillContext.__constructor__",
    "ops": 32,
    "shape": "c76eb0b63d8c",
@@ -35055,7 +35057,7 @@
    "trailing": []
   },
   "ScriptBase.checkProba@6819": {
-   "findex": 38736,
+   "findex": 38739,
    "qualified": "script.ScriptBase.checkProba",
    "ops": 11,
    "shape": "378bfbcfa315",
@@ -35064,7 +35066,7 @@
    "trailing": []
   },
   "script.SkillScript.get_owner@6705": {
-   "findex": 38864,
+   "findex": 38867,
    "qualified": "script.SkillScript.get_owner",
    "ops": 10,
    "shape": "4ae910ab8b09",
@@ -35073,7 +35075,7 @@
    "trailing": []
   },
   "script.skills.Bow_Craft_Skill2.onDamage@44926": {
-   "findex": 39956,
+   "findex": 39960,
    "qualified": "script.skills.Bow_Craft_Skill2.onDamage",
    "ops": 42,
    "shape": "a816f15b91cc",
@@ -35084,7 +35086,7 @@
    ]
   },
   "DamageResult.get_isBaseAttack@5220": {
-   "findex": 48380,
+   "findex": 48385,
    "qualified": "st.skill.DamageResult.get_isBaseAttack",
    "ops": 10,
    "shape": "534f7d07731c",
@@ -35093,7 +35095,7 @@
    "trailing": []
   },
   "SkillScript.onDamage@6742": {
-   "findex": 38904,
+   "findex": 38907,
    "qualified": "script.SkillScript.onDamage",
    "ops": 1,
    "shape": "ed0f65fcca23",
@@ -35102,7 +35104,7 @@
    "trailing": []
   },
   "Status.getSourceObject@12240": {
-   "findex": 12239,
+   "findex": 12240,
    "qualified": "st.skill.Status.getSourceObject",
    "ops": 8,
    "shape": "df685e8cad73",
@@ -35111,7 +35113,7 @@
    "trailing": []
   },
   "SkillScript.enforceStatusCount@38977": {
-   "findex": 39072,
+   "findex": 39075,
    "qualified": "script.SkillScript.enforceStatusCount",
    "ops": 30,
    "shape": "9c3b3af60360",
@@ -35137,7 +35139,7 @@
    }
   },
   "script.skills.Halos_Demon_Skill2_Area.onAreaExited@39762": {
-   "findex": 39858,
+   "findex": 39862,
    "qualified": "script.skills.Halos_Demon_Skill2_Area.onAreaExited",
    "ops": 16,
    "shape": "72c815dbac50",
@@ -35148,7 +35150,7 @@
    ]
   },
   "script.SkillScript.onKillParticipation@38831": {
-   "findex": 38910,
+   "findex": 38913,
    "qualified": "script.SkillScript.onKillParticipation",
    "ops": 1,
    "shape": "ed0f65fcca23",
@@ -35157,7 +35159,7 @@
    "trailing": []
   },
   "script._SkillScript.DynSkillScript.onKillParticipation@39111": {
-   "findex": 39191,
+   "findex": 39194,
    "qualified": "script._SkillScript.DynSkillScript.onKillParticipation",
    "ops": 69,
    "shape": "dbd3c36bb456",
@@ -35166,7 +35168,7 @@
    "trailing": []
   },
   "ent.Hero.onKill__impl@13332": {
-   "findex": 13360,
+   "findex": 13362,
    "qualified": "ent.Hero.onKill__impl",
    "ops": 116,
    "shape": "4019a5e70a44",
@@ -35177,7 +35179,7 @@
    ]
   },
   "ent.Unit.killedBy@12992": {
-   "findex": 13016,
+   "findex": 13018,
    "qualified": "ent.Unit.killedBy",
    "ops": 276,
    "shape": "e5e2fe1a2a67",
@@ -35188,7 +35190,7 @@
    ]
   },
   "Status.getSkillOverride@16750": {
-   "findex": 12285,
+   "findex": 12286,
    "qualified": "st.skill.Status.getSkillOverride",
    "ops": 44,
    "shape": "a93962a20afb",
@@ -35197,7 +35199,7 @@
    "trailing": []
   },
   "Priest_Sig_DivineIntervention.checkEnabled@45320": {
-   "findex": 40542,
+   "findex": 40546,
    "qualified": "script.skills.Priest_Sig_DivineIntervention.checkEnabled",
    "ops": 19,
    "shape": "5ff4bc066669",
@@ -35217,7 +35219,7 @@
    ]
   },
   "Status.isType@12256": {
-   "findex": 12255,
+   "findex": 12256,
    "qualified": "st.skill.Status.isType",
    "ops": 67,
    "shape": "71405898531c",
@@ -35228,7 +35230,7 @@
    ]
   },
   "SkillScript.getStatusMaxStacks@6802": {
-   "findex": 38974,
+   "findex": 38977,
    "qualified": "script.SkillScript.getStatusMaxStacks",
    "ops": 2,
    "shape": "0987cbc6c278",
@@ -35264,7 +35266,7 @@
    "trailing": []
   },
   "get_weapon1@7718": {
-   "findex": 13278,
+   "findex": 13280,
    "qualified": "ent.Hero.get_weapon1",
    "ops": 11,
    "shape": "b1c4b5c9e86e",
@@ -35273,7 +35275,7 @@
    "trailing": []
   },
   "Warrior_Talent_Enrage.onSkillProc@40209": {
-   "findex": 40305,
+   "findex": 40309,
    "qualified": "script.skills.Warrior_Talent_Enrage.onSkillProc",
    "ops": 75,
    "shape": "86cb09eddd4e",
@@ -35293,7 +35295,7 @@
    "trailing": []
   },
   "Warrior_Talent_Rapid_Assault.onSkillProc@40259": {
-   "findex": 40356,
+   "findex": 40360,
    "qualified": "script.skills.Warrior_Talent_Rapid_Assault.onSkillProc",
    "ops": 40,
    "shape": "b4a5d0be761d",
@@ -35304,7 +35306,7 @@
    ]
   },
   "Warrior_Talent_Infinite_Rage.onUpdate@40233": {
-   "findex": 40330,
+   "findex": 40334,
    "qualified": "script.skills.Warrior_Talent_Infinite_Rage.onUpdate",
    "ops": 67,
    "shape": "0f01e5c54d82",
@@ -35324,7 +35326,7 @@
    "trailing": []
   },
   "Warrior_Talent_Unstoppable_Momentum.doProc@40231": {
-   "findex": 40328,
+   "findex": 40332,
    "qualified": "script.skills.Warrior_Talent_Unstoppable_Momentum.doProc",
    "ops": 31,
    "shape": "b4f97e1a9c5e",
@@ -35333,7 +35335,7 @@
    "trailing": []
   },
   "Warrior_Talent_Fueled_By_Anger.onInflictHit@40241": {
-   "findex": 40338,
+   "findex": 40342,
    "qualified": "script.skills.Warrior_Talent_Fueled_By_Anger.onInflictHit",
    "ops": 42,
    "shape": "f59067281cad",
@@ -35342,7 +35344,7 @@
    "trailing": []
   },
   "Warrior_Talent_Flurry_Of_Fury.onReceiveStatus@40215": {
-   "findex": 40312,
+   "findex": 40316,
    "qualified": "script.skills.Warrior_Talent_Flurry_Of_Fury.onReceiveStatus",
    "ops": 46,
    "shape": "3695c090ef94",
@@ -35360,7 +35362,7 @@
    "trailing": []
   },
   "Warrior_Talent_Slam.onInflictDamage@40211": {
-   "findex": 40307,
+   "findex": 40311,
    "qualified": "script.skills.Warrior_Talent_Slam.onInflictDamage",
    "ops": 85,
    "shape": "d3a4adc6eea4",
@@ -35372,7 +35374,7 @@
    ]
   },
   "Warrior_Talent_Slam.onSkillProc@40212": {
-   "findex": 40308,
+   "findex": 40312,
    "qualified": "script.skills.Warrior_Talent_Slam.onSkillProc",
    "ops": 55,
    "shape": "d78313853b00",
@@ -35383,7 +35385,7 @@
    ]
   },
   "Warrior_Talent_Two_Handed_Master.onRegUpdate@40225": {
-   "findex": 40322,
+   "findex": 40326,
    "qualified": "script.skills.Warrior_Talent_Two_Handed_Master.onRegUpdate",
    "ops": 72,
    "shape": "6a8c2ee7a312",
@@ -35394,7 +35396,7 @@
    ]
   },
   "SkillScript.bounceInArea@39036": {
-   "findex": 39131,
+   "findex": 39134,
    "qualified": "script.SkillScript.bounceInArea",
    "ops": 55,
    "shape": "4a429153af9b",
@@ -35403,7 +35405,7 @@
    "trailing": []
   },
   "getNearestOwnArea@39054": {
-   "findex": 39149,
+   "findex": 39152,
    "qualified": "script.SkillScript.getNearestOwnArea",
    "ops": 93,
    "shape": "f8982d19904c",
@@ -35414,7 +35416,7 @@
    ]
   },
   "ScriptBase.moveTowards@38703": {
-   "findex": 38794,
+   "findex": 38797,
    "qualified": "script.ScriptBase.moveTowards",
    "ops": 92,
    "shape": "9c72a934ca15",
@@ -35425,7 +35427,7 @@
    ]
   },
   "SkillArea.getRange@48313": {
-   "findex": 48455,
+   "findex": 48460,
    "qualified": "st.skill.SkillArea.getRange",
    "ops": 65,
    "shape": "84fbaf446a17",
@@ -35434,7 +35436,7 @@
    "trailing": []
   },
   "SkillStep.shouldApplyOnStart@48553": {
-   "findex": 48698,
+   "findex": 48703,
    "qualified": "st.skill.SkillStep.shouldApplyOnStart",
    "ops": 61,
    "shape": "8c718d54309f",
@@ -35461,7 +35463,7 @@
    "trailing": []
   },
   "haxe.ds.$ArraySort.sort@27388": {
-   "findex": 27479,
+   "findex": 27482,
    "qualified": "haxe.ds.$ArraySort.sort",
    "ops": 5,
    "shape": "ebdf22d6c7f0",
@@ -35470,7 +35472,7 @@
    "trailing": []
   },
   "$ArraySort.rec@27389": {
-   "findex": 27480,
+   "findex": 27483,
    "qualified": "haxe.ds.$ArraySort.rec",
    "ops": 40,
    "shape": "dfa3b1a443f3",
@@ -35479,7 +35481,7 @@
    "trailing": []
   },
   "Hero.get_activeWeapon@13282": {
-   "findex": 13280,
+   "findex": 13282,
    "qualified": "ent.Hero.get_activeWeapon",
    "ops": 2,
    "shape": "a9cf0020f46e",
@@ -35488,7 +35490,7 @@
    "trailing": []
   },
   "get_weapon1@13280": {
-   "findex": 13278,
+   "findex": 13280,
    "qualified": "ent.Hero.get_weapon1",
    "ops": 11,
    "shape": "b1c4b5c9e86e",
@@ -35497,7 +35499,7 @@
    "trailing": []
   },
   "get_activeOffhand@13284": {
-   "findex": 13282,
+   "findex": 13284,
    "qualified": "ent.Hero.get_activeOffhand",
    "ops": 11,
    "shape": "af938a478f82",
@@ -35506,7 +35508,7 @@
    "trailing": []
   },
   "Warrior_Talent_Havoc_Reaper.onSkillProc@40235": {
-   "findex": 40332,
+   "findex": 40336,
    "qualified": "script.skills.Warrior_Talent_Havoc_Reaper.onSkillProc",
    "ops": 24,
    "shape": "e55061234567",
@@ -35517,7 +35519,7 @@
    ]
   },
   "Warrior_Talent_Unbroken_Streak.onSkillProc@40217": {
-   "findex": 40314,
+   "findex": 40318,
    "qualified": "script.skills.Warrior_Talent_Unbroken_Streak.onSkillProc",
    "ops": 24,
    "shape": "32b3e4298172",
@@ -35528,7 +35530,7 @@
    ]
   },
   "Warrior_Talent_Havoc_Reaper_Status.onSkillProc@40237": {
-   "findex": 40334,
+   "findex": 40338,
    "qualified": "script.skills.Warrior_Talent_Havoc_Reaper_Status.onSkillProc",
    "ops": 38,
    "shape": "b05c79bd45a1",
@@ -35539,7 +35541,7 @@
    ]
   },
   "Warrior_Talent_Unbroken_Streak_Status.onSkillProc@40219": {
-   "findex": 40316,
+   "findex": 40320,
    "qualified": "script.skills.Warrior_Talent_Unbroken_Streak_Status.onSkillProc",
    "ops": 38,
    "shape": "65c355d09165",
@@ -35550,7 +35552,7 @@
    ]
   },
   "Warrior_Talent_Combat_Focus.onOwnerConsumeResource@40239": {
-   "findex": 40336,
+   "findex": 40340,
    "qualified": "script.skills.Warrior_Talent_Combat_Focus.onOwnerConsumeResource",
    "ops": 122,
    "shape": "3322687d7de3",
@@ -35568,7 +35570,7 @@
    "trailing": []
   },
   "GameObject.resolveProxy@12639": {
-   "findex": 12631,
+   "findex": 12633,
    "qualified": "ent.GameObject.resolveProxy",
    "ops": 9,
    "shape": "fdde7e9ad89a",
@@ -35577,7 +35579,7 @@
    "trailing": []
   },
   "Unit.isRanged@13055": {
-   "findex": 13050,
+   "findex": 13052,
    "qualified": "ent.Unit.isRanged",
    "ops": 11,
    "shape": "8af851bddc5d",
@@ -35586,7 +35588,7 @@
    "trailing": []
   },
   "getSource@38909": {
-   "findex": 39004,
+   "findex": 39007,
    "qualified": "script.SkillScript.getSource",
    "ops": 34,
    "shape": "57c018629e69",
@@ -35595,7 +35597,7 @@
    "trailing": []
   },
   "Skill.tryConsumeCharge@16745": {
-   "findex": 16807,
+   "findex": 16809,
    "qualified": "st.skill.Skill.tryConsumeCharge",
    "ops": 189,
    "shape": "f5c6503d564f",
@@ -35615,7 +35617,7 @@
    "trailing": []
   },
   "SkillScript.isInCooldown@6846": {
-   "findex": 39025,
+   "findex": 39028,
    "qualified": "script.SkillScript.isInCooldown",
    "ops": 20,
    "shape": "45b34b44094c",
@@ -35624,7 +35626,7 @@
    "trailing": []
   },
   "consumeCooldown@6848": {
-   "findex": 39027,
+   "findex": 39030,
    "qualified": "script.SkillScript.consumeCooldown",
    "ops": 11,
    "shape": "cc718a83667f",
@@ -35633,7 +35635,7 @@
    "trailing": []
   },
   "tryGetComboPoint@45222": {
-   "findex": 40378,
+   "findex": 40382,
    "qualified": "script.skills.Rogue_ComboPoints.tryGetComboPoint",
    "ops": 40,
    "shape": "2c2b54e2a4aa",
@@ -35642,7 +35644,7 @@
    "trailing": []
   },
   "Gear.getSkills@9762": {
-   "findex": 47032,
+   "findex": 47037,
    "qualified": "st.item.Gear.getSkills",
    "ops": 135,
    "shape": "599f60dc11b5",
@@ -35653,7 +35655,7 @@
    ]
   },
   "$Weapon.isValidArsenalSkill@9859": {
-   "findex": 47152,
+   "findex": 47157,
    "qualified": "st.item.$Weapon.isValidArsenalSkill",
    "ops": 60,
    "shape": "edc7af75d67b",
@@ -35662,7 +35664,7 @@
    "trailing": []
   },
   "Hero.refreshSkills@7738": {
-   "findex": 13300,
+   "findex": 13302,
    "qualified": "ent.Hero.refreshSkills",
    "ops": 86,
    "shape": "df9c79c5044e",
@@ -35671,7 +35673,7 @@
    "trailing": []
   },
   "GM_MassGrab_Passive_Status.onStacksChange@44767": {
-   "findex": 39717,
+   "findex": 39720,
    "qualified": "script.skills.GM_MassGrab_Passive_Status.onStacksChange",
    "ops": 49,
    "shape": "8babfca5e6c4",
@@ -35682,7 +35684,7 @@
    ]
   },
   "SkillStep.doApply@48554": {
-   "findex": 48644,
+   "findex": 48649,
    "qualified": "st.skill.SkillStep.doApply",
    "ops": 1441,
    "shape": "6a0db11c9e0b",
@@ -35705,7 +35707,7 @@
    ]
   },
   "GM_MassGrab_Passive_Status.onStacksChange@39621": {
-   "findex": 39717,
+   "findex": 39720,
    "qualified": "script.skills.GM_MassGrab_Passive_Status.onStacksChange",
    "ops": 49,
    "shape": "8babfca5e6c4",
@@ -35716,7 +35718,7 @@
    ]
   },
   "GM_MassGrab_Passive_Status.onStacksChange@39717": {
-   "findex": 39717,
+   "findex": 39720,
    "qualified": "script.skills.GM_MassGrab_Passive_Status.onStacksChange",
    "ops": 49,
    "shape": "8babfca5e6c4",
@@ -35736,7 +35738,7 @@
    "trailing": []
   },
   "Bow_BigGame_Passive.onInflictHit@39974": {
-   "findex": 39974,
+   "findex": 39978,
    "qualified": "script.skills.Bow_BigGame_Passive.onInflictHit",
    "ops": 94,
    "shape": "f180fe0c1afe",
@@ -35750,7 +35752,7 @@
    ]
   },
   "SkillScript.isAlly@39039": {
-   "findex": 39039,
+   "findex": 39042,
    "qualified": "script.SkillScript.isAlly",
    "ops": 4,
    "shape": "3f0a2e9337bc",
@@ -35759,7 +35761,7 @@
    "trailing": []
   },
   "Skill.getSparkCost@9623": {
-   "findex": 16799,
+   "findex": 16801,
    "qualified": "st.skill.Skill.getSparkCost",
    "ops": 24,
    "shape": "15db0039a63e",
@@ -35768,7 +35770,7 @@
    "trailing": []
   },
   "script.skills.Rogue_Sig_Finisher.onStep@45233": {
-   "findex": 40389,
+   "findex": 40393,
    "qualified": "script.skills.Rogue_Sig_Finisher.onStep",
    "ops": 62,
    "shape": "d43a44625df1",
@@ -35777,7 +35779,7 @@
    "trailing": []
   },
   "Halos_Totem_Skill2.onHitNewTarget@44828": {
-   "findex": 39833,
+   "findex": 39837,
    "qualified": "script.skills.Halos_Totem_Skill2.onHitNewTarget",
    "ops": 18,
    "shape": "90fcda357862",
@@ -35786,7 +35788,7 @@
    "trailing": []
   },
   "getOffhandWeaponSkill@7828": {
-   "findex": 13401,
+   "findex": 13403,
    "qualified": "ent.Hero.getOffhandWeaponSkill",
    "ops": 27,
    "shape": "4780a34b2c16",
@@ -35795,7 +35797,7 @@
    "trailing": []
   },
   "Bow_Craft_Passive_Status.onSkillProc@44931": {
-   "findex": 39961,
+   "findex": 39965,
    "qualified": "script.skills.Bow_Craft_Passive_Status.onSkillProc",
    "ops": 35,
    "shape": "a89f30020857",
@@ -35806,7 +35808,7 @@
    ]
   },
   "Bow_Craft_Passive_Status.onStart@44930": {
-   "findex": 39960,
+   "findex": 39964,
    "qualified": "script.skills.Bow_Craft_Passive_Status.onStart",
    "ops": 3,
    "shape": "801e08a35369",
@@ -35815,7 +35817,7 @@
    "trailing": []
   },
   "Mage_ChronoReset.onConduitTriggers@45432": {
-   "findex": 40713,
+   "findex": 40718,
    "qualified": "script.skills.Mage_ChronoReset.onConduitTriggers",
    "ops": 16,
    "shape": "7508233b39a3",
@@ -35824,7 +35826,7 @@
    "trailing": []
   },
   "SkillScript.consumeStatus@7108": {
-   "findex": 39067,
+   "findex": 39070,
    "qualified": "script.SkillScript.consumeStatus",
    "ops": 11,
    "shape": "2efb4d44b8b1",
@@ -35833,7 +35835,7 @@
    "trailing": []
   },
   "SkillScript.playStep@7059": {
-   "findex": 39010,
+   "findex": 39013,
    "qualified": "script.SkillScript.playStep",
    "ops": 13,
    "shape": "b33d07e17f24",
@@ -35851,7 +35853,7 @@
    "trailing": []
   },
   "ent.Projectile.onProjectileEnd@6409": {
-   "findex": 20431,
+   "findex": 20434,
    "qualified": "ent.Projectile.onProjectileEnd",
    "ops": 10,
    "shape": "b5b27e20f4ee",
@@ -35860,7 +35862,7 @@
    "trailing": []
   },
   "script.skills.Scepter_Storm_Passive.onInflictHitNewTarget@39744": {
-   "findex": 39823,
+   "findex": 39827,
    "qualified": "script.skills.Scepter_Storm_Passive.onInflictHitNewTarget",
    "ops": 76,
    "shape": "74cbc7570bc5",
@@ -35874,7 +35876,7 @@
    ]
   },
   "SkillArea.doRemove@48354": {
-   "findex": 48444,
+   "findex": 48449,
    "qualified": "st.skill.SkillArea.doRemove",
    "ops": 28,
    "shape": "cde2bdf78da1",
@@ -35885,7 +35887,7 @@
    ]
   },
   "endArea@48352": {
-   "findex": 48442,
+   "findex": 48447,
    "qualified": "st.skill.SkillArea.endArea",
    "ops": 6,
    "shape": "f57d6f146f64",
@@ -35914,7 +35916,7 @@
    ]
   },
   "SkillScript.getInflictedStatuses@6873": {
-   "findex": 39052,
+   "findex": 39055,
    "qualified": "script.SkillScript.getInflictedStatuses",
    "ops": 29,
    "shape": "516b2c73c763",
@@ -35923,7 +35925,7 @@
    "trailing": []
   },
   "SkillScript.getInflictedStatuses@38957": {
-   "findex": 39052,
+   "findex": 39055,
    "qualified": "script.SkillScript.getInflictedStatuses",
    "ops": 29,
    "shape": "516b2c73c763",
@@ -35931,8 +35933,17 @@
    "listing": 4,
    "trailing": []
   },
+  "GameObject.getStatusCount@12647": {
+   "findex": 12647,
+   "qualified": "ent.GameObject.getStatusCount",
+   "ops": 12,
+   "shape": "cca3308b9611",
+   "shape2": "bc57cedfad79",
+   "listing": 4,
+   "trailing": []
+  },
   "ent.Hero.getOffhandWeaponSkill@7828": {
-   "findex": 13401,
+   "findex": 13403,
    "qualified": "ent.Hero.getOffhandWeaponSkill",
    "ops": 27,
    "shape": "4780a34b2c16",
@@ -35941,7 +35952,7 @@
    "trailing": []
   },
   "Skill.isInCooldown@9599": {
-   "findex": 16775,
+   "findex": 16777,
    "qualified": "st.skill.Skill.isInCooldown",
    "ops": 7,
    "shape": "e4b7cbe2048b",
@@ -35968,7 +35979,7 @@
    "trailing": []
   },
   "Rogue_Talent_LethalPoison.onTryAddStatus@45255": {
-   "findex": 40414,
+   "findex": 40418,
    "qualified": "script.skills.Rogue_Talent_LethalPoison.onTryAddStatus",
    "ops": 20,
    "shape": "4f92c6ecb329",
@@ -35980,7 +35991,7 @@
    ]
   },
   "Rogue_Talent_IntentToKill.onInflictDamageEval@45280": {
-   "findex": 40440,
+   "findex": 40444,
    "qualified": "script.skills.Rogue_Talent_IntentToKill.onInflictDamageEval",
    "ops": 24,
    "shape": "5bb523cc6ff1",
@@ -35998,7 +36009,7 @@
    "trailing": []
   },
   "GameObject.getStatusesCount@4632": {
-   "findex": 12647,
+   "findex": 12649,
    "qualified": "ent.GameObject.getStatusesCount",
    "ops": 32,
    "shape": "06326dadab4d",
@@ -36007,7 +36018,7 @@
    "trailing": []
   },
   "Rogue_Talent_ImprovedMixture.onInflictStatus@45272": {
-   "findex": 40431,
+   "findex": 40435,
    "qualified": "script.skills.Rogue_Talent_ImprovedMixture.onInflictStatus",
    "ops": 19,
    "shape": "044b8afea574",
@@ -36018,7 +36029,7 @@
    ]
   },
   "Rogue_Talent_ImprovedMixture_Status.onSkillProc@45274": {
-   "findex": 40433,
+   "findex": 40437,
    "qualified": "script.skills.Rogue_Talent_ImprovedMixture_Status.onSkillProc",
    "ops": 40,
    "shape": "5475350ca4b9",
@@ -36029,7 +36040,7 @@
    ]
   },
   "onApplyStatus@4602": {
-   "findex": 12610,
+   "findex": 12612,
    "qualified": "ent.GameObject.onApplyStatus",
    "ops": 3,
    "shape": "9a9ec2c78f58",
@@ -36047,7 +36058,7 @@
    }
   },
   "SkillScript.reduceCooldown@6844": {
-   "findex": 39022,
+   "findex": 39025,
    "qualified": "script.SkillScript.reduceCooldown",
    "ops": 15,
    "shape": "d5a6718fa9d1",
@@ -36065,7 +36076,7 @@
    "trailing": []
   },
   "Mage_ChronoReset.onStart@47676": {
-   "findex": 40712,
+   "findex": 40717,
    "qualified": "script.skills.Mage_ChronoReset.onStart",
    "ops": 26,
    "shape": "fbbdcc45d770",
@@ -36074,7 +36085,7 @@
    "trailing": []
   },
   "SkillScript.resetCooldown@7074": {
-   "findex": 39028,
+   "findex": 39031,
    "qualified": "script.SkillScript.resetCooldown",
    "ops": 23,
    "shape": "9418a22e8e5c",
@@ -36092,7 +36103,7 @@
    "trailing": []
   },
   "Skill.resetCooldown@9976": {
-   "findex": 16791,
+   "findex": 16793,
    "qualified": "st.skill.Skill.resetCooldown",
    "ops": 15,
    "shape": "5d66c15cb33c",
@@ -36101,7 +36112,7 @@
    "trailing": []
   },
   "SkillScript.reduceCooldown@7069": {
-   "findex": 39022,
+   "findex": 39025,
    "qualified": "script.SkillScript.reduceCooldown",
    "ops": 15,
    "shape": "d5a6718fa9d1",
@@ -36110,7 +36121,7 @@
    "trailing": []
   },
   "SkillScript.forAllClassSkills@7096": {
-   "findex": 39050,
+   "findex": 39053,
    "qualified": "script.SkillScript.forAllClassSkills",
    "ops": 22,
    "shape": "a91df42dc27b",
@@ -36119,7 +36130,7 @@
    "trailing": []
   },
   "Daggers_DuplicatePoison_ComboAttack.onInflictDamageEval@46574": {
-   "findex": 39594,
+   "findex": 39597,
    "qualified": "script.skills.Daggers_DuplicatePoison_ComboAttack.onInflictDamageEval",
    "ops": 149,
    "shape": "938a536a1cec",
@@ -36131,7 +36142,7 @@
    ]
   },
   "GameObject.doAllSkills@4770": {
-   "findex": 12635,
+   "findex": 12637,
    "qualified": "ent.GameObject.doAllSkills",
    "ops": 49,
    "shape": "12d4041d992f",
@@ -36140,7 +36151,7 @@
    "trailing": []
   },
   "forAllClassSkills@7096": {
-   "findex": 39050,
+   "findex": 39053,
    "qualified": "script.SkillScript.forAllClassSkills",
    "ops": 22,
    "shape": "a91df42dc27b",
@@ -36158,7 +36169,7 @@
    "trailing": []
   },
   "SkillScript.isMainWeaponSkill@7185": {
-   "findex": 39157,
+   "findex": 39160,
    "qualified": "script.SkillScript.isMainWeaponSkill",
    "ops": 12,
    "shape": "1078c2bdd7a6",
@@ -36167,7 +36178,7 @@
    "trailing": []
   },
   "Rogue_Sig_Finisher.onCooldownEval@45231": {
-   "findex": 40387,
+   "findex": 40391,
    "qualified": "script.skills.Rogue_Sig_Finisher.onCooldownEval",
    "ops": 15,
    "shape": "b5cd44b93f1a",
@@ -36176,7 +36187,7 @@
    "trailing": []
   },
   "SkillScript.hasStatus@6884": {
-   "findex": 39069,
+   "findex": 39072,
    "qualified": "script.SkillScript.hasStatus",
    "ops": 12,
    "shape": "f121d380e779",
@@ -36185,7 +36196,7 @@
    "trailing": []
   },
   "SkillScript.hasStatus@7110": {
-   "findex": 39069,
+   "findex": 39072,
    "qualified": "script.SkillScript.hasStatus",
    "ops": 12,
    "shape": "f121d380e779",
@@ -36194,7 +36205,7 @@
    "trailing": []
   },
   "GameObject.hasStatus@4773": {
-   "findex": 12638,
+   "findex": 12640,
    "qualified": "ent.GameObject.hasStatus",
    "ops": 6,
    "shape": "13e5ab257cfc",
@@ -36203,7 +36214,7 @@
    "trailing": []
   },
   "StoneOfPower_Trinket.onInflictDamage@48326": {
-   "findex": 41432,
+   "findex": 41437,
    "qualified": "script.skills.StoneOfPower_Trinket.onInflictDamage",
    "ops": 39,
    "shape": "0632180564c8",
@@ -36215,7 +36226,7 @@
    ]
   },
   "GameObject.getStatus@4775": {
-   "findex": 12640,
+   "findex": 12642,
    "qualified": "ent.GameObject.getStatus",
    "ops": 51,
    "shape": "b83d7f8a7569",
@@ -36224,7 +36235,7 @@
    "trailing": []
   },
   "DamageResult.get_isPhysical@5216": {
-   "findex": 48375,
+   "findex": 48380,
    "qualified": "st.skill.DamageResult.get_isPhysical",
    "ops": 3,
    "shape": "29cb6ebb0115",
@@ -36242,7 +36253,7 @@
    "trailing": []
   },
   "getPartyHeroesWithinRange@6861": {
-   "findex": 39040,
+   "findex": 39043,
    "qualified": "script.SkillScript.getPartyHeroesWithinRange",
    "ops": 86,
    "shape": "467183b5a329",
@@ -36251,7 +36262,7 @@
    "trailing": []
   },
   "Rogue_Talent_AtrophicPoison.onInflictStatus@45310": {
-   "findex": 40469,
+   "findex": 40473,
    "qualified": "script.skills.Rogue_Talent_AtrophicPoison.onInflictStatus",
    "ops": 11,
    "shape": "abc91d73a8d5",
@@ -36262,7 +36273,7 @@
    ]
   },
   "script.SkillScript.enforceStatus@6886": {
-   "findex": 39071,
+   "findex": 39074,
    "qualified": "script.SkillScript.enforceStatus",
    "ops": 16,
    "shape": "f76b6d260711",
@@ -36274,7 +36285,7 @@
    ]
   },
   "SkillScript.setStatus@6889": {
-   "findex": 39073,
+   "findex": 39076,
    "qualified": "script.SkillScript.setStatus",
    "ops": 18,
    "shape": "28eb70899897",
@@ -36283,7 +36294,7 @@
    "trailing": []
   },
   "SkillScript.enforceStatus@6886": {
-   "findex": 39071,
+   "findex": 39074,
    "qualified": "script.SkillScript.enforceStatus",
    "ops": 16,
    "shape": "f76b6d260711",
@@ -36313,7 +36324,7 @@
    "trailing": []
   },
   "SkillScript.get_sourceObject@38770": {
-   "findex": 38862,
+   "findex": 38865,
    "qualified": "script.SkillScript.get_sourceObject",
    "ops": 4,
    "shape": "e1236e2477c6",
@@ -36322,7 +36333,7 @@
    "trailing": []
   },
   "Priest_Talent_Supremacy_Status.onReceiveDamageEval@40545": {
-   "findex": 40624,
+   "findex": 40628,
    "qualified": "script.skills.Priest_Talent_Supremacy_Status.onReceiveDamageEval",
    "ops": 13,
    "shape": "52896a4f01e9",
@@ -36331,7 +36342,7 @@
    "trailing": []
   },
   "SkillScript.hasStatusType@7111": {
-   "findex": 39070,
+   "findex": 39073,
    "qualified": "script.SkillScript.hasStatusType",
    "ops": 4,
    "shape": "3530982868c3",
@@ -36342,7 +36353,7 @@
    ]
   },
   "GameObject.hasStatusType@4774": {
-   "findex": 12639,
+   "findex": 12641,
    "qualified": "ent.GameObject.hasStatusType",
    "ops": 51,
    "shape": "2284ad002c7f",
@@ -36396,7 +36407,7 @@
    "trailing": []
   },
   "Rogue_Talent_Envenom.onInflictDamage@45264": {
-   "findex": 40423,
+   "findex": 40427,
    "qualified": "script.skills.Rogue_Talent_Envenom.onInflictDamage",
    "ops": 40,
    "shape": "f446b40d005e",
@@ -36408,7 +36419,7 @@
    ]
   },
   "Skill.isCooldownBlocked@9600": {
-   "findex": 16776,
+   "findex": 16778,
    "qualified": "st.skill.Skill.isCooldownBlocked",
    "ops": 8,
    "shape": "17396e11bd39",
@@ -36417,7 +36428,7 @@
    "trailing": []
   },
   "Daggers_Demondash_Skill2_Shoot.fireProjectile@46610": {
-   "findex": 39630,
+   "findex": 39633,
    "qualified": "script.skills.Daggers_Demondash_Skill2_Shoot.fireProjectile",
    "ops": 44,
    "shape": "d18e194e2005",
@@ -36446,7 +36457,7 @@
    "trailing": []
   },
   "Warrior_Rage_Strike.onInflictDamageEval@45150": {
-   "findex": 40234,
+   "findex": 40238,
    "qualified": "script.skills.Warrior_Rage_Strike.onInflictDamageEval",
    "ops": 23,
    "shape": "a9354c3cf042",
@@ -36455,7 +36466,7 @@
    "trailing": []
   },
   "Warrior_Rage_Strike.evalCost@45151": {
-   "findex": 40235,
+   "findex": 40239,
    "qualified": "script.skills.Warrior_Rage_Strike.evalCost",
    "ops": 30,
    "shape": "68f0b3713b85",
@@ -36464,7 +36475,7 @@
    "trailing": []
   },
   "Warrior_Rage_Strike.onStop@45148": {
-   "findex": 40232,
+   "findex": 40236,
    "qualified": "script.skills.Warrior_Rage_Strike.onStop",
    "ops": 12,
    "shape": "7a1b3d92bf14",
@@ -36473,7 +36484,7 @@
    "trailing": []
   },
   "Warrior_Talent_SurgeOfViolence.onInflictDamage@45190": {
-   "findex": 40275,
+   "findex": 40279,
    "qualified": "script.skills.Warrior_Talent_SurgeOfViolence.onInflictDamage",
    "ops": 37,
    "shape": "fe7b546902af",
@@ -36484,7 +36495,7 @@
    ]
   },
   "Status.applySkillOverride@16729": {
-   "findex": 12261,
+   "findex": 12262,
    "qualified": "st.skill.Status.applySkillOverride",
    "ops": 98,
    "shape": "bd705a313510",
@@ -36493,7 +36504,7 @@
    "trailing": []
   },
   "Mage_Talent_HighVoltage_Status.onUseSkill@45468": {
-   "findex": 40747,
+   "findex": 40752,
    "qualified": "script.skills.Mage_Talent_HighVoltage_Status.onUseSkill",
    "ops": 22,
    "shape": "90acf3b0f5d8",
@@ -36504,7 +36515,7 @@
    ]
   },
   "propagateMageChainCast@30808": {
-   "findex": 21229,
+   "findex": 21232,
    "qualified": "ent.hero.MageComponent.propagateMageChainCast",
    "ops": 74,
    "shape": "6975606243b7",
@@ -36513,7 +36524,7 @@
    "trailing": []
   },
   "SkillScript.isMainWeaponSkill@39062": {
-   "findex": 39157,
+   "findex": 39160,
    "qualified": "script.SkillScript.isMainWeaponSkill",
    "ops": 12,
    "shape": "1078c2bdd7a6",
@@ -36522,7 +36533,7 @@
    "trailing": []
   },
   "GameObject.doAllSkills@12643": {
-   "findex": 12635,
+   "findex": 12637,
    "qualified": "ent.GameObject.doAllSkills",
    "ops": 49,
    "shape": "12d4041d992f",
@@ -36530,8 +36541,43 @@
    "listing": 4,
    "trailing": []
   },
+  "SkillScript.wait@39084": {
+   "findex": 39084,
+   "qualified": "script.SkillScript.wait",
+   "ops": 13,
+   "shape": "d9f339f11adf",
+   "shape2": "6d9047215e97",
+   "listing": 4,
+   "trailing": [
+    "st.skill.BaseSkill.getCtx: 1 null last"
+   ]
+  },
+  "BaseSkill.update@12139": {
+   "findex": 12139,
+   "qualified": "st.skill.BaseSkill.update",
+   "ops": 184,
+   "shape": "0d4689c8104d",
+   "shape2": "8999a1321d6c",
+   "listing": 4,
+   "trailing": [
+    "lib.$Log.logErrorDB: 3 nulls last",
+    "st.LayerDebugHelper.clientsDebugCross: 1 null last",
+    "stop: 1 null last"
+   ]
+  },
+  "Skill.update@16819": {
+   "findex": 16819,
+   "qualified": "st.skill.Skill.update",
+   "ops": 65,
+   "shape": "14abf8e3399d",
+   "shape2": "d7252dc82708",
+   "listing": 4,
+   "trailing": [
+    "st.skill.BaseSkill.rpcStart: 3 nulls last"
+   ]
+  },
   "ent.Element.getShopItems@7660": {
-   "findex": 19784,
+   "findex": 19786,
    "qualified": "ent.Element.getShopItems",
    "ops": 200,
    "shape": "eebcc102aca7",
@@ -36542,7 +36588,7 @@
    ]
   },
   "RiftContext.dropBossActivityLoot@31535": {
-   "findex": 46701,
+   "findex": 46706,
    "qualified": "st.activity.RiftContext.dropBossActivityLoot",
    "ops": 72,
    "shape": "868f9d757e06",
@@ -36553,7 +36599,7 @@
    ]
   },
   "ent.$Unit.getLootFromUnit@15919": {
-   "findex": 12781,
+   "findex": 12783,
    "qualified": "ent.$Unit.getLootFromUnit",
    "ops": 122,
    "shape": "368717d057c2",
@@ -36564,7 +36610,7 @@
    ]
   },
   "st.$ShopBundle.createFromOffer@10681": {
-   "findex": 46278,
+   "findex": 46283,
    "qualified": "st.$ShopBundle.createFromOffer",
    "ops": 95,
    "shape": "355d04da8952",
@@ -36575,7 +36621,7 @@
    ]
   },
   "st.Shop.getCurrencyName@10604": {
-   "findex": 46195,
+   "findex": 46200,
    "qualified": "st.Shop.getCurrencyName",
    "ops": 23,
    "shape": "b759744f4b73",
@@ -36586,7 +36632,7 @@
    ]
   },
   "ui.win.ShopUI.buyHardCurrency@30119": {
-   "findex": 16308,
+   "findex": 16310,
    "qualified": "ui.win.ShopUI.buyHardCurrency",
    "ops": 29,
    "shape": "c6d6074598fe",
@@ -36595,7 +36641,7 @@
    "trailing": []
   },
   "st.Shop.buyHardCurrency@46040": {
-   "findex": 46175,
+   "findex": 46180,
    "qualified": "st.Shop.buyHardCurrency",
    "ops": 5,
    "shape": "a52a0dd6a14b",
@@ -36604,7 +36650,7 @@
    "trailing": []
   },
   "st.$ShopElement.getShopItem@10657": {
-   "findex": 46262,
+   "findex": 46267,
    "qualified": "st.$ShopElement.getShopItem",
    "ops": 73,
    "shape": "6d8fd51d0378",
@@ -36615,7 +36661,7 @@
    ]
   },
   "st.ShopElement.processPurchase@10645": {
-   "findex": 46267,
+   "findex": 46272,
    "qualified": "st.ShopElement.processPurchase",
    "ops": 8,
    "shape": "0c60e9ef2573",
@@ -36624,7 +36670,7 @@
    "trailing": []
   },
   "ui.win.ShopPreview.getFullPrice@30132": {
-   "findex": 16375,
+   "findex": 16377,
    "qualified": "ui.win.ShopPreview.getFullPrice",
    "ops": 87,
    "shape": "77dedff87687",
@@ -36635,7 +36681,7 @@
    ]
   },
   "fromActivityDifficulty@21757": {
-   "findex": 36451,
+   "findex": 36454,
    "qualified": "lib._Network.$InstanceDifficulty_Impl_.fromActivityDifficulty",
    "ops": 12,
    "shape": "c063c9b2e7d2",
@@ -36644,7 +36690,7 @@
    "trailing": []
   },
   "ui.win.MerchantUI.init@27001": {
-   "findex": 15387,
+   "findex": 15389,
    "qualified": "ui.win.MerchantUI.init",
    "ops": 176,
    "shape": "99a69de0f464",
@@ -36657,7 +36703,7 @@
    ]
   },
   "ui.win.ShopComp.init@33232": {
-   "findex": 16329,
+   "findex": 16331,
    "qualified": "ui.win.ShopComp.init",
    "ops": 168,
    "shape": "63f3c08d8978",
@@ -36670,7 +36716,7 @@
    ]
   },
   "ent.Element.getCost@7661": {
-   "findex": 19785,
+   "findex": 19787,
    "qualified": "ent.Element.getCost",
    "ops": 34,
    "shape": "2bfb3a1f7fa7",
@@ -36679,7 +36725,7 @@
    "trailing": []
   },
   "ent.Element.getSellPriceMultiplier@7662": {
-   "findex": 19786,
+   "findex": 19788,
    "qualified": "ent.Element.getSellPriceMultiplier",
    "ops": 18,
    "shape": "e936dc18f593",
@@ -36688,7 +36734,7 @@
    "trailing": []
   },
   "ent.Element.implInlineBuyItem@7681": {
-   "findex": 19806,
+   "findex": 19808,
    "qualified": "ent.Element.implInlineBuyItem",
    "ops": 103,
    "shape": "f4144fa04c48",
@@ -36699,7 +36745,7 @@
    ]
   },
   "Progress.canDoHeroicDungeon@9023": {
-   "findex": 48055,
+   "findex": 48060,
    "qualified": "st.player.Progress.canDoHeroicDungeon",
    "ops": 26,
    "shape": "dab2c4bc1cc0",
@@ -36710,7 +36756,7 @@
    ]
   },
   "dropBossLoot@28748": {
-   "findex": 46489,
+   "findex": 46494,
    "qualified": "st.activity.$DungeonContext.dropBossLoot",
    "ops": 166,
    "shape": "b21008a4f7e1",
@@ -36719,7 +36765,7 @@
    "trailing": []
   },
   "dropBossLoot@46354": {
-   "findex": 46489,
+   "findex": 46494,
    "qualified": "st.activity.$DungeonContext.dropBossLoot",
    "ops": 166,
    "shape": "b21008a4f7e1",
@@ -36728,7 +36774,7 @@
    "trailing": []
   },
   "getObjectiveProgress@9407": {
-   "findex": 48088,
+   "findex": 48093,
    "qualified": "st.player.Progress.getObjectiveProgress",
    "ops": 1124,
    "shape": "af4c570641e0",
@@ -36739,7 +36785,7 @@
    ]
   },
   "ent.Element.implAuthDialogChoice@7640": {
-   "findex": 19758,
+   "findex": 19760,
    "qualified": "ent.Element.implAuthDialogChoice",
    "ops": 176,
    "shape": "a5ff2bb004c7",
@@ -36771,7 +36817,7 @@
    ]
   },
   "st.Objective.getTargetName@23299": {
-   "findex": 45848,
+   "findex": 45853,
    "qualified": "st.Objective.getTargetName",
    "ops": 29,
    "shape": "44b1c507bf60",
@@ -36793,7 +36839,7 @@
    "trailing": []
   },
   "getBuyTransaction@7643": {
-   "findex": 19762,
+   "findex": 19764,
    "qualified": "ent.Element.getBuyTransaction",
    "ops": 140,
    "shape": "621a410ff05e",
@@ -36804,7 +36850,7 @@
    ]
   },
   "st.player.HeroSpecialization.getTotalTalentPoints@9675": {
-   "findex": 47658,
+   "findex": 47663,
    "qualified": "st.player.HeroSpecialization.getTotalTalentPoints",
    "ops": 11,
    "shape": "6a737e344605",
@@ -36813,7 +36859,7 @@
    "trailing": []
   },
   "st.player.HeroSpecialization.checkTalentsValidity@9673": {
-   "findex": 47656,
+   "findex": 47661,
    "qualified": "st.player.HeroSpecialization.checkTalentsValidity",
    "ops": 342,
    "shape": "88d391094bef",
@@ -36822,7 +36868,7 @@
    "trailing": []
   },
   "HeroSpecialization.canHaveTalents@9667": {
-   "findex": 47646,
+   "findex": 47651,
    "qualified": "st.player.HeroSpecialization.canHaveTalents",
    "ops": 12,
    "shape": "a7eabfde9638",
@@ -36831,7 +36877,7 @@
    "trailing": []
   },
   "HeroSpecialization.implSetTalentRank@9669": {
-   "findex": 47652,
+   "findex": 47657,
    "qualified": "st.player.HeroSpecialization.implSetTalentRank",
    "ops": 20,
    "shape": "655dbb8859fa",
@@ -36840,7 +36886,7 @@
    "trailing": []
   },
   "HeroSpecialization.implSetTalentRank@47562": {
-   "findex": 47652,
+   "findex": 47657,
    "qualified": "st.player.HeroSpecialization.implSetTalentRank",
    "ops": 20,
    "shape": "655dbb8859fa",
@@ -36849,7 +36895,7 @@
    "trailing": []
   },
   "HeroSpecialization.setTalentRankReason@47560": {
-   "findex": 47650,
+   "findex": 47655,
    "qualified": "st.player.HeroSpecialization.setTalentRankReason",
    "ops": 257,
    "shape": "3a695a3b6071",
@@ -36858,7 +36904,7 @@
    "trailing": []
   },
   "HeroSpecialization.checkTalentsValidity@47566": {
-   "findex": 47656,
+   "findex": 47661,
    "qualified": "st.player.HeroSpecialization.checkTalentsValidity",
    "ops": 342,
    "shape": "88d391094bef",
@@ -36867,7 +36913,7 @@
    "trailing": []
   },
   "checkTalentsValidity@9673": {
-   "findex": 47656,
+   "findex": 47661,
    "qualified": "st.player.HeroSpecialization.checkTalentsValidity",
    "ops": 342,
    "shape": "88d391094bef",
@@ -36990,7 +37036,7 @@
    ]
   },
   "Item.getDef@9035": {
-   "findex": 45149,
+   "findex": 45154,
    "qualified": "st.Item.getDef",
    "ops": 16,
    "shape": "1e059f6f6bc5",
@@ -36999,7 +37045,7 @@
    "trailing": []
   },
   "Gear.updateInf@10119": {
-   "findex": 47025,
+   "findex": 47030,
    "qualified": "st.item.Gear.updateInf",
    "ops": 14,
    "shape": "807fd46b0865",
@@ -37026,7 +37072,7 @@
    "trailing": []
   },
   "Weapon.updateInf@10191": {
-   "findex": 47156,
+   "findex": 47161,
    "qualified": "st.item.Weapon.updateInf",
    "ops": 28,
    "shape": "13f5a69f780e",
@@ -37035,7 +37081,7 @@
    "trailing": []
   },
   "Item.getItemAffixes@9069": {
-   "findex": 45189,
+   "findex": 45194,
    "qualified": "st.Item.getItemAffixes",
    "ops": 46,
    "shape": "5dc43cdcc7c7",
@@ -37044,7 +37090,7 @@
    "trailing": []
   },
   "Gear.getILevel@10122": {
-   "findex": 47030,
+   "findex": 47035,
    "qualified": "st.item.Gear.getILevel",
    "ops": 57,
    "shape": "9b14fbef8330",
@@ -37053,7 +37099,7 @@
    "trailing": []
   },
   "Item.getILevel@9048": {
-   "findex": 45162,
+   "findex": 45167,
    "qualified": "st.Item.getILevel",
    "ops": 17,
    "shape": "8474ff61649b",
@@ -37122,7 +37168,7 @@
    ]
   },
   "ent.Hero.flattenAtbScaling@7829": {
-   "findex": 13402,
+   "findex": 13404,
    "qualified": "ent.Hero.flattenAtbScaling",
    "ops": 2,
    "shape": "5dc60d0fdfe5",
@@ -37131,7 +37177,7 @@
    "trailing": []
   },
   "ent.GameObject.atbVal@4571": {
-   "findex": 12577,
+   "findex": 12579,
    "qualified": "ent.GameObject.atbVal",
    "ops": 37,
    "shape": "71fce31b0b19",
@@ -37142,7 +37188,7 @@
    ]
   },
   "getDamageARatio@4581": {
-   "findex": 12588,
+   "findex": 12590,
    "qualified": "ent.GameObject.getDamageARatio",
    "ops": 41,
    "shape": "b494ad582b22",
@@ -37196,7 +37242,7 @@
    "trailing": []
   },
   "ui.TipItem.init@15947": {
-   "findex": 16967,
+   "findex": 16969,
    "qualified": "ui.TipItem.init",
    "ops": 1993,
    "shape": "e7e73658f775",
@@ -37214,7 +37260,7 @@
    ]
   },
   "ui.win.InfusionSkillDesc.init@15957": {
-   "findex": 14426,
+   "findex": 14428,
    "qualified": "ui.win.InfusionSkillDesc.init",
    "ops": 165,
    "shape": "010a17543417",
@@ -37228,7 +37274,7 @@
    ]
   },
   "st.item.Weapon.getWeaponUpgradeSkill@9837": {
-   "findex": 47168,
+   "findex": 47173,
    "qualified": "st.item.Weapon.getWeaponUpgradeSkill",
    "ops": 40,
    "shape": "4905c1113908",
@@ -37239,7 +37285,7 @@
    ]
   },
   "InfusionSkillDesc.getRankTitle@15961": {
-   "findex": 14430,
+   "findex": 14432,
    "qualified": "ui.win.InfusionSkillDesc.getRankTitle",
    "ops": 38,
    "shape": "8209c01a80c3",
@@ -37248,7 +37294,7 @@
    "trailing": []
   },
   "InfusionSkillDesc.getRankText@15962": {
-   "findex": 14431,
+   "findex": 14433,
    "qualified": "ui.win.InfusionSkillDesc.getRankText",
    "ops": 136,
    "shape": "9a618173bc65",
@@ -37260,7 +37306,7 @@
    ]
   },
   "ent.$UnitAttributes.initAttributeSystems@15442": {
-   "findex": 20473,
+   "findex": 20476,
    "qualified": "ent.$UnitAttributes.initAttributeSystems",
    "ops": 135,
    "shape": "ed168103f6ae",
@@ -37271,7 +37317,7 @@
    ]
   },
   "Weapon.set_rarity@9846": {
-   "findex": 47177,
+   "findex": 47182,
    "qualified": "st.item.Weapon.set_rarity",
    "ops": 6,
    "shape": "ea663cee4a57",
@@ -37280,7 +37326,7 @@
    "trailing": []
   },
   "ui.win.InfusionSkillDesc.getRankTitle@15961": {
-   "findex": 14430,
+   "findex": 14432,
    "qualified": "ui.win.InfusionSkillDesc.getRankTitle",
    "ops": 38,
    "shape": "8209c01a80c3",
@@ -37289,7 +37335,7 @@
    "trailing": []
   },
   "GameObject.addAffix@4550": {
-   "findex": 12563,
+   "findex": 12565,
    "qualified": "ent.GameObject.addAffix",
    "ops": 12,
    "shape": "f2e57ca5f80e",
@@ -37298,7 +37344,7 @@
    "trailing": []
   },
   "ent.Foe.getSkillRecoveryTime@7043": {
-   "findex": 20142,
+   "findex": 20145,
    "qualified": "ent.Foe.getSkillRecoveryTime",
    "ops": 71,
    "shape": "5accfc4cbdc8",
@@ -37307,7 +37353,7 @@
    "trailing": []
   },
   "addStatus@4636": {
-   "findex": 12651,
+   "findex": 12653,
    "qualified": "ent.GameObject.addStatus",
    "ops": 11,
    "shape": "0a6890ff03b5",
@@ -37322,7 +37368,7 @@
    }
   },
   "GameObject.getDynamicScalingFactor@4713": {
-   "findex": 12737,
+   "findex": 12739,
    "qualified": "ent.GameObject.getDynamicScalingFactor",
    "ops": 128,
    "shape": "662beb4b4ef7",
@@ -37331,7 +37377,7 @@
    "trailing": []
   },
   "getArsenalSkills@9321": {
-   "findex": 47662,
+   "findex": 47667,
    "qualified": "st.player.HeroSpecialization.getArsenalSkills",
    "ops": 25,
    "shape": "ffe96ad6e26f",
@@ -37342,7 +37388,7 @@
    ]
   },
   "st.skill.SkillContext.initVars@5241": {
-   "findex": 48520,
+   "findex": 48525,
    "qualified": "st.skill.SkillContext.initVars",
    "ops": 57,
    "shape": "d28bb4cacb38",
@@ -37353,7 +37399,7 @@
    ]
   },
   "SkillScript.enforceStatusCount@6887": {
-   "findex": 39072,
+   "findex": 39075,
    "qualified": "script.SkillScript.enforceStatusCount",
    "ops": 30,
    "shape": "9c3b3af60360",
@@ -37364,7 +37410,7 @@
    ]
   },
   "st.skill.$DamageResult.__constructor__@15281": {
-   "findex": 48364,
+   "findex": 48369,
    "qualified": "st.skill.$DamageResult.__constructor__",
    "ops": 69,
    "shape": "468497bfb625",
@@ -37373,7 +37419,7 @@
    "trailing": []
   },
   "st.skill.Skill.onTriggerCD@9634": {
-   "findex": 16811,
+   "findex": 16813,
    "qualified": "st.skill.Skill.onTriggerCD",
    "ops": 17,
    "shape": "ec5ced2832ed",
@@ -37413,7 +37459,7 @@
    "trailing": []
   },
   "GA_Craft_FinalCombo.onInflictHit@44720": {
-   "findex": 39668,
+   "findex": 39671,
    "qualified": "script.skills.GA_Craft_FinalCombo.onInflictHit",
    "ops": 26,
    "shape": "c33fbf128ae4",
@@ -37424,7 +37470,7 @@
    ]
   },
   "getSpellCastTimeModifier@4599": {
-   "findex": 12607,
+   "findex": 12609,
    "qualified": "ent.GameObject.getSpellCastTimeModifier",
    "ops": 11,
    "shape": "4597af5a0333",
@@ -37435,7 +37481,7 @@
    ]
   },
   "ent.Hero.getInfusionRank@7797": {
-   "findex": 13369,
+   "findex": 13371,
    "qualified": "ent.Hero.getInfusionRank",
    "ops": 3,
    "shape": "1c7daf8ef8f5",
@@ -37444,7 +37490,7 @@
    "trailing": []
   },
   "getInfusionStacks@7796": {
-   "findex": 13368,
+   "findex": 13370,
    "qualified": "ent.Hero.getInfusionStacks",
    "ops": 9,
    "shape": "053a0fa5e8db",
@@ -37453,7 +37499,7 @@
    "trailing": []
   },
   "SkillStep.canRepeat@6221": {
-   "findex": 48696,
+   "findex": 48701,
    "qualified": "st.skill.SkillStep.canRepeat",
    "ops": 28,
    "shape": "da6b5afb0c25",
@@ -37462,7 +37508,7 @@
    "trailing": []
   },
   "getSellPriceMultiplier@7662": {
-   "findex": 19786,
+   "findex": 19788,
    "qualified": "ent.Element.getSellPriceMultiplier",
    "ops": 18,
    "shape": "e936dc18f593",
@@ -37471,7 +37517,7 @@
    "trailing": []
   },
   "getMainSkillList@8735": {
-   "findex": 45158,
+   "findex": 45163,
    "qualified": "st.Item.getMainSkillList",
    "ops": 67,
    "shape": "ee847aa51326",
@@ -37482,7 +37528,7 @@
    ]
   },
   "isHeroicMode@7661": {
-   "findex": 44986,
+   "findex": 44991,
    "qualified": "st.GameLayer.isHeroicMode",
    "ops": 18,
    "shape": "03cf51750588",
@@ -37491,7 +37537,7 @@
    "trailing": []
   },
   "Trinket_Bee.onUseSkill@45902": {
-   "findex": 41455,
+   "findex": 41460,
    "qualified": "script.skills.Trinket_Bee.onUseSkill",
    "ops": 21,
    "shape": "2ca8dfa9701a",
@@ -37502,7 +37548,7 @@
    ]
   },
   "ScriptBase.checkProba@6619": {
-   "findex": 38736,
+   "findex": 38739,
    "qualified": "script.ScriptBase.checkProba",
    "ops": 11,
    "shape": "378bfbcfa315",
@@ -37511,7 +37557,7 @@
    "trailing": []
   },
   "SkillScript.playStep@6836": {
-   "findex": 39010,
+   "findex": 39013,
    "qualified": "script.SkillScript.playStep",
    "ops": 13,
    "shape": "b33d07e17f24",
@@ -37520,7 +37566,7 @@
    "trailing": []
   },
   "SkillScript.stop@6827": {
-   "findex": 39001,
+   "findex": 39004,
    "qualified": "script.SkillScript.stop",
    "ops": 12,
    "shape": "f4870c6a5f24",
@@ -37538,7 +37584,7 @@
    "trailing": []
   },
   "Skill.reset@9988": {
-   "findex": 16803,
+   "findex": 16805,
    "qualified": "st.skill.Skill.reset",
    "ops": 6,
    "shape": "6c3c616de004",
@@ -37547,7 +37593,7 @@
    "trailing": []
   },
   "SkillStep.reset@6162": {
-   "findex": 48627,
+   "findex": 48632,
    "qualified": "st.skill.SkillStep.reset",
    "ops": 13,
    "shape": "6573f0f75004",
@@ -37565,7 +37611,7 @@
    "trailing": []
   },
   "SkillStep.canStart@6166": {
-   "findex": 48631,
+   "findex": 48636,
    "qualified": "st.skill.SkillStep.canStart",
    "ops": 50,
    "shape": "41f6da706b9f",
@@ -37574,7 +37620,7 @@
    "trailing": []
   },
   "SkillStep.applyStatus@6172": {
-   "findex": 48640,
+   "findex": 48645,
    "qualified": "st.skill.SkillStep.applyStatus",
    "ops": 327,
    "shape": "a2b33f2bf775",
@@ -37588,9 +37634,9 @@
   "BaseSkill.onHit@6410": {
    "findex": 12167,
    "qualified": "st.skill.BaseSkill.onHit",
-   "ops": 127,
-   "shape": "c075edb3b334",
-   "shape2": "bf01bb5c0b17",
+   "ops": 128,
+   "shape": "2d8211249b3b",
+   "shape2": "be822e2f74b3",
    "listing": 4,
    "trailing": [
     "onSkillScripts: 1 null last",
@@ -37598,7 +37644,7 @@
    ]
   },
   "script.SkillScript.addStatus@6879": {
-   "findex": 39064,
+   "findex": 39067,
    "qualified": "script.SkillScript.addStatus",
    "ops": 23,
    "shape": "319b5e37f897",
@@ -37609,7 +37655,7 @@
    ]
   },
   "isCooldownBlocked@9600": {
-   "findex": 16776,
+   "findex": 16778,
    "qualified": "st.skill.Skill.isCooldownBlocked",
    "ops": 8,
    "shape": "17396e11bd39",
@@ -37618,7 +37664,7 @@
    "trailing": []
   },
   "receiveDamage@4913": {
-   "findex": 12962,
+   "findex": 12964,
    "qualified": "ent.Unit.receiveDamage",
    "ops": 3,
    "shape": "8c12a7935fec",
@@ -37633,7 +37679,7 @@
    }
   },
   "st.item.Gear.getInfusionBonusAffix@9837": {
-   "findex": 47039,
+   "findex": 47044,
    "qualified": "st.item.Gear.getInfusionBonusAffix",
    "ops": 59,
    "shape": "ecb6265e5cd7",
@@ -37644,7 +37690,7 @@
    ]
   },
   "st.item.Gear.isInfusionBonusActive@9836": {
-   "findex": 47038,
+   "findex": 47043,
    "qualified": "st.item.Gear.isInfusionBonusActive",
    "ops": 24,
    "shape": "6f356a43291d",
@@ -37675,7 +37721,7 @@
    "at": "src/const/HSkill.hx:292"
   },
   "fn@23370": {
-   "findex": 23370,
+   "findex": 23373,
    "anon": true,
    "ops": 28,
    "shape": "71f2a887743b",
@@ -37686,7 +37732,7 @@
    "at": "h2d/domkit/Style.hx:100"
   },
   "fn@23375": {
-   "findex": 23375,
+   "findex": 23378,
    "anon": true,
    "ops": 17,
    "shape": "0ed2dd3a50be",
@@ -37763,7 +37809,7 @@
    "at": "src/DataCache.hx:331"
   },
   "fn@45590": {
-   "findex": 40710,
+   "findex": 40715,
    "anon": true,
    "ops": 5,
    "shape": "83dfa9120e95",
@@ -37771,10 +37817,10 @@
    "owner": "script.skills.Mage_ChronoReset.onStart",
    "nth": 1,
    "of": 1,
-   "at": "tools/scriptool/scripts_skill.hx:7469"
+   "at": "tools/scriptool/scripts_skill.hx:7483"
   },
   "fn@45591": {
-   "findex": 40711,
+   "findex": 40716,
    "anon": true,
    "ops": 18,
    "shape": "482f4e86abe7",
@@ -37782,10 +37828,10 @@
    "owner": "script.skills.Mage_ChronoReset.onStart",
    "nth": 1,
    "of": 1,
-   "at": "tools/scriptool/scripts_skill.hx:7473"
+   "at": "tools/scriptool/scripts_skill.hx:7487"
   },
   "fn@48280": {
-   "findex": 48713,
+   "findex": 48718,
    "anon": true,
    "ops": 65,
    "shape": "601ca90bc9e6",
@@ -37793,10 +37839,10 @@
    "owner": "st.skill.SkillStep.hitEntity",
    "nth": 1,
    "of": 1,
-   "at": "src/st/skill/SkillStep.hx:2001"
+   "at": "src/st/skill/SkillStep.hx:2002"
   },
   "fn@34678": {
-   "findex": 20427,
+   "findex": 20430,
    "anon": true,
    "ops": 23,
    "shape": "5f693f59e302",
@@ -37807,7 +37853,7 @@
    "at": "src/ent/Projectile.hx:1598"
   },
   "fn@39035": {
-   "findex": 39130,
+   "findex": 39133,
    "anon": true,
    "ops": 634,
    "shape": "7672242937d7",
@@ -37815,10 +37861,10 @@
    "owner": "script.SkillScript.bounceInArea",
    "nth": 1,
    "of": 1,
-   "at": "src/script/SkillScript.hx:1188"
+   "at": "src/script/SkillScript.hx:1189"
   },
   "fn@30760": {
-   "findex": 14655,
+   "findex": 14657,
    "anon": true,
    "ops": 3,
    "shape": "8f0556439458",
@@ -37829,7 +37875,7 @@
    "at": "src/ui/win/InventoryUI.hx:379"
   },
   "fn@44341": {
-   "findex": 39122,
+   "findex": 39125,
    "anon": true,
    "ops": 15,
    "shape": "f01f5df3df46",
@@ -37837,10 +37883,10 @@
    "owner": "script.SkillScript.canDoMagicDamage",
    "nth": 1,
    "of": 1,
-   "at": "src/script/SkillScript.hx:1092"
+   "at": "src/script/SkillScript.hx:1093"
   },
   "fn@48351": {
-   "findex": 48441,
+   "findex": 48446,
    "anon": true,
    "ops": 41,
    "shape": "c49e9e864505",
@@ -37851,7 +37897,7 @@
    "at": "src/st/skill/SkillArea.hx:615"
   },
   "fn@47679": {
-   "findex": 47679,
+   "findex": 47684,
    "anon": true,
    "ops": 99,
    "shape": "317b2d3c91b2",
@@ -37862,7 +37908,7 @@
    "at": "src/st/player/HeroSpecialization.hx:603"
   },
   "fn@29976": {
-   "findex": 12276,
+   "findex": 12277,
    "anon": true,
    "ops": 5,
    "shape": "d2235dca9da3",
@@ -37871,6 +37917,28 @@
    "nth": 1,
    "of": 1,
    "at": "src/st/skill/Status.hx:359"
+  },
+  "fn@12277": {
+   "findex": 12277,
+   "anon": true,
+   "ops": 5,
+   "shape": "d2235dca9da3",
+   "listing": 4,
+   "owner": "st.skill.Status.setShield",
+   "nth": 1,
+   "of": 1,
+   "at": "src/st/skill/Status.hx:359"
+  },
+  "fn@22704": {
+   "findex": 22704,
+   "anon": true,
+   "ops": 10,
+   "shape": "288d1aff8ac9",
+   "listing": 4,
+   "owner": "gfx.ShaderPrewarm.entityMakers",
+   "nth": 1,
+   "of": 1,
+   "at": "src/gfx/ShaderPrewarm.hx:606"
   },
   "fn@22060": {
    "findex": 4043,
@@ -38856,7 +38924,7 @@
    "ent.ElementInventory": "6:907f44",
    "ent.Entity": "181:408cc4",
    "ent.EntityTransform": "42:60abf8",
-   "ent.Foe": "201:1e2649",
+   "ent.Foe": "202:e1f86f",
    "ent.FoeGenerator": "32:588dbc",
    "ent.FoeGeneratorGroup": "3:bcfa7e",
    "ent.GameObject": "245:221096",
@@ -39121,7 +39189,7 @@
    "st.skill.$Status": "4:8f58cc",
    "st.skill.$StepData": "1:55a40a",
    "st.skill.AreaStep": "14:48395c",
-   "st.skill.BaseSkill": "208:8a0907",
+   "st.skill.BaseSkill": "209:782cf2",
    "st.skill.BaseSkillAccess": "19:1306fd",
    "st.skill.BaseSkillContext": "3:e6f885",
    "st.skill.Block": "28:8d09bf",
@@ -39138,7 +39206,7 @@
    "st.skill.SkillObject": "57:255e60",
    "st.skill.SkillStep": "99:88112b",
    "st.skill.SparkSurge": "10:d7ccd9",
-   "st.skill.Status": "82:b7d76c",
+   "st.skill.Status": "83:f08884",
    "ui.$BaseElement": "1:55a40a",
    "ui.$BaseSkillTip": "1:55a40a",
    "ui.$BaseTip": "1:55a40a",
@@ -39613,7 +39681,7 @@
    "ent.AffixManager": "__net_mark_appsByUid add addRaw addRawApplication aggregateAfxVals getAffectingApps getAfxVal getAppByUID getAppsByID getAppsByKind getCLID getSerializeSchema getVisibilityMask get_networkPropAppsByUid has hasAffix hasUId isCheatRpc isClientProp isTransformProp markReferences networkFlush networkGetName networkInitProxys networkSetBitCond networkSync onRemove rebuildCache refreshValCache refreshValTargetCache removeByUID serialize set_appsByUid unserialize unserializeInit",
    "ent.Element": "__net_mark_kind __net_mark_originAbsPos __net_mark_skillProxy __net_mark_stateId afterNew afterPlayerInit afterUnserialize apiRpcAuthDialogChoice apiRpcAuthDialogChoice__impl apiRpcBuyItem apiRpcBuyItem__impl authDialogChoice backToIdle bindSoundObjects buyItem canActivate canAuthDialogChoice canBeHit canBuyItem canDialogChoice canInteract canInteractOffscreen canPlayerActivate checkAuthDialogChoice checkBuyItem checkDialogChoice clientUpdate createView dialogChoice dieOnInteract doDialogAction doLocalPlayerAction doPlayerActivate doReceiveHit dropLootTable fulfillsDialogConditions getActivityContext getAllSpawnPointPositions getBuyTransaction getCLID getContextFromPlayer getCost getDesc getElementLevel getElementState getElementStateInf getInteractAnchor getInteractPopupOffset getInteractRange getInteractSkill getInteractTargetPosition getLootInfo getMatrix getName getNoActionReason getOffscreenIcon getOffscreenRange getOffscreenRangeZ getPlayerState getPopupSubTitle getPrefabPosition getPrefabPositionByName getRPCSchema getSellPriceMultiplier getSerializeSchema getShopItems getSkillProxy getSoundParam getSpawnPointPosition getSpawnedUnitsRoot getViewPoint getVisibilityMask getVisualCenter getWorldZone get_networkPropKind get_networkPropOriginAbsPos get_networkPropSkillProxy get_networkPropStateId hasStateFlag implAuthDialogChoice implBuyItem implDialogChoice implInlineAuthDialogChoice implInlineBuyItem implInlineDialogChoice init initBody initData initInfFlags initSkills initVisual isAllyWith isCheatRpc isClientProp isDialogChoiceRpc isEnemyWith isHidden isOfType isTransformProp isVisible isWidgetActive loadElementPrefab makeLogData markReferences netUpdateStateVisual netUpdateStateVisual__impl networkFlush networkGetName networkRPC networkSetBitCond networkSync onBeforeEnableChange onPlayerActivate playDeath playStateVisual processStateAction registerBody reload removeVisual requestAutoCast requestCast requiresGrounded rpcPlayStateVisual rpcPlayStateVisual__impl serialize setElementState set_kind set_originAbsPos set_posx set_posy set_posz set_skillProxy set_stateId standaloneSummons triggerMovement triggerMovement__impl unregisterBody unserialize unserializeInit update updateStateVisual updateWorldEvent useMinimalPopup",
    "ent.Entity": "__net_mark_entityAttach __net_mark_posx __net_mark_posy __net_mark_posz __net_mark_rotationZ addModel addRotation askLookAt askLookAt__impl attachToEntity attachToEntityThroughObj3D beforePlayAnim bindFX canInterpolate canPlayAutoAnim checkCylinderCollision clientInterpolate clientUpdate createView debugCullingCollider distanceBetween distanceSq distanceToSq doPostUpdate findAnimFile findAnimFiles formatSoundEvent getAim2D getAim3D getAnimFiles getAnimKindFallback getBellFXOrigin getCLID getCamCenter getCenter getChildByName getChildPos getColShape getDirectionalOffset getFXTargetChar getForward getForward3D getGroundRandomPosInRange getGroundZ getHeightRatio getInterpSpeed getLastInterpDelta getLastInterpSpeed getLerpTargetPos getLocation getMatrix getMaxInterpDist getMaxRotationSpeed getModelScale getName getNearest getNormal getProjectileStart getProjectilesInfo getRPCSchema getRandomPosInRange getRight getSerializeSchema getSocketDir getSocketPos getSolidMats getSoundParam getSoundPosition getUp getViewPoint getVisibilityMask getVisualCenter getVisualHeightRatio getVisualsObj getWorldZone getZStep get_networkPropEntityAttach get_networkPropPosx get_networkPropPosy get_networkPropPosz get_networkPropRotationZ get_pos2D get_world get_x get_y get_z hasAnim hasAnimId hasCollision hasViewOn ignoreAttach init initAnims initBody initData initVisual isCheatRpc isClientProp isHero isInJumpAnim isInWater isInterpolated isInterpolating isObjVisible isTransformProp isTransformReplicated isUnderWater isVisible loadModel loadPrefab lookAt lookTo lookTowards lookTowardsDirection makeLogData markReferences netPlayFxSet netPlayFxSet__impl networkFlush networkGetName networkRPC networkSetBitCond networkSync offsetObj onAnimEvent onAnimObjEvent onLeaveAnim onPlayAnim onQualityChanged onRemove overridesChildAttach playAnim playAnimDef playAnimFX playAnimId playBasicFXSet playFX playFXSetLine postUpdate refreshVisual regularUpdate reload reloadVisual removeShader removeVisual resolveAnimId resolveModel rotateTo rotateToPoint serialize setObjectRotation setOutline setPosition setPositionFromLocation set_debugText set_entityAttach set_posx set_posy set_posz set_rotationZ setupFxContext sfx start syncAttach to transformHandledByClient trySetFXParameter trySetFXParameterRec unserialize unserializeInit update updateCulling updateDebugText updateFXParameters updateQuality useFullPhysics useSlowZInterp useVisualWorker visualObjectSync withinRange withinRange2D",
-   "ent.Foe": "__net_mark_currentAIState __net_mark_dynamicScaling __net_mark_foeState __net_mark_isPanicking __net_mark_overrideIdleAnimation __net_mark_pathData __net_mark_patrolInfo __net_mark_summonOwner __net_mark_summonSourceSkill addCombatant addLifetime addThreat aggroUnit aimForSkill canAggro canAutoAggro canAutoPickSkill canBeConsidered canBeHit canBeInCombatWith canBeTauntedBy canCollideWith canConsiderSkill canDropLoot canDropXp canForceSprint canHaveWidget canInterpolate canMove canReleaseAggro canReleaseSummons canSprint canStartAggro canStrafe canUpdateAggro canUpdateBody canUseSkill clearAggroStatuses clientUpdate copyAggroFrom correctFlyPosition doLeap doLeap__impl drawFoeMove endCurrentAggro facesTarget fixBody forceAggroClosest getAggroRangeFactor getAlliesInRange getAtbRegen getBaseMoveSpeed getBaseXpFactor getBossAlt getCLID getClosestAggroableHero getControlPlayer getDamageRatio getDestination getDestination2D getDmgRecordTarget getDungeon getFacingRange getFlyZ getFollowingDistance getFollowingMinDistance getHealGivenMultiplier getHighJumpHeight getIdleAnim getJumpHeight getLifetime getLifetimeLeft getMaxFollowZDiff getMinFlyZ getMinWantedTargetRange getMoveSpeedFactor getOrigin getPatrolOrOrigin getPoint getRPCSchema getRunAnim getSerializeSchema getShieldPowerMultiplier getSkillProxy getSkillRange getSkillRecoveryTime getSkillRetryCD getSkin getTaunted getThreat getVisibilityMask getWantedFlyZ getWantedTargetRange getWorldZone get_isResetting get_networkPropCurrentAIState get_networkPropDynamicScaling get_networkPropFoeState get_networkPropIsPanicking get_networkPropOverrideIdleAnimation get_networkPropPathData get_networkPropPatrolInfo get_networkPropSummonOwner get_networkPropSummonSourceSkill get_summonHero get_summonUnit hasBossInfo hasLifetime hasSkillAtbBar hasStrictPatrol init initSkills initSummonedFoe isAllyWith isAutoBehaviourBlocked isCCImmune isCheatRpc isClientProp isEnemyWith isFromSamePatrol isInFacingRange isInValidHeight isReloadFragile isSkillRequestInvalid isSummon isTransformProp isUnderMyControl jumpTo jumpToPoint killedBy leap lockBehaviour makeWidget markReferences moveModeAllowsFallingOffLedges networkFlush networkGetName networkInitProxys networkRPC networkSetBitCond networkSync onDie onLeaveCombat onReceiveDamage onRemove onSkillScripts onUseSkillEnd pickSkill playHit postUpdate recordsDamage registerSkillProxies reload requestSkill resetAggro resetThreat resetToOrigin serialize setBiggestThreat setBiggestThreatClient setBiggestThreatClient__impl setHeroicScaling setLifetime setOrigin setOriginAndTeleport setSummonSourceSkill setTempAggroOrigin set_currentAIState set_dynamicScaling set_foeState set_isPanicking set_overrideIdleAnimation set_pathData set_patrolInfo set_summonOwner set_summonSourceSkill shouldBeUpdate shouldDisplayHeal shouldDodge shouldLogBigDamage shouldShowBossInfo shouldSprint spreadAggro transformHandledByClient tryAggroBiggestThreat trySetBiggestThreat unlockBehaviour unserialize unserializeInit update updateAggro updateBody updateCombat updateDebugText updateMovement updateRegenerations updateSkills updateTargetting useDynamicScaling useFullPhysics useSummonerStats",
+   "ent.Foe": "__net_mark_currentAIState __net_mark_dynamicScaling __net_mark_foeState __net_mark_isPanicking __net_mark_overrideIdleAnimation __net_mark_pathData __net_mark_patrolInfo __net_mark_summonOwner __net_mark_summonSourceSkill addCombatant addLifetime addThreat aggroUnit aimForSkill canAggro canAutoAggro canAutoPickSkill canBeConsidered canBeHit canBeInCombatWith canBeTauntedBy canCollideWith canConsiderSkill canDropLoot canDropXp canForceSprint canHaveWidget canInterpolate canMove canReleaseAggro canReleaseSummons canSprint canStartAggro canStrafe canUpdateAggro canUpdateBody canUseSkill clearAggroStatuses clientUpdate copyAggroFrom correctFlyPosition doLeap doLeap__impl drawFoeMove endCurrentAggro facesTarget fixBody forceAggroClosest getAggroRangeFactor getAlliesInRange getAtbRegen getBaseMoveSpeed getBaseXpFactor getBossAlt getCLID getClosestAggroableHero getControlPlayer getDamageRatio getDestination getDestination2D getDmgRecordTarget getDungeon getFacingRange getFlyZ getFollowingDistance getFollowingMinDistance getHealGivenMultiplier getHighJumpHeight getIdleAnim getJumpHeight getLifetime getLifetimeLeft getMaxFollowZDiff getMinFlyZ getMinWantedTargetRange getMoveSpeedFactor getOrigin getPatrolOrOrigin getPoint getRPCSchema getRunAnim getSerializeSchema getShieldPowerMultiplier getSkillProxy getSkillRange getSkillRecoveryTime getSkillRetryCD getSkin getTaunted getThreat getVisibilityMask getWantedFlyZ getWantedTargetRange getWorldZone get_isResetting get_networkPropCurrentAIState get_networkPropDynamicScaling get_networkPropFoeState get_networkPropIsPanicking get_networkPropOverrideIdleAnimation get_networkPropPathData get_networkPropPatrolInfo get_networkPropSummonOwner get_networkPropSummonSourceSkill get_summonHero get_summonUnit hasBossInfo hasLifetime hasSkillAtbBar hasStrictPatrol init initSkills initSummonedFoe isAllyWith isAutoBehaviourBlocked isCCImmune isCheatRpc isClientProp isEnemyWith isFromSamePatrol isInFacingRange isInValidHeight isReloadFragile isSkillRequestInvalid isSummon isTransformProp isUnderMyControl jumpTo jumpToPoint killedBy leap lockBehaviour makeWidget markReferences moveModeAllowsFallingOffLedges networkFlush networkGetName networkInitProxys networkRPC networkSetBitCond networkSync onDie onLeaveCombat onReceiveDamage onRemove onSkillScripts onUseSkillEnd pickSkill playHit postUpdate recordsDamage registerSkillProxies reload requestSkill resetAggro resetThreat resetToOrigin serialize setBiggestThreat setBiggestThreatClient setBiggestThreatClient__impl setHeroicScaling setLifetime setOrigin setOriginAndTeleport setSummonSourceSkill setTempAggroOrigin set_currentAIState set_dynamicScaling set_foeState set_isPanicking set_overrideIdleAnimation set_parent set_pathData set_patrolInfo set_summonOwner set_summonSourceSkill shouldBeUpdate shouldDisplayHeal shouldDodge shouldLogBigDamage shouldShowBossInfo shouldSprint spreadAggro transformHandledByClient tryAggroBiggestThreat trySetBiggestThreat unlockBehaviour unserialize unserializeInit update updateAggro updateBody updateCombat updateDebugText updateMovement updateRegenerations updateSkills updateTargetting useDynamicScaling useFullPhysics useSummonerStats",
    "ent.FoeGenerator": "canRespawn getBaseSpawnTime getCLID getHeight getPoint getSpawnTime getSpawnerGroup getValidSpawnPosition getVisibilityMask isActive isReplicated markReferences networkFlush networkSync onAggroUnit onFoeDied onFoeKilled onFoeReset onRemove registerPoints removeFoes setPeaceMode setSpawnerGroup setupFoePositionAndRotation setupFoesData spawn spawnUnit start tryRegisterPoint unserialize unserializeInit update",
    "ent.GameObject": "__net_mark_affixes __net_mark_goState __net_mark_statuses __net_mark_trackAttach addAffix addAffixRaw addStacks addStatus aimForSkill applyAnimDef asLevel atb atbMax atbRatio atbVal atbValMod attachSkillFx attachToSplineTrack backToIdle canBeHit canBeLocked canBeTargeted canBlock canCull canDodge canHaveWidget canPlayAutoAnim canReachGround canReceiveStatus canReleaseSummons canUseSkill cancelSkillAnim checkCollideShape checkGround cleanupStaleSkills clearAllStatuses clearStatusType clientReceiveHit clientUpdate consumeStatus createSkill createSubElement createSubElementFromMatrix createWidget die doAllSkills doPlaySkillAnim doReceiveHit doUseSkill dodgeRoll endSkillAnim enterHardCC findInstigatedStatus flattenAtbScaling forAllInstigatedStatuses forcePlayAnim forcePlayAnimDef forceUseSkill getActiveSkill getActiveSkillByType getAffinityDamageReduction getAfxVal getAimStyleDirection getAllHeroes getAtbAtLevel getAttackAnimId getBlockDamageReduction getCLID getClosestAliveHero getClosestAreaBySkill getClosestAreaFilter getContextPlayerCount getControlPlayer getCooldownModifier getDamageARatio getDamageRatio getDamageTakenRatio getDodgeChance getDynamicScalingFactor getHealGivenMultiplier getHitFxMinDist getHitShape getIdleAnim getKnockDirection getKnockRatio getLootInfo getMaxRotationSpeed getMuzzleAbsPos getPoiseDamageRatio getProxiedTarget getProxy getProxyTarget getRPCSchema getSerializeSchema getShield getShieldPowerMultiplier getSkill getSkillByType getSkillOverride getSkillProxy getSkillTypeOverride getSpawnedFoes getSpawnedUnitsRoot getSpellCastTimeModifier getSplineTrackProgress getSplineTrackRawProgress getStackableStatus getStatus getStatusCount getStatusTypeCount getStatuses getStatusesCount getTarget getTrack getVisibilityMask getWidgetHiddenDist getWidgetVisibleDist get_level get_networkPropAffixes get_networkPropGoState get_networkPropStatuses get_networkPropTrackAttach get_noAffixes hasAffix hasAfxUId hasInstigatedStatus hasRunningStepMatch hasStatus hasStatusMatch hasStatusType hasViewOn init initData initSkills initSummonedFoe isAlly isAllyWith isBlocking isCCGrounded isCCImmune isCasting isCheatRpc isClientProp isDead isDriving isDying isEnemy isEnemyWith isIntangible isInvulnerable isKnocked isObjVisible isPowerless isSilenced isStunned isTransformProp isTransformReplicated isUnderAnyCC isUnderHardCC isUnderMyControl isValidCombatTarget isVisible isVisibleTo killedBy lock logDamage makeLogData makeWidget markReferences networkFlush networkGetName networkRPC networkSetBitCond networkSync onAddSkill onApplyStatus onClientStatusReceived onClientStatusRemoved onCreateSubElement onDie onDieServer onInstigatedStatusEnd onKill onKill__impl onReceiveStatus onRemove onRemoveSkill onSkillEnd onSkillScripts onSkillTriggerCD onSkillUse onSkillsChange onStatusRemove onStatusesChanged onUseSkillEnd playDeath playSkillAnim playSkillFx playSkillSubAnim positionHitFX receiveHit refreshSkills regularUpdate reload removeAffix removeOnDeath requestAnimEnd requestSkillInterrupt resetAnimFx resolveFxAttachName resolveProxy rpcDie rpcDie__impl rpcForceUseSkill rpcForceUseSkill__impl rpcRequestSkillInterrupt rpcRequestSkillInterrupt__impl serialize setStatusStacks set_affixes set_goState set_posx set_posy set_statuses set_trackAttach shake shouldDodge spawnFoe spawnFoeGroup standaloneSummons stopActiveSkill summonFoe summonFoeGroup syncAttach syncToSpline tryConsumeStatus tryCull tryRemoveStatus unserialize unserializeInit update updateShake useDynamicScaling useSkill useSkill__impl",
    "ent.Hero": "__net_mark_autoTarget __net_mark_duel __net_mark_exp __net_mark_flags __net_mark_gliderBlockEnd __net_mark_gliding __net_mark_inCutscene __net_mark_inPvp __net_mark_isInFallDeath __net_mark_lastDeathLocation __net_mark_loadout __net_mark_lockedTarget __net_mark_mountId __net_mark_name __net_mark_player __net_mark_specialization __net_mark_weaponDrawn addCombatant addInventoryDrop addResource addRestedXP addRestedXPTime aimForSkill apiRpcRequestDuel apiRpcRequestDuel__impl apiRpcRequestPlayEmote apiRpcRequestPlayEmote__impl apiRpcRequestRespawn apiRpcRequestRespawn__impl apiRpcRequestResurrect apiRpcRequestResurrect__impl apiRpcToggleSkillMastery apiRpcToggleSkillMastery__impl applyDamage applyEffect applyFlyPath applyLastUseCharge applyPropulsion assignMount assignSkill attack backToIdle beforePlayAnim canAddSkill canAttack canCollideWith canCull canEquipSkill canFlyToObelisk canGlide canInterpolate canJump canPickSkill canPlayAutoAnim canReceivePoiseDamage canRequestDuel canRequestPlayEmote canRequestRespawn canRequestResurrect canResurrect canSprint canStartDuel canStartGlide canStrafe canToggleSkillMastery canUpdateBody canUseSkill catchupFlyPath checkFallDeath checkFlyToObelisk checkInventoryDrops checkRequestDuel checkRequestPlayEmote checkRequestRespawn checkRequestResurrect checkRespawn checkToggleSkillMastery clearComponents clearInventoryDrops clientUpdate despawnPet doRespawn doUseSkill enterGlider enterGlider__impl enterGrapple enterGrapple__impl enterHardCC enterHook enterHook__impl fixBody flagNeedRefreshSkills flattenAtbScaling flyToObelisk forComponents forceRespawn forceTeleport gainExp gainKillXp gainLevel gainSparkParticle generateGains generateLootItem generateStartingGear generateWorldLootItem generateWorldRecipeItem genericXpGain getAcceleration getAimStyleDirection getAllMasteriesAvailable getAttackAnimId getAvailableSkillsForLevel getBaseJumpForce getBaseMoveSpeed getBaseSkillDetails getCLID getChargesFromLastUse getComponent getCurrentMoveSet getDashStopDistance getDetailedInfos getExp getExpToLevel getExpToNextLevel getExpToNextLevelRatio getFlySegmentSpline getHandWeaponType getHitCamshake getHitFxMinDist getHitFxSet getInfusionRank getInfusionStacks getKillGroupXp getKillSoloXp getLevelUpFxSet getMainGearType getMaxJumpCount getMaxRotationSpeed getMaxStrafingAngle getMoveSet getMoveSpeedFactor getName getNbArsenalSkillSlots getNextAttackSkill getObelisk getObeliskFlyPath getOffhandWeaponSkill getPlayer getRPCSchema getRespawnLocation getRespawnPoint getRunAnim getSerializeSchema getShadowFxSet getSkillByInput getSkillByType getSkillMainWeapon getSoundParam getSpawnedUnitsRoot getSprintFxSet getStandingObelisk getTarget getTeleportLocation getThreatFactor getVisibilityMask getWidgetHiddenDist getWidgetVisibleDist getWorldLocation get_activeOffhand get_activeWeapon get_equipment get_inventory get_mage get_networkPropAutoTarget get_networkPropDuel get_networkPropExp get_networkPropFlags get_networkPropGliderBlockEnd get_networkPropGliding get_networkPropInCutscene get_networkPropInPvp get_networkPropIsInFallDeath get_networkPropLastDeathLocation get_networkPropLoadout get_networkPropLockedTarget get_networkPropMountId get_networkPropName get_networkPropPlayer get_networkPropSpecialization get_networkPropWeaponDrawn get_priest get_secondaryWeapon get_weapon1 get_weapon2 hasFlag hasGodMode hasWeaponEquipped implFlyToObelisk implInlineFlyToObelisk implInlineRequestDuel implInlineRequestPlayEmote implInlineRequestRespawn implInlineRequestResurrect implInlineToggleSkillMastery implRequestDuel implRequestPlayEmote implRequestRespawn implRequestResurrect implToggleSkillMastery incrementNbSteps incrementNbSteps__impl init initComponents initSkinData initVisual isActiveOffhandAllowedWithWeapon isAllyWith isBackWeaponVisible isCCImmune isCheatRpc isClientProp isEnemyWith isFlagAllowed isFlying isFlyingToObelisk isInFlypathApproach isInGlidePush isInRestArea isMounted isMyHero isObjVisible isSameGroup isSkillInputUnlocked isTransformProp isUnsafe isWidgetVisible iterAllItems killedBy leaveFlyPath leaveFlyPath__impl leaveGlider leaveGlider__impl leaveGrapple leaveGrapple__impl makeLogData makeLootItem makeWidget markReferences moveModeAllowGlide moveModeAllowsFallingOffLedges networkFlush networkGetName networkInitProxys networkRPC networkSetBitCond networkSync notifyCapture notifyCaptureMiss notifyCaptureMiss__impl notifyCapture__impl onAddSkill onDie onEnterCombat onEnterGlide onEquip onFallDeath onGainOxygen onGainOxygen__impl onGrounded onHeroTouchGround onHeroTouchGround__impl onKill__impl onLeaveCombat onLeaveGlide onLevelChange onMapPinsChanged onMapPinsChanged__impl onMoveModeChanged onPlayerDisconnects onPlayerReconnects onReady onRemove onSkillEnd onSkillRankChange onSkillTriggerCD onSkillUse onSkillsChange onStartFlyPath onTeleport onTouchGround onUseSkillEnd onVehicleChange onWeaponChange playDeath playEmote playGameBeatFeedback playJumpAnim playLevelUp postUpdate receiveDamage refreshGear refreshGear__impl refreshInfusions refreshSkills registerComponent removeOnDeath removeVisual requestDuel requestPickSkill requestPlayEmote requestRespawn requestRespawnWithFade requestResurrect requireAutoReplication resolveLootItem rpcFailApplyStatus rpcFailApplyStatus__impl rpcFlagNeedRefreshSkills rpcFlagNeedRefreshSkills__impl rpcGainExp rpcGainExp__impl rpcLevelChange__impl rpcPlayEmote rpcPlayEmote__impl rpcRespawn rpcRespawn__impl rpcTeleport rpcTeleportWithFade rpcTeleportWithFade__impl rpcTeleport__impl semiGroundReset serialize setCutscenePos setCutscenePos__impl setFlag setFlag__impl setLevel setMount setMount__impl setSkillSlot set_autoTarget set_duel set_exp set_flags set_gliderBlockEnd set_gliding set_inCutscene set_inPvp set_isInFallDeath set_lastDeathLocation set_loadout set_lockedTarget set_mountId set_moveMode set_name set_parent set_player set_specialization set_weaponDrawn setupMount start summonPet teleport teleportPosition teleportSafeLocation teleportWithFade toggleGlide toggleSkillMastery tryAutoFillSkill tryAutoRemoveSkill tryCaptureCritter tryUnlockAppearance unassignSkill unregisterComponent unserialize unserializeInit update updateAccessibleZone updateBody updateDebugText updateGrappleVisuals updateLiquidState updateMapPinVisuals updateMount updateMovement updateOverrideGear updateOverrideGear__impl updateOxygenVisuals updateRest updateRotation updateSkillCache updateTilt updateUnitVisuals updateWeaponFromSkill updateWeaponInHand",
@@ -39658,7 +39726,7 @@
    "st.skill.$SkillStep": "__constructor__ isAreaStep make matchFXShape matchFXToStep",
    "st.skill.$Status": "__constructor__ create doSerialize doUnserialize",
    "st.skill.AreaStep": "applyHitStrategy areaHit canHitTarget createArea doApply getCollisionShape getExpectedTicks getOrientationMatrix get_areaProps init initTicks isEffectSpreadOverTicks onSkillStart reset",
-   "st.skill.BaseSkill": "__net_mark_dynVal1 __net_mark_dynVal2 __net_mark_dynVal3 __net_mark_internalRank __net_mark_kind __net_mark_masteries __net_mark_originItem __net_mark_passiveSkills __net_mark_stepSkills allStepsPassed allStepsVisuals allowsRotation anyStepRunning applyAffixes applyMasteries calcDamageAmount canAutoStartStep canBeBlocked canBeDodged canCrit canElapsedStop canIgnoreGravity canInteract canMove canPlayHitFx canStartDelayStep canStartEventStep checkAlignment checkTargetProfile checkTargetValidity clientStart clientStart__impl clientsPlayStep clientsPlayStep__impl doStart doStop doStopStep doStopStep__impl evalDamage evalDuration evalHeal evalStepData eventElapsed findStep findTarget findTargets fireEvent fireProjectiles forPassiveSkills getAITargets getActiveSkillAffixes getAffinity getAffixMultiplier getAimStyle getAnimPlayRate getAreas getBaseDuration getBestMatchingDelayStep getCLID getCtx getCurrentAimDirection getDurationLeft getDurationProgress getDynVal getElapsedTime getExecStep getIcon getMasteries getMaxRange getMaxRankOverride getPlayRate getPlayStep getProjectiles getRPCSchema getRotationLimiter getSerializeSchema getSkillInfo getSkillObjects getSourceItem getSourceObject getSourceSkill getStep getStepById getStepByType getStepSkill getSummonSkill getThreatMultiplier getVisibilityMask get_aimTarget get_networkPropDynVal1 get_networkPropDynVal2 get_networkPropDynVal3 get_networkPropInternalRank get_networkPropKind get_networkPropMasteries get_networkPropOriginItem get_networkPropPassiveSkills get_networkPropStepSkills get_ownerElement get_ownerFoe get_ownerHero get_ownerUnit get_rank get_state get_vars hasFlag hasMastery hasMoveCancel hasRunningStepMatch initData initPassiveSkills initStepSkills initSteps isAction isActiveSkill isBaseAttack isBasicAttack isBlock isCheatRpc isClassSkill isClientProp isDash isDoT isFinalAttack isFromArsenal isFromWeapon isInRecovery isMovement isPassive isRunning isSignature isTargetBased isTransformProp isVisible isWeaponBased isWeaponPassive isWeaponSkill localPlayStep logHit makeInf makeLogData markReferences networkFlush networkGetName networkRPC networkSetBitCond networkSync newHit onCompletion onDamageEval onDynValChange onEndStep onEnterDeathDoor onHealEval onHit onRankChange onReceiveDamageEval onRemove onStartStep onTouchGround permaAffixes playInstantly playStep postInit refreshCtx reload reloadInf removeAffixes reset rpcStart rpcStop rpcStopStep rpcStop__impl serialize setDynVal setInternalRank setMasteries setOriginItem setOwner setRunning set_dynVal1 set_dynVal2 set_dynVal3 set_internalRank set_kind set_masteries set_originItem set_parent set_passiveSkills set_stepSkills shouldCancel start startSkill stepEndElapsed stepsChanged stop toString tryPlayEventSteps unserialize unserializeInit update updateAffixes updateInf usesSkillRank wait waitFor waitUntil withContext",
+   "st.skill.BaseSkill": "__net_mark_dynVal1 __net_mark_dynVal2 __net_mark_dynVal3 __net_mark_internalRank __net_mark_kind __net_mark_masteries __net_mark_originItem __net_mark_passiveSkills __net_mark_stepSkills allStepsPassed allStepsVisuals allowsRotation anyStepRunning applyAffixes applyMasteries calcDamageAmount canAutoStartStep canBeBlocked canBeDodged canCrit canElapsedStop canIgnoreGravity canInteract canMove canPlayHitFx canStartDelayStep canStartEventStep checkAlignment checkTargetProfile checkTargetValidity clientStart clientStart__impl clientsPlayStep clientsPlayStep__impl doStart doStop doStopStep doStopStep__impl evalDamage evalDuration evalHeal evalStepData eventElapsed findStep findTarget findTargets fireEvent fireProjectiles forPassiveSkills getAITargets getActiveSkillAffixes getAffinity getAffixMultiplier getAimStyle getAnimPlayRate getAreas getBaseDuration getBestMatchingDelayStep getCLID getCtx getCurrentAimDirection getDurationLeft getDurationProgress getDynVal getElapsedTime getExecStep getIcon getMasteries getMaxRange getMaxRankOverride getPlayRate getPlayStep getProjectiles getRPCSchema getRotationLimiter getSerializeSchema getSkillInfo getSkillObjects getSoundSource getSourceItem getSourceObject getSourceSkill getStep getStepById getStepByType getStepSkill getSummonSkill getThreatMultiplier getVisibilityMask get_aimTarget get_networkPropDynVal1 get_networkPropDynVal2 get_networkPropDynVal3 get_networkPropInternalRank get_networkPropKind get_networkPropMasteries get_networkPropOriginItem get_networkPropPassiveSkills get_networkPropStepSkills get_ownerElement get_ownerFoe get_ownerHero get_ownerUnit get_rank get_state get_vars hasFlag hasMastery hasMoveCancel hasRunningStepMatch initData initPassiveSkills initStepSkills initSteps isAction isActiveSkill isBaseAttack isBasicAttack isBlock isCheatRpc isClassSkill isClientProp isDash isDoT isFinalAttack isFromArsenal isFromWeapon isInRecovery isMovement isPassive isRunning isSignature isTargetBased isTransformProp isVisible isWeaponBased isWeaponPassive isWeaponSkill localPlayStep logHit makeInf makeLogData markReferences networkFlush networkGetName networkRPC networkSetBitCond networkSync newHit onCompletion onDamageEval onDynValChange onEndStep onEnterDeathDoor onHealEval onHit onRankChange onReceiveDamageEval onRemove onStartStep onTouchGround permaAffixes playInstantly playStep postInit refreshCtx reload reloadInf removeAffixes reset rpcStart rpcStop rpcStopStep rpcStop__impl serialize setDynVal setInternalRank setMasteries setOriginItem setOwner setRunning set_dynVal1 set_dynVal2 set_dynVal3 set_internalRank set_kind set_masteries set_originItem set_parent set_passiveSkills set_stepSkills shouldCancel start startSkill stepEndElapsed stepsChanged stop toString tryPlayEventSteps unserialize unserializeInit update updateAffixes updateInf usesSkillRank wait waitFor waitUntil withContext",
    "st.skill.BaseSkillAccess": "getCLID getSerializeSchema get_activeSkill get_isAttack get_isClassSkill get_isDoT get_isFinalCombo get_isSignature get_isSkill get_isStatus get_isWeaponSkill get_skillId get_sourceObject get_status isStatusType markReferences serialize unserialize unserializeInit",
    "st.skill.Block": "__net_mark_poiseFullConsumed canReleaseHold checkEnabled consumePoise getCLID getRPCSchema getSerializeSchema getVisibilityMask get_networkPropPoiseFullConsumed isCheatRpc isClientProp isTransformProp isWellTimed markReferences networkFlush networkGetName networkRPC networkSetBitCond networkSync onBlock onBlock__impl onReceiveDamageEval serialize set_poiseFullConsumed start unserialize unserializeInit update",
    "st.skill.DamageResult": "getCLID getDetailedInfos getDynamicScalingFactor getSerializeSchema get_amount get_block get_critical get_hitCount get_isBaseAttack get_isBasicAttack get_isFirstHit get_isMagic get_isPhysical get_isProxy get_kill get_source get_sourceUnit get_step get_stepGlobalId get_stepId get_targetUnit get_threatMultiplier markReferences serialize toInfo unserialize unserializeInit",
@@ -39670,7 +39738,7 @@
    "st.skill.SkillContext": "activateProjectiles clone copyVars getAtb getCLID getDamageScale getHitKnockDir getStepData get_aimTargetUnit get_isCancel get_isInstantCast get_owner hasStepData initAtbCache initVars killProjectiles onKill onStop registerStop unserialize unserializeInit",
    "st.skill.SkillStep": "apply applyProfilePosition applyStatus applyTicks calcProgress canDelay canLinkTarget canRepeat canStart checkConds checkDynamicConds checkStaticConds doApply enterDash evalRange generateProjectile getAffinity getAimTarget getAutoScale getBaseRange getCurrentTarget getDurationLeft getElapsed getExpectedTicks getFxTarget getHoldStepProgress getMatchStep getMoveFlags getMultiTargets getProgress getProjectileAimStyle getProjectileDirection getProjectileMode getProjectileStart getProjectileStartBase getProjectileTarget getRange getSoundParam getStepPosition getStepTarget getTargetingInfo get_curCtx get_curHit get_duration get_isServer get_kind get_owner get_ownerFoe get_ownerUnit get_props get_skill get_status get_time get_toArea hasCastFlag hasFlag hasLoopFlag hasStarted hitEntity init initTicks isBaseAttack isCast isDash isEffectSpreadOverTicks isHeal isHit isInstant isPlanned isPreventingStop isRunning isServerBased isTargetBound killFXs killFx killLinkFx killLinkFxWith needsUpdate onEnd onSkillStart onSkillStop playLinkFx playLinkFxs playVisuals requestProjectile reset shouldApplyOnStart start startProjectileGeneration stepLog tryAttachFXToPlatforms tryPlayFx tryPlayLinkFx tryPlayShapeFx tryStart update updateFx updateLinkFX updateProjectileGeneration",
    "st.skill.SparkSurge": "checkEnabled getCLID getSparkInfo getVisibilityMask markReferences networkFlush networkSync start unserialize update",
-   "st.skill.Status": "__net_mark_refreshDuration __net_mark_shieldAmount __net_mark_stacks __net_mark_weakInstigator applySkillOverride applySkinOverride canBeBlocked canCrit canElapsedStop clientRefresh clientRefresh__impl consume consumeShield doStop extendDuration getActiveSkillAffixes getAffixMultiplier getCLID getDetailedInfos getDurationProgress getInstigator getMaxStacks getRPCSchema getSerializeSchema getShield getSkillOverride getSkillTypeOverride getSourceObject getSourceSkill getStatusInfo getSummonSkill getVisibilityMask get_isAuth get_isOwn get_networkPropRefreshDuration get_networkPropShieldAmount get_networkPropStacks get_networkPropWeakInstigator get_stackingPolicy init isCC isCheatRpc isClientProp isDeathPersistant isHardCC isInfinite isInstigatedBy isLayerPersistant isPeriodic isStun isTransformProp isType linkArea markReferences networkFlush networkGetName networkRPC networkSetBitCond networkSync onRemove onStacksChange persistsOutOfAggro postInit refresh removeSkinOverride replayApplyVisuals rpcExtendDuration rpcExtendDuration__impl serialize setDuration setDuration__impl setShield set_refreshDuration set_shieldAmount set_stacks set_weakInstigator stacksWith start stop unserialize unserializeInit update",
+   "st.skill.Status": "__net_mark_refreshDuration __net_mark_shieldAmount __net_mark_stacks __net_mark_weakInstigator applySkillOverride applySkinOverride canBeBlocked canCrit canElapsedStop clientRefresh clientRefresh__impl consume consumeShield doStop extendDuration getActiveSkillAffixes getAffixMultiplier getCLID getDetailedInfos getDurationProgress getInstigator getMaxStacks getRPCSchema getSerializeSchema getShield getSkillOverride getSkillTypeOverride getSoundSource getSourceObject getSourceSkill getStatusInfo getSummonSkill getVisibilityMask get_isAuth get_isOwn get_networkPropRefreshDuration get_networkPropShieldAmount get_networkPropStacks get_networkPropWeakInstigator get_stackingPolicy init isCC isCheatRpc isClientProp isDeathPersistant isHardCC isInfinite isInstigatedBy isLayerPersistant isPeriodic isStun isTransformProp isType linkArea markReferences networkFlush networkGetName networkRPC networkSetBitCond networkSync onRemove onStacksChange persistsOutOfAggro postInit refresh removeSkinOverride replayApplyVisuals rpcExtendDuration rpcExtendDuration__impl serialize setDuration setDuration__impl setShield set_refreshDuration set_shieldAmount set_stacks set_weakInstigator stacksWith start stop unserialize unserializeInit update",
    "ui.$BaseUI": "__constructor__ addRefs color formatTextToFmt getTile loadTextIcon mapTileToMaxSize showMem",
    "ui.TipItem": "addCost getAttackDamageText getDescription getNameText hasSeparator init sync",
    "ui.hud.SparkSurgeGauge": "init",
@@ -39686,11 +39754,11 @@
   }
  },
  "steam": {
-  "build": "27121859",
+  "build": "27147161",
   "branch": "public",
   "verdict": "live",
-  "live": "27121859",
-  "manifest": "1899124895135357662",
+  "live": "27147161",
+  "manifest": "8503760688566042449",
   "source": "steam"
  }
 }

@@ -589,7 +589,9 @@ export function chooseSnapshot({ snaps = [], windows = null, want = null, differ
 // replayed press cut short (`cut`: `voided` before the swing's hit, `kept`
 // after it - see below; `cast`, a cast ended after its last hit by a press
 // that interrupts it; `cancel`, a cast whose cast step a press cancelled,
-// sim.mjs `cutProf`), and how many `fights` the schedule was played through.
+// sim.mjs `cutProf`; `moved`, a cast that ended where its own skill_end
+// row says, the hero having moved), and how many `fights` the schedule was
+// played through.
 //
 // A PRESS INSIDE A SWING. The fight decides what to press between swings, and
 // for most skills that is the game's own rule: a use that interrupts nothing
@@ -639,7 +641,8 @@ function handPair(actives, i) {
 }
 
 export function replaySchedule(presses = [], { silence = 120, tail = 15, fight: asked = null, opens = null } = {}) {
-  const seq = presses.map((p) => ({ t: p.t, id: p.id, ...(p.away ? { away: true, ...(p.unit != null ? { unit: p.unit } : {}) } : {}) })).sort((a, b) => a.t - b.t);
+  const seq = presses.map((p) => ({ t: p.t, id: p.id, ...(p.away ? { away: true, ...(p.unit != null ? { unit: p.unit } : {}) } : {}),
+    ...(p.endAt != null ? { endAt: p.endAt } : {}) })).sort((a, b) => a.t - b.t);
   let cutAtSilence = false;
   for (let i = 1; i < seq.length; i++) {
     if (seq[i].t - seq[i - 1].t > silence) { seq.length = i; cutAtSilence = true; break; }
@@ -649,7 +652,7 @@ export function replaySchedule(presses = [], { silence = 120, tail = 15, fight: 
   // A press at or after the bell is not in the fight.
   let beyond = 0;
   while (seq.length && fight !== null && seq[seq.length - 1].t >= fight) { seq.length--; beyond++; }
-  const tally = { total: seq.length, replayed: 0, notReady: 0, unknown: 0, pressedLate: 0, beyond, cut: { voided: 0, kept: 0, cast: 0, cancel: 0 }, fights: 0,
+  const tally = { total: seq.length, replayed: 0, notReady: 0, unknown: 0, pressedLate: 0, beyond, cut: { voided: 0, kept: 0, cast: 0, cancel: 0, moved: 0 }, fights: 0,
     // ...and the same two counts by the skill pressed, so a refusal can be
     // traced to the row it fell on: { id: count }.
     notReadyBy: {}, unknownBy: {},
@@ -713,6 +716,10 @@ export function replaySchedule(presses = [], { silence = 120, tail = 15, fight: 
   policy.lastAway = () => cursor > 0 && seq[cursor - 1].away === true;
   // ...and when it was pressed in the rows (sim.mjs `lastReadyAt`).
   policy.lastAt = () => (cursor > 0 ? seq[cursor - 1].t : null);
+  // ...and when the cast it started wrote its own skill_end row, where the
+  // recording has one before the skill's next press (sim.mjs, A CAST THE
+  // HERO MOVED OUT OF).
+  policy.lastEndAt = () => (cursor > 0 ? seq[cursor - 1].endAt ?? null : null);
   // ...and the unit it was made at, where the recording names one.
   policy.lastAwayUnit = () => (cursor > 0 && seq[cursor - 1].away === true ? seq[cursor - 1].unit ?? null : null);
   // Until when the fight stands still at its opening (see `opens`).
@@ -742,7 +749,7 @@ export function replaySchedule(presses = [], { silence = 120, tail = 15, fight: 
     cursor = 0;
     refused = [];
     tally.replayed = 0; tally.notReady = 0; tally.unknown = 0; tally.pressedLate = 0;
-    tally.cut = { voided: 0, kept: 0, cast: 0, cancel: 0 };
+    tally.cut = { voided: 0, kept: 0, cast: 0, cancel: 0, moved: 0 };
     tally.notReadyBy = {}; tally.unknownBy = {};
     tally.rollsRead = 0; tally.rollsReadBy = {};
     tally.fights++;
@@ -1707,7 +1714,8 @@ export function instanceFights(fought = [], { breakMs = 30_000, unfiled = [] } =
       return {
         instance: x.instance, from: start, to: x.to,
         seconds: Math.max(0.5, (x.to - start) / 1000),
-        presses: x.raw.map((p) => ({ t: (p.ts - start) / 1000, id: p.id, ...(p.away ? { away: true, ...(p.unit != null ? { unit: p.unit } : {}) } : {}) })).sort((a, b) => a.t - b.t),
+        presses: x.raw.map((p) => ({ t: (p.ts - start) / 1000, id: p.id, ...(p.away ? { away: true, ...(p.unit != null ? { unit: p.unit } : {}) } : {}),
+          ...(p.endTs != null ? { endAt: (p.endTs - start) / 1000 } : {}) })).sort((a, b) => a.t - b.t),
       };
     }),
   };
@@ -1763,7 +1771,8 @@ export function windowFight(fights = [], { swingHits = {}, awaySwings = [], slac
   const t1 = Math.max(...fights.map((x) => x.to));
   const sec = (ms) => (ms - t0) / 1000;
   const presses = [];
-  for (const x of fights) for (const p of x.presses) presses.push({ t: sec(x.from) + p.t, id: p.id, inst: x.instance, ...(p.away ? { away: true, ...(p.unit != null ? { unit: p.unit } : {}) } : {}) });
+  for (const x of fights) for (const p of x.presses) presses.push({ t: sec(x.from) + p.t, id: p.id, inst: x.instance, ...(p.away ? { away: true, ...(p.unit != null ? { unit: p.unit } : {}) } : {}),
+    ...(p.endAt != null ? { endAt: sec(x.from) + p.endAt } : {}) });
   presses.sort((a, b) => a.t - b.t);
   const swingSet = new Map();
   for (const x of fights) {
@@ -1828,7 +1837,7 @@ export function windowFight(fights = [], { swingHits = {}, awaySwings = [], slac
     // (The fight's first instant, in the log's ms, for rows read beside it.)
     from: t0,
     seconds: Math.max(0.5, sec(t1)),
-    presses: presses.map((p) => ({ t: p.t, id: p.id, ...(p.away ? { away: true, ...(p.unit != null ? { unit: p.unit } : {}) } : {}) })),
+    presses: presses.map((p) => ({ t: p.t, id: p.id, ...(p.away ? { away: true, ...(p.unit != null ? { unit: p.unit } : {}) } : {}), ...(p.endAt != null ? { endAt: p.endAt } : {}) })),
     swings: swings.map((x) => x.t),
     away,
     ...(awayUnits.some((u) => u != null) ? { awayUnits } : {}),
@@ -1840,13 +1849,82 @@ export function windowFight(fights = [], { swingHits = {}, awaySwings = [], slac
   };
 }
 
+// THE STATUSES THE FOE LAID ON ITSELF, where its rows stand them (sim.mjs
+// `foeWears`): from a capture's status rows on the target unit, each status
+// one of its instances laid on itself (`status_on` whose source is a unit
+// of the target's own kind: Yetiri's Stunned, laid by Yetiri#31 on
+// Yetiri#31), from that row to its `status_off`, a `status_stacks` between
+// them starting a stretch at its new count. Not one another unit laid -
+// the hero's own debuffs are the fight's to lay, and a stretch the rows
+// open on someone else's word is not the foe's own. Seconds from `start`,
+// cut to [0, `end`] (a status still up at the window's end stands to it);
+// where `swaps` say which instance the fight has as its foe (verify.mjs
+// windowFight), only the stretches it stood on THAT instance. One status
+// up on two instances at once is stood once, over the union of the two.
+// rows: { ts, ev: 'on' | 'off' | 'stacks', source, target, status, stacks }.
+export function foeWearsOf(rows = [], { start = 0, end = Infinity, swaps = null } = {}) {
+  const kind = (u) => String(u ?? '').replace(/#-?\d+$/, '');
+  const open = new Map();   // "instance\tstatus" -> { from, stacks }
+  const spans = [];         // { inst, status, stacks, from, to }
+  const close = (k, at) => {
+    const o = open.get(k);
+    if (!o) return;
+    open.delete(k);
+    const [inst, status] = k.split('\t');
+    if (at > o.from) spans.push({ inst, status, stacks: o.stacks, from: o.from, to: at });
+  };
+  for (const r of [...rows].sort((a, b) => a.ts - b.ts)) {
+    const at = (r.ts - start) / 1000;
+    const k = `${r.target}\t${r.status}`;
+    if (r.ev === 'on') {
+      if (!r.source || kind(r.source) !== kind(r.target)) continue;
+      close(k, at);
+      open.set(k, { from: at, stacks: Math.max(1, r.stacks ?? 1) });
+    } else if (r.ev === 'off') close(k, at);
+    else if (r.ev === 'stacks' && open.has(k) && r.stacks != null) {
+      if (r.stacks <= 0) { close(k, at); continue; }
+      if (r.stacks === open.get(k).stacks) continue;
+      close(k, at);
+      open.set(k, { from: at, stacks: r.stacks });
+    }
+  }
+  for (const k of [...open.keys()]) close(k, end);
+  // (Where the fight has which instance as its foe: [from, to, key].)
+  const segs = Array.isArray(swaps) && swaps.length
+    ? swaps.map((s, i) => [s.at, i + 1 < swaps.length ? swaps[i + 1].at : Infinity, s.key]) : null;
+  const cut = [];
+  for (const s of spans) {
+    const parts = segs ? segs.filter(([, , key]) => key === s.inst).map(([a, b]) => [Math.max(a, s.from), Math.min(b, s.to)]) : [[s.from, s.to]];
+    for (const [a, b] of parts) {
+      const from = Math.max(0, a), to = Math.min(end, b);
+      if (to > from) cut.push({ status: s.status, stacks: s.stacks, from, to });
+    }
+  }
+  // (The union, per status and count.)
+  const out = [];
+  const byKey = new Map();
+  for (const c of cut) (byKey.get(`${c.status}\t${c.stacks}`) ?? byKey.set(`${c.status}\t${c.stacks}`, []).get(`${c.status}\t${c.stacks}`)).push(c);
+  for (const list of byKey.values()) {
+    list.sort((a, b) => a.from - b.from);
+    let cur = null;
+    for (const c of list) {
+      if (cur && c.from <= cur.to + 1e-9) cur.to = Math.max(cur.to, c.to);
+      else { if (cur) out.push(cur); cur = { ...c }; }
+    }
+    if (cur) out.push(cur);
+  }
+  return out.sort((a, b) => a.from - b.from);
+}
+
 // ...and the replay tallies of many fights (replaySchedule's `tally`), added.
 export function addTallies(tallies = []) {
-  const out = { total: 0, replayed: 0, notReady: 0, unknown: 0, pressedLate: 0, beyond: 0, cut: { voided: 0, kept: 0, cast: 0, cancel: 0 }, fights: 0, notReadyBy: {}, unknownBy: {}, rollsRead: 0, rollsReadBy: {} };
+  const out = { total: 0, replayed: 0, notReady: 0, unknown: 0, pressedLate: 0, beyond: 0, cut: { voided: 0, kept: 0, cast: 0, cancel: 0, moved: 0 }, fights: 0, notReadyBy: {}, unknownBy: {}, rollsRead: 0, rollsReadBy: {} };
   for (const t of tallies) {
     for (const k of ['total', 'replayed', 'notReady', 'unknown', 'pressedLate', 'beyond', 'fights', 'rollsRead']) out[k] += t?.[k] ?? 0;
-    out.cut.voided += t?.cut?.voided ?? 0; out.cut.kept += t?.cut?.kept ?? 0; out.cut.cast += t?.cut?.cast ?? 0; out.cut.cancel += t?.cut?.cancel ?? 0;
+    out.cut.voided += t?.cut?.voided ?? 0; out.cut.kept += t?.cut?.kept ?? 0; out.cut.cast += t?.cut?.cast ?? 0; out.cut.cancel += t?.cut?.cancel ?? 0; out.cut.moved += t?.cut?.moved ?? 0;
     for (const k of ['notReadyBy', 'unknownBy', 'rollsReadBy']) for (const [id, n] of Object.entries(t?.[k] ?? {})) out[k][id] = (out[k][id] ?? 0) + n;
+    // (A summon's casts read off its own rows: sim.mjs, A REPLAYED GOLEM.)
+    if (t?.golem) out.golem = (out.golem ?? 0) + t.golem;
   }
   return out;
 }

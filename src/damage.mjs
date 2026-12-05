@@ -1719,6 +1719,44 @@ export function buildCombat(cdb, ctx, assume = {}) {
     const from = delay + castCancelAfter, to = delay + stepHold(st, skill, false) - castCancelBefore;
     return to > from ? { from, to } : null;
   }
+  // WHEN A MOVE MAY CANCEL THE CAST, from the press: { from, to } or null.
+  // BaseSkill.update@12139 ops 118-123 (build 27147161) stops a running skill
+  // whose shouldCancel holds. BaseSkill.shouldCancel@12140 ops 19-47: its
+  // owner is a unit, hasMoveCancel holds, the unit's body asks to move
+  // (moveRequest's squared length at least 1e-10), and the skill has run
+  // 0.1 s (getElapsedTime). Skill.hasMoveCancel@16755 is canMoveThroughCast
+  // with no AllowMove cast flag. Skill.canMoveThroughCast@16754: the cast
+  // step is running (isCasting), at least CastEndCancelToleranceTime of it
+  // is left (getCastTimeLeft, waived by AllowMove), the skill is not held
+  // (Skill.isHeld@16820: the row's Held flag or the cast step's Hold), its
+  // owner is no foe, and there is no BlockMove cast flag. hasCastFlag reads
+  // the cast step's `castFlags` bit by bit (`1 << flag`). So a hero's cast
+  // whose cast step carries none of BlockMove, AllowMove and Hold, on a row
+  // that is not Held, ends where she moves: from 0.1 s after the press up to
+  // CastEndCancelToleranceTime before the cast step's end. The cast step is
+  // the one `castCancelOf` reads. Null where there is none, where its window
+  // is empty, and on an instant cast. MEASURED on Emsay's 33 boss windows of
+  // build 27121859: 114 of her 380 Blazing Beams (a Channel step, no other
+  // cast flag) wrote their own skill_end 0.26 to 2.82 s in (median 1.45 s)
+  // with no other press before it, and logged 6.0 hit rows each against
+  // 13.6 on the 22 that ran their whole 3.25 s.
+  const castFlagNames = cdb.enumValues('skill@steps@props', 'castFlags');
+  const heldFlag = cdb.enumValues('skill', 'flags').indexOf('Held');
+  function moveCancelOf(skill, staticOk = () => true, instant = false) {
+    if (typeof castCancelBefore !== 'number' || instant) return null;
+    const st = (skill.steps ?? []).find((x) => staticOk(x) && ['Cast', 'Channel'].includes(stepTypeNames[x.type ?? -1] ?? ''));
+    if (!st || (st.on ?? 0) !== 0) return null;
+    const c = st.cond ?? {};
+    if (c.minRank != null || c.maxRank != null || c.equalRank != null || c.mastery != null || c.masteryExclude != null) return null;
+    // (A flag this build does not name holds nothing back: there is no bit to test.)
+    const flags = st.props?.castFlags ?? 0;
+    const has = (name) => { const i = castFlagNames.indexOf(name); return i >= 0 && (flags & (1 << i)) !== 0; };
+    if (has('BlockMove') || has('AllowMove') || has('Hold')) return null;
+    if (heldFlag >= 0 && ((skill.flags ?? 0) & (1 << heldFlag)) !== 0) return null;
+    const delay = Math.max(0, skillVal(st.delay, skill, 0));
+    const from = 0.1, to = delay + stepHold(st, skill, false) - castCancelBefore;
+    return to > from ? { from, to } : null;
+  }
   // WHEN EACH HIT OF A CAST LANDS, from the press: what the fight reads the
   // control on the foe at (sim.mjs `ccAtHits`). A step authored on Start lands
   // at its delay, one on CastEnd where the cast bar ends (`castEndOf`) plus
@@ -1757,10 +1795,21 @@ export function buildCombat(cdb, ctx, assume = {}) {
         // targetCooldown that thins the re-hits is spaced a tick apart here
         // (no pressed multi-hit row of this build authors one).
         const spawn = areaInstantiated(skill, st, stepTypeNames[st.type ?? -1] ?? '') && !st.props?.area?.skipFirstTick ? 1 : 0;
+        // A DirectStart loop lands its first event at the step's start and
+        // the next 1.05 of a tick in, then a tick apart (SkillStep.start ops
+        // 127-142, SkillStep.shouldApplyOnStart@48703 ops 8-29 on build
+        // 27147161: the loop's flag 2), the same count as a plain loop
+        // (`hitsOf`). Spark Beam's channel is one: a cast cut 0.79 s in
+        // has landed three of its four ticks, not two. NOT CARRIED: the
+        // other starts shouldApplyOnStart applies (no expected ticks, a
+        // SelfEffect of a skill that is not periodic, a Visuals step).
+        const direct = ((st.props?.loop?.flags ?? 0) & LOOP_DIRECT_START) !== 0;
         // (The spawn hit is marked: a status lands it once a LIFE, where the
         // loop's other events come once a tick - sim.mjs, "ONCE A LIFE".)
         for (let k = 0; k < n; k++) {
-          out.push(k < spawn ? { at: base, w: e.hits / n, spawn: true } : { at: base + (0.95 + k - spawn) * tick, w: e.hits / n });
+          const j = k - spawn;
+          out.push(k < spawn ? { at: base, w: e.hits / n, spawn: true }
+            : { at: base + (direct ? (j === 0 ? 0 : 0.05 + j) : 0.95 + j) * tick, w: e.hits / n });
         }
       }
       if (e.area?.ignoreMainTarget && !e.atPosition) for (let i = from; i < out.length; i++) out[i].off = true;
@@ -2456,6 +2505,8 @@ export function buildCombat(cdb, ctx, assume = {}) {
       castEnd: castEndOf(sv, staticOk),
       // When a press of another skill may cancel its cast (`castCancelOf`).
       castCancel: castCancelOf(sv, staticOk),
+      // ...and when a move may (`moveCancelOf`).
+      moveCancel: moveCancelOf(sv, staticOk),
       // When each of its hits lands, from the press (`hitTimesOf`).
       hitTimes: hitTimesOf(sv, effects, staticOk),
       // What the same press costs when the game plays it INSTANTLY - see
@@ -5445,6 +5496,31 @@ export function buildCombat(cdb, ctx, assume = {}) {
       foeSwaps: opts.foeSwaps ?? [],
       // ...and the hero's own status rows a replay read (sim.mjs `statusFeeds`).
       statusFeeds: opts.statusFeeds ?? [],
+      // ...and the statuses the foe laid on itself, where its rows stand them
+      // (sim.mjs `foeWears`): each one's own row, its affixes on the three
+      // attributes `targetState` reads (Armor, MagicArmor and
+      // DamageTakenModifier, an ARatio or MRatio of each), the stacks its
+      // rows say. One whose row touches none of them changes nothing a hit
+      // of the hero's takes and is not stood. NOT CARRIED: a script rider of
+      // such a status (Mokshi's Chrysalis zeroes a DoT's dmgMult in its
+      // onReceiveDamageEval; no boss window of Emsay's has it standing).
+      foeWears: (() => {
+        const out = [];
+        const descs = new Map();
+        for (const w of opts.foeWears ?? []) {
+          const stacks = Math.max(1, w.stacks ?? 1);
+          const key = `${w.status}\t${stacks}`;
+          if (!descs.has(key)) {
+            const row = cdb.byId('skill').get(w.status);
+            const affixes = (row?.affixes ?? []).filter((a) => ['Armor', 'MagicArmor', 'DamageTakenModifier'].includes(a.target?.attribute)
+              && ['addRatio', 'mulRatio'].includes(ctx.affix.kindOf(a.ref)));
+            descs.set(key, affixes.length ? { status: stacks > 1 ? `${w.status}x${stacks}` : w.status, affixes, stacks, foeOwn: true } : null);
+          }
+          const d = descs.get(key);
+          if (d && w.to > w.from) out.push({ from: w.from, to: w.to, d });
+        }
+        return out.sort((a, b) => a.from - b.from);
+      })(),
       // ...and the steps its rows show played from a hook the fight never raises (sim.mjs `rowSteps`).
       rowSteps: opts.rowSteps ?? [],
       // ...and when the foe stood in reach of the areas that follow the hero (sim.mjs `reach`).

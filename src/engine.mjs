@@ -290,7 +290,7 @@ export function createEngine({ game, assume = {}, fight = {}, quiet = false, cla
   }
 
   /** Full evaluation: stat sheet, throughput, survivability, rotation lines. */
-  function evaluateOnce(loadout, { target, rank = 1, mix = 0.5, policy = null, goal = 'dps', fight = null, chainFeeds = null, useFeeds = null, foeSwaps = null, statusFeeds = null, rowSteps = null, reach = null, holdChain = false, poolStart = null, conduitStacks = null, ccIntervals = null, targetHealth = opts.targetHealth, giveBackFights = null, behindFraction = null } = {}) {
+  function evaluateOnce(loadout, { target, rank = 1, mix = 0.5, policy = null, goal = 'dps', fight = null, chainFeeds = null, useFeeds = null, foeSwaps = null, statusFeeds = null, foeWears = null, rowSteps = null, reach = null, holdChain = false, poolStart = null, conduitStacks = null, ccIntervals = null, targetHealth = opts.targetHealth, giveBackFights = null, behindFraction = null } = {}) {
     checkTargetHealth(targetHealth);
     const cls = classOf(cat, loadout);
     const tgt = target ?? combat.foe('reference', loadout.level);
@@ -460,6 +460,8 @@ export function createEngine({ game, assume = {}, fight = {}, quiet = false, cla
       ...(foeSwaps?.length ? { foeSwaps } : {}),
       // ...and the hero's own status rows a replay read (sim.mjs `statusFeeds`).
       ...(statusFeeds?.length ? { statusFeeds } : {}),
+      // ...and the statuses the foe laid on itself, where its rows stand them (sim.mjs `foeWears`).
+      ...(foeWears?.length ? { foeWears } : {}),
       // ...and the steps its rows show played from a hook the fight never raises (sim.mjs `rowSteps`).
       ...(rowSteps?.length ? { rowSteps } : {}),
       // ...and when the foe stood in reach of the areas that follow the hero (sim.mjs `reach`).
@@ -1308,7 +1310,11 @@ export function createEngine({ game, assume = {}, fight = {}, quiet = false, cla
             // (sim.mjs `stEntered`). Nova of Absolution's Judgment is the
             // case: entered by Judgment's release, it hands nothing back;
             // entered by another press (Crusader's), it does.
-            const ownSpent = resetKeepsCharge ? []
+            // ...unless the reset is DEFERRED (skills.mjs `gainRidersOf`, a
+            // reset inside `wait(0, ..)`): it lands on the row's next update,
+            // after the press has paid, and hands that charge back. Build
+            // 27147161 writes Nova of Absolution's reset that way.
+            const ownSpent = resetKeepsCharge || r.deferred ? []
               : targets.filter((t) => stateBuffs.routes.some((x) => x.cast === t && x.buff.status === r.on && x.beforeSpend));
             stateBuffs.resets.push({ of: r.on, targets, from: id, ...(ownSpent.length ? { ownEntrySpent: ownSpent } : {}) });
             for (const t of ownSpent) {
@@ -2899,6 +2905,23 @@ export function createEngine({ game, assume = {}, fight = {}, quiet = false, cla
       }));
     }
     if (extraGaps.length) tp.unmodelled = [...tp.unmodelled, ...extraGaps];
+    // A RESET ON ENTERING A STATE THE FIGHT PLAYS is scored: the cooldown
+    // reader's sentence that it comes from an onReceiveStatus hook this
+    // fight does not produce is about the cast alone, and is dropped where
+    // the state reader hands the reset out (`stateBuffs.resets`) on a press
+    // that keeps it - Nova of Absolution's Judgment, entered by Crusader on
+    // any build and by Judgment's own release from build 27147161.
+    {
+      // (Played where some entry keeps it: one that is not the target's own
+      // release before its spend.)
+      const keeps = (r, t) => !(r.ownEntrySpent ?? []).includes(t)
+        || stateBuffs.routes.some((x) => x.buff.status === r.of && !(x.cast === t && x.beforeSpend));
+      const played = new Set(stateBuffs.resets.filter((r) => r.targets.some((t) => keeps(r, t))).map((r) => r.from));
+      if (played.size) {
+        tp.unmodelled = tp.unmodelled.filter((u) => !(u.kind === 'conditional' && played.has(u.id)
+          && /from an onReceiveStatus hook, an event this fight does not produce/.test(String(u.why ?? ''))));
+      }
+    }
     // The crowd-control share (what a price outside the fight's states takes)
     // was priced off an interval, and on a first pass that interval is a
     // guess - see `evaluate`. Named only when something in the build actually

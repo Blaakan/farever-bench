@@ -3025,7 +3025,10 @@ if (on) await (async () => { try {
   // before it - build 26954612's resetCD - Judgment's own entry hands it
   // back; where the server's half spends it all the same - 27062809 - it
   // does not: the group on a charge spent whatever reset the press saw.)
-  const spendKeeps = (() => { const s = chargeCodeFacts(eng.cdb.meta?.game ?? null); return !s.read || (s.flag != null && !s.serverSpends); })();
+  // (...and where Nova's reset waits a frame - build 27147161's `wait(0, ..)`
+  // - it lands after the spend on any build: the charge comes back.)
+  const novaDeferred = eng.plan.gainRidersOf(ids.nova).resets.some((r) => r.deferred);
+  const spendKeeps = novaDeferred || (() => { const s = chargeCodeFacts(eng.cdb.meta?.game ?? null); return !s.read || (s.flag != null && !s.serverSpends); })();
   if (spendKeeps) {
     ok('Nova of Absolution hands Judgment back on each entry: more Judgments, more entries, more damage',
       judgment(nova) > judgment(rooted) && up(nova).casts > up(rooted).casts && nova.throughput.dps > rooted.throughput.dps,
@@ -3317,7 +3320,26 @@ if (on) await (async () => { try {
   const judgments = (e) => e.throughput.lines.find((x) => x.id === JUDGMENT)?.casts ?? 0;
   const novaAlone = P({ [root]: 1, [nova]: 1 });
   const crus = P({ [root]: 1, [crusader]: 1 }), crusNova = P({ [root]: 1, [crusader]: 1, [nova]: 1 });
-  if (facts.serverSpends) {
+  // SINCE BUILD 27147161 Nova's reset is `wait(0, () -> { resetCooldown(
+  // Skill.Priest_Sig_DivineIntervention); })`: run from the talent's own
+  // wait list on its next update (BaseSkill.update runs its WaitEvent
+  // whether the skill runs or not), after Judgment's release has spent its
+  // charge - so its own release hands that charge back.
+  const deferred = eng.plan.gainRidersOf(nova).resets.find((r) => r.target === JUDGMENT)?.deferred === true;
+  const novaScript = eng.cdb.byId('skill').get(nova)?.script ?? '';
+  ok('a reset is read as deferred exactly where the script hands it to wait()',
+    deferred === /\bwait\s*\(\s*0\s*,\s*(?:function\s*\(\s*\)|\(\s*\)\s*->)\s*\{\s*resetCooldown\s*\(\s*Skill\.Priest_Sig_DivineIntervention\s*\)/.test(novaScript), novaScript);
+  if (deferred) {
+    const bu = listing('st.skill.BaseSkill.update');
+    const wu = bu.search(/WaitEvent\.update@/), run = bu.search(/BaseSkill\.isRunning@/);
+    ok('a skill\'s waits run on its every update, before the test that it is running',
+      wu >= 0 && run > wu && /BaseSkill\.update@/.test(listing('st.skill.Skill.update')), bu.slice(0, 1200));
+    ok('Nova of Absolution entered by Judgment\'s own release hands its charge back: more Judgments, and nothing said to be off or unscored',
+      judgments(novaAlone) > judgments(rooted) && novaAlone.throughput.dps > rooted.throughput.dps
+        && !novaAlone.throughput.unmodelled.some((u) => u.id === nova),
+      `${judgments(rooted)} -> ${judgments(novaAlone)} Judgments; ` + JSON.stringify(novaAlone.throughput.unmodelled.filter((u) => u.id === nova)));
+    ok('...and with Ascendant Crusader as well', judgments(crusNova) > judgments(crus), `${judgments(crus)} -> ${judgments(crusNova)} Judgments`);
+  } else if (facts.serverSpends) {
     ok('Nova of Absolution entered only by Judgment\'s own release hands nothing back, and is said to be off',
       judgments(novaAlone) === judgments(rooted) && novaAlone.throughput.dps === rooted.throughput.dps
         && novaAlone.throughput.unmodelled.some((u) => u.id === nova && u.kind === 'off in this build'),
@@ -8250,7 +8272,7 @@ if (on) await (async () => { try {
   // The bench hands the read to both replays, and says it.
   const src = readFileSync(fileURLToPath(new URL('../bin/bench.mjs', import.meta.url)), 'utf8');
   ok('both replays read it and hand it to the fight, and verify prints what it was read from and how it agrees',
-    src.includes('rowSteps: wfSteps, reach: wfReach,') && src.includes('statusFeeds, reach: replayReach,') && src.includes('console.log(f.dim(`reach: ${r.name}'));
+    src.includes('rowSteps: wfSteps, reach: wfReach,') && /statusFeeds, (?:foeWears, )?reach: replayReach,/.test(src) && src.includes('console.log(f.dim(`reach: ${r.name}'));
 } catch (e) { crashed(e); } })();
 
 // --- a status that lengthens itself on its owner's critical hits -------------------
@@ -16916,6 +16938,36 @@ if (on) await (async () => { try {
     said3.some((u) => u.kind === 'assumption' && /priced at ONE/.test(u.why) && u.why.includes(keeper) && /floor/.test(u.why))
       && !said3.some((u) => u.kind === 'no rate'),
     said3.map((u) => `[${u.kind}] ${u.why}`).join(' | ') || '(nothing said)');
+
+  // SINCE BUILD 27147161 the fan plays a step at each wearer (`playStep(
+  // Steps.Trigger, s.owner)`), and onStep plays the Burst there behind
+  // `statusCount > 0`, scaled by `statusCount` - that wearer's
+  // `getStatusCount(Skill.<status>, owner)`. Read as a question about live
+  // state, Heat Emission lost its line on that build. The count is the
+  // stacks of the status this owner laid on it, 0 where it wears none
+  // (GameObject.getStatusCount: getStatus(kind, instigator), then its
+  // `stacks`): the fan visits only those, so the test holds on every play
+  // and the multiplier is the loop's old `s.stacks`.
+  const hop = /forAllInstigatedStatuses\s*\([^)]*?->\s*\{\s*playStep\s*\(\s*Steps\.(\w+)\s*,\s*\w+\.owner\s*\)/.exec(heat.script);
+  if (hop) {
+    const gsc = disasm(code, [...code.fnNames].find(([, n]) => n === 'ent.GameObject.getStatusCount')?.[0]);
+    ok('a unit\'s count of a status from an instigator is that status\'s stacks, 0 where it has none',
+      /getStatus@\d+\(/.test(gsc) && /\.stacks\b|Field [^\n]*stacks/.test(gsc), gsc.slice(0, 600));
+    ok('on this build Heat Emission plays a step at each wearer, and onStep plays the Burst there by that wearer\'s count of the status',
+      /var\s+(\w+)\s*=\s*\w+(?:\.\w+)*\.getStatusCount\s*\(\s*Skill\.Scepter_Flamie_Flamie\s*,\s*owner\s*\)\s*;[\s\S]*if\s*\(\s*\1\s*>\s*0\s*\)[\s\S]*playStep\s*\(\s*Steps\.Burst\b[\s\S]*dmgMult\s*=\s*\1\b/.test(heat.script),
+      heat.script);
+    // ...and the step it plays at each wearer is a global step another
+    // row's script plays as well (the Flamie's onSkillProc, on a wearer's
+    // final combo at Hot, hot, hot! rank 3): those plays are named on the
+    // line, with the test in front of them.
+    const gid = heat.steps.find((st) => st.id === hop[1])?.props?.stepGlobal?.globalId ?? null;
+    const players = gid ? eng.cdb.lines('skill').filter((s) => s.id !== heat.id && new RegExp(`playGlobalStep\\s*\\(\\s*StepGlobal\\.${gid}\\b`).test(s.script ?? '')) : [];
+    const ev4 = eng.evaluate(held, { target: eng.combat.foe('boss', 25), rank: 3 });
+    const said4 = (ev4.throughput.unmodelled ?? []).filter((u) => /^Scepter_Flamie_Skill1/.test(u.id));
+    ok('...and where another row plays that step as a global step, the line names the row and the test in front of it',
+      players.length > 0 && players.every((p) => said4.some((u) => u.why.includes(`(${p.id}) plays the same ${hop[1]} step from`) && /not in this line/.test(u.why))),
+      `${gid}: ${players.map((p) => p.id).join(', ')} | ${said4.map((u) => u.why).join(' | ')}`);
+  }
 } catch (e) { crashed(e); } })();
 
 // --- a cast that spends a bank on top of a spin it always plays ---------------
@@ -20616,7 +20668,11 @@ if (on) await (async () => { try {
     ['Book_Frozenground_Passive_Shield', 'Priest', 'Book_Frozenground', [3], [1], 'foe is passive', /from onStop, behind `ctx\.stopReason == Consume`/],
     ['Scepter_Start_Skill2_Shield', 'Priest', 'Scepter_Start', [3], [1], 'foe is passive', /Radiance's step 5 \(on Hit\).*\(Allies, Self\), from rank 3/],
     ['Scepter_Flamie_Skill1_Shield', 'Priest', 'Scepter_Flamie', [3], [1], 'foe is passive', /Heat Emission's Shield step.*from rank 3/],
-    ['Scepter_Flamie_Skill1_Area', 'Priest', 'Scepter_Flamie', [3], [1], 'off in this build', /Burst step carries damage.*nothing plays it/],
+    // (Up to build 27121859 a Flamie's script started this area; since
+    // 27147161 it plays Heat Emission's own Trigger as a global step, and
+    // nothing starts the area.)
+    ...(/startSkill\s*\(\s*Skill\.Scepter_Flamie_Skill1_Area\b/.test(eng.cdb.byId('skill').get('Scepter_Flamie_Flamie')?.script ?? '')
+      ? [['Scepter_Flamie_Skill1_Area', 'Priest', 'Scepter_Flamie', [3], [1], 'off in this build', /Burst step carries damage.*nothing plays it/]] : []),
   ];
   const memo = new Map();
   const tp = (unit, item, rank) => {
@@ -48168,6 +48224,243 @@ if (on) await (async () => { try {
   ok('a base attack never cancels it', swing.tally.cut.cancel === 0 && Math.abs(swing.dealt - 160) < 1e-9, JSON.stringify(swing));
   const own = run([{ t: 0, id: 'A' }, { t: 1.5, id: 'B' }], { policy: false });
   ok('...and a fight that chooses its own presses plays the cast whole', own.dealt > 0 && own.dealt % 160 === 0, JSON.stringify(own));
+} catch (e) { crashed(e); } })();
+
+// A cast the hero moves out of stops there and writes its own skill_end row
+// (BaseSkill.shouldCancel: hasMoveCancel and a move asked, 0.1 s in), where a
+// cast a press interrupts writes none. 114 of Emsay's 380 Blazing Beams on
+// her 33 boss windows of build 27121859 ended so with no other press, at a
+// median 1.45 s, and the replay played every one of them whole. Her Spark
+// Golem cast where its own rows say, not back to back: 2,798 bolts in
+// 5,640 s against the 3,171 the replay played.
+group('verify: a replayed cast the hero moved out of ends at its own end row, a DirectStart loop ticks at its start, and a replayed golem casts where its rows end its casts');
+if (on) await (async () => { try {
+  const { readHlb, disasm } = await import('../src/lib/hl.mjs');
+  const { findBoot } = await import('../src/lib/game.mjs');
+  const { addTallies, instanceFights, windowFight } = await import('../src/verify.mjs');
+  const code = readHlb(findBoot([]));
+  const listing = (name) => { const f = [...code.fnNames].find(([, n]) => n === name)?.[0]; return f != null ? disasm(code, f) : ''; };
+  const sc = listing('st.skill.BaseSkill.shouldCancel');
+  // (hasMoveCancel is asked through the skill's own slot, `this.protoN()`, N its index on BaseSkill.)
+  const protoOf = (cls, slot) => (code.types ?? []).find((t) => t.name === cls)?.protos?.find((p) => String(p.pindex) === String(slot))?.name;
+  const moveSlot = /this\.proto(\d+)\(\) ;[^\n]*\n(?:[^\n]*\n){0,8}[^\n]*\.moveRequest/.exec(sc)?.[1];
+  ok('a running skill is stopped where its owner asks to move, once it has run 0.1 s, when hasMoveCancel holds (BaseSkill.shouldCancel, from BaseSkill.update)',
+    (/hasMoveCancel/.test(sc) || (moveSlot != null && protoOf('st.skill.BaseSkill', moveSlot) === 'hasMoveCancel'))
+      && /moveRequest/.test(sc) && /getElapsedTime/.test(sc) && /\b0\.1\b/.test(sc) && /shouldCancel@\d+\(r0\)/.test(listing('st.skill.BaseSkill.update')),
+    `slot ${moveSlot} = ${moveSlot != null ? protoOf('st.skill.BaseSkill', moveSlot) : '-'} | ` + sc.split('\n').slice(22, 50).join(' | '));
+  const flagAt = (l, bit) => new RegExp(`: r(\\d+) = ${bit} ;[^\\n]*\\n\\s*\\d+: r\\d+ = st\\.skill\\.Skill\\.hasCastFlag@\\d+\\(r0, r\\1\\)`).test(l);
+  const hm = listing('st.skill.Skill.hasMoveCancel'), cm = listing('st.skill.Skill.canMoveThroughCast'), ih = listing('st.skill.Skill.isHeld');
+  ok('...hasMoveCancel: canMoveThroughCast, and no cast flag 1', /canMoveThroughCast@\d+\(r0\)/.test(hm) && flagAt(hm, 1), hm);
+  ok('...canMoveThroughCast: the cast step running, CastEndCancelToleranceTime left of it or cast flag 1, not held, no foe\'s, and no cast flag 0',
+    /isCasting@\d+\(r0\)/.test(cm) && /getCastTimeLeft@\d+\(r0\)/.test(cm) && /CastEndCancelToleranceTime/.test(cm) && flagAt(cm, 1)
+      && /isHeld@\d+\(r0\)/.test(cm) && /get_ownerFoe@\d+\(r0\)/.test(cm) && flagAt(cm, 0), cm);
+  ok('...isHeld: the row\'s flag 64, else the cast step\'s cast flag 16', /= 64 ;/.test(ih) && /= 16 ;/.test(ih), ih);
+  const eng = createEngine({ quiet: true });
+  const F = eng.cdb.enumValues('skill@steps@props', 'castFlags');
+  ok('premise: those cast flags are BlockMove (bit 0), AllowMove (bit 1) and Hold (bit 4), and the row\'s flag 64 is Held',
+    F[0] === 'BlockMove' && F[1] === 'AllowMove' && F[4] === 'Hold' && eng.cdb.enumValues('skill', 'flags')[6] === 'Held', F.join());
+  const T = eng.cdb.enumValues('skill@steps', 'type');
+  const row = (id) => eng.cdb.byId('skill').get(id);
+  const castStep = (id) => (row(id).steps ?? []).find((st) => ['Cast', 'Channel'].includes(T[st.type]));
+  const C2 = eng.cdb.constant('CastEndCancelToleranceTime');
+  const beam = eng.combat.profile('Staff_Craft_S2', 3, new Set());
+  const bs = castStep('Staff_Craft_S2');
+  const val = (id, v) => (typeof v === 'string' ? row(id).vars?.[v] : v) ?? 0;
+  ok('premise: Blazing Beam\'s cast step carries no flag that holds a move back', ((bs?.props?.castFlags ?? 0) & 0b10011) === 0, JSON.stringify(bs?.props));
+  near('Blazing Beam may be moved out of from 0.1 s after the press...', beam?.moveCancel?.from, 0.1, 1e-12);
+  near('...to its cast step\'s end less CastEndCancelToleranceTime', beam?.moveCancel?.to, val('Staff_Craft_S2', bs?.delay) + val('Staff_Craft_S2', bs?.duration) - C2, 1e-9);
+  // Every hero cast whose cast step carries BlockMove, AllowMove or Hold has none.
+  const held = [];
+  for (const s of eng.cdb.byId('skill').values()) {
+    const st = (s.steps ?? []).find((x) => ['Cast', 'Channel'].includes(T[x.type]));
+    if (!st || (st.on ?? 0) !== 0 || !((st.props?.castFlags ?? 0) & 0b10011)) continue;
+    let p = null;
+    try { p = eng.combat.profile(s.id, 3, new Set()); } catch { p = null; }
+    if (p?.castCancel) held.push([s.id, p.moveCancel]);
+    if (held.length >= 8) break;
+  }
+  ok('...and a cast whose cast step holds a move back (BlockMove, AllowMove, Hold) has no such window', held.every(([, m]) => m === null), JSON.stringify(held));
+  // A DirectStart loop: its first event at the step's start, the next 1.05 of a tick in.
+  const LF = eng.cdb.enumValues('skill@steps@props@loop', 'flags');
+  ok('premise: the loop flag shouldApplyOnStart tests (2) is DirectStart', LF[1] === 'DirectStart' && /= 2 ;/.test(listing('st.skill.SkillStep.shouldApplyOnStart')), LF.join());
+  const ray = eng.combat.profile('Mage_RayOfSpark', 3, new Set());
+  const rk = (row('Mage_RayOfSpark').steps ?? []).findIndex((st) => ((st.props?.loop?.flags ?? 0) & 2) && (st.effects ?? []).length);
+  if (rk >= 0) {
+    const st = row('Mage_RayOfSpark').steps[rk];
+    const d = val('Mage_RayOfSpark', st.delay), tick = val('Mage_RayOfSpark', st.props.loop.tick);
+    const at = (ray?.hitTimes ?? []).filter((h) => h.step === rk).map((h) => h.at);
+    ok('Spark Beam\'s DirectStart channel lands its first tick at the step\'s start, then 1.05 and 2.05 ticks in',
+      at.length >= 3 && Math.abs(at[0] - d) < 1e-9 && Math.abs(at[1] - (d + 1.05 * tick)) < 1e-9 && Math.abs(at[2] - (d + 2.05 * tick)) < 1e-9, JSON.stringify(at));
+  }
+  const bl = (row('Staff_Craft_S2').steps ?? []).findIndex((st) => st.props?.loop?.tick != null && !((st.props.loop.flags ?? 0) & 2) && (st.effects ?? []).length);
+  if (bl >= 0) {
+    const st = row('Staff_Craft_S2').steps[bl];
+    // (Its loop's ticks: its spawn hit, at the step's start, left out.)
+    const at = (beam?.hitTimes ?? []).filter((h) => h.step === bl && !h.spawn).map((h) => h.at);
+    ok('...and a plain loop (Blazing Beam\'s) 0.95 of a tick in', Math.abs(at[0] - (val('Staff_Craft_S2', st.delay) + 0.95 * val('Staff_Craft_S2', st.props.loop.tick))) < 1e-9, JSON.stringify(at.slice(0, 3)));
+  }
+
+  // THE FIGHT. A: a 3.25 s cast, its six loop ticks (step 0) half a second
+  // apart from 0.25 s and a blast (step 1) at 3.25 s, the ticks worth 60
+  // and the blast 100; a press may cancel it from 0.5 to 3.0 s, a move from
+  // 0.1 to 3.0 s. B: a skill of 10 s.
+  const P = (id, more = {}) => ({ id, name: id, cooldown: 10, occupancy: 0.5, charges: 1, isCombo: false, isFiller: false, type: 'WeaponSkill', costs: [], ...more });
+  const entry = (prof) => ({ prof, source: 't', applies: { self: [], target: [] } });
+  const A = P('A', {
+    occupancy: 3.25, execOffset: 0.25, castCancel: { from: 0.5, to: 3.0 }, moveCancel: { from: 0.1, to: 3.0 },
+    hitTimes: [...[0.25, 0.75, 1.25, 1.75, 2.25, 2.75].map((at) => ({ at, w: 1 / 6, step: 0 })), { at: 3.25, w: 1, step: 1 }],
+    effects: [{ kind: 'Damage', stepAt: 0, baseVal: 60, scaling: [] }, { kind: 'Damage', stepAt: 1, baseVal: 100, scaling: [] }],
+  });
+  const worth = (prof) => (prof.effects ?? []).reduce((s, e) => s + (e.baseVal ?? 0), 0) || 1;
+  const run = (presses, a = A) => {
+    const s = replaySchedule(presses, { fight: 8 });
+    const r = simulate({
+      rotation: { active: [entry(a), entry(P('B'))], filler: [{ prof: { ...P('Swing'), cooldown: 0, type: 'Attack', isFiller: true }, applies: { self: [], target: [] } }], triggered: [], passive: [], dots: [], unmodelled: [], runes: [], rank: 3 },
+      cast: (prof) => ({ damage: worth(prof), heal: 0, shield: 0, hits: 1 }), dotOutput: () => ({ damage: 0, heal: 0 }), fight: 8, policy: s.policy,
+    });
+    return { tally: s.tally, dealt: r.lines.find((l) => l.id === 'A')?.total?.damage ?? 0 };
+  };
+  ok('the schedule keeps each press\'s recorded end', replaySchedule([{ t: 0, id: 'A', endAt: 1.4 }]).seq[0].endAt === 1.4);
+  const moved = run([{ t: 0, id: 'A', endAt: 1.4 }]);
+  ok('a cast whose own end row comes inside the move window ends there: the three ticks it reached, no blast, counted as moved',
+    moved.tally.cut.moved === 1 && moved.tally.cut.cancel === 0 && Math.abs(moved.dealt - 30) < 1e-9, JSON.stringify(moved));
+  const whole = run([{ t: 0, id: 'A', endAt: 3.25 }]);
+  const soon = run([{ t: 0, id: 'A', endAt: 0.05 }]);
+  const last = run([{ t: 0, id: 'A', endAt: 3.1 }]);
+  const none = run([{ t: 0, id: 'A' }]);
+  ok('...one at its whole length, one before 0.1 s, one in the last tolerance and none at all leave it whole',
+    [whole, soon, last, none].every((x) => x.tally.cut.moved === 0 && Math.abs(x.dealt - 160) < 1e-9), JSON.stringify([whole, soon, last, none].map((x) => x.dealt)));
+  const pressFirst = run([{ t: 0, id: 'A', endAt: 2.6 }, { t: 1.5, id: 'B' }]);
+  ok('a press that cancels it before its end row ends it at the press', pressFirst.tally.cut.cancel === 1 && pressFirst.tally.cut.moved === 0 && Math.abs(pressFirst.dealt - 30) < 1e-9, JSON.stringify(pressFirst));
+  const moveFirst = run([{ t: 0, id: 'A', endAt: 0.9 }, { t: 1.5, id: 'B' }]);
+  ok('...and an end row before the press ends it at the row, the press going off on time',
+    moveFirst.tally.cut.moved === 1 && moveFirst.tally.cut.cancel === 0 && Math.abs(moveFirst.dealt - 20) < 1e-9 && moveFirst.tally.pressedLate === 0, JSON.stringify(moveFirst));
+  const late = run([{ t: 0, id: 'B' }, { t: 0.2, id: 'A', endAt: 1.6 }]);
+  ok('a press the fight takes late keeps the length its cast had after the recorded press', late.tally.cut.moved === 1 && Math.abs(late.dealt - 30) < 1e-9, JSON.stringify(late));
+  const fixed = run([{ t: 0, id: 'A', endAt: 1.4 }], { ...A, moveCancel: null });
+  ok('a cast no move may cancel plays whole whatever its end row says', fixed.tally.cut.moved === 0 && Math.abs(fixed.dealt - 160) < 1e-9, JSON.stringify(fixed));
+  const sum = addTallies([{ cut: { moved: 1 }, golem: 3 }, { cut: { moved: 2 }, golem: 1 }]);
+  ok('tallies add the moved casts and the summon\'s recorded casts', sum.cut.moved === 3 && sum.golem === 4, JSON.stringify(sum));
+
+  // THE ROWS. A press's end is the first skill_end row of its skill after
+  // the latest press of it (the row names the hero as its target and no
+  // source); a summon's casts are its unit's skill_end rows.
+  const dir = mkdtempSync(join(tmpdir(), 'bench-moved-'));
+  const path = join(dir, 'v16.csv');
+  const hit = (ts) => `${ts},inflict,Tester,Dummy#1,GA_Base_Attack,20,0,,,affinity=Physical;attack=1`;
+  const press = (ts, id) => `${ts},press,Tester,T:Dummy#1,${id},,,,,kind=${id}`;
+  writeFileSync(path, [
+    'ts_ms,event,source,target,skill_id,amount,crit,stacks,max_stacks,extra',
+    '900,skill_end,,Tester,GA_Cast,,,,,', hit(950),
+    press(1000, 'GA_Cast'), hit(1500), '2200,skill_end,,Tester,GA_Cast,,,,,',
+    press(3000, 'GA_Cast'), hit(3500),
+    press(4000, 'GA_Cast'), hit(4500), '5000,skill_end,,Mage_SparkGolem#-1,Mage_SparkGolem_Bolt,,,,,', '5500,skill_end,,Tester,GA_Cast,,,,,', hit(6000),
+    '',
+  ].join('\n'));
+  const cap = await aggregate(path, { source: 'Tester', target: 'Dummy', groupBy: 'skill', follow: { isBaseAttack: (id) => /^GA_Base_Attack/.test(id) }, marks: { unit: 'Mage_SparkGolem' } });
+  const ps = (cap.fought?.[0]?.presses ?? []).map((p) => `${p.ts}:${p.endTs ?? '-'}`).join(',');
+  ok('each press carries the end row after it, a press a later one interrupted none, and a row before any press is no one\'s',
+    ps === '1000:2200,3000:-,4000:5500', ps);
+  ok('...and the summon\'s casts are its unit\'s end rows', JSON.stringify(cap.summonCasts) === '[{"ts":5000,"id":"Mage_SparkGolem_Bolt"}]', JSON.stringify(cap.summonCasts));
+  const wf = windowFight(instanceFights(cap.fought).fights);
+  const ends = (wf?.presses ?? []).map((p) => (p.endAt == null ? '-' : p.endAt.toFixed(3))).join(',');
+  ok('...carried onto a window\'s fight on its clock', ends === `${((2200 - wf.from) / 1000).toFixed(3)},-,${((5500 - wf.from) / 1000).toFixed(3)}`, `${ends} from ${wf?.from}`);
+  rmSync(dir, { recursive: true, force: true });
+  const src = readFileSync(fileURLToPath(new URL('../bin/bench.mjs', import.meta.url)), 'utf8');
+  ok('both replays hand the fight the summon\'s recorded casts', (src.match(/policy\.golemCasts = \(\) => golemCasts/g) ?? []).length === 2);
+
+  // THE GOLEM. Its casts where the rows end them: three bolts and a beam in
+  // the fight, one bolt after it, and a row of no skill of its.
+  const ROOT = 'Mage_Talent_SparkGolem';
+  const l = emptyLoadout(eng.cat, 'Mage', 35);
+  l.gear.Slot_Weapon1 = { item: 'Scepter_Storm', rarity: 'Legendary', stars: 5 };
+  l.talents = { [ROOT]: 1, Mage_Talent_EtherealTether: 1 };
+  eng.plan.pruneSelection(l);
+  const g = eng.plan.sparkGolemOf(l, { wield: eng.plan.wieldOf(l) });
+  const BOLT = g?.attack.id, BEAM = g?.casts[0]?.id;
+  ok('premise: the golem has its attack and a cooldown cast', !!BOLT && !!BEAM, JSON.stringify({ BOLT, BEAM }));
+  const target = eng.combat.foe('dummy', 35);
+  const golemFight = (rec) => {
+    const s = replaySchedule([], { fight: 20 });
+    if (rec) s.policy.golemCasts = () => rec;
+    const ev = eng.evaluate(l, { target, rank: 3, fight: 20, policy: s.policy });
+    const line = (id) => ev.throughput.lines.find((x) => x.id === id);
+    return { bolt: line(`${ROOT}#pets`)?.hits ?? 0, ray: line('Mage_Talent_EtherealTether#pets')?.hits ?? 0, why: line(`${ROOT}#pets`)?.why ?? '' };
+  };
+  const rec = golemFight([{ t: 2, id: BOLT }, { t: 3.6, id: BOLT }, { t: 5, id: 'Not_A_Skill_Of_Its' }, { t: 7, id: BEAM }, { t: 9, id: BOLT }, { t: 40, id: BOLT }]);
+  const free = golemFight(null);
+  const perBeam = free.ray / Math.max(1, Math.round(free.ray / 4));
+  ok('a replayed golem casts its three bolts and its beam where its rows end them, and nothing else',
+    rec.bolt === 3 && Math.abs(rec.ray - perBeam) < 1e-9 && free.bolt > 3, JSON.stringify({ rec, free: { bolt: free.bolt, ray: free.ray } }));
+  ok('...and its line says so', /cast where the window's own rows end one of its casts/.test(rec.why) && !/back to back/.test(rec.why), rec.why.slice(0, 300));
+} catch (e) { crashed(e); } })();
+
+// Yetiri takes 300% more damage for 20 s after its charge breaks a cube
+// (SpaBoss_Charge_Stunned, DamageTakenModifier ARatio 3, laid by Yetiri on
+// itself), and a replay that never stood it read Emsay's Yetiri window 42%
+// under the live dps: what a foe laid on itself is read off its own rows.
+group('verify: a status the foe laid on itself stands where its rows have it, and the hits under it are priced on what it takes');
+if (on) await (async () => { try {
+  const { foeWearsOf } = await import('../src/verify.mjs');
+  const R = (ts, ev, source, target, status, stacks = null) => ({ ts, ev, source, target, status, stacks });
+  const rows = [
+    R(1000, 'on', 'Boss#1', 'Boss#1', 'S_Stun', 0), R(1001, 'stacks', '', 'Boss#1', 'S_Stun', 1), R(3000, 'off', '', 'Boss#1', 'S_Stun'), R(3000, 'stacks', '', 'Boss#1', 'S_Stun', 0),
+    R(2000, 'on', 'Tester', 'Boss#1', 'S_Hero', 0), R(2500, 'off', '', 'Boss#1', 'S_Hero'),
+    R(4000, 'on', 'Boss#1', 'Boss#1', 'S_Stack', 1), R(5000, 'stacks', '', 'Boss#1', 'S_Stack', 2), R(6000, 'off', '', 'Boss#1', 'S_Stack'),
+    R(7000, 'on', 'Boss#2', 'Boss#2', 'S_Stun', 0),
+  ];
+  const say = (ws) => ws.map((w) => `${w.status}x${w.stacks}@${w.from}-${w.to}`).join(',');
+  const all = say(foeWearsOf(rows, { start: 500, end: 8 }));
+  ok('a status the foe laid on itself stands from its row to its off, a new count of stacks starting a stretch, one still up to the window\'s end; one the hero laid is not the foe\'s',
+    all === 'S_Stunx1@0.5-2.5,S_Stackx1@3.5-4.5,S_Stackx2@4.5-5.5,S_Stunx1@6.5-8', all);
+  const swapped = say(foeWearsOf(rows, { start: 500, end: 8, swaps: [{ at: 0, key: 'Boss#2' }, { at: 2, key: 'Boss#1' }, { at: 5, key: 'Boss#2' }] }));
+  ok('...and where the fight changes foe, only on the stretches its foe was the instance that wore it',
+    swapped === 'S_Stunx1@2-2.5,S_Stackx1@3.5-4.5,S_Stackx2@4.5-5,S_Stunx1@6.5-8', swapped);
+  const both = say(foeWearsOf([R(1000, 'on', 'Boss#1', 'Boss#1', 'S', 0), R(2000, 'on', 'Boss#2', 'Boss#2', 'S', 0), R(3000, 'off', '', 'Boss#1', 'S'), R(4000, 'off', '', 'Boss#2', 'S')], { start: 0, end: 10 }));
+  ok('...and one status up on two instances at once stands once, over the union', both === 'Sx1@1-4', both);
+  const before = say(foeWearsOf([R(0, 'on', 'Boss#1', 'Boss#1', 'S', 0), R(3000, 'off', '', 'Boss#1', 'S')], { start: 1000, end: 10 }));
+  ok('...and one that went up before the window stands from its start', before === 'Sx1@0-2', before);
+
+  // THE FIGHT by hand: A every second; the foe wears S from 2.9 s to 5.1 s,
+  // and a hit priced under S deals 400 where it deals 100.
+  const P = (id, more = {}) => ({ id, name: id, cooldown: 1, occupancy: 0.5, charges: 1, isCombo: false, isFiller: false, type: 'WeaponSkill', costs: [], ...more });
+  const entry = (prof) => ({ prof, source: 't', applies: { self: [], target: [] } });
+  const S = { status: 'S', affixes: [], foeOwn: true };
+  const fight = (wears) => {
+    const s = replaySchedule([0, 1, 2, 3, 4, 5, 6, 7].map((t) => ({ t, id: 'A' })), { fight: 8 });
+    const r = simulate({
+      rotation: { active: [entry(P('A'))], filler: [], triggered: [], passive: [], dots: [], unmodelled: [], runes: [], rank: 3 },
+      cast: (prof, st) => ({ damage: (st?.target ?? []).includes(S) ? 400 : 100, heal: 0, shield: 0, hits: 1 }), dotOutput: () => ({ damage: 0, heal: 0 }),
+      fight: 8, policy: s.policy, holdChain: true, ...(wears ? { foeWears: wears } : {}),
+    });
+    return r.lines.find((l) => l.id === 'A')?.total?.damage ?? 0;
+  };
+  const plain = fight(null), stood = fight([{ from: 2.9, to: 5.1, d: S }]);
+  ok('a fight stands the foe\'s own status from its row to its off: the presses at 3, 4 and 5 s are priced under it', plain === 800 && stood === 1700, JSON.stringify({ plain, stood }));
+
+  // THE PRICE: Yetiri's Stunned, read from its own row, on a Mage's fight.
+  const eng = createEngine({ quiet: true });
+  const st = eng.cdb.byId('skill').get('SpaBoss_Charge_Stunned');
+  ok('premise: Yetiri\'s Stunned is DamageTakenModifier ARatio 3 ("Takes 300% more damage")',
+    (st?.affixes ?? []).some((a) => a.target?.attribute === 'DamageTakenModifier' && a.ref === 'TAttribute_ARatio' && a.val === 3), JSON.stringify(st?.affixes));
+  const l = emptyLoadout(eng.cat, 'Mage', 35);
+  l.gear.Slot_Weapon1 = { item: 'Scepter_Storm', rarity: 'Legendary', stars: 5 };
+  eng.plan.pruneSelection(l);
+  const target = eng.combat.foe('dummy', 35);
+  const lines = (foeWears) => Object.fromEntries(eng.evaluate(l, { target, rank: 3, fight: 20, ...(foeWears ? { foeWears } : {}) }).throughput.lines
+    .filter((x) => (x.total?.damage ?? 0) > 0).map((x) => [x.id, x.total.damage]));
+  const bare = lines(null), stunned = lines([{ status: 'SpaBoss_Charge_Stunned', stacks: 1, from: 0, to: 20 }]);
+  const ratios = Object.keys(bare).map((id) => [id, (stunned[id] ?? 0) / bare[id]]);
+  ok('every line of a fight Yetiri stands stunned through deals four times what it deals without', ratios.length > 0 && ratios.every(([, r]) => Math.abs(r - 4) < 1e-6), JSON.stringify(ratios));
+  const half = lines([{ status: 'SpaBoss_Charge_Stunned', stacks: 1, from: 0, to: 10 }]);
+  const tot = (o) => Object.values(o).reduce((a, b) => a + b, 0);
+  ok('...half of it, between the two', tot(half) > tot(bare) * 1.5 && tot(half) < tot(stunned) * 0.75, JSON.stringify({ bare: tot(bare), half: tot(half), stunned: tot(stunned) }));
+  const frenzy = lines([{ status: 'Yetina_BearFrenzy', stacks: 3, from: 0, to: 20 }]);
+  ok('...and a status of the foe\'s that touches nothing it takes (Yetina\'s Bear Frenzy, its own damage) changes nothing',
+    Object.keys(bare).every((id) => Math.abs((frenzy[id] ?? 0) - bare[id]) < 1e-9), JSON.stringify({ bare: tot(bare), frenzy: tot(frenzy) }));
+  const src = readFileSync(fileURLToPath(new URL('../bin/bench.mjs', import.meta.url)), 'utf8');
+  ok('both replays hand the fight the statuses the target laid on itself',
+    /statusFeeds, foeWears, reach: replayReach/.test(src) && /statusFeeds: wfFeeds, foeWears: wfWears/.test(src) && (src.match(/foeWearsOf\(/g) ?? []).length === 2);
 } catch (e) { crashed(e); } })();
 
 // A press or a swing made at an add played on the fought foe's side, so a

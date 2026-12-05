@@ -60,7 +60,7 @@ import {
 import {
   compare, eraWarning, modelTarget, parseWindows, chooseSnapshot, INTEGER_STREAM, fillFromEvidence, fillFromPresses, replaySchedule,
   sideShare, swingFactors, sayMissing, pointsSpent, instanceSpan, INSTANCE_SPAN, heldPolicy, nearestHold, instanceFights, addTallies, BOSS_FIGHT,
-  swingGate, linkSwings, linkGate, healthBands, bandShares, scaleLine, windowFight, readReach,
+  swingGate, linkSwings, linkGate, healthBands, bandShares, scaleLine, windowFight, readReach, foeWearsOf,
   sheetCheck, inferTarget, judgeLines, metAtOf, ACCURACY_BAR, pairLedgers, pieceCheck, rollsByType, rollingTypes, authoredNoTarget,
 } from '../src/verify.mjs';
 import { readDump, toLoadout, listCharacters, fromSnapshot, classFromSnapshot, rankGap, unreadNamed } from '../src/inventory.mjs';
@@ -7523,6 +7523,21 @@ const commands = {
     let swungAt = null;
     // ...and the hero's own status rows it read (sim.mjs `statusFeeds`).
     let statusFeeds = null;
+    // ...and the statuses the target laid on itself, where its rows stand them (sim.mjs `foeWears`),
+    // and the ones of them the fight stands, for the line that says so.
+    let foeWears = null, wearsSaid = null;
+    const sayWears = (wears) => {
+      const by = new Map();
+      for (const w of wears ?? []) {
+        const row = engine.cdb.byId('skill').get(w.status);
+        const fx = (row?.affixes ?? []).filter((a) => ['Armor', 'MagicArmor', 'DamageTakenModifier'].includes(a.target?.attribute) && /^TAttribute_[AM]Ratio$/.test(a.ref ?? ''));
+        if (!fx.length) continue;
+        const o = by.get(w.status) ?? by.set(w.status, { n: 0, s: 0, fx }).get(w.status);
+        o.n++; o.s += w.to - w.from;
+      }
+      return by.size ? [...by].map(([id, o]) => `${ruleName(engine.cdb, id)} (${id}) ${o.n} time${o.n === 1 ? '' : 's'}, ${o.s.toFixed(1)}s, `
+        + o.fx.map((a) => `${a.target.attribute} ${/ARatio/.test(a.ref) ? `${a.val >= 0 ? '+' : ''}${Math.round(a.val * 100)}%` : `x${a.val}`}`).join(', ')).join('; ') : null;
+    };
     if (args.flags.replay && pressed.size) {
       const presses = [];
       // ...and where the recorded sitting OPENS: the character's first skill
@@ -7550,8 +7565,23 @@ const commands = {
         const k = `${p.ts}\t${p.id}`;
         (awayAt.get(k) ?? awayAt.set(k, []).get(k)).push(p);
       }
+      // WHERE A CAST ENDED ON ITS OWN ROW: each press carries the first
+      // skill_end row of its skill at or after it and before that skill's
+      // next press (`endAt`), and the fight ends there a cast a move may
+      // cancel (sim.mjs, A CAST THE HERO MOVED OUT OF). A cast a press
+      // interrupts writes none.
+      const ownEnds = new Map();
+      // THE STATUSES THE TARGET LAID ON ITSELF (verify.mjs `foeWearsOf`): its
+      // own status rows, from a minute before the window (one that went up
+      // before it and stands into it), for the fight to stand the ones that
+      // change what it takes (sim.mjs, A STATUS THE FOE WEARS OF ITS OWN).
+      const foeRows = [];
       if (combatLog) { try { watch = logOpeningWatch(character, new Set((engine.plan.resolve(built.loadout, rank).filler ?? []).map((x) => x.prof.id))); } catch { watch = null; } }
       await streamCapture(capturePath, (r) => {
+        if (wantArchetype && r.skill && (r.event === 'status_on' || r.event === 'status_off' || r.event === 'status_stacks')
+          && r.target?.split('#')[0] === wantArchetype && since != null && r.ts >= since - 60_000) {
+          foeRows.push({ ts: r.ts, ev: r.event.slice(7), source: r.source, target: r.target, status: r.skill, stacks: r.stacks });
+        }
         if (!inWindow(r.ts)) return;
         if (opensTs === null && r.event === 'go_state' && r.target === character && parseExtra(r.extra).state === 'Skill') opensTs = r.ts;
         watch?.see(r);
@@ -7562,10 +7592,25 @@ const commands = {
         if (wantArchetype && r.source === character && r.event === 'hit' && r.skill && r.target?.split('#')[0] === wantArchetype) {
           (replayHits.get(r.skill) ?? replayHits.set(r.skill, []).get(r.skill)).push((r.ts - since) / 1000);
         }
+        // (Her own skill_end rows, for where a cast she moved out of ended: below.)
+        if (r.event === 'skill_end' && r.target === character && r.skill) (ownEnds.get(r.skill) ?? ownEnds.set(r.skill, []).get(r.skill)).push((r.ts - since) / 1000);
         if (r.source !== character || r.event !== 'press') return;
         const away = awayAt.get(`${r.ts}\t${r.skill}`)?.shift();
         presses.push({ t: (r.ts - since) / 1000, id: r.skill, ...(away ? { away: true, ...(away.unit != null ? { unit: away.unit } : {}) } : {}) });
       });
+      {
+        const bySkill = new Map();
+        for (const p of presses) (bySkill.get(p.id) ?? bySkill.set(p.id, []).get(p.id)).push(p);
+        for (const [id, ps] of bySkill) {
+          const ends = (ownEnds.get(id) ?? []).sort((x, y) => x - y);
+          ps.sort((x, y) => x.t - y.t);
+          let k = 0;
+          for (let i = 0; i < ps.length; i++) {
+            while (k < ends.length && ends[k] < ps[i].t - 1e-9) k++;
+            if (k < ends.length && (i + 1 >= ps.length || ends[k] < ps[i + 1].t - 1e-9)) ps[i].endAt = ends[k];
+          }
+        }
+      }
       replayOpensFrom = opensTs !== null ? 'state' : watch?.ts != null ? watch.from : null;
       if (opensTs === null && watch?.ts != null) opensTs = watch.ts;
       // The schedule itself - the cut at a two-minute silence, the fight's
@@ -7579,11 +7624,22 @@ const commands = {
       const seq = schedule.seq;
       fightLen = schedule.fight;
       if (fightLen > 0) ({ reach: replayReach, said: reachSaid } = readReachOf(replayHits, statusFeeds, fightLen));
+      if (fightLen > 0 && foeRows.length) {
+        foeWears = foeWearsOf(foeRows, { start: since, end: fightLen });
+        if (!foeWears.length) foeWears = null;
+        wearsSaid = sayWears(foeWears);
+      }
       ({ chainFeeds, useFeeds } = replayFeeds(seq));
       // The tally is the schedule's own and is the RETURNED fight's: it starts
       // over with every fight the evaluation plays.
       divergence = schedule.tally;
       policy = schedule.policy;
+      // ...and a summon's casts where its own rows end them (sim.mjs, A
+      // REPLAYED GOLEM; capture.mjs `summonCasts`).
+      {
+        const golemCasts = (cap.summonCasts ?? []).map((x) => ({ t: (x.ts - since) / 1000, id: x.id }));
+        if (golemCasts.length) { policy.golemCasts = () => golemCasts; divergence.golem = golemCasts.length; }
+      }
       // WHEN THE HERO SWUNG: the chain is swung where the window's own link
       // hits say it was (capture.mjs aggregate, `swingHits`: the client's hit
       // row of a link, on every instance of the target read), and held
@@ -7701,7 +7757,7 @@ const commands = {
     }
     // Where a combat log leaves the fight to the model: no press recorded, no gauge carried (logPlayNotes).
     const logPlay = logPlayNotes(engine, combatLog, built, { rank, poolStart, replay: !!args.flags.replay });
-    let ev = engine.evaluate(built.loadout, { rank, mix, target: verifyTarget, policy: authoredPolicy ?? policy, fight: fightLen, chainFeeds, useFeeds, statusFeeds, reach: replayReach, holdChain: holdChain || nothingToPlay, poolStart });
+    let ev = engine.evaluate(built.loadout, { rank, mix, target: verifyTarget, policy: authoredPolicy ?? policy, fight: fightLen, chainFeeds, useFeeds, statusFeeds, foeWears, reach: replayReach, holdChain: holdChain || nothingToPlay, poolStart });
     // THE SIDE THE WINDOW'S OWN SWINGS LANDED ON, where the build holds a perk
     // that pays from behind and the window holds the swings to read it from
     // (verify.mjs `sideShare`): the model is priced at that share, and
@@ -7728,7 +7784,7 @@ const commands = {
         if (sideRead) {
           sideRead.was = ev.sidePerks.fraction;
           sideRead.wasFrom = ev.sidePerks.from;
-          ev = engine.evaluate(built.loadout, { rank, mix, target: verifyTarget, policy: authoredPolicy ?? policy, fight: fightLen, chainFeeds, useFeeds, statusFeeds, reach: replayReach, holdChain: holdChain || nothingToPlay, poolStart, behindFraction: sideRead.share });
+          ev = engine.evaluate(built.loadout, { rank, mix, target: verifyTarget, policy: authoredPolicy ?? policy, fight: fightLen, chainFeeds, useFeeds, statusFeeds, foeWears, reach: replayReach, holdChain: holdChain || nothingToPlay, poolStart, behindFraction: sideRead.share });
         }
       } catch { sideRead = null; }
     }
@@ -7746,7 +7802,7 @@ const commands = {
     const SEARCH_TIMELINES = 8;
     // (Every fight played again from here is the one above, on the share the
     // window's swings were read at.)
-    const fightOpts = { rank, mix, target: verifyTarget, fight: fightLen, chainFeeds, useFeeds, statusFeeds, reach: replayReach, holdChain: holdChain || nothingToPlay, poolStart,
+    const fightOpts = { rank, mix, target: verifyTarget, fight: fightLen, chainFeeds, useFeeds, statusFeeds, foeWears, reach: replayReach, holdChain: holdChain || nothingToPlay, poolStart,
       ...(sideRead ? { behindFraction: sideRead.share } : {}) };
     // THE INSTANCES AS ONE FIGHT, THEIR OWN PRESSES REPLAYED. A window of many
     // instances is the hero walking from one to the next, and the window's
@@ -7824,6 +7880,10 @@ const commands = {
       // `step` row and one of its hit rows on that instance within
       // ROW_STEP_MS after it; what that step's effects lay is what it lays.
       let wfFeeds = null, wfSteps = null, wfReach = null;
+      // ...and the statuses an instance laid on itself, on the stretches the
+      // fight has that instance as its foe (verify.mjs `foeWearsOf`, sim.mjs `foeWears`).
+      let wfWears = null;
+      const wfFoeRows = [];
       if (wf) {
         const until = wf.from + wf.seconds * 1000;
         const killSteps = new Map();
@@ -7876,6 +7936,10 @@ const commands = {
         const talentHits = [];
         const played = [], struck = new Map();
         await streamCapture(capturePath, (r) => {
+          if (wantArchetype && r.skill && (r.event === 'status_on' || r.event === 'status_off' || r.event === 'status_stacks')
+            && r.target?.split('#')[0] === wantArchetype && r.ts >= wf.from - 60_000 && r.ts <= until) {
+            wfFoeRows.push({ ts: r.ts, ev: r.event.slice(7), source: r.source, target: r.target, status: r.skill, stacks: r.stacks });
+          }
           if (r.ts < wf.from || r.ts > until || !r.skill) return;
           if (r.target === character && (r.event === 'status_on' || r.event === 'status_refresh' || r.event === 'status_off')) (wfFeeds ??= []).push({ t: (r.ts - wf.from) / 1000, status: r.skill, ev: r.event.slice(7), ...(r.stacks != null ? { stacks: r.stacks } : {}) });
           if (r.source !== character) return;
@@ -7905,6 +7969,7 @@ const commands = {
           if (last != null && (awayPressAt.get(press) ?? []).includes(last)) (wfSteps ??= []).push({ t, statuses });
         }
         if (wfSteps) wfSteps.sort((a, b) => a.t - b.t);
+        if (wfFoeRows.length) { wfWears = foeWearsOf(wfFoeRows, { start: wf.from, end: wf.seconds, swaps: wf.swaps }); if (!wfWears.length) wfWears = null; wearsSaid = sayWears(wfWears); }
         // A DEATH OF THE HERO'S hands her every cooldown back (the respawn
         // builds her anew: Hero.doRespawn calls Hero.init), on whatever
         // instance she fights next. MEASURED on Emsey's Crabgantua windows:
@@ -7924,6 +7989,11 @@ const commands = {
       if (wf) {
         const schedule = replaySchedule(wf.presses, { fight: wf.seconds, silence: Infinity });
         Object.assign(schedule.policy, swingGate(wf.swings, { away: wf.away, awayUnits: wf.awayUnits ?? [] }));
+        // (A summon's casts where its own rows end them, on the fight's clock: sim.mjs, A REPLAYED GOLEM.)
+        {
+          const golemCasts = (cap.summonCasts ?? []).map((x) => ({ t: (x.ts - wf.from) / 1000, id: x.id })).filter((x) => x.t >= 0 && x.t <= wf.seconds);
+          if (golemCasts.length) { schedule.policy.golemCasts = () => golemCasts; schedule.tally.golem = golemCasts.length; }
+        }
         const feeds = replayFeeds(schedule.seq);
         // (The health bands weighed over every stretch's time: the share each
         // instance's own damage rows put in each.)
@@ -7940,7 +8010,7 @@ const commands = {
           const w = pooledOver > 0 ? pooled[k] / pooledOver : (k === 0 ? 1 : 0);
           if (!(w > 0) && k > 0) return;
           const e = engine.evaluate(built.loadout, { ...fightOpts, fight: wf.seconds, policy: schedule.policy, chainFeeds: feeds.chainFeeds, useFeeds: feeds.useFeeds,
-            foeSwaps: wf.swaps, statusFeeds: wfFeeds, rowSteps: wfSteps, reach: wfReach, ...(b.rep < 1 ? { targetHealth: b.rep } : {}) });
+            foeSwaps: wf.swaps, statusFeeds: wfFeeds, foeWears: wfWears, rowSteps: wfSteps, reach: wfReach, ...(b.rep < 1 ? { targetHealth: b.rep } : {}) });
           if (k === 0) tallies.push({ ...schedule.tally, cut: { ...schedule.tally.cut }, notReadyBy: { ...schedule.tally.notReadyBy }, unknownBy: { ...schedule.tally.unknownBy } });
           // (...and the self-buffs of the fight its lines come from: the
           // ledger's PRESSED SELF-BUFFS read the free fight's before.)
@@ -8926,7 +8996,9 @@ const commands = {
           ? `, ${divergence.cut.kept + divergence.cut.voided} swing${divergence.cut.kept + divergence.cut.voided === 1 ? '' : 's'} cut short by a press that interrupts - ${divergence.cut.voided} before the hit (nothing landed), ${divergence.cut.kept} after it` : '')
         + (divergence.cut?.cast > 0 ? `, ${divergence.cut.cast} cast${divergence.cut.cast === 1 ? '' : 's'} ended after its hit by a press that interrupts it` : '')
         + (divergence.cut?.cancel > 0 ? `, ${divergence.cut.cancel} cast${divergence.cut.cancel === 1 ? '' : 's'} cancelled mid-cast by the next press (what it reached by then dealt)` : '')
+        + (divergence.cut?.moved > 0 ? `, ${divergence.cut.moved} cast${divergence.cut.moved === 1 ? '' : 's'} ended where ${character} moved out of ${divergence.cut.moved === 1 ? 'it' : 'them'}, at ${divergence.cut.moved === 1 ? 'its' : 'their'} own end row (what ${divergence.cut.moved === 1 ? 'it' : 'they'} reached by then dealt)` : '')
         + (divergence.away ? `, ${divergence.away} made at another unit than the target played for ${character}'s side alone (their damage and statuses kept off it)` : '')
+        + (divergence.golem ? `; ${character}'s summon's ${divergence.golem} cast${divergence.golem === 1 ? '' : 's'} played where its own rows end ${divergence.golem === 1 ? 'it' : 'them'}` : '')
         + (divergence.notReady ? `, ${divergence.notReady} the model refused as not ready` : '')
         + (divergence.unknown ? `, ${divergence.unknown} outside the model's rotation` : '')
         + (divergence.pressedLate ? `, ${divergence.pressedLate} landed >1s late` : '')));
@@ -8934,6 +9006,7 @@ const commands = {
       const bySkill = (by) => Object.entries(by ?? {}).sort((a, b) => b[1] - a[1])
         .map(([id, n]) => `${ruleName(engine.cdb, id)} (${id}) x${n}`).join(', ');
       if (divergence.notReady) console.log(f.dim(`  refused as not ready: ${bySkill(divergence.notReadyBy)}`));
+      if (wearsSaid) console.log(f.dim(`  what the target laid on itself, stood where its own rows have it and priced on what it takes: ${wearsSaid}`));
       if (divergence.unknown) console.log(f.dim(`  outside the model's rotation: ${bySkill(divergence.unknownBy)}`));
       // ...and the replayed presses the fight took on cooldown that the rolls
       // since it started could still have handed back (sim.mjs `slackOn`).
