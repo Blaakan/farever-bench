@@ -45043,6 +45043,15 @@ if (on) await (async () => { try {
     ok('none moves no version, writes no changelog, and releases the section already written',
       rd.status === 0 && rd.stdout.trim() === '0.3.0' && d.read('CHANGELOG.md') === before && /"version": "0\.3\.0"/.test(d.read('package.json'))
         && nd.startsWith(WARN) && nd.trim().endsWith('\n\nThe old entry.') && !nd.includes('Not this release'), `exit ${rd.status}: ${nd}`);
+    // ...and a section written by hand that already opens with the warning
+    // keeps it once: 0.7.0's dry run printed it twice.
+    const FULL = /const UNVERIFIED_NOTE = '([^']*)'\s*\+\s*'([^']*)'/.exec(src);
+    const note = FULL ? FULL[1] + FULL[2] : null;
+    const f = sandbox(`${HEAD}\n## [Unreleased]\n\n## [0.3.0] - 2026-08-22\n\n${note}\n\nThe old entry.\n`);
+    const rf = f.release(['none', '--unverified']);
+    const nf = readFileSync(f.notes, 'utf8');
+    ok('none on a section that already opens with the warning says it once',
+      !!note && rf.status === 0 && nf.startsWith(WARN) && nf.split(WARN).length === 2 && nf.trim().endsWith('\n\nThe old entry.'), `exit ${rf.status}: ${nf}`);
   } finally {
     for (const p of made) rmSync(p, { recursive: true, force: true });
   }

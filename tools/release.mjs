@@ -682,10 +682,13 @@ if (args.bump !== 'none') {
 // being released - the one already written when nothing was bumped, and the
 // one just written (the Unreleased text, or the commit list) when it was.
 // (An unverified `none` release has no new section to carry the warning, so
-// the notes carry it in front of the section already written.)
+// the notes carry it in front of the section already written - unless that
+// section already opens with it, as a version commit written by hand for an
+// unverified cut does: 0.7.0's notes said it twice in the dry run.)
 if (args.notesOut) {
   const written = args.bump === 'none' ? sectionOf(changelog, next) : null;
-  writeFileSync(args.notesOut, written ? (args.unverified ? `${UNVERIFIED_NOTE}\n\n${written}` : written) : body);
+  const warned = !!written && written.trimStart().startsWith(UNVERIFIED_NOTE);
+  writeFileSync(args.notesOut, written ? (args.unverified && !warned ? `${UNVERIFIED_NOTE}\n\n${written}` : written) : body);
 }
 
 // Last, so the package.json and the CHANGELOG.md inside the zip are the ones
