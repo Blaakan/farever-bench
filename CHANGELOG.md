@@ -78,7 +78,11 @@ record (`model/suite-pass.json`).
   minutes against an hour. A level-10 Warrior over 512 timelines found the
   same build at the same score in 143 seconds against 192. A default
   Priest prices no build over 512 in its search, so the rule leaves it as
-  it was.
+  it was. On the same build a default Warrior searched in 1 hour 32
+  minutes on seven workers (its seeds an hour, its polish 32 minutes) and a
+  default Rogue in 4 hours 27 on ten (its seeds 3 hours, its polish 1 hour
+  27): the search before these changes had run each of them, and the Mage,
+  for 17 hours on one thread without an answer.
 - **A stacking status's value is rounded where the build rounds it.** On
   27062809 `getStackFactor` passes a status's value through its
   instigator's `flattenAtbScaling` before the stack multiply and before the
