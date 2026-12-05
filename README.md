@@ -687,7 +687,13 @@ is shorter. Each seed is climbed over the search's own 8 timelines; the
 seeds' builds are ranked over the engine's 512, and the winner's polish
 prices each comparison 8 cannot tell apart over 64 and then 512. A build
 over 64 that its paired timelines already part from one over 512 is not
-priced again over 512.
+priced again over 512, unless the pairs differ by one amount on every
+timeline: that is no spread to judge by, and it climbs. Both rules buy time;
+on every case measured (the changelog has them) the search found the same
+answer without them. Each can be turned off: `--settle-seeds` settles
+every seed's comparisons as the winner's are, and `--settle-unpaired` prices
+every close pair again over 512. With both, the search runs as it did before
+these rules, slower.
 
 ### `bench sheet`
 

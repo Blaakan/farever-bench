@@ -110,7 +110,7 @@ export function createEvalPool({ size, engine, search, onPrice, check }) {
   let plans = 0;                    // how many plans the caller has laid (`plan`)
   let disabled = null;              // why the pool stopped, once it has
   let longest = 0;                  // the longest a price has taken, ms
-  const stats = { sent: 0, priced: 0, checked: 0, dropped: 0 };
+  const stats = { sent: 0, priced: 0, checked: 0, dropped: 0, failed: 0, lost: 0 };
 
   // The engine as the caller's stands now: built on the same install with the
   // same assumptions and fight, then every other run setting laid on its
@@ -136,8 +136,24 @@ export function createEvalPool({ size, engine, search, onPrice, check }) {
       stdout: false, stderr: false,
     });
     w.unref();
-    w.on('error', (e) => { stop(`a pricing worker failed: ${e?.message ?? e}`); });
-    workers.push({ w, port: port1, state: 'starting', job: null });
+    const x = { w, port: port1, state: 'starting', job: null };
+    w.on('error', () => lose(x));
+    workers.push(x);
+  }
+
+  // One worker gone - it failed, or stopped answering: it is let go, and the
+  // price it held goes back to the front of the queue for another. The pool
+  // stops only when none is left.
+  function lose(x) {
+    if (disabled || x.state === 'dead') return;
+    x.state = 'dead';
+    stats.lost++;
+    const job = x.job != null ? jobs.get(x.job) : null;
+    x.job = null;
+    x.port.close();
+    x.w.terminate();
+    if (job) { job.worker = null; enqueue(job, 'now'); }
+    if (!workers.some((y) => y.state !== 'dead')) stop('every pricing worker failed or stopped answering');
   }
 
   function stop(why) {
@@ -207,7 +223,14 @@ export function createEvalPool({ size, engine, search, onPrice, check }) {
         jobs.delete(msg.id);
         byKey.delete(`${job.key}@${job.count}`);
         longest = Math.max(longest, performance.now() - job.sentAt);
-        if (msg.error || !msg.record) continue;      // the caller prices it itself
+        // A build the worker could not price: the caller prices it itself (and
+        // meets the same error). A worker still to be checked is checked on
+        // its next price instead.
+        if (msg.error || !msg.record) {
+          stats.failed++;
+          if (x.state === 'verify') x.sent = false;
+          continue;
+        }
         if (x.state === 'verify') {
           stats.checked++;
           if (!check(job.key, job.count, msg.record, job.loadout)) {
@@ -240,6 +263,8 @@ export function createEvalPool({ size, engine, search, onPrice, check }) {
   return {
     get disabled() { return disabled; },
     get size() { return workers.length; },
+    /** How many workers are pricing for the search: checked, and not lost since. */
+    get live() { return workers.filter((x) => x.state === 'ready').length; },
     stats,
     /** Is this price asked for and not yet back? */
     pending: (key, count) => byKey.has(`${key}@${count}`),
@@ -307,13 +332,14 @@ export function createEvalPool({ size, engine, search, onPrice, check }) {
         // will be checked - the caller prices it.
         if (!workers.some((x) => x.state !== 'dead')) return false;
         // A worker that dies (out of memory, say) says nothing this thread
-        // can hear while it waits. So a price out far longer than any yet
-        // taken stops the pool, and the caller prices it itself.
+        // can hear while it waits. So a worker holding a price far longer
+        // than any yet taken is let go, and the price goes to another; with
+        // none left the caller prices it itself.
         const now = performance.now();
-        if (workers.some((x) => x.job != null && now - (jobs.get(x.job)?.sentAt ?? now) > Math.max(STALL_MS, 20 * longest))) {
-          stop('a pricing worker stopped answering');
-          return false;
+        for (const x of workers) {
+          if (x.job != null && x.state !== 'dead' && now - (jobs.get(x.job)?.sentAt ?? now) > Math.max(STALL_MS, 20 * longest)) lose(x);
         }
+        if (disabled) return false;
         Atomics.wait(sig, 0, seen, 1000);
       }
     },

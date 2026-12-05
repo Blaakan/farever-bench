@@ -2018,6 +2018,7 @@ export async function createApi({ benchRoot, game = null, submitOff = null }) {
             phase: msg.status.phase, seed: msg.status.seed, seeds: msg.status.seeds, seedName: msg.status.seedName,
             pass: msg.status.pass, round: msg.status.round, rounds: msg.status.rounds,
             best: msg.status.best ?? msg.status.current ?? null, remaining: msg.status.remaining,
+            remainingNote: msg.status.remainingNote ?? null,
           } : {}),
         });
       } else if (msg?.type === 'done') {

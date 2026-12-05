@@ -119,11 +119,20 @@ export function progressReporter({ stream = process.stderr, label = 'optimize', 
     const priced = res?.profile?.priced
       ? Object.fromEntries(Object.entries(res.profile.priced).map(([k, e]) => [k, e.n])) : st.priced;
     const secs = res?.profile?.ms != null ? res.profile.ms / 1000 : st.elapsed;
-    // ...and on what: the worker threads, or this one - and if the workers
+    // ...and on what: the worker threads that priced for it (checked against
+    // this one first) of those started, or this one - and if the workers
     // were stopped, why (evalpool.mjs), since the search went on without them.
     const w = res?.profile?.workers;
+    const used = w?.pool?.checked ?? w?.size;
+    const lost = w?.pool?.lost ?? 0;
+    const notes = [
+      ...(used < w?.size ? [`${w.size - used} never priced a build`] : []),
+      ...(lost ? [`${lost} let go on the way`] : []),
+    ];
     const on = !res?.profile ? '' : !w ? ', on one thread'
-      : `, on ${w.size} worker thread${w.size === 1 ? '' : 's'}${w.stopped ? `, then on one thread: ${w.stopped}` : ''}`;
+      : `, on ${used === w.size ? '' : `${used} of `}${w.size} worker thread${w.size === 1 ? '' : 's'}`
+        + (notes.length ? ` (${notes.join(', ')})` : '')
+        + (w.stopped ? `, then on one thread: ${w.stopped}` : '');
     stream.write(`${label}: searched in ${duration(secs)}, ${int(res?.evaluations ?? st.evaluations)} evaluations`
       + (Object.keys(priced ?? {}).length ? ` (${pricedBy(priced, ', ')})` : '') + on + '\n');
   };

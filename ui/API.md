@@ -922,10 +922,14 @@ a pin existed.
 
 - `event: progress`  `data: {"evals": 1234, "elapsed": 3.2, "phase": "seeds", "seed": 3,
     "seeds": 17, "seedName": "the CritChance set", "pass": 2, "round": 0, "rounds": 0,
-    "best": 532.4, "remaining": 410.5}` - `phase` is seeds, polish, final or
-    done; `best` the best score a finished seed reached (the seed in progress's
-    own before one has); `remaining` seconds left, estimated from the seeds (or
-    polish rounds) already timed, or null where nothing is timed yet
+    "best": 532.4, "remaining": 410.5, "remainingNote": "seeds"}` - `phase` is
+    seeds, polish, final or done; `best` the best score a finished seed reached
+    (the seed in progress's own before one has); `remaining` seconds left,
+    estimated from the seeds (or polish rounds) already timed, or null where
+    nothing is timed yet; `remainingNote` what `remaining` covers: `seeds` is
+    the seeds' alone - the polish that follows is not reckoned until it starts
+    - `at most` the polish's rounds left, each as long as those done, of at
+    most three; otherwise why it is null
 - `event: done`  `data: { "envelope": {…the optimize --json envelope…},
     "view": {…exactly the /api/sheet response shape for the winner…},
     "search": {…what the search was allowed to do, below…},

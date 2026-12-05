@@ -56,7 +56,7 @@ export const FLAGS = {
   'chain-persists': one, 'behind-fraction': one, 'swing-floor': one, pickups: one, catches: one, 'volley-lands': one, fps: one,
   'spark-surge': one, 'spark-cube': one,
   // the search
-  restarts: one, 'no-empty': one, workers: one,
+  restarts: one, 'no-empty': one, workers: one, 'settle-seeds': one, 'settle-unpaired': one,
   // profiles, weapons, rotation, layouts
   profile: one, 'profile-base': one, 'profile-peak': one, across: one, 'across-search': one,
   'no-arsenal': one, pairs: one, top: one,

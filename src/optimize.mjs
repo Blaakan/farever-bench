@@ -83,6 +83,30 @@ import { createEvalPool, priceRecord, samePrice } from './evalpool.mjs';
 export const SEARCH_GIVE_BACK_FIGHTS = 8;
 export const SETTLE_SE = 4;
 export const SETTLE_STEP = 8;
+// The least spread of paired differences that can part two builds, as a share
+// of their score (see "NO SPREAD IS NO EVIDENCE" in the search): below it the
+// pairs differ by one amount on every timeline, to the rounding of a float.
+export const PAIR_SE_FLOOR = 1e-9;
+
+/**
+ * Do two builds' timelines, priced at one count and dealt the same rolls,
+ * part them - the mean of their pairs' differences further from nothing than
+ * SETTLE_SE of its own error, the same way round as their scores (`scoreX`,
+ * `scoreY`, which may be priced at another count)? Never on pairs that
+ * differ by one amount on every timeline: no spread is no evidence (see the
+ * search's PAIR_FROM).
+ */
+export function pairsPart(x, y, scoreX, scoreY) {
+  if (!x || !y || x.length !== y.length || x.length < 2) return false;
+  let m = 0;
+  for (let i = 0; i < x.length; i++) m += x[i] - y[i];
+  m /= x.length;
+  let ss = 0;
+  for (let i = 0; i < x.length; i++) ss += (x[i] - y[i] - m) ** 2;
+  const se = Math.sqrt(ss / (x.length - 1) / x.length);
+  if (!(se > PAIR_SE_FLOOR * Math.max(1, Math.abs(scoreX), Math.abs(scoreY)))) return false;
+  return Math.abs(m) > SETTLE_SE * se && Math.sign(m) === Math.sign(scoreX - scoreY);
+}
 
 // A tiny deterministic PRNG. Restarts must be reproducible: a build a user
 // shares has to be re-derivable, so nothing here touches Math.random.
@@ -197,6 +221,9 @@ export function assignInfusionSlots(slots, plan, { fits, worth, fill = null }) {
  *   allowEmpty:  boolean,          // may a slot be left empty
  *   restarts, maxPasses,
  *   settleSeeds: boolean,          // settle every seed's comparisons too (see SEARCH_GIVE_BACK_FIGHTS)
+ *   settleUnpaired: boolean,       // part no pair on its paired lower count (see PAIR_FROM)
+ *   auditParted: boolean,          // price each pair so parted over the engine's count too, and say
+ *                                  // whether that would have ordered it the same (timelines.audit)
  *   onProgress,              // (n, status) - see "progress" below
  *   workers                  // threads to price builds on (evalpool.mjs); 0 or unset: none
  * }
@@ -216,7 +243,7 @@ function search(engine, spec, poolHolder) {
   const {
     goal = 'dps', weights = null, target, rank = 1, mix = 0.5,
     rarities = null, stars = 'max', allowEmpty = true,
-    restarts = 3, maxPasses = 12, onProgress = null, settleSeeds = false,
+    restarts = 3, maxPasses = 12, onProgress = null, settleSeeds = false, settleUnpaired = false, auditParted = false,
     // An authored rotation to score every candidate against, instead of the
     // derived one. `bench rotation` alternates: search the kit with the best
     // rotation held fixed, then search the rotation with the best kit held
@@ -783,6 +810,8 @@ function search(engine, spec, poolHolder) {
   // apart. (The lookahead below plays the same rule, so it is said once.)
   // (False while a seed is searched: see SEARCH_GIVE_BACK_FIGHTS.)
   let settling = true;
+  let pairedParted = 0;
+  const partedAudit = auditParted ? { agree: 0, disagree: [] } : null;
   // PAIRED AT THE LOWER COUNT. Of two priced over different counts, the one
   // over more was priced over the other's count on its way up, and kept it
   // (`byCount`); held to their pairs there - dealt the same rolls - they are
@@ -795,36 +824,46 @@ function search(engine, spec, poolHolder) {
   // search that settled every seed: of 140 candidates priced again over 512
   // timelines against a build priced there, 107 were told apart so at 64, and
   // the 512 priced each of the 107 the same way round.
+  // NO SPREAD IS NO EVIDENCE. Pairs that differ by the same amount on every
+  // timeline - a roll one build holds that none of them happened to roll, say
+  // - have a spread of nothing, and nothing would part them at any gap; more
+  // timelines may roll it. They climb as before. (`settleUnpaired` turns the
+  // rule off: every such pair climbs.)
   const PAIR_FROM = 64;
   const pairedApart = (lo, hi, level) => {
-    if (level < PAIR_FROM) return false;
-    const x = lo.series, y = hi.byCount?.[level];
-    if (!x || !y || x.length !== y.length || x.length < 2) return false;
-    let m = 0;
-    for (let i = 0; i < x.length; i++) m += x[i] - y[i];
-    m /= x.length;
-    let ss = 0;
-    for (let i = 0; i < x.length; i++) ss += (x[i] - y[i] - m) ** 2;
-    const se = Math.sqrt(ss / (x.length - 1) / x.length);
-    return Math.abs(m) > SETTLE_SE * se && Math.sign(m) === Math.sign(lo.score - hi.score);
+    if (settleUnpaired || level < PAIR_FROM) return false;
+    return pairsPart(lo.series, hi.byCount?.[level], lo.score, hi.score);
   };
-  const climbs = (a, b) => {
+  // (`why`, when given, is told when a pair was parted on its paired timelines.)
+  const climbs = (a, b, why = null) => {
     if (!settling) return null;
     if (!(a.full === false || b.full === false)) return null;
     const d = Math.abs(a.score - b.score);
     if (!(d > EPS && d <= SETTLE_SE * errorOf(a, b))) return null;
     const la = a.full === false ? a.level : fullFights, lb = b.full === false ? b.level : fullFights;
-    if (la < lb && pairedApart(a, b, la)) return null;
-    if (lb < la && pairedApart(b, a, lb)) return null;
+    if ((la < lb && pairedApart(a, b, la)) || (lb < la && pairedApart(b, a, lb))) { if (why) Object.assign(why, la < lb ? { parted: true, lo: a, hi: b } : { parted: true, lo: b, hi: a }); return null; }
     if (la < lb) return [[a, lb === fullFights ? nextCount(la) : lb]];
     if (lb < la) return [[b, la === fullFights ? nextCount(lb) : la]];
     return [[a, nextCount(la)], [b, nextCount(lb)]];
   };
   const settleClose = (a, b) => {
-    for (let c; (c = climbs(a, b));) {
+    const why = { parted: false };
+    for (let c; (c = climbs(a, b, why));) {
       // Both climb: the second is asked for before the first is waited on.
       if (c.length > 1) foreRaise(c[1][0], c[1][1]);
       for (const [v, count] of c) raise(v, count);
+    }
+    if (!why.parted) return;
+    pairedParted++;
+    // THE AUDIT: what the pair's order would have been had the one over fewer
+    // climbed to the engine's count, as it did before the rule - priced here,
+    // aside, so nothing the search holds moves.
+    if (partedAudit) {
+      const { lo, hi } = why;
+      const r = priceHere(lo.at, fullFights);
+      const climbed = { ...lo, score: r.score, se: r.se, full: true, level: fullFights, series: null };
+      if (ladder(lo, hi) === ladder(climbed, hi) && ladder(hi, lo) === ladder(hi, climbed)) partedAudit.agree++;
+      else partedAudit.disagree.push({ lo: lo.key, at: lo.level, score: lo.score, full: r.score, against: hi.score });
     }
   };
   const better = (a, b) => {
@@ -1938,6 +1977,10 @@ function search(engine, spec, poolHolder) {
     timelines: {
       search: searchFights, full: fullFights, settled: settledAt.get(fullFights) ?? 0,
       raised: Object.fromEntries([...settledAt].sort((x, y) => x[0] - y[0])),
+      // ...and how many close pairs were parted on their paired timelines at a
+      // lower count, not priced again over more (PAIR_FROM).
+      parted: pairedParted,
+      ...(partedAudit ? { audit: partedAudit } : {}),
     },
     trace,
     // Where the time went: the fights priced at each count of timelines

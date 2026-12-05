@@ -2857,6 +2857,10 @@ const commands = {
       talentPoints: s.talentPoints,
       allowEmpty: !args.flags['no-empty'], restarts,
       onProgress: progress.onProgress, workers,
+      // The search as it ran before it searched its seeds over its own count
+      // (--settle-seeds) and parted close pairs on their paired timelines at
+      // the lower count (--settle-unpaired): both together are that search.
+      settleSeeds: !!args.flags['settle-seeds'], settleUnpaired: !!args.flags['settle-unpaired'],
     });
     progress.finish(res);
 
@@ -2904,6 +2908,9 @@ const commands = {
         (Object.keys(res.timelines?.raised ?? {}).length
           ? `; priced over ${res.timelines.search} timelines, and again over more where those could not tell two apart: `
             + Object.entries(res.timelines.raised).map(([k, n]) => `${n} over ${k}`).join(', ')
+            + (res.timelines.parted
+              ? `; ${res.timelines.parted} close pair${res.timelines.parted === 1 ? '' : 's'} told apart on their paired timelines at the lower count`
+              : '')
           : '')));
     }
     console.log('');
@@ -9943,6 +9950,12 @@ Common flags
                           count: workers only price builds, and the search
                           decides in its own order. 0 prices every build on
                           one thread
+  --settle-seeds          (optimize) settle every seed's close comparisons over
+                          more timelines, not the winner's polish alone:
+                          slower. With --settle-unpaired, the search as it ran
+                          before it was made faster in 2026-12
+  --settle-unpaired       (optimize) price every close pair again over more
+                          timelines: none is told apart on its paired 64
   --target <t>            none | dummy | reference | trash | small | big | elite
                           | boss | dungeon | heroic | any unit id   (default
                           boss, 0.40/0.40 at your own level). \`none\` mitigates
@@ -10482,8 +10495,11 @@ async function main(argv) {
   // --branch names the server `bench shops` judges offers for. Every other
   // command models the live server, and would take it without a word.
   // --workers is the optimize search's; no other command prices on workers.
-  if (args.flags.workers != null && cmd !== 'optimize') {
-    die(`--workers is read by \`bench optimize\` only. \`bench ${cmd}\` would ignore it.`);
+  // ...and so are --settle-seeds and --settle-unpaired.
+  for (const flag of ['workers', 'settle-seeds', 'settle-unpaired']) {
+    if (args.flags[flag] != null && cmd !== 'optimize') {
+      die(`--${flag} is read by \`bench optimize\` only. \`bench ${cmd}\` would ignore it.`);
+    }
   }
   if (args.flags.branch != null && cmd !== 'shops') {
     die(`--branch is read by \`bench shops\` only. \`bench ${cmd}\` would ignore it: every other command judges what is obtainable on the live server.`);
