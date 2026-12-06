@@ -58,18 +58,21 @@ const branchIdx = (n) =>
   typeof n.branchIndex === 'number' ? n.branchIndex
     : typeof n.branch === 'number' ? n.branch : BRANCH_NAMES.indexOf(branchName(n.branch));
 
-// The tree drawn, of a class that holds several: the one whose root holds a
-// point of the allocation (the first, in the data's order), else the first
-// one the client opens on this build (`trees[].open`), else the first. The
-// editor draws one tree until it has a switcher; drawing the first in the
-// data's order showed a tree the client shuts while every point sat in the
-// other.
-function drawnTree(tree, ranks) {
-  const trees = Array.isArray(tree.trees) && tree.trees.length
+// The trees of a class, in the data's order (a bootstrap older than
+// `tree.trees` gives one). Every tree a character can take is drawn, each
+// under its heading: the client lets points sit in several trees at once
+// (src/talents.mjs, "THE RULE"), and a build the search hands back often
+// does. Drawing one tree at a time hid the rest of such a build. A tree the
+// client shuts on this build (`trees[].open === false`) is drawn only while
+// the allocation holds a point in it, which the server's check then names;
+// otherwise a note names it.
+function treesOf(tree) {
+  return Array.isArray(tree.trees) && tree.trees.length
     ? tree.trees : [{ index: 0, root: tree.root, open: true }];
-  return trees.find((t) => (ranks[t.root] || 0) > 0)
-    ?? trees.find((t) => t.open === true) ?? trees[0];
 }
+
+const gateNote = (t) => t.open === false ? ' (shut on this build)'
+  : t.open == null ? ' (its release gate is not judged)' : '';
 
 // ----------------------------------------------------------------- model
 
@@ -169,6 +172,10 @@ function tryAdd(m, node, dom) {
   }
   if (m.spent >= m.budget) {
     return refuse(dom, `no talent points left (${m.spent}/${m.budget} spent)`);
+  }
+  const own = m.tree.trees?.[node.tree ?? 0];
+  if (own?.open === false) {
+    return refuse(dom, `the ${own.name ?? own.root} tree is shut on this build`);
   }
   const b = branchName(node.branch);
   const need = m.thresholds[node.tier] ?? 0;
@@ -391,26 +398,41 @@ function renderTree(host, opts = {}) {
     wrap.appendChild(gate);
   }
 
-  // ---- group the 22 nodes: root + per-branch {head, pair[2], tri[3], t4}
-  // Of ONE tree (`drawnTree`): a class can hold several (`tree.trees`, each
-  // node's `tree`), and drawing them merged put one tree's heads under the
-  // other's root. The others need a tree switcher - the note below names
-  // them - and the server's own check (`talentState.illegal`) still speaks
-  // for every tree.
-  const drawn = drawnTree(tree, m.ranks);
-  const di = drawn.index ?? 0;
-  const nodes = tree.nodes.filter((n) => (n.tree ?? 0) === di);
-  const root = nodes.find((n) => n.id === drawn.root) ??
-               nodes.find((n) => n.tier === 0 && branchIdx(n) === 0);
-  if ((tree.trees?.length ?? 0) > 1) {
+  // ---- every tree a character can take, each under its heading (`treesOf`).
+  // Each is drawn on its own: drawing them merged put one tree's heads under
+  // the other's root. The server's own check (`talentState.illegal`) speaks
+  // for every tree, drawn or not.
+  const list = treesOf(tree);
+  const hidden = [];
+  let first = true;
+  for (const t of list) {
+    const di = t.index ?? 0;
+    const own = tree.nodes.filter((n) => (n.tree ?? 0) === di);
+    if (t.open === false && !own.some((n) => curRank(m, n) > 0)) { hidden.push(t); continue; }
+    if (list.length > 1) {
+      const paid = own.reduce((a, n) => a + (m.granted.has(n.id) ? 0 : (m.ranks[n.id] || 0)), 0);
+      const free = own.filter((n) => m.granted.has(n.id)).length;
+      const title = el('div', 'ttitle' + (first ? ' first' : ''));
+      title.textContent = `${t.name ?? t.root} · ${paid} point${paid === 1 ? '' : 's'}`
+        + (free ? ` + ${free} from a sigil` : '') + gateNote(t);
+      wrap.appendChild(title);
+    }
+    first = false;
+    drawTree(wrap, m, own, t);
+  }
+  if (hidden.length) {
     const note = el('div', 'tnote');
-    note.textContent = `${drawn.name ?? drawn.root} tree shown; not shown: ` + tree.trees
-      .filter((t) => t !== drawn)
-      .map((t) => (t.name ?? t.root) + (t.open === false ? ' (shut on this build)'
-        : t.open == null ? ' (its release gate is not judged)' : ''))
-      .join(', ');
+    note.textContent = 'Not drawn: ' + hidden.map((t) => (t.name ?? t.root) + gateNote(t)).join(', ');
     wrap.appendChild(note);
   }
+}
+
+// One tree (`t`, its nodes `nodes`) into `wrap`: the root, then per branch
+// {head, pair[2], tri[3], t4}, and the wires between them.
+function drawTree(wrap, m, nodes, t) {
+  const di = t.index ?? 0;
+  const root = nodes.find((n) => n.id === t.root) ??
+               nodes.find((n) => n.tier === 0 && branchIdx(n) === 0);
   const branches = [];
   for (const n of nodes) {
     if (n === root) continue;

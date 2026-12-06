@@ -21,6 +21,16 @@ them together and refuses to run when they disagree.
 
 ### Fixed
 
+- **The talent view draws every tree.** Every class has two talent trees
+  open on this build, and a build can spend points in both: a full
+  level-35 Mage search puts 14 in Chaincast and 12 in Spark Golem. The
+  editor and the search's result pane drew one tree and named the other
+  in a line, so half of such a build could not be seen or edited. Each
+  tree is now drawn under its name and the points spent in it (a
+  sigil-granted talent counted apart). A tree the game shuts on the
+  build is drawn only while the build holds a point in it, headed as
+  shut; otherwise a note names it, and the editor refuses a point in it.
+
 - **Frozen Orb lands what is in reach of the boss.** Build 27147161 cut
   the orb's reach from 20 metres to 7, and the fight still counted all
   seven of its hits on the target (0.7.0's known issue). The orb goes down

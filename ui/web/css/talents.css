@@ -81,7 +81,26 @@
 .talents-wrap .treset:hover { background: #c4b099; }
 .talents-wrap .treset:active { transform: translateY(1px); box-shadow: 0 1px 0 #97836c; }
 
+/* A class with several trees: each drawn under its name and the points in
+   it. The first heading clears the absolute chips at the top; a server strip
+   above it has cleared them already. */
+.talents-wrap .ttitle {
+  margin: 34px auto 6px;
+  width: fit-content;
+  max-width: 90%;
+  padding: 6px 18px;
+  font-family: Georgia, serif;
+  font-size: 17px;
+  color: #4c4238;
+  background: var(--parchment-2);
+  border: 1px solid #e0d0ba;
+  border-radius: 8px;
+}
+.talents-wrap .ttitle.first { margin-top: 60px; }
+.talents-wrap .twarn ~ .ttitle.first { margin-top: 12px; }
+
 /* level gate: dim the whole tree, centered explanation chip */
+.talents-wrap.levellocked .ttitle { opacity: .45; }
 .talents-wrap.levellocked .ttree {
   opacity: .45;
   filter: grayscale(.5);

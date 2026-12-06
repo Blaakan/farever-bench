@@ -5859,14 +5859,17 @@ if (on) await (async () => { try {
   }
 } catch (e) { crashed(e); } })();
 
-// --- the talent editor draws the tree a character can use ----------------------
-// ui/web/components/talents.js draws one tree of a class at a time. It drew
-// the first in the data's order: a build that lists the shut tree first had
-// it show only that one, and hide the tree every point was spent in. Driven
-// here under a stand-in DOM (no layout: elements, classes, text), fed a
-// bootstrap made as ui/api.mjs makes it, the node names replaced by their
+// --- the talent editor draws every tree a character can use --------------------
+// ui/web/components/talents.js draws every tree of a class the client lets a
+// character take, each under a heading with the points in it. It drew one at
+// a time: first the first in the data's order (a build that listed the shut
+// tree first showed only that one, and hid the tree every point was spent
+// in), then the one holding the allocation's root, which hid the other half
+// of a build the search spreads over both trees, as a level-35 Mage's is.
+// Driven here under a stand-in DOM (no layout: elements, classes, text), fed
+// a bootstrap made as ui/api.mjs makes it, the node names replaced by their
 // ids so that what is drawn can be read back off the tooltips.
-group('the talent editor draws the tree that holds the allocation\'s root, else the first one the client opens, and counts a tier by branch index inside it');
+group('the talent editor draws every tree the client opens, and a shut one only while it holds a point, each under its name and points, and counts a tier by branch index inside its tree');
 if (on) await (async () => { try {
   const engine = createEngine({ quiet: true });
   const { talentRules } = await import('../src/talents.mjs');
@@ -5918,7 +5921,9 @@ if (on) await (async () => { try {
     const all = [];
     const walk = (x) => { all.push(x); for (const c of x.children ?? []) walk(c); };
     walk(host);
-    return { all, drawn: new Set(tips.map((fn) => /class="tname tgold">([^<]*)</.exec(fn())?.[1])) };
+    return { all, drawn: new Set(tips.map((fn) => /class="tname tgold">([^<]*)</.exec(fn())?.[1])),
+      titles: all.filter((x) => /\bttitle\b/.test(x.className)).map((x) => x.textContent),
+      note: all.find((x) => /\btnote\b/.test(x.className))?.textContent ?? null };
   };
   const R = talentRules(cdb);
   const units = engine.cat.classes.map((c) => c.unit).filter((u) => R.treeFor(u).trees.length > 1);
@@ -5976,22 +5981,33 @@ if (on) await (async () => { try {
     ok(`premise: ${unit}'s trees reversed list the shut one first`, first2.root === trees[trees.length - 1].root && first2.gate.open !== true, first2.root);
     const empty = render(bootOf(R2, unit), unit, {});
     ok(`${unit}, the shut tree listed first, nothing allocated: the editor draws the open tree (${open.name}), not the shut one`,
-      same(empty.drawn, ids(open)), [...empty.drawn].slice(0, 3).join(', '));
+      same(empty.drawn, ids(open)) && JSON.stringify(empty.titles) === JSON.stringify([`${open.name} · 0 points`]),
+      `${[...empty.drawn].slice(0, 3).join(', ')} | ${JSON.stringify(empty.titles)}`);
     const walk = Object.fromEntries(Object.entries(engine.talents.suggest(unit, { level: cap }).ranks));
     const held = data === cdb ? render(bootOf(R2, unit), unit, walk) : null;
     if (held) {
       ok(`${unit}, the shut tree listed first, the walk allocated: the editor draws the tree its points are in`, same(held.drawn, ids(open)),
         [...held.drawn].slice(0, 3).join(', '));
     }
-    const note = empty.all.find((x) => /\btnote\b/.test(x.className));
-    ok(`...and says which tree it shows and that ${shut.name} is shut on this build`,
-      !!note && note.textContent.startsWith(`${open.name} tree shown; not shown: `) && note.textContent.includes(`${shut.name} (shut on this build)`), note?.textContent);
-    // Both trees open (a gate opened), the allocation in the second one: that one.
+    ok(`...and says ${shut.name} is not drawn, shut on this build`, empty.note === `Not drawn: ${shut.name} (shut on this build)`, empty.note);
+    // The shut tree holding a point (a save from before the gate, or a hand
+    // edit): drawn too, its heading saying it is shut - the server's check
+    // names that point.
+    const inShut = render(bootOf(R2, unit), unit, { [shut.root]: 1 });
+    ok(`${unit}, a point in the shut tree's root: the editor draws both trees, the shut one listed first and headed as shut`,
+      same(inShut.drawn, new Set([...ids(open), ...ids(shut)])) && inShut.note === null
+        && JSON.stringify(inShut.titles) === JSON.stringify([`${shut.name} · 1 point (shut on this build)`, `${open.name} · 0 points`]),
+      JSON.stringify(inShut.titles));
+    // Both trees open, as on build 26954612 on: points in each draw both,
+    // in the data's order, each with its own points.
     const both = bootOf(Rd, unit, (b) => ({ ...b, trees: b.trees.map((t) => ({ ...t, open: true })) }));
-    const second = trees[1];
-    const inSecond = render(both, unit, { [second.root]: 1 });
-    ok(`${unit}, both trees open, a point in the second's root: the editor draws the second`, same(inSecond.drawn, ids(second)),
-      [...inSecond.drawn].slice(0, 3).join(', '));
+    const [one, two] = trees;
+    const head2 = two.nodes.find((n) => n.tier === 1);
+    const inBoth = render(both, unit, { [one.root]: 1, [two.root]: 1, [head2.skill]: 1 });
+    ok(`${unit}, both trees open, points in each: the editor draws both, headed "${one.name} · 1 point" then "${two.name} · 2 points"`,
+      same(inBoth.drawn, new Set([...ids(one), ...ids(two)])) && inBoth.note === null
+        && JSON.stringify(inBoth.titles) === JSON.stringify([`${one.name} · 1 point`, `${two.name} · 2 points`]),
+      JSON.stringify(inBoth.titles));
     // A branch is its index: every node's printed name made the same, the
     // root and one tier-1 node of branch 1 open that branch's tier 2 and no
     // other, as the client's rule has it.
@@ -6000,7 +6016,12 @@ if (on) await (async () => { try {
     const alloc = { [t0.root]: 1, [head.skill]: 1 };
     const sameName = bootOf(Rd, unit, (b) => ({ ...b, nodes: b.nodes.map((n) => ({ ...n, branch: 'Left' })) }));
     const r = render(sameName, unit, alloc);
-    const row2 = r.all.find((x) => /\btrow\b/.test(x.className) && /\bt2\b/.test(x.className));
+    const at = r.all.findIndex((x) => /\bttitle\b/.test(x.className) && x.textContent.startsWith(`${t0.name} · `));
+    const box = at < 0 ? null : r.all.slice(at).find((x) => /\bttree\b/.test(x.className));
+    const inBox = [];
+    const walkBox = (x) => { inBox.push(x); for (const c of x.children ?? []) walkBox(c); };
+    if (box) walkBox(box);
+    const row2 = inBox.find((x) => /\btrow\b/.test(x.className) && /\bt2\b/.test(x.className));
     const clusters = (row2?.children ?? []).filter((x) => /\btcluster\b/.test(x.className));
     const branchesOf = [...new Set(t0.nodes.filter((n) => n.tier === 2).map((n) => n.branchIndex))].sort((a, b) => a - b);
     const want = branchesOf.map((b) => Rd.pointsBelow(Rd.treeFor(unit), { tree: t0.index, tier: 2, branchIndex: b }, (id) => alloc[id] ?? 0) < Rd.tierThreshold(2));
