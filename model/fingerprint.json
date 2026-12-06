@@ -1,5 +1,5 @@
 {
- "at": "2026-12-05T20:26:36.647Z",
+ "at": "2026-12-06T19:11:26.531Z",
  "cdbSha": "fc2a9a7b428d81a26d70395348016e88a2bfe9086928e9c16d2ea146599c0aaf",
  "bootSha": "f0979546a7b5ff2158805b70b00e674af10574c8abc8367d9710fde536085636",
  "hashVersion": 2,
@@ -31433,6 +31433,33 @@
    "listing": 4,
    "trailing": []
   },
+  "Progress.getSkillRank@48070": {
+   "findex": 48070,
+   "qualified": "st.player.Progress.getSkillRank",
+   "ops": 35,
+   "shape": "451ffbf23681",
+   "shape2": "3c0f8022684e",
+   "listing": 4,
+   "trailing": []
+  },
+  "Progress.getWeaponSkillRank@48069": {
+   "findex": 48069,
+   "qualified": "st.player.Progress.getWeaponSkillRank",
+   "ops": 13,
+   "shape": "c4e612be1a63",
+   "shape2": "38c8ad7b8f55",
+   "listing": 4,
+   "trailing": []
+  },
+  "BaseSkill.get_rank@12011": {
+   "findex": 12011,
+   "qualified": "st.skill.BaseSkill.get_rank",
+   "ops": 2,
+   "shape": "bb7fafa9dbcd",
+   "shape2": "db88af567add",
+   "listing": 4,
+   "trailing": []
+  },
   "SkillStep.checkStaticConds@5991": {
    "findex": 48634,
    "qualified": "st.skill.SkillStep.checkStaticConds",
@@ -31459,6 +31486,39 @@
    "shape2": "3e6f0f059622",
    "listing": 4,
    "trailing": []
+  },
+  "$HSkill.matchesEffectConds@3844": {
+   "findex": 3844,
+   "qualified": "$HSkill.matchesEffectConds",
+   "ops": 77,
+   "shape": "4655db14e16a",
+   "shape2": "954ee3c54f36",
+   "listing": 4,
+   "trailing": []
+  },
+  "getStepEffectVal@3827": {
+   "findex": 3827,
+   "qualified": "$HSkill.getStepEffectVal",
+   "ops": 173,
+   "shape": "58d53032720e",
+   "shape2": "fb5d309ecf87",
+   "listing": 4,
+   "trailing": []
+  },
+  "BaseSkill.playStep@12147": {
+   "findex": 12147,
+   "qualified": "st.skill.BaseSkill.playStep",
+   "ops": 7,
+   "shape": "7025f06b43d7",
+   "shape2": "169d712c2ee8",
+   "listing": 4,
+   "trailing": [],
+   "stub": {
+    "thrown": "!isServer",
+    "since": "2026-10-17T11:10:55.474Z",
+    "sinceBoot": "c7173926f28c",
+    "bodyLast": null
+   }
   },
   "checkStaticConds@5991": {
    "findex": 48634,
@@ -37220,6 +37280,26 @@
     "$HText.floatPrecision: 1 null last"
    ]
   },
+  "ent.Unit.addUnitSkills@12818": {
+   "findex": 12818,
+   "qualified": "ent.Unit.addUnitSkills",
+   "ops": 111,
+   "shape": "43d753d32601",
+   "shape2": "373728764706",
+   "listing": 4,
+   "trailing": [
+    "ent.GameObject.createSkill: 1 null last"
+   ]
+  },
+  "ent.Unit.initSkills@12817": {
+   "findex": 12817,
+   "qualified": "ent.Unit.initSkills",
+   "ops": 5,
+   "shape": "5d414fa47d4c",
+   "shape2": "88a7ce40d262",
+   "listing": 4,
+   "trailing": []
+  },
   "Item.getDef@9035": {
    "findex": 45154,
    "qualified": "st.Item.getDef",
@@ -38025,6 +38105,17 @@
    "nth": 1,
    "of": 1,
    "at": "tools/scriptool/scripts_skill.hx:7487"
+  },
+  "fn@21226": {
+   "findex": 21226,
+   "anon": true,
+   "ops": 13,
+   "shape": "45df98597d73",
+   "listing": 4,
+   "owner": "ent.hero.MageComponent.getAllConduits",
+   "nth": 1,
+   "of": 1,
+   "at": "src/ent/hero/MageComponent.hx:114"
   },
   "fn@48280": {
    "findex": 48718,

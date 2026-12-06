@@ -4580,7 +4580,7 @@ export function buildSkillPlan(cdb, ctx, cat, combat, { classSkillSlots = CLASS_
     // played each conduit's onStartConduit and then raised onConduitTriggers
     // once on every skill and status script of the hero. getAllConduits(true)
     // is read: every slotted conduit, its trigger test skipped (MageComponent.getAllConduits@21169 ops
-    // 8-17, fn@21167 ops 1-2).
+    // 8-17, fn@21226 ops 1-2).
     for (const tid of held) {
       if (nodes.has(tid)) continue;
       const consumed = hookBody(liveScript(skills.get(tid)?.script ?? ''), 'onStatusConsumed');

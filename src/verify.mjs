@@ -77,6 +77,8 @@ import { damageReduction } from './model.mjs';
 import { foldSplit } from './sim.mjs';
 // What rolls is read off the installed bytecode (rollingTypes).
 import { disasm } from './lib/hl.mjs';
+// A boss skill's name, for saying which cast told the difficulty.
+import { skillNameOrNull } from './cdb.mjs';
 
 // --- what a capture is evidence OF -------------------------------------------
 // A capture is a record of what ONE BUILD of the game did. Held against the
@@ -134,7 +136,8 @@ export const TARGET_HISTORY = {
 //   heroLevel   the character's level
 //   difficulty  what the model knows about the filtered unit and the game's
 //               difficulties, or null: { maxLevel, normalTop, heroicDiffers,
-//               veteranLabel, heroicLabel, overread } - see below
+//               veteranLabel, heroicLabel, overread, evidence } - see below;
+//               `evidence` is difficultyEvidence() of the window
 //
 // Returns the target NAME to hand combat.foe (null: the engine's default), the
 // LEVEL to stand it at (null: wherever the name puts it), the notes to print
@@ -162,16 +165,53 @@ export const TARGET_HISTORY = {
 // 2026-10 build five of them resolve an inherited 0.30 in Veteran and their
 // own 0.40 in Heroic, and a Heroic window priced on the Veteran rows reads
 // every hit about 17% model-high (0.70 / 0.60 of what gets through) with
-// nothing wrong in any formula. No capture row names the difficulty, so the
-// model stays where the level alone puts it (the Normal rows at MaxLevel,
-// which is Veteran exactly), the ledger opens by saying that this was a
-// choice and what the other one costs, and `--price-as <unit>@heroic` or
-// `@veteran` is how the reader makes it instead.
+// nothing wrong in any formula. No capture row names the difficulty, but the
+// boss's own casts can: a unit skill whose row sets props.heroic is created
+// only where that matches the difficulty - Heroic (layer.config.difficulty 2)
+// for true, anything else for false - and skipped otherwise
+// (ent.Unit.addUnitSkills@12818 ops 67-104, over the unit's own skill list,
+// ent.Unit.initSkills@12817 op 2). So the target casting such a skill in
+// the window says the difficulty outright (difficultyEvidence): Heroic, and
+// the model is priced on the Heroic rows, or not Heroic, and it stays on
+// Veteran's with no warning. MEASURED on Emsay's boss fights of 2026-12-04 to
+// 12-06 (build 27147161): 12 of 49 carried a Heroic-only cast (Sponge Blob's
+// Heroic bubble wall, Nepsilon's water volley, Gatsbee's swarm, Crabgantua's
+// Heroic Tidal Slash and bubble), none a Normal-only one; the five of those
+// priced Veteran read Ice Lance's crits 5-13% model-high, and +0.1% priced
+// Heroic. Of the 12 bosses with a released Heroic, 7 author such a skill
+// (`bench targets`); a window with no gated cast - another boss, or a fight
+// too short for one - stays open: the model stays where the level alone
+// puts it (the Normal rows at MaxLevel, which is Veteran exactly), the
+// ledger opens by saying that this was a choice and what the other one
+// costs, and `--price-as <unit>@heroic` or `@veteran` is how the reader
+// makes it instead. Casts of both kinds in one window are said, and decide
+// nothing.
 // `difficulty` carries what that takes: MaxLevel, the highest level Normal
 // puts the unit at (null when that is the striker's own), whether its heroic
 // armour differs, both labels, and the per-hit overread of pricing a Heroic
 // window as Veteran. A unit whose own row already stands at MaxLevel is the
 // same question with Normal in it too, and is asked the same way.
+
+// What the target's own casts in a window say of its difficulty: of the
+// skills on the unit's own list whose row sets props.heroic, the ones it
+// cast (aggregate().targetCasts), Heroic-only and Heroic-barred apart, most
+// casts first - [{ id, name, rows }] each. Null for an id no unit row has.
+export function difficultyEvidence(cdb, unitId, casts = {}) {
+  const unit = cdb.byId('unit').get(unitId);
+  if (!unit) return null;
+  const skills = cdb.byId('skill');
+  const heroic = [];
+  const notHeroic = [];
+  for (const id of new Set((unit.skills ?? []).map((e) => e.skill))) {
+    const gate = skills.get(id)?.props?.heroic;
+    if (typeof gate !== 'boolean' || !(casts[id] > 0)) continue;
+    (gate ? heroic : notHeroic).push({ id, name: skillNameOrNull(cdb, id), rows: casts[id] });
+  }
+  const order = (a, b) => b.rows - a.rows || (a.id < b.id ? -1 : 1);
+  return { heroic: heroic.sort(order), notHeroic: notHeroic.sort(order) };
+}
+const castList = (xs) => xs.map((x) => `${x.name ? `${x.name} (${x.id})` : x.id} ${x.rows} time${x.rows === 1 ? '' : 's'}`).join(', ');
+
 export function modelTarget({ filter = null, priceAs = null, unit = null, era = null, logged = null, heroLevel = null, difficulty = null } = {}) {
   if (priceAs) {
     return {
@@ -211,11 +251,42 @@ export function modelTarget({ filter = null, priceAs = null, unit = null, era = 
   // already rules Normal out; the heroic armour rows say whether it matters.
   const atMax = difficulty != null && logged.mode === difficulty.maxLevel;
   const aboveRow = atMax && difficulty.normalTop != null && difficulty.normalTop < difficulty.maxLevel;
+  // What the target's own casts say (difficultyEvidence): one kind alone
+  // decides, both kinds decide nothing.
+  const ev = atMax ? difficulty.evidence : null;
+  const said = !ev ? null
+    : ev.heroic.length && !ev.notHeroic.length ? 'heroic'
+    : ev.notHeroic.length && !ev.heroic.length ? 'not'
+    : ev.heroic.length ? 'both' : null;
+  const byCasts = said === 'heroic'
+    ? `Heroic: ${who} cast ${castList(ev.heroic)} in the window, which the game gives it only in Heroic`
+    : said === 'not'
+      ? `not Heroic: ${who} cast ${castList(ev.notHeroic)} in the window, which the game gives it only outside Heroic`
+      : null;
+  const fromCasts = said === 'heroic' || said === 'not' ? { said, casts: said === 'heroic' ? ev.heroic : ev.notHeroic } : null;
+  const levelLine = `the target stands at level ${logged.mode}, where the capture logged it on ${share}`;
+  const rift = heroLevel != null && logged.mode !== heroLevel
+    ? `. If that was a rift, the pool is built at YOUR level (${heroLevel}) instead: --price-as ${who}@scaled`
+    : '';
   const undecided = atMax && difficulty.heroicDiffers === true;
   const pct = (x) => `${x >= 0 ? '+' : ''}${(100 * x).toFixed(1)}%`;
+  if (undecided && said === 'heroic') {
+    return {
+      name: `${filter}@heroic`, level: null, difficulty: null, note: null, fromCasts,
+      levelNote: `${levelLine} - ${byCasts} - so priced on its Heroic rows (${difficulty.heroicLabel}); `
+        + `--price-as ${who}@veteran says otherwise${rift}`,
+    };
+  }
+  if (undecided && said === 'not') {
+    return {
+      name: filter, level: logged.mode, difficulty: null, note: null, fromCasts,
+      levelNote: `${levelLine} - ${byCasts} - so priced on the rows Normal reads (${difficulty.veteranLabel})${rift}`,
+    };
+  }
   return {
     name: filter, level: logged.mode,
     difficulty: !undecided ? null : aboveRow ? 'veteran-or-heroic' : 'heroic-or-not',
+    fromCasts: undecided ? null : fromCasts,
     note: undecided
       ? [
         `the capture logged ${who} at level ${logged.mode}, `
@@ -229,15 +300,18 @@ export function modelTarget({ filter = null, priceAs = null, unit = null, era = 
         `The model is priced ${aboveRow ? 'as Veteran' : 'on the Normal rows'}. If the window was Heroic, every hit reads about `
           + `${pct(difficulty.overread)} model-high for that reason alone: --price-as ${who}@heroic prices the Heroic rows, `
           + (aboveRow ? `--price-as ${who}@veteran says Veteran outright.` : `--price-as ${who} says it was not.`),
+        ...(said === 'both'
+          ? [`Its own casts do not settle it: ${who} cast ${castList(ev.heroic)}, which the game gives it only in Heroic, `
+            + `and ${castList(ev.notHeroic)}, which it gives it only outside Heroic, in the same window.`]
+          : []),
       ].join('\n')
       : null,
-    levelNote: `the target stands at level ${logged.mode}, where the capture logged it on ${share}`
+    levelNote: levelLine
       + (aboveRow && !undecided
-        ? ` - above its row's level (${difficulty.normalTop}), so Veteran or Heroic, which read the same armour rows for this unit`
+        ? ` - above its row's level (${difficulty.normalTop}), so Veteran or Heroic`
+          + (byCasts ? ` (${byCasts})` : '') + ', which read the same armour rows for this unit'
         : '')
-      + (heroLevel != null && logged.mode !== heroLevel
-        ? `. If that was a rift, the pool is built at YOUR level (${heroLevel}) instead: --price-as ${who}@scaled`
-        : ''),
+      + rift,
   };
 }
 

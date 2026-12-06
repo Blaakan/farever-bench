@@ -7876,7 +7876,7 @@ export function buildCombat(cdb, ctx, assume = {}) {
       why: 'READ: its onStatusConsumed counts Spark Mark (Mage_Talent_MagicBurnMark_Mark) consumed into a ' +
            'status of its own and, at vars.var1, calls ownerHero.mage.triggerConduits(getAllConduits(true), 0, ' +
            'function(ctx) { ctx.dmgMult += vars.damage; }); getAllConduits(true) is every slotted conduit with ' +
-           'its trigger test skipped (MageComponent.getAllConduits@21169 ops 8-17, fn@21167 ops 1-2). NOT READ ' +
+           'its trigger test skipped (MageComponent.getAllConduits@21169 ops 8-17, fn@21226 ops 1-2). NOT READ ' +
            'on build 26954612, and these are the assumptions (skills.mjs sparkGolemOf, sim.mjs fireConduits): ' +
            '(1) that the hook reaches your talent when the golem\'s hit spends the mark - SkillScript.consumeStatus@38972' +
            ' hands off to GameObject.consumeStatus@12662, which here only throws (ops 4-6); on build ' +

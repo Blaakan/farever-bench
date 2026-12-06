@@ -51330,7 +51330,9 @@ if (on) await (async () => { try {
 // archetype's it inherits everywhere else. `bench verify` priced such a window
 // on the Normal rows without a word, and a Heroic run then read every hit
 // model-high by the ratio of the two - on a ledger whose closing paragraph
-// calls a per-hit disagreement "a formula error and nothing else".
+// calls a per-hit disagreement "a formula error and nothing else". The
+// boss's own casts can say it: a skill the game gives it only in Heroic, or
+// only outside it, cast in the window, prices that side unasked.
 group('verify: a window at MaxLevel does not say Veteran from Heroic');
 if (on) await (async () => { try {
   const { modelTarget } = await import('../src/verify.mjs');
@@ -51378,6 +51380,37 @@ if (on) await (async () => { try {
     ok('--price-as is the answer too',
       !modelTarget({ filter: 'Boss', priceAs: 'Boss@veteran', unit: 'Boss', era: onThis, logged: at(25), difficulty: facts() }).difficulty);
   }
+  // The boss's own casts: a skill the game gives it on one side of Heroic
+  // only (ent.Unit.addUnitSkills@12818) says the difficulty outright.
+  {
+    const her = [{ id: 'Boss_Heroic_Wall', name: 'Wall', rows: 21 }];
+    const not = [{ id: 'Boss_Slash', name: 'Slash', rows: 4 }];
+    const ev = (heroic, notHeroic) => facts({ evidence: { heroic, notHeroic } });
+    const h = modelTarget({ filter: 'Boss', unit: 'Boss', era: onThis, logged: at(25), heroLevel: 25, difficulty: ev(her, []) });
+    ok('a Heroic-only cast in the window prices the Heroic rows, with no warning',
+      h.name === 'Boss@heroic' && h.level === null && !h.difficulty && h.note === null && h.fromCasts?.said === 'heroic', JSON.stringify(h));
+    ok('...and says which cast decided it, and how to say otherwise',
+      /Heroic: Boss cast Wall \(Boss_Heroic_Wall\) 21 times/.test(h.levelNote ?? '') && /HER/.test(h.levelNote)
+        && /--price-as Boss@veteran/.test(h.levelNote), h.levelNote);
+    const n = modelTarget({ filter: 'Boss', unit: 'Boss', era: onThis, logged: at(25), heroLevel: 25, difficulty: ev([], not) });
+    ok('a cast the game gives only outside Heroic prices the Veteran rows, with no warning',
+      n.name === 'Boss' && n.level === 25 && !n.difficulty && n.note === null && n.fromCasts?.said === 'not'
+        && /not Heroic: Boss cast Slash/.test(n.levelNote ?? '') && /VET/.test(n.levelNote), JSON.stringify(n));
+    const b = modelTarget({ filter: 'Boss', unit: 'Boss', era: onThis, logged: at(25), heroLevel: 25, difficulty: ev(her, not) });
+    ok('casts of both kinds decide nothing, and the warning says so',
+      b.name === 'Boss' && b.difficulty === 'veteran-or-heroic' && /do not settle it/.test(b.note ?? '') && !b.fromCasts, b.note);
+    const none = modelTarget({ filter: 'Boss', unit: 'Boss', era: onThis, logged: at(25), heroLevel: 25, difficulty: ev([], []) });
+    ok('no gated cast leaves the difficulty open, as before',
+      none.difficulty === 'veteran-or-heroic' && /no capture row says which/.test(none.note ?? ''));
+    const low = modelTarget({ filter: 'Boss', unit: 'Boss', era: onThis, logged: at(5), heroLevel: 25, difficulty: ev(her, []) });
+    ok('...and a window logged at the row\'s own level is not read for it', low.name === 'Boss' && low.level === 5 && !low.fromCasts);
+    const same = modelTarget({ filter: 'Boss', unit: 'Boss', era: onThis, logged: at(25), heroLevel: 25,
+      difficulty: facts({ heroicDiffers: false, evidence: { heroic: her, notHeroic: [] } }) });
+    ok('where both difficulties read the same armour the price stands, and the cast is said beside the level',
+      same.name === 'Boss' && same.level === 25 && same.note === null && /\(Heroic: Boss cast Wall/.test(same.levelNote ?? ''), same.levelNote);
+    const typed = modelTarget({ filter: 'Boss', priceAs: 'Boss@veteran', unit: 'Boss', era: onThis, logged: at(25), difficulty: ev(her, []) });
+    ok('--price-as still wins over the casts', typed.name === 'Boss@veteran' && !typed.fromCasts);
+  }
 
   // --- the command, on a boss found by shape -------------------------------------
   // A heroic boss whose Armor row exists ONLY in Heroic and whose own row
@@ -51412,12 +51445,17 @@ if (on) await (async () => { try {
     ok('the synthetic build has a chain to swing', !!swing, String(swing));
     const HEADER = 'ts_ms,event,source,target,skill_id,amount,crit,stacks,max_stacks,extra';
     const today = Math.max(Date.now(), boot.mtimeMs + 60_000);
-    const log = (unit, tlvl) => [
+    // `casts`: skills the unit itself casts in the window (skill_end rows,
+    // the probe writing the caster in the target column), between the hits.
+    const log = (unit, tlvl, casts = []) => [
       HEADER,
       `${today},session,,,bench-probe,10,,,,probe=v10;boot_bytes=${boot.bytes};boot_mtime_ms=${Math.floor(boot.mtimeMs / 1000) * 1000}`,
       `${today + 5000},snap,Tester,,,,,,,level=25;key=k1`,
       ...gear.map((g) => `${today + 5000},snap_gear,Tester,,${g.item.id},,,,,upgrade=0;rarity=${g.rarity};level=25`),
-      ...[1, 2, 3, 4, 5, 6].map((i) => `${today + 5000 + 1000 * i},inflict,Tester,${unit}#3,${swing},${90 + i},0,,,affinity=Physical;hits=1;tlvl=${tlvl}`),
+      ...[1, 2, 3, 4, 5, 6].flatMap((i) => [
+        `${today + 5000 + 1000 * i},inflict,Tester,${unit}#3,${swing},${90 + i},0,,,affinity=Physical;hits=1;tlvl=${tlvl}`,
+        ...(i <= casts.length ? [`${today + 5500 + 1000 * i},skill_end,,${unit}#3,${casts[i - 1]},,,,,`] : []),
+      ]),
       '',
     ].join('\n');
     const dir = mkdtempSync(join(tmpdir(), 'bench-verify-mode-'));
@@ -51455,6 +51493,35 @@ if (on) await (async () => { try {
         asVeteran?.modelDps === jo?.modelDps, `${asVeteran?.modelDps} / ${jo?.modelDps}`);
       ok('...and Heroic a harder target: the same build does less on it',
         asHeroic?.modelDps < jo?.modelDps && /Heroic/.test(asHeroic.target.pricedLabel), `${asHeroic?.modelDps} / ${jo?.modelDps}`);
+
+      // The boss's own casts settle it (verify.mjs difficultyEvidence): a
+      // skill on its list whose row sets props.heroic is created only on that
+      // side of Heroic (ent.Unit.addUnitSkills@12818). Read off the data:
+      // a skill this boss is given only in Heroic, and one it always has.
+      const skillRows = engine.cdb.byId('skill');
+      const listed = (u) => (u.skills ?? []).map((e) => e.skill).filter((s) => skillRows.has(s));
+      const heroicSkill = listed(heroicOnly).find((s) => skillRows.get(s).props?.heroic === true) ?? null;
+      const plainSkill = listed(heroicOnly).find((s) => skillRows.get(s).props?.heroic == null) ?? null;
+      ok('this boss is given a skill only in Heroic, and one in every difficulty', !!heroicSkill && !!plainSkill, `${heroicSkill} / ${plainSkill}`);
+      if (heroicSkill) {
+        const cast = join(dir, 'cast.csv');
+        writeFileSync(cast, log(id, maxLevel, [heroicSkill, heroicSkill]));
+        const by = json(bench('--capture', cast, '--target', id, '--json'));
+        ok('a window where the boss casts a skill it is given only in Heroic is priced Heroic, unasked',
+          by?.target?.pricedAs === `${id}@heroic` && by.target.difficulty === null && by.target.note === null
+            && by.target.difficultyFrom?.said === 'heroic' && by.target.difficultyFrom.casts[0]?.id === heroicSkill
+            && by.target.difficultyFrom.casts[0].rows === 2, JSON.stringify(by?.target ?? null).slice(0, 500));
+        ok('...to the digit of the window priced @heroic by hand', by?.modelDps === asHeroic?.modelDps, `${by?.modelDps} / ${asHeroic?.modelDps}`);
+        ok('...and the ledger says which cast decided it', /Heroic: .* cast .* 2 times in the window/.test(by?.target?.levelNote ?? ''),
+          by?.target?.levelNote);
+      }
+      if (plainSkill) {
+        const cast = join(dir, 'plain.csv');
+        writeFileSync(cast, log(id, maxLevel, [plainSkill]));
+        const open2 = json(bench('--capture', cast, '--target', id, '--json'));
+        ok('a cast the data does not gate says nothing: the difficulty stays open',
+          open2?.target?.difficulty === 'veteran-or-heroic' && open2.target.difficultyFrom === null, JSON.stringify(open2?.target ?? null).slice(0, 300));
+      }
 
       // The printed ledger leads with it and stops calling a per-hit
       // disagreement a formula error and nothing else.

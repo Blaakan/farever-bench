@@ -29,6 +29,25 @@ them together and refuses to run when they disagree.
   priced them at the main hand's and warned), a questlog link's arsenal
   ranks come across the same way (they were dropped), and a saved build
   keeps them. `bench verify` says which skills it priced at their own.
+- **`bench verify` tells a Heroic boss fight from the boss's own casts.**
+  A boss fought in Veteran or Heroic stands at the top level either way,
+  and seven bosses take 40% of a level-35 striker's damage in Heroic where
+  they take 30% in Veteran. `verify` priced every such window as Veteran
+  and said no capture row could tell, so a Heroic fight read every hit
+  about 17% model-high. The game gives a boss some skills only in Heroic,
+  or only outside it, and creates the rest only on that side
+  (`ent.Unit.addUnitSkills`): a window where the boss casts one is now
+  priced on that side, and the ledger names the cast that decided it.
+  Seven of the twelve bosses with a released Heroic have one: Nepsilon,
+  Gatsbee, Crabgantua, Munster Chuck, Sponge Blob, High Inquisitor
+  Chakram and Queen Honeyzabeth. `--price-as` still decides when it is
+  given. Over Emsay's 49 boss fights of 2026-12-04 to 12-06, 12 carry such
+  a cast, all of them Heroic-only. Five of those are among the 33 earlier
+  Mage fights; each was priced as Veteran, and its Ice Lance crits read
+  5-13% model-high, where they read +0.1% priced as Heroic. The 33 fights
+  read -5.1% where they read -2.5%, mean fight error 6.1% where 5.2%: the
+  Veteran price had hidden Frozen Orb's missing hits on Nepsilon, Sponge
+  Blob and Gatsbee.
 
 ### Fixed
 

@@ -1860,9 +1860,18 @@ export async function aggregate(path, {
   // skills.mjs `sparkGolemOf`): where a replay plays them (sim.mjs, A
   // REPLAYED GOLEM).
   const summonCasts = [];
+  // THE TARGET'S OWN CASTS, by their skill_end rows in the window (the probe
+  // writes the caster in the target column): which of its skills the unit
+  // used, per skill id. A skill the data gates by difficulty says which one
+  // the window was (verify.mjs `difficultyEvidence`).
+  const targetCasts = new Map();
   const receipt = await streamCapture(path, (r) => {
     if (r.event === 'skill_end' && marks?.unit && r.ts != null && r.skill && archetype(r.target) === marks.unit
       && (since === null || r.ts >= since) && (until === null || r.ts <= until) && inWindows(r.ts)) summonCasts.push({ ts: r.ts, id: r.skill, row: r });
+    if (r.event === 'skill_end' && target && r.ts != null && r.skill && archetype(r.target) === target
+      && (since === null || r.ts >= since) && (until === null || r.ts <= until) && inWindows(r.ts)) {
+      targetCasts.set(r.skill, (targetCasts.get(r.skill) ?? 0) + 1);
+    }
     if (follow) track(r);
     if (event && r.event !== event) return;
     if (r.source === UNATTRIBUTED) { unattributed++; return; }
@@ -1918,6 +1927,9 @@ export async function aggregate(path, {
       return { hits: instances.reduce((n, x) => n + x.hits, 0), total: instances.reduce((n, x) => n + x.total, 0), instances };
     })(),
     targetLevels: loggedLevels(targetLevels, matched),
+    // The target unit's own casts in the window, { skill: rows } (empty
+    // without `target`).
+    targetCasts: Object.fromEntries(targetCasts),
     // The target INSTANCES the source's own rows landed on ("Dummy#2180"),
     // when one source was asked for.
     instances: [...hitInstances],

@@ -60,7 +60,7 @@ import {
   statusHits, swingStates, AWAY_STRUCK_MS, unreadFields,
 } from '../src/capture.mjs';
 import {
-  compare, eraWarning, modelTarget, parseWindows, chooseSnapshot, INTEGER_STREAM, fillFromEvidence, fillFromPresses, replaySchedule,
+  compare, eraWarning, modelTarget, difficultyEvidence, parseWindows, chooseSnapshot, INTEGER_STREAM, fillFromEvidence, fillFromPresses, replaySchedule,
   sideShare, swingFactors, sayMissing, pointsSpent, instanceSpan, INSTANCE_SPAN, heldPolicy, nearestHold, instanceFights, addTallies, BOSS_FIGHT,
   swingGate, linkSwings, linkGate, healthBands, bandShares, scaleLine, windowFight, readReach, foeWearsOf,
   sheetCheck, inferTarget, judgeLines, metAtOf, ACCURACY_BAR, pairLedgers, pieceCheck, rollsByType, rollingTypes, authoredNoTarget,
@@ -7352,6 +7352,9 @@ const commands = {
         veteranLabel: short(veteran), heroicLabel: short(heroic),
         // What pricing a Heroic window as Veteran overreads by, per hit.
         overread: through(veteran.armor) / through(heroic.armor) - 1,
+        // What the unit's own casts in the window say of it (a skill only
+        // one side of Heroic is given).
+        evidence: difficultyEvidence(engine.cdb, wantArchetype, cap.targetCasts ?? {}),
       };
     })();
     // The difficulty a combat log names prices the model, where it can (logPricing).
@@ -8894,6 +8897,12 @@ const commands = {
           // difficulties are different targets for this unit and nothing
           // says which it was (the note says what each costs); else null.
           difficulty: undecidedNote ? priced.difficulty : null,
+          // What the unit's own casts in the window said of the difficulty
+          // ({ said: 'heroic' | 'not', casts: [{ id, name, rows }] }: a skill
+          // the game gives it only in Heroic, or only outside it), where they
+          // said one thing; else null. With --price-as, a mode on the name or
+          // a combat log's own difficulty, the caller's answer stood instead.
+          difficultyFrom: priced.fromCasts ?? null,
           level: verifyTarget?.spawnLevel ?? null,
           levelNote: targetLevel == null ? priced.levelNote : null,
           loggedLevels: cap.targetLevels,
