@@ -18,9 +18,59 @@ them together and refuses to run when they disagree.
   refuses to: when a process failed, died, ran other groups than it was
   dealt, or read other game files than the rest, and when the tree changed
   while they ran. It says which groups took longest.
+- **Each weapon skill is priced at its own mastery rank.** The game keeps
+  a rank per skill (`Progress.getWeaponSkillRank` reads it by the skill's
+  id), and what a skill lays or recasts (its statuses, its sub-skills)
+  takes that skill's rank; the bench priced one rank for every skill.
+  `--weapon-rank <item or skill>=<rank>` sets one: an item stands for its
+  combo, skills and passive, so `--weapon-rank Crescent_Dance=1` prices an
+  arsenal weapon never levelled, while `--rank` stays the rest's. A
+  character sheet whose held skills differ prices each at its own (it
+  priced them at the main hand's and warned), a questlog link's arsenal
+  ranks come across the same way (they were dropped), and a saved build
+  keeps them. `bench verify` says which skills it priced at their own.
 
 ### Fixed
 
+- **Power-driven Current's Blast comes as often, and as large, as the game
+  plays it.** The Scepter's passive plays its Blast on the first hit a
+  weapon skill lands on a target only where the Storm Mark on that target
+  was laid by another skill in the last 15 seconds, and each such hit lays
+  the mark again in its own name. The fight played it on every change of
+  skill, never asking whose mark stood or whether it had run out; it now
+  keeps the mark on each foe. Measured on Emsay's six Storm and Crescent
+  Dance boss fights of 2026-12-06 (build 27147161): 97.5% of 4,097 first
+  hits on another skill's standing mark played a Blast, 18.1% of 487 on
+  their own and 0.2% of 438 on none. The Blast also pays its rank-1 entry
+  (1 x Weapon Power) where the data gives 1.25 from rank 2: 1,131 Blasts
+  that Lightning Strike played sat at 227-246 where 1.25 prices 296.
+- **A Spark Golem's casts at adds, or at nothing, deal the boss nothing.**
+  A replayed golem played every cast of its rows on the boss. The reader
+  now ties each cast to where its number landed: on Emsay's two
+  Crabgantua fights, 307 of 740 Spark Bolt casts and 43 of 136 Spark
+  Beams landed on an add or named no number. Such a cast still spends its
+  charge, counts toward Cadence Surge and starts its cooldown. On those
+  two fights the golem's bolts landed 52% and 60% more hits than the rows
+  name, and now 6% fewer; its beams 44% and 54% more, now 2% and 1%.
+  With the Blast's mark, the six fights read 3.2% high where they read
+  8.5% (Crabgantua 8.1% and 6.8% where it read 21.4% and 19.7%), and the
+  mean fight error is 4.8%. On staff builds the same casts hid a bolt
+  that hits 6-10% under its live size: over the 33 earlier boss fights
+  the golem's bolts land 3% fewer hits than the rows name where they
+  landed 24% more, and the Mage reads 2.5% low where it read 0.4% low
+  (mean fight error 5.2% where it was 5.5%); over ten staff fights of
+  2026-12-05 it reads 3.1% low where it read 1.5% high (4.2% to 5.0%).
+- **The capture reader names Dazzling Storm's and the Blast's numbers
+  right.** Dazzling Storm at rank 3 runs a loop that deals nothing every
+  0.2 seconds beside its damage loop's second, and the client writes a hit
+  row for each tick of both. The reader let the quiet rows name other
+  skills' numbers (Spark Burn's ticks, the golem's, the conduit's): the
+  storm read 1.7 times its hits, and Lightning Strike, Snow Dance 2 and 3
+  and Power-driven Current read 13-26% under the model a hit. It now tells
+  the two loops apart by their period. And a step the game plays as a hit
+  lands (the Blast) took that hit's own number, which the server sends
+  first: Snow Dance 3 read 126 a hit where it reads 293, and Power-driven
+  Current 348 where it reads 243.
 - **The talent view draws every tree.** Every class has two talent trees
   open on this build, and a build can spend points in both: a full
   level-35 Mage search puts 14 in Chaincast and 12 in Spark Golem. The

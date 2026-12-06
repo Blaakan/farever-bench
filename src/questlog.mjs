@@ -18,11 +18,11 @@
 // The split matters: talent pages are shared between characters, so the
 // equipment call alone cannot tell you the allocation.
 //
-// Four things questlog records that the bench cannot take, all reported rather
-// than dropped: the cosmetic slots (mount, glider, sickle, jobTool, pickaxe),
-// which have no combat slot; per-skill arsenal ranks, against the bench's one
-// global `--rank`; runes on skills the build does not offer a slot for; and the
-// class-skill bar, which questlog does not store at all.
+// Three things questlog records that the bench cannot take, all reported
+// rather than dropped: the cosmetic slots (mount, glider, sickle, jobTool,
+// pickaxe), which have no combat slot; runes on skills the build does not
+// offer a slot for; and the class-skill bar, which questlog does not store at
+// all. The arsenal skills' ranks come across, each its own (`--weapon-rank`).
 // ---------------------------------------------------------------------------
 
 // questlog's equipment key -> the bench's combat slot. Everything not named
@@ -126,6 +126,7 @@ export function translate(build, engine) {
   const { cat } = engine;
   const warnings = [];
   const notes = [];
+  const rankPins = [];
   const pins = [];
 
   const cls = cat.classes.find(
@@ -263,14 +264,17 @@ export function translate(build, engine) {
     if (Array.isArray(entry.arsenalSkills) && entry.arsenalSkills.length) {
       const ids = entry.arsenalSkills.map((s) => s.id);
       pins.push({ slot, skills: ids, arg: `${slotShort(slot)}=${ids.join(',')}`, isSkills: true });
-      const ranks = [...new Set(entry.arsenalSkills.map((s) => s.rank))];
-      if (ranks.length > 1) {
-        warnings.push(`${key}: arsenal skills are at different ranks (` +
-          entry.arsenalSkills.map((s) => `${s.id}=${s.rank}`).join(', ') +
-          '); the bench has one global --rank, so no rank is emitted');
-      } else if (ranks.length === 1) {
-        notes.push(`${key}: every arsenal skill is rank ${ranks[0]}; add --rank ${ranks[0]} ` +
-          'to match it (the bench defaults to a fully mastered weapon)');
+      // Each at its own rank, as the game keeps them (a rank per skill id);
+      // the main hand's, which questlog does not record, stay at --rank.
+      const maxRank = engine.ctx.consts.weaponSkillMaxRank;
+      const RANKED = new Set(['AttackCombo', 'WeaponSkill', 'WeaponPassive']);
+      for (const s of entry.arsenalSkills) {
+        if (s.rank == null) continue;
+        if (!Number.isInteger(s.rank) || s.rank < 1 || s.rank > maxRank || !RANKED.has(engine.plan.typeOf(s.id))) {
+          warnings.push(`${key}: ${s.id} at rank ${s.rank} is not a weapon-skill rank the game keeps (a whole number from 1 to ${maxRank}), dropped`);
+          continue;
+        }
+        rankPins.push({ skill: s.id, rank: s.rank, arg: `${s.id}=${s.rank}` });
       }
     }
   }
@@ -329,7 +333,7 @@ export function translate(build, engine) {
 
   return {
     class: cls.unit, level: build.level, name: build.name,
-    pins, talentPins, runePins, notes, warnings,
+    pins, talentPins, runePins, rankPins, notes, warnings,
   };
 }
 
@@ -343,6 +347,7 @@ export function commandLine(result, { verb = 'optimize', extra = [] } = {}) {
   }
   for (const t of result.talentPins) argv.push('--talent', t.arg);
   for (const r of result.runePins) argv.push('--rune', r.arg);
+  for (const r of result.rankPins ?? []) argv.push('--weapon-rank', r.arg);
   argv.push(...extra);
   return argv;
 }

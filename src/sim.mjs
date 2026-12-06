@@ -668,7 +668,7 @@ export const FIGHT_STORES = {
   subUses: 'hero', subSkillUses: 'report', recastUseOf: 'hero',
   surge: 'fixed', surgeGauge: 'hero', surgeUntil: 'hero', surgeFrom: 'hero', surgeBank0: 'hero', surgeOut: 'report',
   groundHosts: 'fixed', groundsUp: 'foe', throwsOut: 'foe', FIRST_TICK: 'fixed', boltSt: 'hero',
-  landingTally: 'report', swapNext: 'hero', lastReadyAt: 'hero', rowStepAt: 'hero', foeNow: 'hero', foeBags: 'hero', awayBags: 'hero', FRESH_MARK: 'fixed', FRESH_POOL: 'fixed',
+  landingTally: 'report', swapNext: 'hero', lastReadyAt: 'hero', rowStepAt: 'hero', foeNow: 'hero', foeBags: 'hero', awayBags: 'hero', FRESH_MARK: 'fixed', FRESH_RIDER_MARK: 'fixed', FRESH_POOL: 'fixed',
   fedStatuses: 'fixed', fedMu: 'fixed', scheduled: 'fixed', pressReads: 'fixed', pendingReset: 'hero', resetsRead: 'report', slackOn: 'fixed', rollsRead: 'report', fedRegs: 'fixed', fedRecasts: 'fixed', heldRecasts: 'fixed', statusFeedAt: 'hero', feedOffs: 'hero', fedShards: 'fixed', chargeExt: 'hero', feedLastUp: 'hero', FEED_LEAD: 'fixed', rowSpans: 'fixed', spanAt: 'hero',
   foeWearAt: 'hero', rowsAnswer: 'fixed', golemRec: 'fixed',
   dotTicks: 'scratch', meanState: 'scratch',
@@ -690,6 +690,7 @@ export const FIGHT_FIELDS = {
   triggers: {
     fires: 'line', damage: 'line', heal: 'line', shield: 'line', hits: 'line', split: 'line',
     nextReady: 'hero', spentAt: 'hero', openUntil: 'hero', openSeconds: 'hero', refreshCredit: 'hero', reappliedAt: 'hero', lastKind: 'hero',
+    markKind: 'foe', markAt: 'foe',
   },
   // (`bank` and `markUntil` are a mark's on the target, `mu.mark`.)
   cdMutations: { credit: 'hero', bank: 'foe', markUntil: 'foe', instantUntil: 'hero' },
@@ -1865,6 +1866,12 @@ function runFight(spec) {
       // last (`distinct`: Going With the Flow's `lastSkillProc`): the rider
       // remembers that skill, per fight.
       distinct: tr.rule.distinct === true, lastKind: null,
+      // ...or, where the rule names a mark (`rule.mark`: Power-driven
+      // Current's Storm Mark), for a skill other than the one whose mark
+      // stands on the foe: the mark is the foe's (`markKind`, laid
+      // `markAt`), every landing lays it again in its skill's name, and it
+      // stands its life.
+      markKind: null, markAt: -Infinity,
       parent: tr.rule.parent ?? null,
       // A crit gate is a rate, not a mystery: the fight already computes a crit
       // expectation for every hit it prices, so a rider that only plays on a
@@ -2564,7 +2571,7 @@ function runFight(spec) {
     for (const g of triggers) {
       g.fires = 0; g.damage = 0; g.heal = 0; g.shield = 0; g.nextReady = 0; g.spentAt = -Infinity; g.split = null;
       g.openUntil = -Infinity; g.openSeconds = 0; g.refreshCredit = 0; g.reappliedAt = -Infinity;
-      g.lastKind = null;
+      g.lastKind = null; g.markKind = null; g.markAt = -Infinity;
     }
     for (const mu of cdMutations) { mu.credit = 0; mu.bank = 0; mu.markUntil = -Infinity; mu.instantUntil = -Infinity; }
     for (const cw of cdWindows) { cw.openAt = -Infinity; cw.closeAt = -Infinity; cw.stacks = 0; cw.opens = 0; cw.seconds = 0; cw.paid = 0; cw.presses = 0; }
@@ -3575,7 +3582,7 @@ function runFight(spec) {
       feedStacks: 0, feedUntil: -Infinity, charged: false, chargeCount: 0,
       overUntil: -Infinity, overCount: 0, cadenceCount: 0, cadenceGiven: 0,
       ready: golem.casts.map(() => 0), markUntil: -Infinity, marksSpent: 0, burstCount: 0, bursts: 0,
-      lines: new Map(golemLines.map((L) => [L.key, { ...L, hits: 0, damage: 0, casts: 0, split: null }])),
+      lines: new Map(golemLines.map((L) => [L.key, { ...L, hits: 0, damage: 0, casts: 0, away: 0, split: null }])),
       heal: 0, chargedCasts: 0, overloadedCasts: 0,
     } : null;
     const golemPause = golem?.recovery?.pause ?? 0;
@@ -3619,12 +3626,14 @@ function runFight(spec) {
     };
     // (A cooldown cast `k` started at `at`, and the attack: what golemStart
     // plays, and a replayed golem's recorded casts below.)
-    const golemCast = (at, k) => {
+    const golemCast = (at, k, away = false) => {
       const g = golem;
       const c = g.casts[k];
       golSt.ready[k] = at + c.cooldown;
       const L = golSt.lines.get(c.id);
       L.casts++;
+      // (A replayed cast at another unit - `away` - deals its ticks there.)
+      if (away) { L.away++; return at + c.castTime + golemPause; }
       const out = golemPrice(golemProfs.casts[k], g.castAdd?.amount ?? 0);
       const n = Math.max(1, Math.round(out.hits ?? 1));
       const delay = c.prof.execOffset > 0 ? Math.min(c.prof.execOffset, c.castTime) : 0;
@@ -3632,7 +3641,7 @@ function runFight(spec) {
       for (let i = 0; i < n; i++) golSt.hits.push({ t: at + delay + i * step, line: L, out, share: 1 / n, attack: false });
       return at + c.castTime + golemPause;
     };
-    const golemAttack = (at, hitAt = null) => {
+    const golemAttack = (at, hitAt = null, away = false) => {
       const g = golem;
       // The attack: its use spends a charge and counts toward Cadence Surge.
       const stacks = g.feed && golSt.feedUntil > at ? golSt.feedStacks : 0;
@@ -3649,6 +3658,9 @@ function runFight(spec) {
         }
       }
       golSt.lines.get(g.attack.id).casts++;
+      // (...and a replayed one at another unit lands there: its use is the
+      // golem's all the same - a charge spent, a count toward Cadence Surge.)
+      if (away) { golSt.lines.get(g.attack.id).away++; return at + castTime + golemPause; }
       golSt.hits.push({ t: hitAt ?? at + castTime, line: golSt.lines.get(g.attack.id), attack: true, charged });
       return at + castTime + golemPause;
     };
@@ -3667,6 +3679,16 @@ function runFight(spec) {
     // golem's in 5,640 s, with 767 s in gaps of more than 2 s between two of
     // its casts (it is summoned, it follows the boss); cast back to back,
     // the fight landed 3,171 bolts where the rows name 2,268 hits.
+    // ...and a cast that dealt the target nothing (`away`: capture.mjs
+    // summonCasts - its number fell on an add, or nowhere) is played for its
+    // use alone: a charge spent, a count toward Cadence Surge, a cooldown
+    // started, and no hit here - no Spark Mark spent, no burn, no volley.
+    // MEASURED on Emsay's two Crabgantua fights of 2026-12-06 (build
+    // 27147161): 307 of 740 Spark Bolt casts and 43 of 136 Spark Beams were
+    // such. Played on the boss, the fights landed the golem's bolts +52%
+    // and +60% over the rows' hits, its beams +44% and +54%, the Spark Burn
+    // +29% and +33%; played for their use alone, -6% and -6%, +2% and +1%,
+    // +6% and +14%.
     const golemRec = golem && typeof policy?.golemCasts === 'function' ? policy.golemCasts() : null;
     const golemRecIdx = (r) => (r.id === golem.attack.id ? -1 : golem.casts.findIndex((c) => c.id === r.id));
     const golemRecKnown = (r) => r.id === golem.attack.id || golemRecIdx(r) >= 0;
@@ -3679,8 +3701,8 @@ function runFight(spec) {
     };
     const golemReplay = (at) => {
       const r = golemRec[golSt.rec], k = golemRecIdx(r);
-      if (k < 0) golemAttack(at, Math.max(at, r.t));
-      else golemCast(Math.max(0, r.t - golem.casts[k].castTime), k);
+      if (k < 0) golemAttack(at, Math.max(at, r.t), r.away === true);
+      else golemCast(Math.max(0, r.t - golem.casts[k].castTime), k, r.away === true);
       return golemRecStart(golSt.rec + 1);
     };
     if (golemRec) golSt.next = golemRecStart(0);
@@ -3736,6 +3758,7 @@ function runFight(spec) {
         parts.push((golemRec ? `your ${g.name}'s own ${L.name}, cast where the window's own rows end one of its casts (its skill_end rows): `
           : `your ${g.name}'s own ${L.name}, cast back to back for the whole fight whenever no cooldown cast of its is ready: `)
           + `${L.casts} casts of ${g.attack.castTime}s`
+          + (L.away ? ` (${L.away} of them at another unit: the number the reader named after each landed there, so it deals nothing here and its use is the golem's all the same)` : '')
           + (g.feed ? `, less ${g.feed.per}s a stack of ${nm(g.feed.status)} standing at the use (a combo finisher adds one, up to ${g.feed.cap}, for ${g.feed.duration}s)` : ''));
         if (g.castAdd) parts.push(`+${+(g.castAdd.amount * 100).toFixed(2)}% on each from ${nm(g.castAdd.from)}`);
         // (The charge counts the HERO's attacks, so this line's hit rate
@@ -3758,6 +3781,7 @@ function runFight(spec) {
       } else {
         const c = g.casts.find((x) => x.id === L.key);
         parts.push(`your ${g.name}'s ${L.name} (${nm(L.from)}), ${golemRec ? "cast where the window's own rows end one of its casts (its skill_end rows)" : "cast the moment its cooldown is up and the golem's cast in hand ends"}: ${L.casts} casts`
+          + (L.away ? ` (${L.away} of them at another unit, dealing nothing here)` : '')
           + (g.castAdd ? `, +${+(g.castAdd.amount * 100).toFixed(2)}% from ${nm(g.castAdd.from)}` : ''));
         if (c?.nearer && !golemRec) {
           parts.push(`its AI casts it from within ${c.range} m (aiProps.castMaxRange; the ${g.attack.name}'s is ${g.attack.range}), so the ${c.cooldown}s cadence ASSUMES the golem closes to ${c.range} m of the target, which its AI decides on the server`);
@@ -6428,7 +6452,15 @@ function runFight(spec) {
         // ...and one that plays only for a skill other than the one that
         // played it last keeps that skill: the same row twice running plays
         // it once (`lastSkillProc = s.kind` is written where the step plays).
-        if (g.distinct) {
+        // ...and one behind a mark on the foe plays where the mark stands in
+        // another skill's name, and the landing lays it again in its own.
+        if (g.distinct && g.rule.mark) {
+          const k = kindOf(skillId);
+          const life = g.rule.mark.life;
+          const other = g.markKind != null && g.markKind !== k && !(life > 0 && at - g.markAt > life);
+          g.markKind = k; g.markAt = at;
+          if (!other) continue;
+        } else if (g.distinct) {
           const k = kindOf(skillId);
           if (k === g.lastKind) continue;
           g.lastKind = k;
@@ -6926,11 +6958,13 @@ function runFight(spec) {
         groundsUp: groundsUp.map((x) => ({ ...x })),
         throwsOut: throwsOut.slice(),
         cdMutations: cdMutations.map((mu) => (mu.mark ? foeFields('cdMutations').map((f) => mu[f]) : null)),
+        triggers: triggers.map((g) => (g.rule.mark ? foeFields('triggers').map((f) => g[f]) : null)),
         poolDots: poolDots.map((x) => (wornByFoe(x) ? foeFields('poolDots').map((f) => x[f]) : null)),
       };
     }
     // (A foe the fight has not fought: every one of these as the fight starts.)
     const FRESH_MARK = { bank: 0, markUntil: -Infinity };
+    const FRESH_RIDER_MARK = { markKind: null, markAt: -Infinity };
     const FRESH_POOL = { expires: -1, nextTick: 0, owed: 0, perTick: 0, ctx: 1, ctxB: 1 };
     function foeLoad(b, at) {
       for (const d of [...live.keys()]) if (wornByFoe(d)) live.delete(d);
@@ -6954,6 +6988,7 @@ function runFight(spec) {
       groundsUp.push(...(b?.groundsUp ?? []));
       throwsOut = b ? b.throwsOut.slice() : [];
       cdMutations.forEach((mu, i) => { if (mu.mark) foeFields('cdMutations').forEach((f, k) => { mu[f] = b ? b.cdMutations[i][k] : FRESH_MARK[f]; }); });
+      triggers.forEach((g, i) => { if (g.rule.mark) foeFields('triggers').forEach((f, k) => { g[f] = b ? b.triggers[i][k] : FRESH_RIDER_MARK[f]; }); });
       poolDots.forEach((x, i) => { if (wornByFoe(x)) foeFields('poolDots').forEach((f, k) => { x[f] = b ? b.poolDots[i][k] : FRESH_POOL[f]; }); });
       stateDirty = true;
       refresh(at);

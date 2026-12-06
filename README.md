@@ -140,7 +140,7 @@ fight is stated with every number rather than assumed. The defaults:
 | target | `--target boss` | a **named boss** (ul'Serous, Herald Avatar: 40% / 40%) standing at your own level, immune to crowd control — not the training dummy, and not the game's own `Armor_ExpectedReduction` constant, which sits well under what you actually fight |
 | target health | `--target-health 100` | it stands at **full** health, so every execute rider in the game is off |
 | enemies hit | `--targets 1` | honest single-target: nothing scales with a crowd |
-| weapon mastery | `--rank max` | rank 3 — a weapon you have finished. Every skill it grants, passives included, takes two upgrades |
+| weapon mastery | `--rank max` | rank 3 — a weapon you have finished. Every skill it grants, passives included, takes two upgrades. A weapon at another rank takes `--weapon-rank <item>=<n>` (the game keeps a rank per skill, so an arsenal never levelled is priced at its own) |
 | upgrade stars | `--stars max` | weapons at the most stars their rarity allows; armour has no upgrade path at all |
 
 Four of those are the levers that move an answer most, and each is an **input**
@@ -1792,13 +1792,14 @@ command line that reproduces it:
 node tools/questlog-import.mjs <link>
 ```
 
-Four things questlog records do not survive the trip, and all four are printed
-before the run rather than dropped: the **cosmetic slots** (mount, glider,
-sickle, job tool, pickaxe), which have no combat slot at all; **per-skill
-arsenal ranks**, since the bench has one global `--rank`; **runes on skills the
-build offers no slot for**, named individually; and the **class-skill bar**,
-which questlog does not store at all — so the bench still searches that choice,
-and an imported build is not quite fully pinned.
+Three things questlog records do not survive the trip, and all three are
+printed before the run rather than dropped: the **cosmetic slots** (mount,
+glider, sickle, job tool, pickaxe), which have no combat slot at all; **runes
+on skills the build offers no slot for**, named individually; and the
+**class-skill bar**, which questlog does not store at all — so the bench still
+searches that choice, and an imported build is not quite fully pinned. The
+arsenal skills' ranks come across, each its own (`--weapon-rank`); the main
+hand's, which questlog does not record, stay at `--rank`.
 
 Two more since the September 30 update. A rarity override on a piece of
 **gear** is ignored with a warning that says which rarity the row is,

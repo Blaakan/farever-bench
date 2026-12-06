@@ -340,13 +340,31 @@ export function buildCombat(cdb, ctx, assume = {}) {
   // lands at its step row's instant ('chain' for a chainStep: only its first
   // target's does). A step any call site plays otherwise is left out, and so
   // is named as before (capture.mjs hitAttributor, a step a script plays at
-  // once).
+  // once). Of those, `afterHit`: the steps only a hook the game runs as the
+  // hero inflicts a hit plays (onInflictHit, onInflictHitNewTarget,
+  // onInflictDamage - Power-driven Current's Blast, a weapon's proc), whose
+  // number the hit that played them sends AHEAD of theirs at that instant.
   // And the rows whose every Damage only a projectile lands (`projectile`): a
   // Projectile step's own effects, or a step played on ProjectileHit (the
   // conduit's EffectTarget), and no other damaging step - none on a
   // SkillObject, a Summon or another skill. The client writes such a hit's
   // proj_hit row just after its number, and its hit rows name none
   // (capture.mjs hitAttributor, a projectile's own row).
+  // And the rows that deal damage AND loop a step that deals nothing (`idle`,
+  // row -> { idle, dealing }: the loop periods in ms of the steps that deal
+  // nothing and of those that deal). The client writes a hit row for every
+  // tick of every looping step, a step with no effect among them, and those
+  // rows name no number. Dazzling Storm is the shape: at rank 3 its Debuff
+  // step, an Area that only detects presence, loops every 0.2 s beside the
+  // Damage loop's 1 s for the storm's 10 s, so 4 of every 5 of its hit rows
+  // are the Debuff's (capture.mjs hitAttributor, a loop that deals nothing).
+  // A period within IDLE_SPLIT_MS of a dealing one is left out: nothing in
+  // the rows tells the two loops apart there. So is a row with no loop that
+  // deals, or whose script plays a step on a loop's tick (onStepTick): its
+  // numbers come from steps whose hit rows fall at any time, on the quiet
+  // loop's ticks too - Energy Accumulation's script plays its Proc on every
+  // tick of its 2 s loop that deals nothing - and the rows cannot tell those
+  // from the loop's.
   // And the rows whose damage is an ATTACK (`attacks`), the `attack=1` of a
   // number: a row of the five attack types (BaseAttack's test,
   // BaseSkill.isBaseAttack: Attack to AttackCombo), or one with a step the
@@ -381,11 +399,28 @@ export function buildCombat(cdb, ctx, assume = {}) {
     }
     const steps = new Map();
     const atOnce = new Map();
+    // ...and of those, the ones only the owner's own hit plays: from a hook
+    // the game runs as the hero inflicts a hit (`afterHit`, capture.mjs
+    // hitAttributor, an inflict hook's step and the hit that played it).
+    const INFLICT_HOOK = /^onInflict(?:Hit|HitNewTarget|Damage)$/;
+    const afterHit = new Set(), notAfterHit = new Set();
     const projectile = new Set();
+    const idle = new Map();
+    const IDLE_SPLIT_MS = 100;
+    // (A script that plays a step on a loop's tick: its onStepTick's body.)
+    const playsOnTick = (script) => {
+      const s = bare(script);
+      const at = /\bfunction\s+onStepTick\s*\([^)]*\)\s*\{/.exec(s);
+      if (!at) return false;
+      let depth = 1, i = at.index + at[0].length;
+      for (; i < s.length && depth > 0; i++) depth += s[i] === '{' ? 1 : s[i] === '}' ? -1 : 0;
+      return /\b(?:playStep|chainStep)\w*\s*\(/.test(s.slice(at.index, i));
+    };
     for (const row of cdb.lines('skill')) {
       const roots = new Set();
       let other = false;
       let landed = 0, unlanded = 0;
+      const idleMs = [], dealingMs = [];
       for (const st of row.steps ?? []) {
         let deals = false;
         const own = new Set();
@@ -408,6 +443,14 @@ export function buildCombat(cdb, ctx, assume = {}) {
           const t = skillVal(st.props.loop.tick, row, 0.5);
           if (t > 0) tick.set(row.id, t);
         }
+        if (st.props?.loop?.tick != null && duration !== 0) {
+          const t = skillVal(st.props.loop.tick, row, 0.5);
+          if (t > 0) (deals ? dealingMs : idleMs).push(Math.round(t * 1000));
+        }
+      }
+      if (roots.size && idleMs.length && dealingMs.length && !playsOnTick(row.script)) {
+        const apart = [...new Set(idleMs)].filter((i) => dealingMs.every((d) => Math.abs(i - d) > IDLE_SPLIT_MS));
+        if (apart.length) idle.set(row.id, { idle: apart, dealing: [...new Set(dealingMs)] });
       }
       if (roots.size) of.set(row.id, roots);
       else if ((row.steps ?? []).length && !other
@@ -430,6 +473,7 @@ export function buildCombat(cdb, ctx, assume = {}) {
         if (w >= 0) for (const ch of inFn.slice(w + 4)) open += ch === '(' ? 1 : ch === ')' ? -1 : 0;
         if (!fn || fn[1] === 'onStep' || open > 0) { refused.add(key); continue; }
         atOnce.set(key, m[1] === 'chainStep' ? 'chain' : atOnce.get(key) ?? 'play');
+        if (INFLICT_HOOK.test(fn[1])) afterHit.add(key); else notAfterHit.add(key);
       }
       for (const k of refused) atOnce.delete(k);
     }
@@ -441,8 +485,10 @@ export function buildCombat(cdb, ctx, assume = {}) {
       if (ATTACK_TYPES.has(skillTypeNames[row.type ?? -1])) { attacks.add(row.id); attackOnly.add(row.id); continue; }
       if (baseAttackBit >= 0 && (row.steps ?? []).some((st) => ((st.props?.flags ?? 0) >> baseAttackBit) & 1)) attacks.add(row.id);
     }
+    for (const k of notAfterHit) afterHit.delete(k);
+    for (const k of afterHit) if (!atOnce.has(k)) afterHit.delete(k);
     hitAffinitiesMemo = {
-      of, tick, none, multi, steps, atOnce, projectile, attacks, attackOnly, root: (id) => affinityOf(id).root,
+      of, tick, none, multi, steps, atOnce, afterHit, projectile, idle, attacks, attackOnly, root: (id) => affinityOf(id).root,
       marks: marks.filter((m) => laid.get(m.status) === 1),
     };
     return hitAffinitiesMemo;
@@ -2048,8 +2094,95 @@ export function buildCombat(cdb, ctx, assume = {}) {
     return false;
   }
 
+  // WEAPON-SKILL RANKS ARE KEPT PER SKILL. The game holds a rank for each
+  // weapon skill, not one for the character: Progress.getSkillRank@48070
+  // answers the three types it ranks (AttackCombo, WeaponSkill,
+  // WeaponPassive) from Progress.getWeaponSkillRank@48069 - the weaponSkills
+  // map, keyed by the skill's id, rank 1 where it holds none - so the weapon
+  // in one hand can be mastered and the one in the other not. MEASURED
+  // 2026-12-06 (Emsay, six boss fights on build 27147161 with Eye of the
+  // Storm in the main hand and Stalagmite Ripper in the arsenal): 500
+  // Snowballs volleys landed 12 snowballs at most, 76 of them exactly 12 (12
+  // is the rank-1 count, 20 from rank 2), while Dazzling Storm's rank-3
+  // Debuff step and Power-driven Current's rank-3 counter went up 600 and
+  // 342 times - the main hand at 3, the arsenal at 1.
+  //
+  // `pins` (skill id -> rank) are the character's own ranks for the skills
+  // they name; any other row is priced at the rank its caller asks, as
+  // before. A row a ranked skill owns takes that skill's rank - a status its
+  // instigator's, a sub-skill its parent's (BaseSkill.get_rank@12011 reads
+  // the instance's internalRank, which the server sets). What a row owns is
+  // read off the rows: every skill id a row names in its data, or in its
+  // script as `Skill.X`, followed through untyped rows (statuses) and
+  // sub-skills only, from every typed row. A row reached from more than one
+  // typed row takes a pin only where every one of them holds the same pin; a
+  // class skill, a talent or an unranked weapon reaching it leaves it at the
+  // caller's rank. With no pins, `rankOf(id, r)` is r.
+  let rootsOf = null;
+  function rankRoots() {
+    if (rootsOf) return rootsOf;
+    rootsOf = new Map();
+    const raw = cdb.byId('skill');
+    const typeOfRow = (id) => skillTypeNames[raw.get(id)?.type ?? -1] ?? null;
+    const through = (id) => { const t = typeOfRow(id); return t == null || t === 'WeaponSubSkill'; };
+    const namedCache = new Map();
+    const named = (id) => {
+      let out = namedCache.get(id);
+      if (out) return out;
+      out = new Set();
+      const row = raw.get(id);
+      const walk = (v) => {
+        if (typeof v === 'string') { if (v !== id && raw.has(v)) out.add(v); } else if (Array.isArray(v)) {
+          for (const x of v) walk(x);
+        } else if (v && typeof v === 'object') {
+          for (const [k, x] of Object.entries(v)) if (k !== 'script' && k !== 'texts' && k !== 'gfx' && k !== 'anim') walk(x);
+        }
+      };
+      walk(row);
+      for (const m of String(row?.script ?? '').matchAll(/\bSkill\.(\w+)/g)) if (m[1] !== id && raw.has(m[1])) out.add(m[1]);
+      namedCache.set(id, out);
+      return out;
+    };
+    for (const id of raw.keys()) {
+      if (through(id)) continue;
+      const seen = new Set([id]);
+      const queue = [id];
+      while (queue.length) {
+        for (const n of named(queue.shift())) {
+          if (seen.has(n) || !through(n)) continue;
+          seen.add(n);
+          queue.push(n);
+          let rs = rootsOf.get(n);
+          if (!rs) rootsOf.set(n, rs = new Set());
+          rs.add(id);
+        }
+      }
+    }
+    return rootsOf;
+  }
+  let pinOf = null;
+  let pinKey = '';
+  function setRankPins(pins) {
+    const given = new Map(Object.entries(pins ?? {}).filter(([, r]) => Number.isInteger(r) && r >= 1));
+    pinKey = [...given].sort((a, b) => (a[0] < b[0] ? -1 : 1)).map(([k, r]) => `${k}=${r}`).join(',');
+    if (!given.size) { pinOf = null; return; }
+    pinOf = new Map(given);
+    for (const [row, roots] of rankRoots()) {
+      if (given.has(row)) continue;
+      let r = null;
+      for (const root of roots) {
+        const p = given.get(root);
+        if (p == null || (r != null && r !== p)) { r = null; break; }
+        r = p;
+      }
+      if (r != null) pinOf.set(row, r);
+    }
+  }
+  const rankOf = (id, rank) => (pinOf && id != null ? pinOf.get(String(id).split('#')[0]) ?? rank : rank);
+
   // Flatten a skill into the shape the objective needs. Rank gates on effects
-  // and steps are resolved against the weapon-skill rank the caller assumes.
+  // and steps are resolved against the weapon-skill rank the caller assumes -
+  // or the row's own, where the character's ranks pin it (`rankOf`).
   const profileCache = new Map();
   // `runes` is the set of slotted mastery ids. A rune does two readable things:
   // it enables the steps whose `cond.mastery` names it, and it overrides props
@@ -2064,7 +2197,32 @@ export function buildCombat(cdb, ctx, assume = {}) {
   // slot "Slot_Weapon1"). Absent, the hero is read as holding nothing ranged -
   // which is what the game reads with an empty main hand (a null moveSet
   // casts to false at op 86). `wieldOf(loadout)` builds it.
+  // WHAT A CAPTURE SHOWS A SCRIPT-PLAYED STEP PAYS, where its scaling's rank
+  // test reads a rank the data does not give. $HSkill.matchesEffectConds@3844
+  // tests each scaling entry's minRank/maxRank against the rank of the skill
+  // whose context plays the step (getStepEffectVal@3827 op 112,
+  // getSkillInfo(ctx.skill).rank, BaseSkill.get_rank@12011: internalRank),
+  // and a step a script plays from a hook gets its context on the server
+  // (BaseSkill.playStep@12147 is stripped from the client), so which skill
+  // that is cannot be read. The rows show it:
+  //   Power-driven Current's Blast (Scepter_Storm_Passive, 1 x WeaponPower
+  //   to rank 1, 1.25 from rank 2), from its onInflictHitNewTarget.
+  //   MEASURED 2026-12-06 (Emsay, six boss fights on build 27147161, Eye of
+  //   the Storm at rank 3 - the passive's `rank >= 3` Counter laid 342 times
+  //   and refreshed 4 114): of 1 131 Blasts a Lightning Strike played, with
+  //   the strike's number and then the Blast's at the step's instant, the
+  //   Blast's non-critical one sat at 227-246 (p10-p90, mean 237.8) where
+  //   the strike's own 1.5 x put the weapon-power unit at 225 - the rank-1
+  //   entry; the 1.25 prices 296. Blasts a Snow Dance or Spinning Crescent
+  //   played (the arsenal's skills, rank 1) land 20-40 ms after their step at
+  //   the same 200-249.
+  // A row here is read at its rank, never above (`rank`); a step not here
+  // is read at its skill's rank, as the data says.
+  const STEP_SCALING_RANK = {
+    'Scepter_Storm_Passive\tBlast': { rank: 1, date: '2026-12-06', who: "Emsay's rows", build: '27147161', heldRank: 3, n: 1131, paid: '227-246', ranked: 296 },
+  };
   function profile(skillId, rank, runes = null, wield = null) {
+    rank = rankOf(skillId, rank);
     const ranged = wield?.ranged === true;
     const key = skillId + '@' + rank + (runes && runes.size ? '@' + [...runes].sort().join('+') : '')
       + (ranged ? '@ranged' : '');
@@ -2358,11 +2516,15 @@ export function buildCombat(cdb, ctx, assume = {}) {
         // A status carried by an EFFECT rides the hit: it lands on what was hit.
         if (e.status) statusRefs.push({ ref: e.status, on: stepOnNames[st.on ?? -1] ?? null, target: 'Target' });
         const scaling = [];
+        // (A step a capture shows paying a lower rank's entry is read at that
+        // rank: `STEP_SCALING_RANK`.)
+        const paid = st.id ? STEP_SCALING_RANK[`${skillId}\t${st.id}`] : null;
+        const scaleRank = paid && rank > paid.rank ? paid.rank : rank;
         for (const sc of e.scaling ?? []) {
           const cc = sc.conds ?? {};
-          if (cc.minRank != null && rank < cc.minRank) continue;
-          if (cc.maxRank != null && rank > cc.maxRank) continue;
-          if (cc.equalRank != null && rank !== cc.equalRank) continue;
+          if (cc.minRank != null && scaleRank < cc.minRank) continue;
+          if (cc.maxRank != null && scaleRank > cc.maxRank) continue;
+          if (cc.equalRank != null && scaleRank !== cc.equalRank) continue;
           if (sc.atb) scaling.push({ atb: sc.atb, ratio: num(sc.ratio) });
         }
         // A script may have filled this effect's `dynVal` with a number the
@@ -7725,13 +7887,16 @@ export function buildCombat(cdb, ctx, assume = {}) {
            'the body it was split from (triggerAllConduits@30760 ops 55-131) played each conduit\'s ' +
            'onStartConduit and then raised onConduitTriggers once on every skill and status script of the ' +
            'hero. So the fight fires each conduit once at +0.5 in its own dmgMult bracket and pays the trigger ' +
-           'event as any other: Conduit Residues\' Spark, a cooldown handed back on that hook. NOT MEASURED: ' +
-           'no snapshot held it (Emsay\'s 2026-11-27 allocations stop short of it); held, it adds about 16 ' +
-           'dps on a Scepter_Storm build. TO SETTLE: hold Magic Burn Mark and Fulminating Mark with two or ' +
-           'more conduits slotted, one minute on the dummy; at each Mage_Talent_FulminatingMark_Accum_Status ' +
-           'status_off count the conduit hits at that instant and their size against an ordinary trigger\'s ' +
-           '(the model: each conduit once, +0.5 in its bracket - 1.5 of an ordinary hit where nothing else ' +
-           'adds to it), and look for Conduit Residues\' Spark and ' +
+           'event as any other: Conduit Residues\' Spark, a cooldown handed back on that hook. MEASURED on ' +
+           'Emsay\'s two Crabgantua fights of 2026-12-06 (build 27147161, two Projectile conduits slotted): 265 ' +
+           'volleys (the Accum status\'s status_off rows on the hero), and every Conduit Shard number at the ' +
+           'volley\'s size - 115-150 ordinary against the 74-97 of a trigger, about 1.5 of it - landed 0.4 to ' +
+           '1.2 s after one (the shard\'s flight) and none elsewhere: 460 of them, 1.74 a volley, 316 on the ' +
+           'boss and the rest on its adds: the model\'s shape, each slotted conduit once at about 1.5 of a ' +
+           'trigger. TO SETTLE what is ' +
+           'left: one minute on the dummy with the same build, to read the volley with no add to take a ' +
+           'shard (the model: each conduit once, +0.5 in its bracket - 1.5 of an ordinary hit where nothing ' +
+           'else adds to it), and look for Conduit Residues\' Spark and ' +
            'a cooldown row at the same instant.' },
     { severity: 'unmodelled', what: 'most of what a rune or a talent does, pending the script kernel',
       why: 'Most talent nodes and most runes declare nothing this model reads, but they DO ship hscript ' +
@@ -8961,6 +9126,12 @@ export function buildCombat(cdb, ctx, assume = {}) {
 
   return {
     profile, foe, foes: Object.keys(NAMED), namedTargets: NAMED, targetsByUnit, armourIntent, armourSplits,
+    // The rank a capture shows a script-played step's scaling paid at, or null
+    // (`STEP_SCALING_RANK`).
+    stepScalingRank: (skillId, stepId) => STEP_SCALING_RANK[`${skillId}\t${stepId}`] ?? null,
+    // The character's own weapon-skill ranks, per skill (see `rankOf`).
+    setRankPins, rankOf, rankPinKey: () => pinKey,
+    rankPinned: () => (pinOf ? new Map(pinOf) : new Map()),
     // A profile's effects as they land on a target: a drifting area's events
     // cut to those in reach of it (`reachedEffects`).
     reached: (effects, target) => reachedEffects(effects, target),
@@ -8983,6 +9154,7 @@ export function buildCombat(cdb, ctx, assume = {}) {
     targetModes: Object.keys(MODES), heroicBosses, heroicNamed, heroicAhead, heroicUnjudged,
     // The riders of one row with script flags answered - see `runeDamage`.
     riderDamage: (skillId, rank, runes = null, flags = null) => {
+      rank = rankOf(skillId, rank);
       const s = skills.get(skillId);
       return s ? runeDamage(s, rank, runes, profile(skillId, rank, runes)?.vars ?? s.vars ?? {}, flags) : [];
     },

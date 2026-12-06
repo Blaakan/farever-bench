@@ -430,11 +430,14 @@ combo, an arsenal skill not picked) are carried and not used, with one note:
 the example lists all eight of its two daggers' rankable skills, and two of
 them are such.
 
-The bench prices one rank for every skill. Only the skills the build holds
-count: the main hand's and the offhand's, and the arsenal's picks. When they
-agree, that is the rank. When they differ, the rank is the main hand's (if its
-skills agree among themselves, else the highest) and a warning names every
-skill priced above its real rank.
+Only the skills the build holds count: the main hand's and the offhand's,
+and the arsenal's picks. When they agree, that is the rank of every skill.
+When they differ, each is priced at its own, as the game does: it keeps a rank
+per skill, and what a skill lays or recasts (its statuses, its sub-skills)
+takes that skill's rank. A note says so. The one rank the import also writes
+is the main hand's (if its skills agree among themselves, else the highest),
+the rank of anything the map does not name. On the command line the same is
+`--weapon-rank <item or skill>=<rank>`.
 
 ### `buffs`
 
@@ -673,7 +676,6 @@ dropped with the reason. What it drops, it drops by the game's own rules:
   plans one from level 50; the cap is 25);
 - the main-hand weapon's arsenal pick list (dormant), picks for unworn
   weapons, and the main hand's own picks from level 2 (it holds every skill);
-- per-skill weapon ranks as such: the bench prices one rank;
 - the companion pet;
 - per-infusion piece counts (`Hero.infusionStacks`) - the bench counts them
   from the gear;

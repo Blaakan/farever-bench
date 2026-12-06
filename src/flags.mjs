@@ -45,7 +45,7 @@ export const FLAGS = {
   exclude: one, 'include-all': one, infusions: one, 'infusion-stat': one,
   // `bench shops`: the server the offers are judged for
   branch: one,
-  'class-skills': one, rank: one,
+  'class-skills': one, rank: one, 'weapon-rank': many,
   // the question
   goal: one, weight: many, mix: one, slot: one, all: one,
   // the fight

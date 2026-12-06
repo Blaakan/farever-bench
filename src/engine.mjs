@@ -239,6 +239,21 @@ export function createEngine({ game, assume = {}, fight = {}, quiet = false, cla
     return v;
   };
   checkTargetHealth(opts.targetHealth);
+  // The character's own weapon-skill ranks, skill id -> rank (damage.mjs
+  // `rankOf`): every row such a skill owns is priced at its rank, whatever
+  // rank an evaluation asks for the rest. Null, the default, pins nothing.
+  // Held on `opts` so that a search's workers, which copy the opts of the
+  // engine they price for (evalpool-worker.mjs), pin the same rows; set
+  // through here so the pins and the rows they reach are worked out once.
+  let weaponRanks = null;
+  Object.defineProperty(opts, 'weaponRanks', {
+    enumerable: true,
+    get: () => weaponRanks,
+    set: (v) => {
+      weaponRanks = v && Object.keys(v).length ? { ...v } : null;
+      combat.setRankPins(weaponRanks);
+    },
+  });
 
   const baseCache = new Map();
   const baseStatsFor = (unit, level) => {
@@ -272,7 +287,7 @@ export function createEngine({ game, assume = {}, fight = {}, quiet = false, cla
       const it = cat.itemById.get(g.item);
       return it?.skills?.length ? it.id : '';
     };
-    const key = loadout.class + '@' + loadout.level + '|' + rank
+    const key = loadout.class + '@' + loadout.level + '|' + rank + '|' + combat.rankPinKey()
       + '|' + (loadout.gear.Slot_Weapon1?.item ?? '-')
       + '|' + (loadout.gear.Slot_Weapon2?.item ?? '-')
       + '|' + Object.entries(loadout.skills ?? {}).sort().map(([k, v]) => k + ':' + v.join('+')).join(';')

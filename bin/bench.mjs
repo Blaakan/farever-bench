@@ -1010,6 +1010,7 @@ function readImport(args) {
   };
   envelope.level = r.level;
   if (r.rank != null) envelope.rank = r.rank;
+  if (r.weaponRanks) envelope.weaponRanks = r.weaponRanks;
 
   // What was read, kept, dropped and left open - before the command's own
   // output, like a questlog link's warnings. On stderr when stdout is the
@@ -1372,6 +1373,29 @@ function verifyPair(args) {
   if (typeof args.flags.json === 'string') console.log(f.dim(`\nwrote ${args.flags.json}`));
 }
 
+// `--weapon-rank` values -> { skill id: rank }. An item id stands for every
+// skill on it the game ranks - Progress.getSkillRank@48070 reads a rank for
+// the AttackCombo, WeaponSkill and WeaponPassive types only - and a skill id
+// of one of those types for itself; a later entry wins.
+function weaponRanksOf(engine, values) {
+  const max = engine.ctx.consts.weaponSkillMaxRank;
+  const RANKED = new Set(['AttackCombo', 'WeaponSkill', 'WeaponPassive']);
+  const out = {};
+  for (const spec of values.flatMap((v) => String(v).split(',')).map((x) => x.trim()).filter(Boolean)) {
+    const m = /^([\w-]+)=(\d+)$/.exec(spec);
+    if (!m) die(`--weapon-rank "${spec}": write <item or skill>=<rank>, e.g. Crescent_Dance=1`);
+    const r = Number(m[2]);
+    if (!(r >= 1 && r <= max)) die(`--weapon-rank "${spec}": a weapon-skill rank is a whole number from 1 to ${max}`);
+    const item = engine.cat.itemById.get(m[1]);
+    const ids = item ? (item.skills ?? []).filter((id) => RANKED.has(engine.plan.typeOf(id)))
+      : RANKED.has(engine.plan.typeOf(m[1])) ? [m[1]] : null;
+    if (!ids) die(`--weapon-rank "${spec}": ${m[1]} is neither an item nor a skill the game ranks (a combo, a weapon skill or a weapon passive)`);
+    if (!ids.length) die(`--weapon-rank "${spec}": ${m[1]} carries no skill the game ranks`);
+    for (const id of ids) out[id] = r;
+  }
+  return out;
+}
+
 function commonSetup(args) {
   const saved = readBuildFile(args);
   const env = saved?.envelope ?? {};
@@ -1567,6 +1591,16 @@ function commonSetup(args) {
     die('--target-level needs a positive number');
   }
   const rank = Number(from('rank', 'rank', engine.ctx.consts.weaponSkillMaxRank));
+  // The character's own ranks for the weapons that are not at --rank
+  // (engine.mjs `opts.weaponRanks`, damage.mjs `rankOf`). A saved build's
+  // are its default, as its --rank is; a typed --weapon-rank replaces them.
+  {
+    const typed = args.repeated['weapon-rank'] ?? [];
+    if (typed.includes(true)) die('--weapon-rank needs <item or skill>=<rank>, e.g. --weapon-rank Crescent_Dance=1');
+    const pins = typed.length ? weaponRanksOf(engine, typed)
+      : env.weaponRanks && typeof env.weaponRanks === 'object' ? env.weaponRanks : null;
+    if (pins && Object.keys(pins).length) engine.opts.weaponRanks = pins;
+  }
   const mix = Number(from('mix', 'mix', 0.5));
   const exPattern = args.flags['include-all'] ? null
     : (typeof args.flags.exclude === 'string' ? args.flags.exclude : DEFAULT_EXCLUDE);
@@ -2716,7 +2750,7 @@ const commands = {
       fervorScope: s.engine.opts.assume.fervorScope,
       tickSource: s.engine.opts.assume.tickSource,
       fps: s.engine.opts.assume.fps,
-      stars: s.stars, rank: s.rank, level: s.level, mix: s.mix, rarityRoll: s.rarityRoll,
+      stars: s.stars, rank: s.rank, ...(s.engine.opts.weaponRanks ? { weaponRanks: s.engine.opts.weaponRanks } : {}), level: s.level, mix: s.mix, rarityRoll: s.rarityRoll,
       fight: s.fight.seconds, fights: s.fight.count, giveBackFights: s.fight.giveBackFights, targets: s.fight.targets, targetHealth: s.fight.targetHealth, lookahead: s.fight.lookahead,
       ...(s.profile ? { profile: s.profile, profileValues: s.profileValues } : {}),
       pinned: {
@@ -2777,7 +2811,7 @@ const commands = {
       fervorScope: s.engine.opts.assume.fervorScope,
       tickSource: s.engine.opts.assume.tickSource,
       fps: s.engine.opts.assume.fps,
-      stars: s.stars, rank: s.rank, level: s.level, mix: s.mix, rarityRoll: s.rarityRoll,
+      stars: s.stars, rank: s.rank, ...(s.engine.opts.weaponRanks ? { weaponRanks: s.engine.opts.weaponRanks } : {}), level: s.level, mix: s.mix, rarityRoll: s.rarityRoll,
       fight: s.fight.seconds, fights: s.fight.count, giveBackFights: s.fight.giveBackFights, targets: s.fight.targets, targetHealth: s.fight.targetHealth, lookahead: s.fight.lookahead,
       baseScore,
       rows: rows.map(({ item, evaluation, ...rest }) => ({
@@ -2968,7 +3002,7 @@ const commands = {
         fervorScope: s.engine.opts.assume.fervorScope,
         tickSource: s.engine.opts.assume.tickSource,
         fps: s.engine.opts.assume.fps,
-        stars: s.stars, rank: s.rank, level: s.level, mix: s.mix,
+        stars: s.stars, rank: s.rank, ...(s.engine.opts.weaponRanks ? { weaponRanks: s.engine.opts.weaponRanks } : {}), level: s.level, mix: s.mix,
         rarityRoll: s.rarityRoll,
         fight: s.fight.seconds, fights: s.fight.count, giveBackFights: s.fight.giveBackFights, targets: s.fight.targets,
         targetHealth: s.fight.targetHealth,
@@ -3649,7 +3683,7 @@ const commands = {
       fervorScope: s.engine.opts.assume.fervorScope,
       tickSource: s.engine.opts.assume.tickSource,
       fps: s.engine.opts.assume.fps,
-      stars: s.stars, rank: s.rank, level: s.level, mix: s.mix,
+      stars: s.stars, rank: s.rank, ...(s.engine.opts.weaponRanks ? { weaponRanks: s.engine.opts.weaponRanks } : {}), level: s.level, mix: s.mix,
       rarityRoll: s.rarityRoll,
       fight: s.fight.seconds, fights: s.fight.count, giveBackFights: s.fight.giveBackFights, targets: s.fight.targets,
       targetHealth: s.fight.targetHealth,
@@ -4298,7 +4332,7 @@ const commands = {
         fervorScope: s.engine.opts.assume.fervorScope,
         tickSource: s.engine.opts.assume.tickSource,
         fps: s.engine.opts.assume.fps,
-        stars: s.stars, rank: s.rank, level: s.level, mix: s.mix, rarityRoll: s.rarityRoll,
+        stars: s.stars, rank: s.rank, ...(s.engine.opts.weaponRanks ? { weaponRanks: s.engine.opts.weaponRanks } : {}), level: s.level, mix: s.mix, rarityRoll: s.rarityRoll,
         fight: s.fight.seconds, fights: s.fight.count, giveBackFights: s.fight.giveBackFights, targets: s.fight.targets,
         targetHealth: s.fight.targetHealth,
         lookahead: s.fight.lookahead,
@@ -7662,7 +7696,7 @@ const commands = {
       // ...and a summon's casts where its own rows end them (sim.mjs, A
       // REPLAYED GOLEM; capture.mjs `summonCasts`).
       {
-        const golemCasts = (cap.summonCasts ?? []).map((x) => ({ t: (x.ts - since) / 1000, id: x.id }));
+        const golemCasts = (cap.summonCasts ?? []).map((x) => ({ t: (x.ts - since) / 1000, id: x.id, away: x.away === true }));
         if (golemCasts.length) { policy.golemCasts = () => golemCasts; divergence.golem = golemCasts.length; }
       }
       // WHEN THE HERO SWUNG: the chain is swung where the window's own link
@@ -8016,7 +8050,7 @@ const commands = {
         Object.assign(schedule.policy, swingGate(wf.swings, { away: wf.away, awayUnits: wf.awayUnits ?? [] }));
         // (A summon's casts where its own rows end them, on the fight's clock: sim.mjs, A REPLAYED GOLEM.)
         {
-          const golemCasts = (cap.summonCasts ?? []).map((x) => ({ t: (x.ts - wf.from) / 1000, id: x.id })).filter((x) => x.t >= 0 && x.t <= wf.seconds);
+          const golemCasts = (cap.summonCasts ?? []).map((x) => ({ t: (x.ts - wf.from) / 1000, id: x.id, away: x.away === true })).filter((x) => x.t >= 0 && x.t <= wf.seconds);
           if (golemCasts.length) { schedule.policy.golemCasts = () => golemCasts; schedule.tally.golem = golemCasts.length; }
         }
         const feeds = replayFeeds(schedule.seq);
@@ -8639,6 +8673,8 @@ const commands = {
     // (The kinds, then each field of a row it reads - 'snap_wskill rank' -
     // as the rank gap names them: inventory.mjs unreadNamed.)
     const unreadKinds = buildSnap ? Object.entries(unreadNamed(snap)) : [];
+    const weaponRanks = engine.opts.weaponRanks ?? {};
+    const pinnedHeld = rankHeld.filter((id) => weaponRanks[id] != null);
     const rankNote = !rankHeld.length ? null
       : `rank: the ${rankHeld.length} weapon skill${rankHeld.length === 1 ? '' : 's'} this build holds ${rankHeld.length === 1 ? 'is' : 'are'} priced at rank ${rankFacts.value} of ${rankFacts.max}`
         + (rankFacts.from === 'flag' ? ' (--rank)'
@@ -8647,7 +8683,9 @@ const commands = {
               : `, the bench's default - ${rankSource} holds no rank in a field this bench reads`
                 + (unreadKinds.length ? `; it carries what this bench does not read (${unreadKinds.map(([k, n]) => `${k} ${n}`).join(', ')}), and none of it was read as evidence` : '')
                 + ', and a weapon skill this character holds no rank for is rank 1 (Progress.getWeaponSkillRank answers 1 for a skill with no entry, and Progress.getSkillRank raises it to a reputation\'s rank)'
-                + ' and reads high by whatever its rank gates - ranks are kept per skill, so a bought copy of a weapon keeps the ranks its skills already hold; --rank <n> prices another');
+                + ' and reads high by whatever its rank gates - ranks are kept per skill, so a bought copy of a weapon keeps the ranks its skills already hold; --rank <n> prices another')
+        + (pinnedHeld.length ? `; of them, ${pinnedHeld.map((id) => `${id} at rank ${weaponRanks[id]}`).join(', ')} by --weapon-rank`
+          + ' (the game keeps a rank per skill, and what a skill lays takes its rank)' : '');
     // EACH WORN PIECE against the snapshot's own rows (verify.mjs pieceCheck):
     // its level, its item level and its bake - only a capture snapshot logs
     // them. And WHETHER THERE WAS A FIGHT: a snapshot whose span holds no
@@ -8904,7 +8942,10 @@ const commands = {
         // it decides nothing here); and, on the default, what the snapshot
         // carries that nothing read (`unread`: its row kinds, then each field
         // of a row it reads, as 'snap_wskill rank'), which may hold one.
-        rank: { ...rankFacts, held: rankHeld, ...(rankFacts.from === 'default' ? { unread: unreadKinds.map(([k]) => k) } : {}) },
+        // `weaponRanks`: the skills --weapon-rank (or the --build file) prices
+        // at their own rank instead, skill id -> rank, where any are.
+        rank: { ...rankFacts, held: rankHeld, ...(rankFacts.from === 'default' ? { unread: unreadKinds.map(([k]) => k) } : {}),
+          ...(Object.keys(weaponRanks).length ? { weaponRanks: { ...weaponRanks } } : {}) },
         // What the snapshot carries that this bench does not read: its row
         // kinds, its gear rows' keys, and (`fields`, only when there is one)
         // every key or column of a row of a known kind, each with how many
@@ -10106,6 +10147,13 @@ Common flags
                           rank 3 is a weapon you have finished. It applies to
                           weapon skills, combos and weapon passives; class
                           skills do not rank, they take a rune instead.
+  --weapon-rank <id>=<n>  one weapon's own rank, where it is not --rank's: an
+                          item id ranks every skill the game ranks on it (its
+                          combo, skills and passive), a skill id that one
+                          skill. Repeat it or list them with commas, e.g.
+                          --weapon-rank Crescent_Dance=1 for an arsenal weapon
+                          you have not levelled. The game keeps a rank per
+                          skill, and what a skill lays takes its rank.
   --class-skills <n>      how many class skills fit on the bar (default 4).
                           Six exist per class, at levels 3/5/10/15/20/30, so a
                           level-25 character has learned five and slots four.
@@ -10492,6 +10540,7 @@ async function applyQuestlog(args) {
   ahead('skills', out.pins.filter((p) => p.isSkills).map((p) => p.arg));
   ahead('talent', out.talentPins.map((t) => t.arg));
   ahead('rune', out.runePins.map((r) => r.arg));
+  ahead('weapon-rank', out.rankPins.map((r) => r.arg));
 
   console.log(f.bold(build.name) + f.dim('  by ' + (build.author ?? '?') + '  -  questlog.gg/'
     + slug + (build.buildCount > 1 ? '  (build ' + (buildIndex + 1) + '/' + build.buildCount + ')' : '')));

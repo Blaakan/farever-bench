@@ -8257,6 +8257,80 @@ if (on) await (async () => { try {
   ok('...not off the main hand\'s Intellect alone', Math.abs(read - main) > 1e-6);
 } catch (e) { crashed(e); } })();
 
+// --- each weapon at its own rank -------------------------------------------------
+// The game keeps a weapon-skill rank per SKILL - Progress.getSkillRank reads
+// Progress.getWeaponSkillRank, the weaponSkills map keyed by the skill's id -
+// so a mastered main hand and an arsenal weapon nobody levelled are each at
+// their own. MEASURED 2026-12-06 (Emsay, six boss fights): Stalagmite Ripper
+// at rank 1 (500 Snowballs volleys, 12 snowballs at most) beside Eye of the
+// Storm at 3 (Dazzling Storm's rank-3 debuff up 600 times). `opts.weaponRanks`
+// (--weapon-rank) pins a skill and every row it owns; the rest keeps the rank
+// an evaluation asks.
+group('each weapon skill is priced at its own rank where the character\'s ranks pin it, and what it lays and recasts at the same one');
+if (on) await (async () => { try {
+  const eng = createEngine({ quiet: true });
+  const C = 'Crescent_Dance', SB = 'Crescent_Dance_Skill2_Buff';
+  const ranked = (eng.cat.itemById.get(C)?.skills ?? []).filter((id) => ['AttackCombo', 'WeaponSkill', 'WeaponPassive'].includes(eng.plan.typeOf(id)));
+  const l = emptyLoadout(eng.cat, 'Mage', 35);
+  l.gear.Slot_Weapon1 = { item: 'Scepter_Storm', rarity: 'Rare', stars: 0, level: 35 };
+  l.gear.Slot_Weapon2 = { item: C, rarity: 'Rare', stars: 0, level: 35 };
+  l.skills = { Slot_Weapon1: ['Scepter_Storm_Skill1', 'Scepter_Storm_Skill2'], Slot_Weapon2: ['Crescent_Dance_Skill1', 'Crescent_Dance_Skill2'] };
+  const read = () => ({
+    volley: eng.plan.catchVolleyOf('Crescent_Dance_Skill2', 3)?.count,
+    snowDance: eng.combat.profile('Crescent_Dance_Skill1', 3)?.cooldown,
+    dazzling: eng.combat.profile('Scepter_Storm_Skill2', 3)?.cooldown,
+  });
+  const line = (ev, id) => (ev.throughput?.lines ?? []).find((x) => x.id === id);
+  const at3 = read();
+  const ev3 = eng.evaluate(l, { rank: 3, fight: 120 });
+  ok('premise: Stalagmite Ripper ranks its combo, two skills and its passive; at rank 3 a Snowballs volley is 20, Snow Dance cools in 16 s and Dazzling Storm in 20 s',
+    ranked.length === 4 && at3.volley === 20 && at3.snowDance === 16 && at3.dazzling === 20, `${ranked} ${JSON.stringify(at3)}`);
+
+  eng.opts.weaponRanks = Object.fromEntries(ranked.map((id) => [id, 1]));
+  const pinned = eng.combat.rankPinned();
+  const owned = ['Crescent_Dance_Skill1_Recast_1', 'Crescent_Dance_Skill1_Recast_2', SB, 'Crescent_Dance_Skill2_Shield'];
+  ok('pinning its ranked skills at 1 pins its recasts, the Snowballs its catch lays and the shield it grants with them',
+    owned.every((id) => pinned.get(id) === 1), owned.map((id) => `${id}=${pinned.get(id)}`).join(', '));
+  ok('...and no row of the other weapon', ![...pinned.keys()].some((id) => id.startsWith('Scepter_')),
+    [...pinned.keys()].filter((id) => id.startsWith('Scepter_')).join(', '));
+  const at1 = read();
+  ok('asked at rank 3, the pinned rows answer at rank 1 - a volley of 12, Snow Dance at 20 s - and Dazzling Storm at 3, 20 s',
+    at1.volley === 12 && at1.snowDance === 20 && at1.dazzling === 20, JSON.stringify(at1));
+  const ev1 = eng.evaluate(l, { rank: 3, fight: 120 });
+  const sb3 = line(ev3, `${SB}#Projectiles`), sb1 = line(ev1, `${SB}#Projectiles`);
+  ok('the evaluation prices it: the Snowballs line throws 12 a volley where it threw 20', /threw 20 projectiles/.test(sb3?.why ?? '')
+    && /threw 12 projectiles/.test(sb1?.why ?? '') && sb1.total.damage < sb3.total.damage, `${sb3?.why?.slice(0, 160)} | ${sb1?.why?.slice(0, 160)}`);
+  ok('...and Snow Dance, cooling at its rank-1 20 s without the rank-3 cut, is cast less',
+    line(ev1, 'Crescent_Dance_Skill1')?.casts < line(ev3, 'Crescent_Dance_Skill1')?.casts,
+    `${line(ev3, 'Crescent_Dance_Skill1')?.casts} -> ${line(ev1, 'Crescent_Dance_Skill1')?.casts}`);
+  eng.opts.weaponRanks = null;
+  const ev0 = eng.evaluate(l, { rank: 3, fight: 120 });
+  ok('unpinned, the same engine prices rank 3 again, to the unit', read().volley === 20
+    && Math.abs(line(ev0, `${SB}#Projectiles`).total.damage - sb3.total.damage) < 1e-9);
+
+  // A row two typed rows reach takes a pin only when both hold the same one:
+  // Storm Mark is laid by Power-driven Current and spent by Lightning Strike.
+  const eng2 = createEngine({ quiet: true });
+  eng2.opts.weaponRanks = { Scepter_Storm_Skill1: 2 };
+  const p2 = eng2.combat.rankPinned();
+  ok('Storm Mark, which Power-driven Current lays and Lightning Strike spends, is not pinned by Lightning Strike alone',
+    p2.get('Scepter_Storm_Skill1') === 2 && !p2.has('Scepter_Storm_Passive_Mark'), [...p2].map(([k, v]) => `${k}=${v}`).join(', '));
+  eng2.opts.weaponRanks = { Scepter_Storm_Skill1: 2, Scepter_Storm_Passive: 2 };
+  ok('...and is, at 2, when both are', eng2.combat.rankPinned().get('Scepter_Storm_Passive_Mark') === 2);
+
+  // The flag: an item stands for its ranked skills, and a rank past the
+  // most there is, or a name that is neither, is refused.
+  const BENCH = fileURLToPath(new URL('../bin/bench.mjs', import.meta.url));
+  const run = (...a) => spawnSync(process.execPath, [BENCH, 'sheet', '--class', 'Mage', '--level', '35', ...a],
+    { encoding: 'utf8', env: { ...process.env, NO_COLOR: '1', FAREVER_BENCH_UPLOAD_LINK: 'none' }, timeout: 180_000 });
+  const tooHigh = run('--weapon-rank', 'Crescent_Dance=4');
+  ok('--weapon-rank Crescent_Dance=4 is refused: a rank is a whole number from 1 to the most there is',
+    tooHigh.status !== 0 && /whole number from 1 to 3/.test(tooHigh.stderr), tooHigh.stderr.slice(0, 200));
+  const neither = run('--weapon-rank', 'Mage_Blink=1');
+  ok('...and so is a class skill, which the game does not rank', neither.status !== 0 && /neither an item nor a skill the game ranks/.test(neither.stderr),
+    neither.stderr.slice(0, 200));
+} catch (e) { crashed(e); } })();
+
 // --- a shield's item share is the install's ------------------------------------
 // $HSkill.getStepEffectScaling gives the item a skill is handed the weapon
 // ratio (WeaponPowerRatio.MainhandWeaponSkill, 0.4) when its type is one the
@@ -32501,6 +32575,20 @@ if (on) await (async () => { try {
   ok('nothing unreadable reached the pins',
     !out.pins.some((p) => /Not_An_Item|Some_Mount/.test(p.arg)));
 
+  // The arsenal's skills come across each at its own rank (the game keeps a
+  // rank per skill id), and a rank the game cannot hold is named and dropped.
+  const ars = cat.items.find((i) => i.slots.includes('Slot_Weapon2') && usable(i)
+    && (i.skills ?? []).filter((id) => engine.plan.typeOf(id) === 'WeaponSkill').length >= 2);
+  const arsSkills = ars.skills.filter((id) => engine.plan.typeOf(id) === 'WeaponSkill');
+  const ranked = translate({ ...build, equipment: { ...build.equipment, secondaryWeapon: {
+    id: ars.id, level: 25, upgradeLevel: 0, gradeOverride: null, enchant: null, corruptedGift: null,
+    arsenalSkills: [{ id: arsSkills[0], rank: 1 }, { id: arsSkills[1], rank: 9 }],
+  } } }, engine);
+  ok('an arsenal skill\'s rank comes across as its own --weapon-rank, and one past the cap is named and dropped',
+    sheetCanon(ranked.rankPins.map((r) => r.arg)) === sheetCanon([`${arsSkills[0]}=1`])
+    && ranked.warnings.some((w) => w.includes(`${arsSkills[1]} at rank 9 is not a weapon-skill rank the game keeps`))
+    && commandLine(ranked).join(' ').includes(`--weapon-rank ${arsSkills[0]}=1`), JSON.stringify({ p: ranked.rankPins, w: ranked.warnings }));
+
   // The point of the whole exercise: the command it writes is one the real pin
   // parser takes. `sheet` is the cheapest verb that applies every pin.
   const bench = (...a) => spawnSync(process.execPath,
@@ -32508,6 +32596,9 @@ if (on) await (async () => { try {
   const run = bench(...commandLine(out, { verb: 'sheet' }).slice(1));
   ok('the emitted command is one the bench accepts', run.status === 0,
     (run.stderr || run.stdout || '').trim().split('\n').slice(-3).join(' | '));
+  const runRanked = bench(...commandLine(ranked, { verb: 'sheet' }).slice(1));
+  ok('...and so is one with an arsenal and its skills\' own ranks', runRanked.status === 0,
+    (runRanked.stderr || runRanked.stdout || '').trim().split('\n').slice(-3).join(' | '));
   ok('...and it equips what questlog named', run.stdout.includes(weapon.name)
     && run.stdout.includes(neck.name));
 
@@ -47912,6 +48003,69 @@ if (on) await (async () => { try {
   rmSync(dir, { recursive: true, force: true });
 } catch (e) { crashed(e); } })();
 
+// Two readings Emsay's six Storm + Crescent Dance fights of 2026-12-06 showed
+// wrong (capture.mjs hitAttributor): a loop that deals nothing - Dazzling
+// Storm's Debuff Area, every 0.2 s beside its Damage loop's second - wrote a
+// hit row per tick that named other skills' numbers; and a step a hook plays
+// as a hit lands - Power-driven Current's Blast - took that hit's number,
+// which the server sends first.
+group('capture: a loop that deals nothing beside one that deals names no number, and the hit that plays a hook\'s step keeps the number it sends first');
+if (on) await (async () => { try {
+  const { streamCapture } = await import('../src/capture.mjs');
+  const eng = createEngine({ quiet: true });
+  const affinities = eng.combat.hitAffinities();
+  const DS = 'Scepter_Storm_Skill2', PDC = 'Scepter_Storm_Passive', SD3 = 'Crescent_Dance_Skill1_Recast_2',
+    EA = 'Katana_Hasaki_EnergyAccumulation';
+  const loops = affinities.idle.get(DS);
+  ok('premise: Dazzling Storm loops a step that deals nothing beside one that deals, each at its own period',
+    loops?.idle?.length > 0 && loops?.dealing?.length > 0 && loops.idle.every((q) => !loops.dealing.includes(q)), JSON.stringify(loops));
+  ok('...while Energy Accumulation, whose script plays its Proc on every tick of its quiet loop, is no such row',
+    !affinities.idle.has(EA) && /function\s+onStepTick[\s\S]*playStep/.test(String(eng.cdb.byId('skill').get(EA)?.script ?? '')));
+  ok('premise: Power-driven Current\'s Blast is played at once, and only from a hook the game runs as the hero inflicts a hit',
+    affinities.atOnce.get(`${PDC}\tBlast`) === 'play' && affinities.afterHit.has(`${PDC}\tBlast`));
+  const Q = loops.idle[0], D = loops.dealing[0];
+  const dir = mkdtempSync(join(tmpdir(), 'bench-quiet-loop-'));
+  const path = join(dir, 'v14.csv');
+  const mag = (ts, target, amount) => `${ts},inflict,Emsay,${target},,${amount},0,,,affinity=Magic;attack=0`;
+  const hit = (ts, target, skill, n) => `${ts},hit,Emsay,${target},${skill},,,,,n=${n}`;
+  // The storm's two loops start together on Dummy#1; its Damage loop's rows
+  // lead its numbers by 15 ms, and a stray number lands 15 ms after the quiet
+  // loop's first own tick.
+  const T0 = 1000, storm = [hit(T0, 'Dummy#1', DS, 1), hit(T0, 'Dummy#1', DS, 1), mag(T0 + 15, 'Dummy#1', 90)];
+  let n = 1;
+  for (let t = T0 + Q; t < T0 + D; t += Q) storm.push(hit(t, 'Dummy#1', DS, ++n));
+  storm.push(mag(T0 + Q + 15, 'Dummy#1', 47));
+  storm.push(hit(T0 + D, 'Dummy#1', DS, 2), hit(T0 + D, 'Dummy#1', DS, ++n), mag(T0 + D + 15, 'Dummy#1', 92));
+  writeFileSync(path, [
+    'ts_ms,event,source,target,skill_id,amount,crit,stacks,max_stacks,extra',
+    ...storm.sort((a, b) => Number(a.split(',')[0]) - Number(b.split(',')[0])),
+    // Snow Dance 3's hit row, the Blast's step row 8 ms on with the dance's
+    // number at that instant, the Blast's hit row 2 ms after its step (all
+    // 4 453 of the six fights' come 1-3 ms after), and the Blast's own
+    // number 32 ms after.
+    hit(5000, 'Dummy#2', SD3, 1),
+    `5008,step,Emsay,Dummy#2,${PDC},,,,,k=Blast;i=;g=`,
+    mag(5008, 'Dummy#2', 700),
+    hit(5010, 'Dummy#2', PDC, 1),
+    mag(5040, 'Dummy#2', 300),
+    '',
+  ].join('\n'));
+  const read = async (aff) => {
+    const got = [];
+    await streamCapture(path, (r) => { if (r.event === 'inflict') got.push(`${r.amount}:${r.skill || '-'}:${r.by ?? '-'}`); }, { affinities: aff });
+    return got;
+  };
+  const before = await read({ ...affinities, idle: null, afterHit: new Set() });
+  ok('control: without the two rules, the quiet loop\'s row names the stray number, and the Blast\'s step the dance\'s',
+    before.includes(`47:${DS}:hit`) && before.includes(`700:${PDC}:step`), before.join(' '));
+  const got = await read(affinities);
+  ok('the storm\'s Damage loop names its own two numbers', got.includes(`90:${DS}:hit`) && got.includes(`92:${DS}:hit`), got.join(' '));
+  ok('...and no row of its quiet loop names the stray number', got.some((x) => x.startsWith('47:')) && !got.some((x) => x.startsWith(`47:${DS}`)), got.join(' '));
+  ok('the dance\'s number, sent first, keeps the dance\'s hit row, and the Blast\'s own rows name the number after it',
+    got.includes(`700:${SD3}:hit`) && got.some((x) => x.startsWith(`300:${PDC}:`)), got.join(' '));
+  rmSync(dir, { recursive: true, force: true });
+} catch (e) { crashed(e); } })();
+
 // A number is an attack or it is not, and so is what a row deals; two
 // numbers at one instant are the cast's first; and a number its step row
 // names takes the step's own hit row with it. Each case is one of Emsai's
@@ -48928,7 +49082,28 @@ if (on) await (async () => { try {
   const ps = (cap.fought?.[0]?.presses ?? []).map((p) => `${p.ts}:${p.endTs ?? '-'}`).join(',');
   ok('each press carries the end row after it, a press a later one interrupted none, and a row before any press is no one\'s',
     ps === '1000:2200,3000:-,4000:5500', ps);
-  ok('...and the summon\'s casts are its unit\'s end rows', JSON.stringify(cap.summonCasts) === '[{"ts":5000,"id":"Mage_SparkGolem_Bolt"}]', JSON.stringify(cap.summonCasts));
+  ok('...and the summon\'s casts are its unit\'s end rows', JSON.stringify(cap.summonCasts) === '[{"ts":5000,"id":"Mage_SparkGolem_Bolt","away":false}]', JSON.stringify(cap.summonCasts));
+  // ...each away where the number the reader tied to its end fell on another
+  // unit, or none did - where the reader ties ends at all (`marks.lands`):
+  // a bolt on the target, one on an add, one that dealt nothing.
+  {
+    const p2 = join(dir, 'golem.csv');
+    const vuln = (ts, on) => `${ts},status_on,Mage_SparkGolem#-1,${on},S_Vuln,,,,,`;
+    const num = (ts, on) => `${ts},inflict,Tester,${on},,50,0,,,affinity=Magic`;
+    const end = (ts) => `${ts},skill_end,,Mage_SparkGolem#-1,Mage_SparkGolem_Bolt,,,,,`;
+    writeFileSync(p2, [
+      'ts_ms,event,source,target,skill_id,amount,crit,stacks,max_stacks,extra',
+      end(5000), vuln(5200, 'Dummy#1'), num(5200, 'Dummy#1'),
+      end(7000), vuln(7300, 'Add#2'), num(7300, 'Add#2'),
+      end(9000), hit(11000), '',
+    ].join('\n'));
+    const marks = { unit: 'Mage_SparkGolem', skill: [{ status: 'S_Vuln', skill: 'Mage_SparkGolem_Bolt' }], summon: [], dots: [], spent: [], attack: 'Mage_SparkGolem_Bolt', rest: null, lands: [{ skill: 'Mage_SparkGolem_Bolt', after: 0.5 }] };
+    const tied = await aggregate(p2, { source: 'Tester', target: 'Dummy', groupBy: 'skill', marks });
+    ok('...a cast whose number fell on the target is not away, one whose number fell on an add or nowhere is',
+      JSON.stringify(tied.summonCasts.map((c) => c.away)) === '[false,true,true]', JSON.stringify(tied.summonCasts));
+    const untied = await aggregate(p2, { source: 'Tester', target: 'Dummy', groupBy: 'skill', marks: { ...marks, lands: [] } });
+    ok('...and where the reader ties no end, none is', untied.summonCasts.every((c) => c.away === false), JSON.stringify(untied.summonCasts));
+  }
   const wf = windowFight(instanceFights(cap.fought).fights);
   const ends = (wf?.presses ?? []).map((p) => (p.endAt == null ? '-' : p.endAt.toFixed(3))).join(',');
   ok('...carried onto a window\'s fight on its clock', ends === `${((2200 - wf.from) / 1000).toFixed(3)},-,${((5500 - wf.from) / 1000).toFixed(3)}`, `${ends} from ${wf?.from}`);
@@ -48960,6 +49135,11 @@ if (on) await (async () => { try {
   ok('a replayed golem casts its three bolts and its beam where its rows end them, and nothing else',
     rec.bolt === 3 && Math.abs(rec.ray - perBeam) < 1e-9 && free.bolt > 3, JSON.stringify({ rec, free: { bolt: free.bolt, ray: free.ray } }));
   ok('...and its line says so', /cast where the window's own rows end one of its casts/.test(rec.why) && !/back to back/.test(rec.why), rec.why.slice(0, 300));
+  // ...and a cast that dealt the target nothing (`away`) is played for its
+  // use alone.
+  const away = golemFight([{ t: 2, id: BOLT }, { t: 3.6, id: BOLT, away: true }, { t: 7, id: BEAM, away: true }, { t: 9, id: BOLT }]);
+  ok('a replayed golem cast at another unit, or at nothing, deals nothing here: two bolts of three, no beam, and its line says so',
+    away.bolt === 2 && away.ray === 0 && /\(1 of them at another unit/.test(away.why), JSON.stringify(away));
 } catch (e) { crashed(e); } })();
 
 // Yetiri takes 300% more damage for 20 s after its charge breaks a cube
@@ -60126,6 +60306,72 @@ if (on) await (async () => { try {
   }
 } catch (e) { crashed(e); } })();
 
+// Power-driven Current's Blast is played where a weapon skill's first hit on
+// a target finds a Storm Mark ANOTHER skill laid there, standing (15 s), and
+// every such hit lays the mark again in its own skill's name. Read as one
+// play a weapon skill pressed, the Blast was played on a skill's second cast
+// running and on the first hit there; Emsay's six Storm + Crescent fights of
+// 2026-12-06 show it 97.5% of 4,097 first hits after another skill's mark,
+// 18.1% of 487 after its own, 0.2% of 438 with none.
+group('Power-driven Current plays its Blast where a weapon skill\'s first hit finds a mark another skill laid, and the fight keeps the mark on the foe');
+if (on) await (async () => { try {
+  const PDC = 'Scepter_Storm_Passive';
+  const ruleOf = (script) => {
+    const e2 = createEngine({ quiet: true });
+    if (script != null) e2.cdb.byId('skill').get(PDC).script = script;
+    const { riders } = e2.plan.scriptedRiders(PDC, e2.combat.profile(PDC, 3), { rank: 3, runes: new Set() });
+    return riders.find((r) => r.step.stepId === 'Blast')?.rule ?? null;
+  };
+  const eng = createEngine({ quiet: true });
+  const src = String(eng.cdb.byId('skill').get(PDC)?.script ?? '');
+  const markLife = eng.cdb.byId('skill').get('Scepter_Storm_Passive_Mark')?.duration;
+  const TEST = /existingMark\s*!=\s*null\s*&&\s*existingMark\.getSourceSkill\s*\(\s*\)\s*!=\s*hit\.skill/;
+  const LAY = /\n(\s*)addStatus\s*\(\s*hit\.target\s*,\s*Mark\s*,\s*1\s*,\s*hit\.skill\s*\)\s*;/;
+  const CONSUME = /consumeStatus\s*\(\s*hit\.target\s*,\s*Mark\s*\)\s*;/;
+  ok('premise: the mark is tested against the hit\'s skill, consumed where it is another\'s, and laid in the hit\'s skill\'s name at the hook\'s weapon-skill level',
+    TEST.test(src) && LAY.test(src) && CONSUME.test(src) && markLife === 15, JSON.stringify({ markLife }));
+  const shipped = ruleOf(null);
+  ok('the Blast rides a weapon skill\'s landing behind the mark, kept per foe for the mark\'s life, and says so',
+    shipped?.kind === 'per-weapon-skill-or-combo' && shipped.weaponSkill === true && shipped.combo === false && shipped.distinct === true
+      && shipped.mark?.status === 'Scepter_Storm_Passive_Mark' && shipped.mark?.life === 15
+      && /laid by another weapon skill in the last 15s/.test(shipped.why), JSON.stringify(shipped));
+  // ...read whole or not at all: a mark laid only where the Blast plays, or
+  // laid in no skill's name, or one never asked whose it is, is not the rule.
+  const variants = {
+    'laid only where the Blast plays': src.replace(LAY, '').replace(CONSUME, (m) => `${m}\n\t\t\taddStatus(hit.target, Mark, 1, hit.skill);`),
+    'laid in no skill\'s name': src.replace(LAY, (m, ws) => `\n${ws}addStatus(hit.target, Mark, 1, null);`),
+    'never asked whose it is': src.replace(TEST, 'existingMark != null'),
+  };
+  for (const [how, script] of Object.entries(variants)) {
+    const r = script !== src ? ruleOf(script) : 'unwritten';
+    ok(`...and a mark ${how} is not read as it`, r !== 'unwritten' && !r?.mark, JSON.stringify(r));
+  }
+  // THE FIGHT by hand: A and B, two weapon skills, pressed A A B B A at 0-8 s
+  // and B at 30 s; a rider behind the mark plays at B (4 s, A's mark), at A
+  // (8 s, B's) and nowhere else - A at 0 finds none, a second press finds its
+  // own, and B at 30 s finds A's 22 s old. The skill-before-last memory alone
+  // (Going With the Flow's) plays it at 0, 4, 8 and 30.
+  const P = (id, more = {}) => ({ id, name: id, cooldown: 1, occupancy: 0.5, charges: 1, isCombo: false, isFiller: false, type: 'WeaponSkill', costs: [], ...more });
+  const entry = (prof) => ({ prof, source: 't', applies: { self: [], target: [] } });
+  const fires = (rule) => {
+    const s = replaySchedule([[0, 'A'], [2, 'A'], [4, 'B'], [6, 'B'], [8, 'A'], [30, 'B']].map(([t, id]) => ({ t, id })), { fight: 32 });
+    const r = simulate({
+      rotation: {
+        active: [entry(P('A')), entry(P('B'))], filler: [],
+        triggered: [{ prof: P('Blast', { type: 'Passive' }), source: 't', rule }],
+        passive: [], dots: [], unmodelled: [], runes: [], rank: 3,
+      },
+      cast: () => ({ damage: 10, heal: 0, shield: 0, hits: 1 }), dotOutput: () => ({ damage: 0, heal: 0 }),
+      fight: 32, policy: s.policy, holdChain: true,
+    });
+    return r.lines.find((l) => l.id === 'Blast')?.hits ?? 0;
+  };
+  const base = { kind: 'per-weapon-skill-or-combo', chance: 1, weaponSkill: true, combo: false, distinct: true, why: 'w' };
+  const marked = fires({ ...base, mark: { status: 'M', life: 15 } }), memory = fires(base);
+  ok('a fight plays the Blast where the mark on the foe is another skill\'s and stands - twice in six presses - where the memory of the last skill alone plays it four times',
+    marked === 2 && memory === 4, JSON.stringify({ marked, memory }));
+} catch (e) { crashed(e); } })();
+
 // A memory over the play asked through a local that keeps a helper's answer
 // (`var fresh = isNew(s); if (fresh ...)`), through a second local set from
 // it, through a helper the guard's helper calls, or in the header of a loop
@@ -63508,17 +63754,19 @@ if (on) await (async () => { try {
   ok('a map whose key is not the rune\'s host is read on the real host, with a note', rmap.loadout.runes.Rogue_DeathMark === 'Rogue_DeathMark_M3' && !rmap.loadout.runes.Rogue_SmokeBomb
     && rmap.notes.some((n) => /runes\.Rogue_SmokeBomb holds Rogue_DeathMark_M3, which is a rune of Rogue_DeathMark - read on Rogue_DeathMark/.test(n)));
 
-  // Weapon-skill ranks -> one global rank.
+  // Weapon-skill ranks: one rank where the held skills agree, each its own where they differ.
   const ranks = (map) => read(base(daggers, { weaponSkills: { Slot_Weapon2: ['Daggers_DuplicatePoison_Skill1', 'Daggers_DuplicatePoison_Passive'] }, weaponSkillRanks: map }));
   const main3 = { Daggers_Demondash_Combo: 3, Daggers_Demondash_Skill1: 3, Daggers_Demondash_Skill2: 3, Daggers_Demondash_Passive: 3 };
   const mixed = ranks({ ...main3, Daggers_DuplicatePoison_Skill1: { rank: 2 } });
-  ok('mixed ranks: the main hand\'s rank when its skills agree, and a warning naming every skill priced above its own', mixed.rank === 3
-    && mixed.notes.some((n) => /weapon-skill ranks differ .*the bench prices one rank for every skill: 3, the main hand's\. Priced above their real rank: Daggers_DuplicatePoison_Skill1 \(2\), Daggers_DuplicatePoison_Passive \(1\)/.test(n)), JSON.stringify(mixed.notes));
+  ok('mixed ranks: each held skill at its own - the arsenal\'s two at 2 and 1 - and the main hand\'s rank for the rest', mixed.rank === 3
+    && mixed.weaponRanks?.Daggers_DuplicatePoison_Skill1 === 2 && mixed.weaponRanks?.Daggers_DuplicatePoison_Passive === 1 && mixed.weaponRanks?.Daggers_Demondash_Skill1 === 3
+    && mixed.notes.some((n) => /^weapon-skill ranks differ .*Daggers_DuplicatePoison_Skill1 2.*\), and each is priced at its own$/.test(n)), JSON.stringify({ r: mixed.weaponRanks, n: mixed.notes }));
   const split = ranks({ ...main3, Daggers_Demondash_Skill2: 1, Daggers_DuplicatePoison_Skill1: 3, Daggers_DuplicatePoison_Passive: 3 });
-  ok('...the highest when the main hand disagrees with itself', split.rank === 3 && split.notes.some((n) => /3, the highest\. Priced above their real rank: Daggers_Demondash_Skill2 \(1\)/.test(n)));
+  ok('...the highest for the rest when the main hand disagrees with itself, and the one that differs at its own', split.rank === 3 && split.weaponRanks?.Daggers_Demondash_Skill2 === 1
+    && split.weaponRanks?.Daggers_Demondash_Skill1 === 3, JSON.stringify(split.weaponRanks));
   ok('a held skill missing from the map is rank 1, the game\'s default', ranks({}).rank === 1 && ranks({ Axe_Boomerang_Skill1: 3 }).rank === 1);
   const all2 = ranks({ ...Object.fromEntries(Object.keys(main3).map((k) => [k, 2])), Daggers_DuplicatePoison_Skill1: 2, Daggers_DuplicatePoison_Passive: 2, Axe_Boomerang_Skill1: 3 });
-  ok('all held at one rank: that rank, and ranks of skills not held are carried, not used', all2.rank === 2 && all2.observed.weaponSkillRanks.Axe_Boomerang_Skill1 === 3
+  ok('all held at one rank: that rank, no per-skill ranks, and ranks of skills not held are carried, not used', all2.rank === 2 && all2.weaponRanks === null && all2.observed.weaponSkillRanks.Axe_Boomerang_Skill1 === 3
     && all2.notes.some((n) => /1 weapon-skill rank for skills this build does not hold carried and not used/.test(n)));
   ok('a rank above the cap reads as the cap, with a note', ranks({ ...main3, Daggers_DuplicatePoison_Skill1: 7, Daggers_DuplicatePoison_Passive: 3 }).rank === 3);
 
@@ -63566,9 +63814,12 @@ if (on) await (async () => { try {
   // Mixed ranks the other way: the main hand agrees below the rest.
   const below = ranks({ Daggers_Demondash_Combo: 2, Daggers_Demondash_Skill1: 2, Daggers_Demondash_Skill2: 2, Daggers_Demondash_Passive: 2, Daggers_DuplicatePoison_Skill1: 3, Daggers_DuplicatePoison_Passive: 3 });
   const belowNote = below.notes.find((n) => /weapon-skill ranks differ/.test(n)) ?? '';
-  ok('mixed ranks with nothing priced above its real rank: no empty clause, and the skills priced below theirs named', below.rank === 2
-    && /the bench prices one rank for every skill: 2, the main hand's\. Priced below their real rank: Daggers_DuplicatePoison_Skill1 \(3\), Daggers_DuplicatePoison_Passive \(3\)$/.test(belowNote)
-    && !/Priced above/.test(belowNote), belowNote);
+  ok('mixed ranks with the arsenal above the main hand: the arsenal\'s skills at their 3, the main hand\'s 2 for the rest', below.rank === 2
+    && below.weaponRanks?.Daggers_DuplicatePoison_Skill1 === 3 && below.weaponRanks?.Daggers_DuplicatePoison_Passive === 3 && below.weaponRanks?.Daggers_Demondash_Skill1 === 2
+    && /, and each is priced at its own$/.test(belowNote), belowNote);
+  ok('...and the report\'s rank line names the skills at another rank than the rest',
+    sheetLib.reportLines(below).includes('Weapon-skill rank: 2; Daggers_DuplicatePoison_Skill1 at 3, Daggers_DuplicatePoison_Passive at 3.'),
+    JSON.stringify(sheetLib.reportLines(below).filter((l) => /rank/i.test(l))));
 
   // THE GUARANTEE, on every fixture above.
   const broken = fixtures.map((r, i) => ({ i, ...sheetAccepted(engine, r) })).filter((x) => !x.same || x.illegal);

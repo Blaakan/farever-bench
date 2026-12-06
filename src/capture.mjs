@@ -709,6 +709,29 @@ function replayCombatLog(path, onRow) {
 // projectile's rows for that source, so a capture without them reads as it
 // did: the conduit's spare row and the Snowballs' named Frozen Orb's, Snow
 // Dance's and the base attacks' numbers.
+// A LOOP THAT DEALS NOTHING, where `affinities` carries `idle` (damage.mjs
+// `hitAffinities`: a row that deals damage and loops a step that deals
+// nothing, with the periods of both kinds of loop). The client writes a hit
+// row for each tick of each looping step, and a hit row's `n` counts that
+// step's hits so far over all its targets: n climbs by one per target hit
+// at each tick. So a hit row whose n follows a row of its skill and source
+// (any target) by at most IDLE_N_SPAN, one idle period before it
+// (IDLE_JITTER_MS), and no row one dealing period before it, is a tick of
+// the loop that deals nothing, and names no number; and of two rows of the
+// skill on one target with the same n at one instant (the loops start
+// together), the second is. MEASURED 2026-12-06 (Emsay, six boss fights on
+// build 27147161, Dazzling Storm at rank 3, whose Debuff Area loops every
+// 0.2 s beside its Damage loop's 1 s): of 37 908 hit rows of the storm,
+// 26 688 followed their n - 1 by 0.2 s and 18 108 of those had no number
+// within 60 ms; 5 287 followed it by 1 s and all but 66 had one, 10-30 ms
+// after, of the storm's own size (89-96, 151 critical). Left free, the
+// 0.2 s rows - two storms up at once is a row every 0.1 s - named Spark
+// Burn's ticks (47) and the golem's and the conduit's numbers: the storm
+// read 1.7 times its hits at 124 a hit, and Lightning Strike, Snow Dance 2
+// and 3 and Power-driven Current took the 47s in their place and read 13-26%
+// under the model a hit.
+const IDLE_JITTER_MS = 50;
+const IDLE_N_SPAN = 8;
 const TRAIL_MS = 20;
 const SAME_INSTANT_MS = 3;
 const HIT_LEAD_MS = 100;
@@ -835,11 +858,44 @@ export function hitAttributor(onRow, { marks = null, affinities = null, bounces 
   // (Rows are held long enough for a beam's first tick to meet its end.)
   const horizon = Math.max(ATTRIBUTION_HORIZON_MS,
     ...[...landsOf.values()].map((l) => (l.ticks ? -Math.min(...l.ticks) * 1000 + DOT_JITTER_MS + 50 : 0)));
+  // A loop that deals nothing (above): its hit rows are spent as they come.
+  const idleOf = affinities?.idle ?? null;
+  const idleSeen = new Map();   // "<source>\t<skill>" -> its last hit rows ({ ts, n, target })
+  function idleTick(r) {
+    const loops = idleOf.get(r.skill);
+    const n = Number(parseExtra(r.extra).n);
+    const seen = listOf(idleSeen, `${r.source}\t${r.skill}`);
+    const keep = Math.max(...loops.idle, ...loops.dealing) + IDLE_JITTER_MS;
+    while (seen.length && r.ts - seen[0].ts > keep) seen.shift();
+    let idle = false;
+    if (Number.isInteger(n) && n >= 1) {
+      // The row's own loop is the one whose row of the nearest n below it
+      // came a period before it; a dealing period wins a tie. (A loop that
+      // deals nothing at 0.2 s has its row of n - 5 one second back, so
+      // whether ANY row sits a dealing period back says nothing.)
+      let best = null;
+      for (const q of seen) {
+        if (!(q.n < n && n - q.n <= IDLE_N_SPAN)) continue;
+        const dt = r.ts - q.ts;
+        const dealing = loops.dealing.some((p) => Math.abs(dt - p) <= IDLE_JITTER_MS);
+        const quiet = !dealing && loops.idle.some((p) => Math.abs(dt - p) <= IDLE_JITTER_MS);
+        if (!dealing && !quiet) continue;
+        if (!best || q.n > best.n || (q.n === best.n && dealing)) best = { n: q.n, quiet };
+      }
+      idle = seen.some((q) => q.target === r.target && q.n === n && r.ts - q.ts <= SAME_INSTANT_MS) || best?.quiet === true;
+    }
+    seen.push({ ts: r.ts, n, target: r.target });
+    return idle;
+  }
   const summonEnds = [];
-  function summonEnd(r, root) {
+  // (`only`: a number already named after one of the summon's skills by a
+  // status its hit lays - the Spark Bolt's by Conductive Vulnerability -
+  // claims that skill's nearest end, so the end knows where it landed.)
+  function summonEnd(r, root, only = null) {
     if (!landsOf.size || !owner || r.source !== owner) return null;
     let best = null;
     for (const e of summonEnds) {
+      if (only && e.skill !== only) continue;
       const l = landsOf.get(e.skill);
       if (root && affinities?.of?.has(e.skill) && !affinities.of.get(e.skill).has(root)) continue;
       if (l.ticks) {
@@ -858,6 +914,9 @@ export function hitAttributor(onRow, { marks = null, affinities = null, bounces 
     }
     if (!best) return null;
     if (best.k != null) best.e.used.add(best.k); else best.e.left--;
+    // (...and the end's own row keeps where its numbers landed: `aggregate`'s
+    // summonCasts, a cast whose number fell on another unit.)
+    if (best.e.row && r.target) (best.e.row.landedOn ??= new Set()).add(r.target);
     return best.e.skill;
   }
   const summonsOwn = (q) => q.event === 'inflict' && q.skill === '' && q.lead
@@ -876,6 +935,7 @@ export function hitAttributor(onRow, { marks = null, affinities = null, bounces 
       clocks.set(key, due + d.tick * 1000);
       return ['tick', d.status];
     }
+    if (marks.rest && landsOf.has(marks.rest)) summonEnd(r, null, marks.rest);
     return ['summon', marks.rest ?? null];
   }
   // A row is spent once it named a number - unless one step of its skill
@@ -945,9 +1005,13 @@ export function hitAttributor(onRow, { marks = null, affinities = null, bounces 
       || (isAttack ? affinities.attacks.has(skill) : !affinities.attackOnly.has(skill));
     // (Whether this number opens a group of its type at its instant: see
     // "two numbers at one instant" below.)
+    // (...and whether a number of the source on this target came at this
+    // instant before it: see "an inflict hook's step" below.)
+    let firstHere = true;
     const opens = (() => {
       const k = `${r.source}	${r.target}`;
       const prev = lastNumber.get(k);
+      firstHere = prev == null || r.ts - prev > SAME_INSTANT_MS;
       lastNumber.set(k, r.ts);
       if (prev != null && r.ts - prev <= SAME_INSTANT_MS) return false;
       return buf.some((q) => q.event === 'inflict' && q.skill === '' && q.source === r.source && q.target === r.target
@@ -958,7 +1022,7 @@ export function hitAttributor(onRow, { marks = null, affinities = null, bounces 
     const deals = (skill) => fits(skill) && !affinities?.none?.has(skill);
     if (r.lead?.length) {
       const sk = r.lead.map((s) => skillMark.get(s)).find((x) => x && fits(x));
-      if (sk) return ['mark', sk];
+      if (sk) { if (landsOf.has(sk)) summonEnd(r, root, sk); return ['mark', sk]; }
       if (r.lead.some((s) => summonMark.has(s))) return summonHit(r);
       // A status laid as a summon's hit spends a mark (`marks.spent`) proves
       // the number after it the summon's: its tick on its clock, else the
@@ -983,6 +1047,33 @@ export function hitAttributor(onRow, { marks = null, affinities = null, bounces 
       const stepDeals = (q) => !root || !!affinities.steps?.get(stepKey(q))?.has(root);
       const q = pool.find((x) => x.event === 'step' && sameInstant(x, r, root) && atOnce.has(stepKey(x)) && stepDeals(x) && deals(x.skill)
         && !(atOnce.get(stepKey(x)) === 'chain' && chainLink(x, pool)));
+      // AN INFLICT HOOK'S STEP AND THE HIT THAT PLAYED IT. A step a hook
+      // plays as the hero inflicts a hit (`affinities.afterHit`: Power-driven
+      // Current's Blast, from onInflictHitNewTarget) is played by that hit's
+      // own number on the server, and the server sends the hit's number
+      // first: so the first number of the source on that target at the
+      // step's instant is the hit's, and it takes the hit row that led it -
+      // the latest still unused, of another skill, up to HIT_LEAD_MS before
+      // the step - and the step is left for the number after it. MEASURED
+      // 2026-12-06 (Emsay, six boss fights on build 27147161, Eye of the
+      // Storm beside Stalagmite Ripper): of 4 255 Blast step rows, the 399
+      // after a Snow Dance 3 hit row had one number at their instant, every
+      // one 650 or more (its 3.5 x WeaponPower; the Blast's 1.25 x is near
+      // 300), and the 518 after a Dazzling Storm hit row one under 160 (its
+      // own band); after Lightning Strike's, two at once (1 077). The step
+      // took the first, its row naming the Blast's own number 30-40 ms
+      // later: over the six fights Snow Dance 3 read 126 a hit where it
+      // reads 293 with this, and Power-driven Current 348 where it reads
+      // 243 (ordinary hits on the boss). A hit the hook answers
+      // that is a swing (`attack=1`) or a projectile is named by its own
+      // signal before this, and the step's number is not the first there.
+      if (q && firstHere && affinities.afterHit?.has(stepKey(q))) {
+        const cause = pool.filter((x) => x.event === 'hit' && x.skill !== q.skill && free(x, root)
+          && x.source === q.source && x.target === q.target && x.ts <= q.ts + SAME_INSTANT_MS && q.ts - x.ts <= HIT_LEAD_MS
+          && deals(x.skill) && kindFits(x.skill)
+          && (!projectileOnly?.has(x.skill) || !landing.has(`${x.source}\t${x.skill}`))).pop();
+        if (cause) { spend(cause, root); return ['hit', cause.skill]; }
+      }
       if (q) {
         spend(q, root);
         const own = pool.find((x) => x.event === 'hit' && free(x, root) && x.source === q.source && x.target === q.target
@@ -1130,7 +1221,8 @@ export function hitAttributor(onRow, { marks = null, affinities = null, bounces 
         if (lead.length) r.lead = lead;
       }
       if (r.event === 'proj_hit') landing.add(`${r.source}\t${r.skill}`);
-      if (r.event === 'skill_end' && r.ts != null && marks?.unit && archetype(r.target) === marks.unit && landsOf.has(r.skill)) summonEnds.push({ ts: r.ts, skill: r.skill, left: 1, used: new Set() });
+      if (idleOf?.size && r.event === 'hit' && r.ts != null && idleOf.has(r.skill) && idleTick(r)) { r.used = true; r.idle = true; }
+      if (r.event === 'skill_end' && r.ts != null && marks?.unit && archetype(r.target) === marks.unit && landsOf.has(r.skill)) summonEnds.push({ ts: r.ts, skill: r.skill, left: 1, used: new Set(), row: r });
       buf.push(r);
       while (buf.length > 1 && r.ts != null && buf[0].ts != null && r.ts - buf[0].ts > horizon) handOn(buf.shift());
       while (buf.length > 1 && buf[0].ts == null) handOn(buf.shift());
@@ -1770,7 +1862,7 @@ export async function aggregate(path, {
   const summonCasts = [];
   const receipt = await streamCapture(path, (r) => {
     if (r.event === 'skill_end' && marks?.unit && r.ts != null && r.skill && archetype(r.target) === marks.unit
-      && (since === null || r.ts >= since) && (until === null || r.ts <= until) && inWindows(r.ts)) summonCasts.push({ ts: r.ts, id: r.skill });
+      && (since === null || r.ts >= since) && (until === null || r.ts <= until) && inWindows(r.ts)) summonCasts.push({ ts: r.ts, id: r.skill, row: r });
     if (follow) track(r);
     if (event && r.event !== event) return;
     if (r.source === UNATTRIBUTED) { unattributed++; return; }
@@ -1851,8 +1943,21 @@ export async function aggregate(path, {
     // fought (`unfiled` above), read the same way, in time order.
     unfiled: follow ? unfiled.map(filedAs).sort((a, b) => a.ts - b.ts) : [],
     // ...and the summon's casts by their ends ({ ts, id }, in time order;
-    // empty without `marks.unit`).
-    summonCasts: summonCasts.sort((a, b) => a.ts - b.ts),
+    // empty without `marks.unit`), each `away` where it dealt nothing to the
+    // target read: the numbers the reader tied to its end (`summonEnd`) all
+    // landed on another unit - it was cast at an add - or none did, where
+    // the reader ties ends at all (`marks.lands`, and the source whose
+    // numbers they are). MEASURED on Emsay's two Crabgantua fights of
+    // 2026-12-06 (build 27147161): of 740 Spark Bolt ends, 433 tied to a
+    // number on the boss, 137 to one on an add only, 170 to none - and of
+    // those 170, 141 had no Spark Bolt number on any unit in the 2 s after
+    // them and the rest only the next cast's (a tied end's number lands 40 ms
+    // before to 500 ms after it); see sim.mjs, A REPLAYED GOLEM.
+    summonCasts: summonCasts.sort((a, b) => a.ts - b.ts).map(({ ts, id, row }) => {
+      const landed = row.landedOn ? [...row.landedOn] : [];
+      const tying = !!target && !!source && (marks?.lands?.length ?? 0) > 0;
+      return { ts, id, away: tying && !landed.some((t) => archetype(t) === target) };
+    }),
     // ...and the source's link hits on each instance, in time order
     // ({ instance: [ts] }; empty without `follow.isSwing`).
     swingHits: follow ? Object.fromEntries([...swingHits].map(([k, l]) => [k, l.sort((a, b) => a - b)])) : {},

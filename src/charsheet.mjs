@@ -493,6 +493,9 @@ export function readSheet(engine, input, { cls = null, level = null, name = null
     // when only the class given beside it did (a modkit dump always).
     classFrom: 'file',
     rank: null,
+    // The held weapon skills' own ranks, skill id -> rank, where they
+    // differ; null when `rank` is every one's.
+    weaponRanks: null,
     loadout: null,
     pins: { gear: [], augments: [], skills: [], runes: [], talents: false, infusions: [] },
     dropped: [],
@@ -1643,7 +1646,7 @@ function readRunes(N) {
   if (runeKeyed) R.notes.push(`${runeKeyed} ${plural(runeKeyed, 'rune was', 'runes were')} keyed by the rune's own id - re-keyed by the skill that hosts it`);
 }
 
-// --- weapon-skill ranks -> the one global rank the bench prices with. -----------
+// --- weapon-skill ranks -> one rank, or each held skill's own where they differ. -
 function readRanks(N) {
   const { C, R, s, engine, cdb, consts, drop, unreadBlock, given, loadout, miss } = N;
   const maxRank = consts.weaponSkillMaxRank;
@@ -1685,19 +1688,15 @@ function readRanks(N) {
   } else {
     const main = held.filter((h) => h.slot === 'Slot_Weapon1');
     const mainAgrees = main.length > 0 && new Set(main.map((h) => h.rank)).size === 1;
+    // Each held skill at its own - the game keeps a rank per skill
+    // (Progress.getWeaponSkillRank reads the map by the skill's id), and so
+    // does the bench (engine.mjs `opts.weaponRanks`, damage.mjs `rankOf`):
+    // what a skill lays or recasts takes its rank. The one global rank, the
+    // main hand's where its skills agree, else the highest, is the rank of
+    // anything the map does not name.
     R.rank = mainAgrees ? main[0].rank : Math.max(...held.map((h) => h.rank));
-    // Both directions are a misprice: a skill below the rank is priced too
-    // high, one above it too low. (Only the main hand's rank can leave the
-    // second kind; the highest leaves none.)
-    const over = held.filter((h) => h.rank < R.rank);
-    const under = held.filter((h) => h.rank > R.rank);
-    const named = (xs) => xs.map((h) => `${h.skill} (${h.rank})`).join(', ');
-    R.notes.push([
-      `weapon-skill ranks differ (${held.map((h) => `${h.skill} ${h.rank}`).join(', ')}), and the bench prices `
-        + `one rank for every skill: ${R.rank}, ${mainAgrees ? 'the main hand\'s' : 'the highest'}`,
-      over.length ? `Priced above their real rank: ${named(over)}` : null,
-      under.length ? `Priced below their real rank: ${named(under)}` : null,
-    ].filter(Boolean).join('. '));
+    R.weaponRanks = Object.fromEntries(held.map((h) => [h.skill, h.rank]));
+    R.notes.push(`weapon-skill ranks differ (${held.map((h) => `${h.skill} ${h.rank}`).join(', ')}), and each is priced at its own`);
   }
 }
 
@@ -2445,7 +2444,10 @@ export function reportItems(r) {
     `${held} skill ${plural(held, 'pool')} held as recorded`,
   ].filter(Boolean);
   as('kept').push(`Kept: ${kept.join(', ')}.`);
-  as('rank').push(r.rank != null ? `Weapon-skill rank: ${r.rank}.` : 'Weapon-skill rank: not recorded.');
+  const ownRank = Object.entries(r.weaponRanks ?? {}).filter(([, k]) => k !== r.rank);
+  as('rank').push(r.rank == null ? 'Weapon-skill rank: not recorded.'
+    : ownRank.length ? `Weapon-skill rank: ${r.rank}; ${ownRank.map(([id, k]) => `${id} at ${k}`).join(', ')}.`
+      : `Weapon-skill rank: ${r.rank}.`);
 
   for (const x of r.dropped) as('dropped').push(`Dropped ${x.field}${x.id != null ? ` (${x.id})` : ''}: ${end(x.why)}`);
   for (const gp of r.gaps) as('gap').push(`Gap: ${end(gp)}`);
