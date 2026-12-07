@@ -35890,6 +35890,12 @@ if (on) await (async () => { try {
     const nw = workList(nd, cdb2, { srcDir }).filter((w) => /moveSet/.test(w.id) || w.kind.startsWith('moveSet'));
     ok('...and costs one note, needing nothing', nw.length === 1 && nw[0].needs === 'none' && nw[0].kind === 'sheet-newly-tracked',
       JSON.stringify(nw.slice(0, 3)));
+    // On the same build that note never comes (no drift is diffed), and the
+    // next patch's diff would compare none of the sheet's rows: so the
+    // same build's --accept has it to record, by name.
+    ok('...and on the same build it is a gap --accept records, by name',
+      drift.fingerprintGaps(older, fp).includes('sheets (moveSet)') && !drift.fingerprintGaps(fp, fp).some((g) => g.startsWith('sheets')),
+      JSON.stringify(drift.fingerprintGaps(older, fp)));
   }
 
   // A removed row is cross-referenced against the source: cited is model

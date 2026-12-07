@@ -149,6 +149,12 @@ export const SHEETS = [
   // and the IgnoreNonTarget flag of its base): a base that changes them
   // changes a price.
   'projectile',
+  // A unit's width (damage.mjs hitRadiusOf): the model row its first skin
+  // names gives hitRadius, or radius, which the skin's scale multiplies. A
+  // drifting area lands a hit while its drift is under its reach plus that
+  // width (Frozen Orb on build 27147161), so a model whose radius changes
+  // changes a price.
+  'model',
 ];
 
 const h = (s) => createHash('sha256').update(s).digest('hex').slice(0, 12);
@@ -2941,6 +2947,13 @@ export function fingerprintGaps(stored, current, { report = null, code = null, r
   // Rows hashed by an older recipe (HASH_VERSION): the next diff would have to
   // re-hash them from rows this machine may not keep.
   if ((stored?.hashVersion ?? 1) !== (current?.hashVersion ?? 1)) gaps.push('hashVersion');
+  // A sheet the bench has read since (SHEETS grew): the stored record holds
+  // it whole among the unread sheets, or not at all, so the next patch's diff
+  // would find it tracked for the first time and compare none of its rows -
+  // nor its whole hash, which `others` no longer carries on the install's
+  // side. `model` joined so (the widths Frozen Orb's reach is priced by).
+  const untracked = stored?.sheets ? Object.keys(current?.sheets ?? {}).filter((s) => !(s in stored.sheets)) : [];
+  if (untracked.length) gaps.push(`sheets (${untracked.join(', ')})`);
   // The level files: never recorded, recorded unreadable and read now, or
   // recorded by another recipe than this code writes (sources.mjs
   // PREFAB_RECIPE) - not the same kind of record, so nothing to diff against.

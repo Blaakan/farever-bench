@@ -125,6 +125,14 @@ them together and refuses to run when they disagree.
   own line still reads 14% low over these fights and stays owed an
   in-game check in `model/worklog.json`. A flat cut fitted to the same
   fights instead did no better (also 5.5%).
+- **A patch that changes a model's size now shows in `bench update`.** The
+  widths Frozen Orb is priced by come from the game's model rows, a sheet
+  the patch report did not watch: a patch that resized a model would have
+  gone unnoticed. The report now watches it, row by row, and the suite
+  check that every sheet the bench reads is watched passes again. A sheet
+  the bench starts to read is also something `--accept` records on the
+  same build, where it used to say there was nothing to accept and leave
+  the next patch's report comparing none of that sheet's rows.
 - **Release notes longer than GitHub takes.** GitHub refused 0.7.0's first
   run: its notes ran to 158,931 characters, past the 125,000 a release may
   carry. Notes that long now keep every heading and all the prose, and
