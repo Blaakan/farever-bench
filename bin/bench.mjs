@@ -3651,6 +3651,9 @@ const commands = {
         base: { ...base, gear: undefined, augments: undefined, skills: undefined, runes: undefined, talents: undefined },
         level: s.level, goal: s.goal, weights: s.weights, target: s.targetName, targetLevel: s.targetLevel,
         rank: s.rank, mix: s.mix, stars: s.stars, rarities: s.rarities, rarityRoll: s.rarityRoll, rarityCap: s.rarityCap,
+        // (Each weapon skill's own rank, where one is pinned: written only
+        // then, so a run that pins none keeps the key it had.)
+        ...(o.weaponRanks && Object.keys(o.weaponRanks).length ? { weaponRanks: o.weaponRanks } : {}),
         talentPoints: s.talentPoints, exclude: s.exclude, includeAll: !!args.flags['include-all'],
         rotation: s.policyApl ? { lines: s.policyApl.entries.length, sha: digest(s.policyApl) } : null,
         assume: o.assume,

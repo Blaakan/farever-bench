@@ -248,6 +248,7 @@ export const LAYOUTS_FLAGS = Object.freeze({
   exclude: held('settings.exclude'), 'include-all': held('settings.includeAll'),
   infusions: held('settings.infusions'), 'infusion-stat': held('settings.infusionStat'),
   'class-skills': held('settings.classSkills'), rank: held('settings.rank'), 'talent-points': held('settings.talentPoints'),
+  'weapon-rank': held('settings.weaponRanks'),
   // the question
   goal: held('settings.goal'), weight: held('settings.weights'), mix: held('settings.mix'),
   // the fight
