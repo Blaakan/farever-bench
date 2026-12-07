@@ -7148,11 +7148,12 @@ function runFight(spec) {
         if (f.ev === 'on') {
           for (const ci of fedRecasts.get(f.status) ?? []) {
             const rc = actives[ci].recast;
+            const again = recastOpenedAlready(ci, f.t);
             state[ci].charges = rc.uses ?? 1;
             state[ci].useAt = f.t;
             state[ci].openUntil = f.t + rc.window;
             state[ci].fedOpen = true;
-            if (weaponSkillIds.has(actives[ci].prof.id)) chargeGained(f.t);
+            if (weaponSkillIds.has(actives[ci].prof.id) && !again) chargeGained(f.t);
           }
         }
       }
@@ -7167,7 +7168,12 @@ function runFight(spec) {
         while (k < spans.length && spans[k][1] < now) k++;
         spanAt.set(b.status, k);
         const sp = spans[k];
-        if (sp && sp[0] <= now + 1e-9 && sp[1] > exp && Number.isFinite(sp[1])) { upSelf.set(b, sp[1]); stateDirty = true; }
+        if (sp && sp[0] <= now + 1e-9 && sp[1] > exp && Number.isFinite(sp[1])) {
+          upSelf.set(b, sp[1]); stateDirty = true;
+          // (...and the life the report holds is the one the fight now holds.)
+          const ss = selfSpans.get(b.status);
+          if (ss) ss.until = upUntil(b.status);
+        }
       }
       while (feedOffs.length && feedOffs[0].t <= now) {
         const o = feedOffs.shift();
@@ -7185,7 +7191,13 @@ function runFight(spec) {
         for (const [b, exp] of upSelf) {
           if (b.status !== o.status || !(exp > at + 1e-9)) continue;
           const ext = (chargeExt.get(b.status) ?? []).reduce((n, [x, v]) => (x >= o.up - 1e-9 && x <= at + 1e-9 ? n + v : n), 0);
-          if (at - o.up < lifeOf(b) + ext - 0.25) { upSelf.set(b, at); stateDirty = true; }
+          if (at - o.up < lifeOf(b) + ext - 0.25) {
+            upSelf.set(b, at); stateDirty = true;
+            // (...the report's life ends there too: it had every charge
+            // returned since added to it, and kept them past the cut.)
+            const ss = selfSpans.get(b.status);
+            if (ss) ss.until = upUntil(b.status);
+          }
         }
         for (const [d, x] of live) if (d.status === o.status && !wornByFoe(d) && x.expires > at + 1e-9 && d.duration > 0 && at - o.up < d.duration - 0.25) x.expires = at;
       }
@@ -7204,10 +7216,19 @@ function runFight(spec) {
     // sub-skills, 26 s and 27.5 s without them. (`chargeExt`: when each copy
     // was extended and by how much, for the early end the rows can read.)
     const chargeExt = new Map();
+    // A copy the rows hold to their own end (above: `rowSpans`) already
+    // stands as long as every charge returned inside that span made it, so
+    // a charge returned there is counted (`chargeExt`, for the early end the
+    // rows can read) and does not move the copy past the rows' end. It used
+    // to: on Emsay's 2026-12-07 dummy window the first copy, held to the
+    // rows' 145.2 s, ran on to 172.2 s on the 54 charges inside it, and only
+    // the cut at the rows' end brought it back - a cut that waits on the
+    // charges counted, where a copy that counted fewer ran on past the rows.
     function chargeGained(at) {
       for (const [b, exp] of upSelf) {
         if (b.extendOn?.on === 'weapon-skill-charge' && exp > at) {
-          upSelf.set(b, exp + b.extendOn.amount);
+          const held = (rowSpans.get(b.status) ?? []).find(([a, e]) => a <= at + 1e-9 && at <= e + 1e-9 && Number.isFinite(e));
+          if (!(held && exp >= held[1] - 1e-9)) upSelf.set(b, exp + b.extendOn.amount);
           chargeExtends.set(b.status, (chargeExtends.get(b.status) ?? 0) + 1);
           (chargeExt.get(b.status) ?? chargeExt.set(b.status, []).get(b.status)).push([at, b.extendOn.amount]);
           // ...and the life the report holds is the one the fight now holds.
@@ -7215,6 +7236,20 @@ function runFight(spec) {
           if (sp) sp.until = upUntil(b.status);
         }
       }
+    }
+    // ONE WINDOW, ONE CHARGE. In a replay a recast's window is opened twice:
+    // by the rows (its status going up, `fedRecasts`) and by the press the
+    // fight plays (`recastChild`), a few tenths of a second apart. The game
+    // raises onSkillGainCharge once for it, so the second opening of a
+    // window still standing, within a second of the first, is the same
+    // window and hands no charge. MEASURED on Emsay's 2026-12-07 dummy
+    // window (308.5 s, 43 Snow Dances): counted at both openings, the
+    // replay's Mystic Empowerment stood 35.4% of the fight where her rows
+    // hold it 24%, 15 s and 0.5 s a press she made inside it (33.0, 41.0
+    // and 34.0 s against 34.0, 42.0 and 35.5); see the test group.
+    function recastOpenedAlready(ci, at) {
+      const s = state[ci];
+      return s.openUntil > at + 1e-9 && s.useAt != null && Math.abs(at - s.useAt) < 1;
     }
 
     while (t < fight) {
@@ -7607,11 +7642,12 @@ function runFight(spec) {
               // stack - opens with all of them, each ready once the one
               // before it is `useCooldown` behind: skills.mjs, "each throw a
               // press of its own".)
+              const again = recastOpenedAlready(ci, t + execOffset);
               state[ci].charges = rc.uses ?? 1;
               state[ci].useAt = t;
               state[ci].openUntil = t + execOffset + rc.window;
               state[ci].fedOpen = false;
-              if (weaponSkillIds.has(actives[ci].prof.id)) chargeGained(t + execOffset);
+              if (weaponSkillIds.has(actives[ci].prof.id) && !again) chargeGained(t + execOffset);
             }
           }
         }

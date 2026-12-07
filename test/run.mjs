@@ -49518,7 +49518,61 @@ if (on) await (async () => { try {
   ok('...and the rows ending it at 12 s end the extended copy there: the second H lands without it',
     extended([{ t: 0, status: 'B', ev: 'on' }, { t: 12, status: 'B', ev: 'off' }]) === 11, String(extended([{ t: 0, status: 'B', ev: 'on' }, { t: 12, status: 'B', ev: 'off' }])));
   ok('a weapon sub-skill getting its charge (a recast window opening, by its parent or by the rows) is a weapon skill getting one',
-    (simSrc.match(/if \(weaponSkillIds\.has\(actives\[ci\]\.prof\.id\)\) chargeGained\(/g) ?? []).length === 2);
+    (simSrc.match(/if \(weaponSkillIds\.has\(actives\[ci\]\.prof\.id\) && !again\) chargeGained\(/g) ?? []).length === 2);
+  // ...and the report's life of an extended copy the rows cut is where they cut it.
+  const extSeconds = (statusFeeds) => {
+    const s = replaySchedule([{ t: 0, id: 'S' }, { t: 1, id: 'H' }, { t: 13, id: 'H' }], { fight: 20 });
+    const r = simulate({ rotation: { active: [entry(P('S', 30), [BX]), entry(P('H', 2))], filler: [], triggered: [], passive: [], dots: [], unmodelled: [], runes: [], rank: 3 },
+      cast: () => ({ damage: 1, heal: 0, shield: 0, hits: 1 }), dotOutput: () => ({ damage: 0, heal: 0 }), fight: 20, policy: s.policy, statusFeeds, timedBuffs: [BX] });
+    return r.selfBuffs.find((x) => x.status === 'B')?.seconds;
+  };
+  ok('premise: the report holds the extended copy its 10 s and the 5 s a charge gave it', Math.abs(extSeconds([]) - 15) < 0.05, String(extSeconds([])));
+  ok('...and the rows ending it at 12 s end the report\'s life there too (it took the rows\' 12 s, added the charge\'s 5 on top, kept them past the cut, and said 17)',
+    Math.abs(extSeconds([{ t: 0, status: 'B', ev: 'on' }, { t: 12, status: 'B', ev: 'off' }]) - 12) < 0.15,
+    String(extSeconds([{ t: 0, status: 'B', ev: 'on' }, { t: 12, status: 'B', ev: 'off' }])));
+  // A COPY THE ROWS HOLD TO THEIR OWN END is not moved past it by a charge
+  // returned inside: the rows' end already holds it. B (10 s, 1 s a charge)
+  // is held by the rows to 14 s; H's charge at 3 s used to run it to 15 s,
+  // and the rows' end, late for a copy of 11 s, did not cut it back.
+  const B1 = { ...B, extendOn: { on: 'weapon-skill-charge', amount: 1 } };
+  const heldRun = (statusFeeds) => {
+    const s = replaySchedule([{ t: 0, id: 'S' }, { t: 1, id: 'H' }, { t: 14.5, id: 'H' }], { fight: 20 });
+    const r = simulate({ rotation: { active: [entry(P('S', 30), [B1]), entry(P('H', 2))], filler: [], triggered: [], passive: [], dots: [], unmodelled: [], runes: [], rank: 3 },
+      cast: (prof, st) => ({ damage: prof.id === 'H' && (st?.self ?? []).some((b) => b.status === 'B') ? 10 : 1, heal: 0, shield: 0, hits: 1 }),
+      dotOutput: () => ({ damage: 0, heal: 0 }), fight: 20, policy: s.policy, statusFeeds, timedBuffs: [B1] });
+    return { h: r.lines.find((l) => l.id === 'H')?.total?.damage, seconds: r.selfBuffs.find((x) => x.status === 'B')?.seconds };
+  };
+  const heldTo = (off) => heldRun([{ t: 0, status: 'B', ev: 'on' }, { t: off, status: 'B', ev: 'off' }]);
+  ok('premise: on its own clock B stands 11 s (10 and a charge\'s 1), and H at 14.5 s lands without it',
+    heldRun([]).h === 11 && Math.abs(heldRun([]).seconds - 11) < 0.05, JSON.stringify(heldRun([])));
+  ok('...held by the rows to 16 s, H at 14.5 s lands under it', heldTo(16).h === 20, JSON.stringify(heldTo(16)));
+  ok('...held to 14 s, it ends there: H at 14.5 s lands without it, and the report holds it 14 s',
+    heldTo(14).h === 11 && Math.abs(heldTo(14).seconds - 14) < 0.15, JSON.stringify(heldTo(14)));
+  // ONE WINDOW, ONE CHARGE: a recast window the rows open (its status going
+  // up) a moment after the press the fight plays has opened it is the same
+  // window, and the game raises onSkillGainCharge once for it. Counted at
+  // both, Snow Dance 2 and 3 handed Mystic Empowerment four half-seconds a
+  // chain where Emsay's rows hold two. (H, whose cooldown outlasts the
+  // fight, only carries the replay's clock past the rows' second opening.)
+  const RS = 'RS';
+  const recastRun = (statusFeeds) => {
+    const s = replaySchedule([{ t: 0, id: 'S' }, { t: 1, id: 'Q' }, { t: 2, id: 'R' }, { t: 3.5, id: 'H' }], { fight: 20 });
+    const r = simulate({
+      rotation: {
+        active: [entry(P('S', 30), [B1]), entry(P('Q', 30)), entry(P('H', 30)),
+          { prof: { ...P('R', 0), type: 'WeaponSubSkill' }, source: 't', applies: { self: [], target: [] }, recast: { of: 'Q', parent: 'Q', sub: true, uses: 1, window: 8, status: RS } }],
+        filler: [], triggered: [], passive: [], dots: [], unmodelled: [], runes: [], rank: 3,
+      },
+      cast: () => ({ damage: 1, heal: 0, shield: 0, hits: 1 }), dotOutput: () => ({ damage: 0, heal: 0 }), fight: 20, policy: s.policy, statusFeeds, timedBuffs: [B1],
+    });
+    return r.selfBuffs.find((x) => x.status === 'B')?.seconds;
+  };
+  ok('premise: Q opening its recast R hands B one charge: 11 s', Math.abs(recastRun([]) - 11) < 0.05, String(recastRun([])));
+  ok('...and the rows opening the same window 0.3 s later hand it none more: still 11 s (it read 12)',
+    Math.abs(recastRun([{ t: 1.3, status: RS, ev: 'on' }]) - 11) < 0.05, String(recastRun([{ t: 1.3, status: RS, ev: 'on' }])));
+  ok('...where the rows open it again later, a window of its own, it is a charge of its own: 12 s',
+    Math.abs(recastRun([{ t: 1.3, status: RS, ev: 'on' }, { t: 3, status: RS, ev: 'on' }]) - 12) < 0.05,
+    String(recastRun([{ t: 1.3, status: RS, ev: 'on' }, { t: 3, status: RS, ev: 'on' }])));
   ok("a finisher's bank of projectiles the rows count holds their count, and the fight lays none of its own there (Blizzard's Ice Stakes)",
     simSrc.includes('if (fedShards.has(s)) continue;') && simSrc.includes('if (f.stacks > 0) for (const s of fedShards) if (s.b.bank === f.status) s.value = Math.min(s.b.cap, f.stacks);')
       && (readFileSync(fileURLToPath(new URL('../bin/bench.mjs', import.meta.url)), 'utf8').match(/ev: r\.event\.slice\(7\), \.\.\.\(r\.stacks != null \? \{ stacks: r\.stacks \} : \{\}\) \}\)/g) ?? []).length === 2);

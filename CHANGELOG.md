@@ -51,6 +51,16 @@ them together and refuses to run when they disagree.
 
 ### Fixed
 
+- **`bench verify --replay` reports Mystic Empowerment for the life the
+  fight gave it.** The fight cut the buff where its rows went off, or
+  held it where they held it, but the report kept the life it had
+  computed before. A recast the rows opened and the press that opened
+  the same window each counted as a weapon charge back, so the buff was
+  lengthened twice for one charge. A charge back while the rows still
+  held the buff also lengthened it past their own end. On Emsay's 308.5 s
+  training-dummy window of 2026-12-07 the replay reported the buff up
+  35.4% of the fight against 24% in the rows. It now reports 24.3%, and
+  the damage it prices does not move (2,087.3).
 - **Snowballs are priced at a boss fight's catches, and `bench verify`
   reads each fight's own.** Spinning Crescent's Snowballs rest on two
   shares no game row holds: how many of your throws you walk into, and
