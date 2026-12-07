@@ -51,6 +51,24 @@ them together and refuses to run when they disagree.
 
 ### Fixed
 
+- **A cast holds you through the step it plays after its cast bar.** A
+  step the game starts when the cast bar ends waits its delay from there;
+  the bench read that delay from the press, so the step ended inside the
+  cast it follows. Lightning Strike (a 0.1 s cast, then 0.3 s) was held
+  0.3 s where the game holds it 0.4, and Dazzling Storm (0.5 s, then 0.2)
+  0.5 s where it holds 0.7. On the probe log of 2026-12-07 (build
+  27147161) they held 425 ms (n 6,005) and 725 ms (n 2,155) from the press
+  to their end, which is the new figure with its 1.5 frames at 60. With
+  those two a quarter too short, the model's own rotation pressed weapon
+  skills faster than the game allows, and Mystic Empowerment, half a
+  second longer for each weapon charge back, stood almost the whole fight.
+  Emsay's 526.8 s training-dummy window of that day, played by the
+  model's own rotation, read 3,256.6 damage a second with Mystic
+  Empowerment up 95.3% of the fight. It now reads 2,740.7 with it up
+  60.1%. Her own presses replayed read 2,125.5 before and 2,132.6 now,
+  against the rows' 2,111.4. Frozen Ground's book skill, Rampage and the
+  censer's ultimate move the same way (measured on earlier builds), and
+  the audit lists every skill it moves.
 - **`bench verify --replay` reports Mystic Empowerment for the life the
   fight gave it.** The fight cut the buff where its rows went off, or
   held it where they held it, but the report kept the life it had

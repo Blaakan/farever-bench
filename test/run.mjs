@@ -20774,6 +20774,50 @@ if (on) await (async () => { try {
   }
 } catch (e) { crashed(e); } })();
 
+// A STEP AUTHORED ON CastEnd STARTS WHERE THE CAST BAR ENDS, and holds the
+// hero from there (damage.mjs `occupancyOf`). The hold read its delay and
+// length from the press: Lightning Strike, a 0.1 s Cast on Start and a 0.3 s
+// Wait on CastEnd, was held 0.3 s where the game holds it 0.4. On the probe
+// log of 2026-12-07 (build 27147161) it held 425 ms from press to its own
+// skill_end (median, n 6,005) and Dazzling Storm, 0.5 + 0.2, 725 ms (n 2,155):
+// the cast end, the step and 1.5 frames at 60. A step on CastEnd that does
+// not hold (an Area) moves nothing.
+group('a step authored on CastEnd holds the hero from where the cast bar ends');
+if (on) await (async () => { try {
+  const c0 = createEngine({ quiet: true, assume: { fps: 0 } });
+  const c60 = createEngine({ quiet: true });
+  const types = c0.cdb.enumValues('skill@steps', 'type');
+  const ons = c0.cdb.enumValues('skill@steps', 'on');
+  const steps = (id) => (c0.cdb.byId('skill').get(id)?.steps ?? []).map((st) => ({ type: types[st.type ?? -1], on: ons[st.on ?? 0], delay: st.delay ?? 0, duration: st.duration ?? 0 }));
+  const has = (id, want) => steps(id).some((s) => Object.entries(want).every(([k, v]) => s[k] === v));
+  ok('premise: Lightning Strike authors a 0.1 s Cast on Start and a Wait 0.3 s after its cast end, Dazzling Storm a 0.5 s Cast and a Wait 0.2 s after it',
+    has('Scepter_Storm_Skill1', { type: 'Cast', on: 'Start', duration: 0.1 }) && has('Scepter_Storm_Skill1', { type: 'Wait', on: 'CastEnd', delay: 0.3 })
+      && has('Scepter_Storm_Skill2', { type: 'Cast', on: 'Start', duration: 0.5 }) && has('Scepter_Storm_Skill2', { type: 'Wait', on: 'CastEnd', delay: 0.2 }),
+    JSON.stringify([steps('Scepter_Storm_Skill1'), steps('Scepter_Storm_Skill2')]));
+  for (const [id, from, to, live] of [['Scepter_Storm_Skill1', 0.3, 0.4, 0.425], ['Scepter_Storm_Skill2', 0.5, 0.7, 0.725]]) {
+    const p0 = c0.combat.profile(id, 3);
+    near(`${id} holds the hero ${to} s on the authored clock, its cast end and the step after it`, p0.occupancy, to, 1e-9);
+    ok(`...and says it was ${from} s read from the press (castEndHold)`, Math.abs((p0.castEndHold?.from ?? NaN) - from) < 1e-9 && Math.abs((p0.castEndHold?.to ?? NaN) - to) < 1e-9, JSON.stringify(p0.castEndHold));
+    near(`...at 60 frames a second, ${live * 1000} ms: what the rows held, press to skill_end`, c60.combat.profile(id, 3).occupancy, live, 1e-9);
+  }
+  // A CastEnd step that holds nothing moves nothing: Snow Dance 3's smash is
+  // an Area on CastEnd, and the row's own 0.8 s is its hold.
+  ok('premise: Snow Dance 3 authors an Area on CastEnd', has('Crescent_Dance_Skill1_Recast_2', { type: 'Area', on: 'CastEnd' }), JSON.stringify(steps('Crescent_Dance_Skill1_Recast_2')));
+  const sd3 = c0.combat.profile('Crescent_Dance_Skill1_Recast_2', 3);
+  near('...and holds its row\'s 0.8 s, with nothing said of the anchor', sd3.occupancy, 0.8, 1e-9);
+  ok('...(castEndHold null)', sd3.castEndHold === null, JSON.stringify(sd3.castEndHold));
+  // The audit names every named skill of a kit it moves, measured or read.
+  const row = c0.audit.find((a) => a.key === 'castend-hold');
+  ok('the audit has a verified row for it, measured on build 27147161', row?.severity === 'verified'
+    && (row.measured ?? []).some((m) => m.build === '27147161' && m.on === '2026-12-07'), JSON.stringify(row?.measured));
+  ok('...that names Lightning Strike and Dazzling Storm as measured, with what they held', /Lightning Strike \(Scepter_Storm_Skill1\) 425 ms/.test(row?.why ?? '')
+    && /Dazzling Storm \(Scepter_Storm_Skill2\) 725 ms/.test(row?.why ?? ''), row?.why);
+  const moved = c0.cdb.lines('skill').filter((s) => s.texts?.name && c0.combat.profile(s.id, 3)?.castEndHold
+    && ['WeaponSkill', 'WeaponSubSkill', 'ClassSkill', 'SignatureSkill'].includes(c0.cdb.enumValues('skill', 'type')[s.type ?? -1]));
+  ok('...and every named weapon, class and signature skill it moves', moved.length > 0 && moved.every((s) => (row?.why ?? '').includes(`(${s.id})`)),
+    moved.filter((s) => !(row?.why ?? '').includes(`(${s.id})`)).map((s) => s.id).join(', '));
+} catch (e) { crashed(e); } })();
+
 // THE FRAME ENTRY'S TABLE IS HELD TO THE CLOCK IT WAS COUNTED ON. The audit's
 // frame entry quotes a residual over 37 chain-only blocks of the 2026-10-13
 // capture - the round priced at each block's frame against the round its

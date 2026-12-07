@@ -1628,6 +1628,23 @@ export function buildCombat(cdb, ctx, assume = {}) {
     }
     return visualsHeld;
   }
+  // ...and every one a step authored on CastEnd holds past where its delay
+  // and length, read from the press, would end (`castEndHold`), the same
+  // kinds at the same rank.
+  let castEndHeld = null;
+  function castEndCensus() {
+    if (castEndHeld) return castEndHeld;
+    const rank = ctx.consts?.weaponSkillMaxRank ?? 3;
+    const onCastEnd = stepOnNames.indexOf('CastEnd');
+    castEndHeld = [];
+    for (const s of cdb.lines('skill')) {
+      if (!s.texts?.name || !VISUALS_CENSUS_TYPES.has(skillTypeNames[s.type ?? -1] ?? '')) continue;
+      if (!(s.steps ?? []).some((st) => (st.on ?? 0) === onCastEnd)) continue;
+      const hold = profile(s.id, rank)?.castEndHold;
+      if (hold) castEndHeld.push({ id: s.id, name: skillName(cdb, s.id), ...hold });
+    }
+    return castEndHeld;
+  }
 
   // THE FRAME. Everything above is the game's clock as authored; the hero
   // lives on the client's frames. Every frame the controller polls the input
@@ -1713,6 +1730,7 @@ export function buildCombat(cdb, ctx, assume = {}) {
   // first contact (121-138ms in the Skill state on the dummy where its Dash
   // authors 1.05s) and a charge dump that stops with its last missile.
   const ON_START = stepOnNames.indexOf('Start');
+  const ON_CAST_END = stepOnNames.indexOf('CastEnd');
   const stepLate = (st, skill, hold) => ((st.on ?? 0) !== ON_START || !(hold > 0) ? 0
     : skillVal(st.delay, skill, 0) > 0 ? 0.5 : 1);
 
@@ -2005,8 +2023,24 @@ export function buildCombat(cdb, ctx, assume = {}) {
   // floor itself, for the profile's `visualsHold` and the audit's census.
   function occupancyOf(skill, typeName, wieldOk = () => true, instant = false, parts = null) {
     let end = 0, lingering = 0, visuals = 0;
+    // (...and where it would end with every step read from the press, for
+    // the census of the CastEnd anchor below: `castEndHold`.)
+    let endFromPress = 0, lingerFromPress = 0;
     // Where the hold ends on a step's clock, on the frames (`stepLate`).
     let onFrames = 0;
+    // A STEP AUTHORED ON CastEnd STARTS WHERE THE CAST BAR ENDS, and its
+    // delay runs from there (`castEndOf`, the anchor the exec offset and the
+    // hit times already read): Lightning Strike's 0.3 s Wait follows its
+    // 0.1 s cast and holds the hero to 0.4 s, where read from the press it
+    // ended inside 0.3. MEASURED on the probe log of 2026-12-07, press to
+    // the skill's own skill_end, no other press between, the median: on build
+    // 27147161 Lightning Strike 0.425 s (n 6,005; authored 0.1 + 0.3, read 0.3
+    // before) and Dazzling Storm 0.725 (n 2,155; 0.5 + 0.2, read 0.5); on
+    // earlier builds of the log Frozen Ground's book skill 1.225 (n 12; 1.0 +
+    // 0.2), the craft great axe's 4.018 (n 62; 3 + 1) and the censer's
+    // ultimate 1.583 (n 55; 1.35 + 0.2) - each the cast end plus the step plus
+    // the 1.5 frames at 60. The audit lists every skill it moves.
+    const castEnd = (skill.steps ?? []).some((st) => (st.on ?? 0) === ON_CAST_END) ? castEndOf(skill, wieldOk, instant) : 0;
     for (const st of skill.steps ?? []) {
       // A step the wielded weapon rules out is never started
       // (BaseSkill.start@6145 ops 55-58 gate each step on checkStaticConds),
@@ -2015,10 +2049,12 @@ export function buildCombat(cdb, ctx, assume = {}) {
       if (!wieldOk(st)) continue;
       if (instant && instantSkips(st)) continue;
       const hold = stepHold(st, skill, instant);
-      const t = skillVal(st.delay, skill, 0) + hold;
+      const bare = skillVal(st.delay, skill, 0) + hold;
+      const t = ((st.on ?? 0) === ON_CAST_END ? castEnd : 0) + bare;
       const late = fps > 0 ? t + stepLate(st, skill, hold) / fps : 0;
       if (LINGERING_STEPS.has(stepTypeNames[st.type ?? -1] ?? '')) {
         if (t > lingering) lingering = t;
+        if (bare > lingerFromPress) lingerFromPress = bare;
         // A Start Visuals with a duration holds the hero to its end
         // (`holdsAsVisuals`) - a floor under the span, never a cut of it.
         if (holdsAsVisuals(st, skill)) {
@@ -2028,6 +2064,7 @@ export function buildCombat(cdb, ctx, assume = {}) {
         continue;
       }
       if (t > end) end = t;
+      if (bare > endFromPress) endFromPress = bare;
       if (late > onFrames) onFrames = late;
     }
     // The row's own duration, less the cast step's on an instant cast.
@@ -2041,6 +2078,7 @@ export function buildCombat(cdb, ctx, assume = {}) {
     // When a skill has NOTHING but lingering steps and declares no duration,
     // the area IS the cast - dropping to the 0.1s floor would make it free.
     if (end <= 0 && !(own > 0)) end = lingering;
+    if (endFromPress <= 0 && !(own > 0)) endFromPress = lingerFromPress;
     // ...and the frames the hero spends on either side of it (`frameCost`).
     // A use that holds nothing still holds the Skill state for the frame of
     // its first update, which cannot end it, and then the Free frame: two
@@ -2052,7 +2090,7 @@ export function buildCombat(cdb, ctx, assume = {}) {
     // floor it always had.
     const authored = Math.max(own, end, visuals);
     const span = fps > 0 ? Math.max(Math.max(authored, onFrames) + frameCost, HOLD_FLOOR) : Math.max(authored, HOLD_FLOOR);
-    if (parts) { parts.span = Math.max(own, end, 0.1); parts.visuals = visuals; }
+    if (parts) { parts.span = Math.max(own, end, 0.1); parts.visuals = visuals; parts.fromPress = Math.max(own, endFromPress, 0.1); }
     // A chain link cannot swing faster than the measured swing period - see
     // `swingFloor` above. Only the base-attack chain: a weapon skill's cast
     // time is its own business.
@@ -2769,6 +2807,11 @@ export function buildCombat(cdb, ctx, assume = {}) {
       // both on the authored clock. Measured on two skills; the audit lists
       // every one it moves.
       visualsHold: held.visuals > held.span + 1e-9 ? { from: held.span, to: held.visuals } : null,
+      // Where a step authored on CastEnd is what holds the hero past the end
+      // its delay and length would give read from the press: that span and
+      // the one it holds to, on the authored clock (`occupancyOf`). The
+      // audit lists every named skill it moves.
+      castEndHold: held.span > held.fromPress + 1e-9 ? { from: held.fromPress, to: held.span } : null,
       // The cooldown/cost anchor - see execOffsetOf. The press-to-press cycle
       // of a cooldown skill is execOffset + cooldown, never cooldown alone.
       // `execStep` is that step's id: the step whose start spends the charge
@@ -8409,6 +8452,44 @@ export function buildCombat(cdb, ctx, assume = {}) {
            'aptitude or script on build 25959898), so the modifier is 1 for every hero, the authored cast ' +
            'bar is the game\'s, and nothing applies it here. The suite fails on the first build that hands ' +
            'it out, naming the rows, so it is priced then and not guessed now.' },
+    (() => {
+      // Measured on the probe log as it stood on 2026-12-07, press to the
+      // skill's own skill_end with no other press between, the median, on the
+      // sessions of build 27147161 (its session rows name it).
+      const MEASURED = { Scepter_Storm_Skill1: '425 ms, n 6,005', Scepter_Storm_Skill2: '725 ms, n 2,155' };
+      // ...and on earlier builds of the same log: the same rows, read the same way.
+      const EARLIER = {
+        Book_Frozenground_Skill1: '1,225 ms, n 12, build 26954612', Staff_Censer_Ultimate: '1,583 ms, n 55, build 27117741',
+        GA_Craft_Skill1: '4,018 ms, n 62, build 25782799',
+      };
+      const all = castEndCensus();
+      const secs = (x) => `${+x.toFixed(2)} s`;
+      const measured = all.filter((x) => MEASURED[x.id]);
+      const earlier = all.filter((x) => EARLIER[x.id]);
+      const read = all.filter((x) => !MEASURED[x.id] && !EARLIER[x.id]);
+      const held = (x, by) => `${x.name} (${x.id}) ${by[x.id]}, read ${secs(x.from)} from the press and ${secs(x.to)} from the cast end`;
+      return {
+        severity: 'verified',
+        what: `a step authored on CastEnd starts where the cast bar ends and holds the hero from there - measured on ${measured.length} skills on this build and ${earlier.length} on earlier ones, read for ${read.length} more`,
+        key: 'castend-hold',
+        measured: [{ on: '2026-12-07', build: '27147161', capture: 'the probe log of 2026-12-07 (probe v16): Emsay\'s Lightning Strikes and Dazzling Storms on build 27147161', quote: 'MEASURED on the probe log of 2026-12-07' }],
+        why: 'A step planned on CastEnd is started once the cast step ends, its delay counted from there - the ' +
+             'anchor the exec offset and the hit times already read (`castEndOf`) - and, pending while it runs, ' +
+             'it holds the skill and the hero as a Start step does. The hold read every step\'s delay and length ' +
+             'from the press, so a Wait after a cast bar ended inside it: Lightning Strike, a 0.1 s cast and a 0.3 s ' +
+             'Wait on CastEnd, was held 0.3 s and pressed a third more often than the game lets it be. MEASURED ' +
+             'on the probe log of 2026-12-07, press to the skill\'s own skill_end with no other press between, the ' +
+             'median, each the cast end, the step and 1.5 frames at 60 - on build 27147161: ' +
+             (measured.map((x) => held(x, MEASURED)).join('; ') || 'none of the measured skills is held this way any more') +
+             (earlier.length ? `; on earlier builds of the same log: ${earlier.map((x) => held(x, EARLIER)).join('; ')}` : '') +
+             '. On Emsay\'s Storm and Crescent build the training-dummy window of that day (526.8 s, rank 3) played ' +
+             'by the model\'s own rotation read 3,256.6 damage a second where it reads 2,740.7, with Mystic ' +
+             'Empowerment up 95.3% of the fight where it is up 60.1% (38.8% of the window\'s hits); her own ' +
+             'presses replayed read 2,125.5 and 2,132.6 against the rows\' 2,111.4. READ AND NOT MEASURED, every ' +
+             'other named skill of a kit it moves (from the press -> from the cast end, at rank 3): ' +
+             (read.map((x) => `${x.name} (${x.id}) ${secs(x.from)} -> ${secs(x.to)}`).join('; ') || 'none') + '.',
+      };
+    })(),
     { severity: 'assumption', what: 'a cooldown a script hands back on "your Magic critical strikes" or on "a use" is put on the events the fight raises - a floor for the first',
       why: 'A script names its own row as `skill.kind`, a bare `kind`, or with an empty argument list; ' +
            'all three are read. Pyroclasm\'s rank-3 reset is owner-wide - onInflictDamage, any Magic ' +
