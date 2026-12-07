@@ -69,14 +69,19 @@ export const DEFAULT_ASSUME = {
   // bounces off what it hit and lands 1.5 s later 3 to 5 units off), and
   // the share of a volley thrown all around the hero that reaches the one
   // target (Snowballs' twenty a use). Both are the player's feet and where
-  // they stand, in no row. MEASURED 2026-11-28 on Emsay's v14 session at a
-  // training dummy: 22 catches of 28 throws, and 822 of the 1,200
-  // snowballs of 60 volleys landing (3 to 20 a volley). One player, one
-  // session, the same rows `bench verify` holds the line against - the
-  // default is that measurement, and --catches and --volley-lands state
-  // another (1 is every catch, every snowball).
-  catchShare: 22 / 28,
-  volleyLands: 822 / 1200,
+  // they stand, in no row. MEASURED on Emsay's six Storm boss fights of
+  // 2026-12-06 (build 27147161: Crabgantua twice, Sponge Blob four times,
+  // Spinning Crescent at rank 1, 12 a volley), as `bench verify` reads a
+  // window's own (verify.mjs catchVolleyShares): 194 catches of 623 throws,
+  // and 2,205 of the 6,000 snowballs of 500 volleys on the boss - 12 to 43%
+  // caught a fight, 19 to 41% landing. A training dummy read far more
+  // (2026-11-28, v14: 22 of 28 caught, 822 of 1,200 landing), the hero
+  // standing beside it; priced at that, Snowballs read +995% over its live
+  // rate on Crabgantua's second fight. A fight with a window is priced at
+  // the window's own; --catches and --volley-lands state another (1 is
+  // every catch, every snowball).
+  catchShare: 194 / 623,
+  volleyLands: 2205 / 6000,
   // Spark Surge, pressed whenever its gauge is full (--spark-surge), and one
   // Spark Cube used at the pull (--spark-cube). Neither is in a number unless
   // asked: the gauge's skill is listed on no class's own unit row, and a
@@ -305,7 +310,7 @@ export function createEngine({ game, assume = {}, fight = {}, quiet = false, cla
   }
 
   /** Full evaluation: stat sheet, throughput, survivability, rotation lines. */
-  function evaluateOnce(loadout, { target, rank = 1, mix = 0.5, policy = null, goal = 'dps', fight = null, chainFeeds = null, useFeeds = null, foeSwaps = null, statusFeeds = null, foeWears = null, rowSteps = null, reach = null, holdChain = false, poolStart = null, conduitStacks = null, ccIntervals = null, targetHealth = opts.targetHealth, giveBackFights = null, behindFraction = null } = {}) {
+  function evaluateOnce(loadout, { target, rank = 1, mix = 0.5, policy = null, goal = 'dps', fight = null, chainFeeds = null, useFeeds = null, foeSwaps = null, statusFeeds = null, foeWears = null, rowSteps = null, reach = null, holdChain = false, poolStart = null, conduitStacks = null, ccIntervals = null, targetHealth = opts.targetHealth, giveBackFights = null, behindFraction = null, catchVolley = null } = {}) {
     checkTargetHealth(targetHealth);
     const cls = classOf(cat, loadout);
     const tgt = target ?? combat.foe('reference', loadout.level);
@@ -491,6 +496,16 @@ export function createEngine({ game, assume = {}, fight = {}, quiet = false, cla
       // (`bench verify` reads a window's opening Spark off the log): a Mage
       // who starts under half her pool fires no conduit until she is fed.
       ...(poolStart ? { poolStart } : {}),
+      // ...and, for a status caught off a throw (sim.mjs `catchVolleys`), the
+      // share of the throws the hero caught and of a volley's projectiles that
+      // reached the target, where the caller read them (`bench verify` reads a
+      // window's own: verify.mjs catchVolleyShares) - over the engine's
+      // --catches and --volley-lands for this evaluation.
+      ...(catchVolley && (catchVolley.catchShare != null || catchVolley.volleyLands != null) ? { assume: {
+        ...opts.assume,
+        ...(catchVolley.catchShare != null ? { catchShare: catchVolley.catchShare } : {}),
+        ...(catchVolley.volleyLands != null ? { volleyLands: catchVolley.volleyLands } : {}),
+      } } : {}),
       // Overrides the engine's default for THIS evaluation. Every cache between
       // the guard and the damage number was checked against this: the rotation
       // is structure and cannot see it, `profile()` and `runeDamage` bank the
@@ -3631,18 +3646,20 @@ export function createEngine({ game, assume = {}, fight = {}, quiet = false, cla
     },
     {
       severity: 'assumption',
-      what: 'a throw the hero catches, and a volley thrown around the hero, land on the session\'s shares: Spinning Crescent caught 22 of 28 times, 822 of 1,200 Snowballs reaching the target',
+      what: 'a throw the hero catches, and a volley thrown around the hero, land on the boss fights\' shares: Spinning Crescent caught 194 of 623 times, 2,205 of 6,000 Snowballs reaching the target',
       why: 'READ on build 26954612: Spinning Crescent\'s throw that hits plays its Catch area 1.5 s later (travelTime) ' +
            '3 to 5 units from the impact toward its owner (getRandomPosInRangeTowards), whose filter admits its owner; ' +
            'its hit sets Snowballs to vars.var1 (3) stacks, and each weapon-skill use spends one and throws ' +
            'vars.var1 (12, 20 from rank 2) snowballs from a ring around the hero (generation shape Circle). ' +
            'Whether the hero walks into the catch and how many of the ring reach the target are where the player ' +
-           'stands - in no row. MEASURED 2026-11-28 on Emsay\'s session at a training dummy: 22 catches of 28 ' +
-           'throws (27 hit), 60 volleys and 822 snowballs landing of 1,200 thrown (3 to 20 a volley). Those are the ' +
-           'defaults (--catches, --volley-lands); one player, one session, and the same rows bench verify holds the ' +
-           'Snowballs line against, so that line\'s RATE cannot test them. A press bench verify\'s replay refused as ' +
-           'not ready still spends a stack and throws: it was a weapon-skill use in game. MEASURE: the shares on ' +
-           'another session, standing where the player usually stands.',
+           'stands - in no row. MEASURED on Emsay\'s six Storm boss fights of 2026-12-06 (build 27147161, Spinning ' +
+           'Crescent at rank 1): 194 catches of 623 throws, and 2,205 of the 6,000 snowballs of 500 volleys on the ' +
+           'boss - 12 to 43% caught a fight, 19 to 41% landing; at a training dummy on 2026-11-28, 22 of 28 and 822 ' +
+           'of 1,200. The boss shares are the defaults (--catches, --volley-lands). bench verify prices a window at ' +
+           'its own (its throws\' end rows, the catches, the volleys and the volley\'s numbers on the target), so ' +
+           'the Snowballs line\'s RATE there tests the volleys the fight throws, not the shares. A press bench ' +
+           'verify\'s replay refused as not ready still spends a stack and throws: it was a weapon-skill use in game. ' +
+           'MEASURE: the shares on other bosses, and another player\'s.',
     },
     {
       severity: 'assumption',

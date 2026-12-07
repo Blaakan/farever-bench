@@ -192,6 +192,53 @@ export const TARGET_HISTORY = {
 // window as Veteran. A unit whose own row already stands at MaxLevel is the
 // same question with Normal in it too, and is asked the same way.
 
+// A STATUS CAUGHT OFF A THROW, AS THE WINDOW PLAYED IT. Spinning Crescent's
+// Snowballs (skills.mjs catchVolleyOf) is priced on two shares no row
+// holds - the throws the hero walks into, and the projectiles of a volley
+// thrown all around her that reach the one target - and the engine's are a
+// default (--catches, --volley-lands). A window's own rows hold both:
+// its throws cast, the catches and the volleys (capture.mjs aggregate,
+// `catchVolleys`), and the volley's numbers on the target (its group's
+// hits). So the window is priced at its own: catches over throws, and hits
+// over the volleys' projectiles (the step's count at the rank priced).
+// MEASURED on Emsay's six Storm fights of 2026-12-06 (build 27147161,
+// Spinning Crescent at rank 1, 12 a volley): caught 12 to 43% of the
+// throws a fight, the volleys' snowballs on the boss 19 to 41%, where the
+// default was 79% and 69% (a training dummy) - Snowballs read +995% over
+// its live rate on Crabgantua's second fight, and 56 hits where the window
+// logged 69 priced at the window's own; the six fights' snowballs within
+// -19% to +14% of their rows, the fights +3.0% to +7.3%.
+//
+// `catchVolleys` the rotation's ({ from, status, count, name }), `counts`
+// the aggregate's ({ from, status, casts, catches, volleys }), `hitsOf`
+// the window's hits of a status on the target. Each status's own shares,
+// and the pooled pair the fight is priced at (one pair prices every such
+// status), or null where the window threw none.
+export function catchVolleyShares(catchVolleys = [], counts = [], hitsOf = () => 0) {
+  const each = [];
+  for (const v of catchVolleys ?? []) {
+    const c = (counts ?? []).find((x) => x.from === v.from && x.status === v.status);
+    if (!c || !(c.casts > 0)) continue;
+    const hits = Math.max(0, Number(hitsOf(v.status)) || 0);
+    const thrown = c.volleys * (v.count ?? 0);
+    each.push({
+      from: v.from, status: v.status, name: v.name ?? v.status, count: v.count ?? null,
+      casts: c.casts, catches: c.catches, volleys: c.volleys, hits,
+      catchShare: Math.min(1, c.catches / c.casts),
+      volleyLands: thrown > 0 ? Math.min(1, hits / thrown) : null,
+    });
+  }
+  if (!each.length) return null;
+  const sum = (k) => each.reduce((n, x) => n + x[k], 0);
+  const thrown = each.reduce((n, x) => n + (x.volleyLands != null ? x.volleys * x.count : 0), 0);
+  const landed = each.reduce((n, x) => n + (x.volleyLands != null ? x.hits : 0), 0);
+  return {
+    each,
+    catchShare: Math.min(1, sum('catches') / sum('casts')),
+    volleyLands: thrown > 0 ? Math.min(1, landed / thrown) : null,
+  };
+}
+
 // What the target's own casts in a window say of its difficulty: of the
 // skills on the unit's own list whose row sets props.heroic, the ones it
 // cast (aggregate().targetCasts), Heroic-only and Heroic-barred apart, most

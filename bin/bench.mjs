@@ -43,7 +43,7 @@ import { unlinkSync, chmodSync } from 'node:fs';
 // What --zip may write over (a bundle the bench saved).
 import { readZipDirectory, zipEntryProblem, MAX_ZIP_BYTES } from '../src/submission-public.mjs';
 import { resolve as resolvePath, dirname } from 'node:path';
-import { createEngine, GOALS, FERVOR_SCOPES, TICK_SOURCES, BEHIND_SHARE } from '../src/engine.mjs';
+import { createEngine, GOALS, FERVOR_SCOPES, TICK_SOURCES, BEHIND_SHARE, DEFAULT_ASSUME } from '../src/engine.mjs';
 import { GIVE_BACK_FIGHTS } from '../src/sim.mjs';
 import { emptyLoadout, classOf } from '../src/loadout.mjs';
 import { optimize, rankSlot } from '../src/optimize.mjs';
@@ -60,7 +60,7 @@ import {
   statusHits, swingStates, AWAY_STRUCK_MS, unreadFields,
 } from '../src/capture.mjs';
 import {
-  compare, eraWarning, modelTarget, difficultyEvidence, parseWindows, chooseSnapshot, INTEGER_STREAM, fillFromEvidence, fillFromPresses, replaySchedule,
+  compare, eraWarning, modelTarget, difficultyEvidence, catchVolleyShares, parseWindows, chooseSnapshot, INTEGER_STREAM, fillFromEvidence, fillFromPresses, replaySchedule,
   sideShare, swingFactors, sayMissing, pointsSpent, instanceSpan, INSTANCE_SPAN, heldPolicy, nearestHold, instanceFights, addTallies, BOSS_FIGHT,
   swingGate, linkSwings, linkGate, healthBands, bandShares, scaleLine, windowFight, readReach, foeWearsOf,
   sheetCheck, inferTarget, judgeLines, metAtOf, ACCURACY_BAR, pairLedgers, pieceCheck, rollsByType, rollingTypes, authoredNoTarget,
@@ -7256,7 +7256,25 @@ const commands = {
           }));
         } catch { return null; }
       })(),
+      // ...and a status of the build's caught off a throw, for its window's
+      // throws, catches and volleys (verify.mjs catchVolleyShares).
+      catchVolleys: (() => {
+        try { return (engine.plan.resolve(built.loadout, rank).catchVolleys ?? []).filter((v) => v.prof).map((v) => ({ from: v.from, status: v.status })); } catch { return null; }
+      })(),
     });
+    // THE WINDOW'S OWN CATCHES AND VOLLEYS (verify.mjs catchVolleyShares):
+    // the fight is priced at the shares its rows read, where it threw any;
+    // --catches and --volley-lands still name one outright.
+    const cvRead = (() => {
+      try {
+        const r = catchVolleyShares((engine.plan.resolve(built.loadout, rank).catchVolleys ?? []).filter((v) => v.prof), cap.catchVolleys,
+          (id) => (cap.groups ?? []).find((g) => g.key === id)?.hits ?? 0);
+        if (!r) return null;
+        const asked = { catchShare: args.flags.catches != null, volleyLands: args.flags['volley-lands'] != null };
+        return { ...r, priced: { ...(asked.catchShare ? {} : { catchShare: r.catchShare }), ...(asked.volleyLands || r.volleyLands == null ? {} : { volleyLands: r.volleyLands }) }, asked };
+      } catch { return null; }
+    })();
+    const catchVolley = cvRead && Object.keys(cvRead.priced).length ? cvRead.priced : null;
     // A GIVEN WINDOW WITH NOTHING IN IT IS NOT A LEDGER. It used to print one:
     // `--since 1 --until 2` dated the window from the numbers that were typed
     // (1970, so "written before this boot was installed", so the Dummy priced
@@ -7822,7 +7840,7 @@ const commands = {
     }
     // Where a combat log leaves the fight to the model: no press recorded, no gauge carried (logPlayNotes).
     const logPlay = logPlayNotes(engine, combatLog, built, { rank, poolStart, replay: !!args.flags.replay });
-    let ev = engine.evaluate(built.loadout, { rank, mix, target: verifyTarget, policy: authoredPolicy ?? policy, fight: fightLen, chainFeeds, useFeeds, statusFeeds, foeWears, reach: replayReach, holdChain: holdChain || nothingToPlay, poolStart });
+    let ev = engine.evaluate(built.loadout, { rank, mix, target: verifyTarget, policy: authoredPolicy ?? policy, fight: fightLen, chainFeeds, useFeeds, statusFeeds, foeWears, reach: replayReach, holdChain: holdChain || nothingToPlay, poolStart, catchVolley });
     // THE SIDE THE WINDOW'S OWN SWINGS LANDED ON, where the build holds a perk
     // that pays from behind and the window holds the swings to read it from
     // (verify.mjs `sideShare`): the model is priced at that share, and
@@ -7849,7 +7867,7 @@ const commands = {
         if (sideRead) {
           sideRead.was = ev.sidePerks.fraction;
           sideRead.wasFrom = ev.sidePerks.from;
-          ev = engine.evaluate(built.loadout, { rank, mix, target: verifyTarget, policy: authoredPolicy ?? policy, fight: fightLen, chainFeeds, useFeeds, statusFeeds, foeWears, reach: replayReach, holdChain: holdChain || nothingToPlay, poolStart, behindFraction: sideRead.share });
+          ev = engine.evaluate(built.loadout, { rank, mix, target: verifyTarget, policy: authoredPolicy ?? policy, fight: fightLen, chainFeeds, useFeeds, statusFeeds, foeWears, reach: replayReach, holdChain: holdChain || nothingToPlay, poolStart, catchVolley, behindFraction: sideRead.share });
         }
       } catch { sideRead = null; }
     }
@@ -7867,7 +7885,7 @@ const commands = {
     const SEARCH_TIMELINES = 8;
     // (Every fight played again from here is the one above, on the share the
     // window's swings were read at.)
-    const fightOpts = { rank, mix, target: verifyTarget, fight: fightLen, chainFeeds, useFeeds, statusFeeds, foeWears, reach: replayReach, holdChain: holdChain || nothingToPlay, poolStart,
+    const fightOpts = { rank, mix, target: verifyTarget, fight: fightLen, chainFeeds, useFeeds, statusFeeds, foeWears, reach: replayReach, holdChain: holdChain || nothingToPlay, poolStart, catchVolley,
       ...(sideRead ? { behindFraction: sideRead.share } : {}) };
     // THE INSTANCES AS ONE FIGHT, THEIR OWN PRESSES REPLAYED. A window of many
     // instances is the hero walking from one to the next, and the window's
@@ -8169,7 +8187,7 @@ const commands = {
     let opening = null;
     if (nothingPressed && !authoredPolicy && cmp.totals.missing > 0) {
       let free = null;
-      try { free = engine.evaluate(built.loadout, { rank, mix, target: verifyTarget, poolStart }); } catch { free = null; }
+      try { free = engine.evaluate(built.loadout, { rank, mix, target: verifyTarget, poolStart, catchVolley }); } catch { free = null; }
       if (free) {
         const has = new Set(compare({ modelLines: free.throughput.lines, captureGroups: cap.groups }).rows
           .filter((r) => r.status === 'BOTH').map((r) => r.skill ?? r.id));
@@ -8848,6 +8866,12 @@ const commands = {
         replay: divergence ? { ...divergence, fight: fightLen, opens: replayOpens, opensFrom: replayOpensFrom } : null,
         // The gauge pool at the opening of a given window, where the log says.
         poolStart,
+        // A status caught off a throw, as the window played it (verify.mjs
+        // catchVolleyShares: each status's throws cast, catches, volleys and
+        // hits on the target, and the pooled shares), and the shares the
+        // model was priced at (`priced`; a share given as a flag is not
+        // the window's). Null where the window threw none.
+        catchVolleys: cvRead,
         // The points a spender found, read off its per-point status (null:
         // none to read), and the hold the free fight was played at to spend
         // as many (`held`: null when pressing whenever ready came nearest).
@@ -8995,6 +9019,19 @@ const commands = {
       console.log(f.dim(`side: ${Math.round(sideRead.share * 100)}% of the window's ${sideRead.n.toLocaleString()} ordinary swings landed from behind, `
         + `read off the swing roll's two bands over what stood on each; the model is priced at that share`
         + ` (otherwise ${Math.round(sideRead.was * 100)}%, ${sideRead.wasFrom === 'dummy' ? 'your share on a training dummy' : sideRead.wasFrom === 'other' ? 'your share off the dummy' : 'as given'}; --behind-fraction says another)`));
+    }
+    if (cvRead) {
+      const pct = (x) => `${Math.round(x * 100)}%`, given = engine.opts.assume ?? {};
+      const caught = cvRead.asked.catchShare ? `${pct(given.catchShare)} caught (--catches)` : `${pct(cvRead.catchShare)} caught`;
+      const lands = cvRead.asked.volleyLands ? `${pct(given.volleyLands)} landing (--volley-lands)`
+        : cvRead.volleyLands != null ? `${pct(cvRead.volleyLands)} landing` : `${pct(given.volleyLands)} landing (the window threw no volley to read)`;
+      for (const x of cvRead.each) {
+        console.log(f.dim(`${x.name}: the window cast ${ruleName(engine.cdb, x.from)} ${x.casts.toLocaleString()} times and caught it ${x.catches.toLocaleString()} (${pct(x.catchShare)}), `
+          + `and threw ${x.volleys.toLocaleString()} volley${x.volleys === 1 ? '' : 's'} of ${x.count}`
+          + `${x.volleyLands != null ? `, ${x.hits.toLocaleString()} of their ${(x.volleys * x.count).toLocaleString()} projectiles on the target (${pct(x.volleyLands)})` : ''}`
+          + `; the model is priced at ${caught} and ${lands}`
+          + `${cvRead.asked.catchShare && cvRead.asked.volleyLands ? '' : `, where a fight with no window takes ${pct(DEFAULT_ASSUME.catchShare)} and ${pct(DEFAULT_ASSUME.volleyLands)} (--catches, --volley-lands)`}`));
+      }
     }
     if (pointsRead) {
       const p = pointsRead, nameOf = (id) => ruleName(engine.cdb, id);
@@ -10236,17 +10273,19 @@ Common flags
                           lands and is not a measurement - a build that holds
                           such a passive says what rides on it, and bench
                           audit names the rows and their numbers
-  --catches <f>           0..1   (default 0.786)
+  --catches <f>           0..1   (default 0.311)
                           the share of a thrown weapon's landings you walk
                           into, for a status the catch lays (Spinning
                           Crescent's Snowballs). Where it lands is random and
-                          whether you reach it is not in the game data: 0.786
-                          is 22 catches of 28 throws on one session
-  --volley-lands <f>      0..1   (default 0.685)
+                          whether you reach it is not in the game data: 0.311
+                          is 194 catches of 623 throws over six boss fights;
+                          bench verify reads a window's own
+  --volley-lands <f>      0..1   (default 0.368)
                           the share of a volley thrown all around you that
                           reaches the target (Snowballs' twenty a weapon
                           skill). Where you stand is not in the game data:
-                          0.685 is 822 of 1,200 snowballs on one session
+                          0.368 is 2,205 of 6,000 snowballs over six boss
+                          fights; bench verify reads a window's own
   --spark-surge           play Spark Surge, pressed the moment its gauge is
                           full: 10 particles a first hit to 100, then 20s
                           that bank 20% of your damage and pay it back as Raw

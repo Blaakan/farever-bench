@@ -1586,6 +1586,10 @@ export async function aggregate(path, {
   // A throw of the build's that bounces in a ground, for naming its passes
   // (`hitAttributor`).
   bounces = null,
+  // A status of the build's caught off a throw and spent a volley at a time
+  // ({ from, status }: sim.mjs `catchVolleys`), for counting what the
+  // window's own rows say of it (`catchVolleys` below).
+  catchVolleys = null,
 } = {}) {
   if ((instance || follow) && !source) throw new Error('capture: aggregate() holds rows to an instance for one source only');
   if (follow && !target) throw new Error('capture: aggregate() follows the fought instance of one target unit');
@@ -1865,7 +1869,25 @@ export async function aggregate(path, {
   // used, per skill id. A skill the data gates by difficulty says which one
   // the window was (verify.mjs `difficultyEvidence`).
   const targetCasts = new Map();
+  // A STATUS CAUGHT OFF A THROW (`catchVolleys`), by the source's own rows in
+  // the window: the throws it cast (the throw's skill_end rows, which the
+  // probe writes with the caster in the target column), the catches (the
+  // throw's hit row on its own caster: the step the hero walks into) and the
+  // volleys its stacks threw (the status's step rows). MEASURED on Emsay's
+  // six Storm fights of 2026-12-06 (build 27147161): 623 Spinning Crescent
+  // ends and 194 hits of it on Emsay, against 192 rows that set Snowballs to
+  // 3 (status_on, status_refresh or status_stacks at 3); 500 Snowballs
+  // steps, against 506 rows that took one stack off - the counts verify
+  // prices the window's shares from (verify.mjs catchVolleyShares).
+  const cvCount = (catchVolleys ?? []).filter((v) => v?.from && v?.status).map((v) => ({ from: v.from, status: v.status, casts: 0, catches: 0, volleys: 0 }));
   const receipt = await streamCapture(path, (r) => {
+    if (cvCount.length && source && r.ts != null && r.skill && (since === null || r.ts >= since) && (until === null || r.ts <= until) && inWindows(r.ts)) {
+      for (const c of cvCount) {
+        if (r.skill === c.from && r.event === 'skill_end' && r.target === source) c.casts++;
+        else if (r.skill === c.from && r.event === 'hit' && r.source === source && r.target === source) c.catches++;
+        else if (r.skill === c.status && r.event === 'step' && r.source === source) c.volleys++;
+      }
+    }
     if (r.event === 'skill_end' && marks?.unit && r.ts != null && r.skill && archetype(r.target) === marks.unit
       && (since === null || r.ts >= since) && (until === null || r.ts <= until) && inWindows(r.ts)) summonCasts.push({ ts: r.ts, id: r.skill, row: r });
     if (r.event === 'skill_end' && target && r.ts != null && r.skill && archetype(r.target) === target
@@ -1930,6 +1952,10 @@ export async function aggregate(path, {
     // The target unit's own casts in the window, { skill: rows } (empty
     // without `target`).
     targetCasts: Object.fromEntries(targetCasts),
+    // ...and, for each status caught off a throw asked for (`catchVolleys`),
+    // the window's throws cast, catches and volleys: [{ from, status, casts,
+    // catches, volleys }] (empty without it).
+    catchVolleys: cvCount,
     // The target INSTANCES the source's own rows landed on ("Dummy#2180"),
     // when one source was asked for.
     instances: [...hitInstances],

@@ -63,7 +63,7 @@ import {
   makePolicy, derivedApl, repairApl, searchApl, vocabularyFor, condLabel, conjoin, contradictory,
 } from '../src/rotation.mjs';
 import { slugOf, normalize, translate, commandLine } from '../src/questlog.mjs';
-import { compare, replaySchedule } from '../src/verify.mjs';
+import { compare, replaySchedule, catchVolleyShares } from '../src/verify.mjs';
 import { parseExtra, archetype, snapshots, aggregate } from '../src/capture.mjs';
 import { fromSnapshot } from '../src/inventory.mjs';
 import { mkdtempSync, writeFileSync, rmSync, readdirSync, readFileSync, existsSync } from 'node:fs';
@@ -61303,7 +61303,8 @@ if (on) await (async () => { try {
 // rank 1). The bench had no line for them: on Emsay's 2026-11-28 session they
 // were 799 hits, a fifth of her damage. Whether the hero walks into the catch
 // and how many of a ring thrown around her reach the target are her feet, in no
-// row: --catches and --volley-lands, measured on that session by default.
+// row: --catches and --volley-lands, measured on six boss fights by default,
+// and a verify window's own read off its rows.
 group('a status caught off a throw is spent a volley at a time: Spinning Crescent\'s Snowballs');
 if (on) await (async () => { try {
   const eng = createEngine({ quiet: true });
@@ -61332,8 +61333,8 @@ if (on) await (async () => { try {
   l.gear.Slot_Weapon2 = { item: 'Crescent_Dance', rarity: 'Rare', stars: 0, level: 35 };
   l.skills = { Slot_Weapon2: ['Crescent_Dance_Skill1', 'Crescent_Dance_Skill2'] };
   ok('the arsenal build holds it, the arsenal\'s', eng.plan.resolve(l, 3).catchVolleys.map((x) => `${x.status}@${x.source}`).join() === `${buff.id}@Slot_Weapon2`);
-  ok('the default shares are the session\'s: 22 catches of 28 throws, 822 of 1,200 snowballs',
-    eng.opts.assume.catchShare === 22 / 28 && eng.opts.assume.volleyLands === 822 / 1200, `${eng.opts.assume.catchShare} / ${eng.opts.assume.volleyLands}`);
+  ok('the default shares are the six boss fights\': 194 catches of 623 throws, 2,205 of 6,000 snowballs',
+    eng.opts.assume.catchShare === 194 / 623 && eng.opts.assume.volleyLands === 2205 / 6000, `${eng.opts.assume.catchShare} / ${eng.opts.assume.volleyLands}`);
 
   // The fight, on a controlled schedule: a throw every ten seconds, a weapon
   // skill every two, and the volley priced at one a snowball.
@@ -61362,6 +61363,62 @@ if (on) await (async () => { try {
   const capped = line(run(V({ setsTo: false, cap: 2 }), { catchShare: 1, volleyLands: 1 }))?.hits ?? 0;
   ok('a status a catch adds to holds no more than its cap: two volleys a throw where three are laid',
     capped > 0 && Math.abs(capped - line(full).hits * 2 / 3) <= 20 * 2, `${capped} of ${line(full).hits}`);
+
+  // AS A WINDOW PLAYED IT. `bench verify` prices a window at its own shares:
+  // the throws' end rows, the catches (the throw's hit on its own caster) and
+  // the volleys (the status's step rows), counted in the window and of the
+  // hero alone (capture.mjs aggregate, `catchVolleys`)...
+  {
+    const dir = mkdtempSync(join(tmpdir(), 'bench-snow-'));
+    const path = join(dir, 'v16.csv');
+    const end = (ts, who = 'Tester') => `${ts},skill_end,,${who},Crescent_Dance_Skill2,,,,,`;
+    const catchRow = (ts, who = 'Tester') => `${ts},hit,${who},${who},Crescent_Dance_Skill2,,,,,n=1`;
+    const step = (ts, who = 'Tester') => `${ts},step,${who},,Crescent_Dance_Skill2_Buff,,,,,k=Projectiles`;
+    const num = (ts) => `${ts},inflict,Tester,Dummy#1,Crescent_Dance_Skill2_Buff,40,0,,,affinity=Magic;attack=0`;
+    writeFileSync(path, [
+      'ts_ms,event,source,target,skill_id,amount,crit,stacks,max_stacks,extra',
+      end(500), catchRow(600), step(700),
+      end(1000), end(2000), catchRow(2100), end(3000), end(4000),
+      step(4100), num(4150), num(4160), step(4200), num(4250), step(4300),
+      end(4400, 'Other'), catchRow(4500, 'Other'), step(4600, 'Other'),
+      end(9000), catchRow(9100), step(9200), '',
+    ].join('\n'));
+    const cv = [{ from: 'Crescent_Dance_Skill2', status: 'Crescent_Dance_Skill2_Buff' }];
+    const cap = await aggregate(path, { source: 'Tester', target: 'Dummy', groupBy: 'skill', since: 900, until: 8000, catchVolleys: cv });
+    ok('the window\'s throws, catches and volleys are the hero\'s own rows inside it',
+      JSON.stringify(cap.catchVolleys) === '[{"from":"Crescent_Dance_Skill2","status":"Crescent_Dance_Skill2_Buff","casts":4,"catches":1,"volleys":3}]', JSON.stringify(cap.catchVolleys));
+    ok('...and none are counted unasked', (await aggregate(path, { source: 'Tester', target: 'Dummy', groupBy: 'skill' })).catchVolleys.length === 0);
+    const hitsOf = (id) => cap.groups.find((g) => g.key === id)?.hits ?? 0;
+    const read = catchVolleyShares([{ from: 'Crescent_Dance_Skill2', status: 'Crescent_Dance_Skill2_Buff', count: 12, name: 'Snowballs' }], cap.catchVolleys, hitsOf);
+    ok('...priced at catches over throws and its numbers on the target over the volleys\' projectiles',
+      read?.catchShare === 1 / 4 && read.volleyLands === 3 / 36 && read.each[0].hits === 3, JSON.stringify(read));
+    rmSync(dir, { recursive: true, force: true });
+  }
+  {
+    const a = { from: 'A', status: 'SA', count: 10 }, b = { from: 'B', status: 'SB', count: 20 };
+    const two = catchVolleyShares([a, b], [{ from: 'A', status: 'SA', casts: 10, catches: 5, volleys: 10 }, { from: 'B', status: 'SB', casts: 30, catches: 5, volleys: 5 }], (id) => ({ SA: 50, SB: 25 })[id]);
+    ok('two such statuses price one pair, pooled over both', two.catchShare === 10 / 40 && two.volleyLands === 75 / 200 && two.each.length === 2, JSON.stringify(two));
+    ok('a window that threw none reads nothing', catchVolleyShares([a], [{ from: 'A', status: 'SA', casts: 0, catches: 0, volleys: 0 }], () => 0) === null
+      && catchVolleyShares([a], [], () => 0) === null);
+    const caughtOnly = catchVolleyShares([a], [{ from: 'A', status: 'SA', casts: 4, catches: 2, volleys: 0 }], () => 0);
+    ok('...a window with no volley reads its catches and no landing', caughtOnly.catchShare === 0.5 && caughtOnly.volleyLands === null, JSON.stringify(caughtOnly));
+    const over = catchVolleyShares([a], [{ from: 'A', status: 'SA', casts: 2, catches: 3, volleys: 1 }], () => 15);
+    ok('...and a share is never over all of them (a throw cast before the window, caught in it)', over.catchShare === 1 && over.volleyLands === 1, JSON.stringify(over));
+  }
+  // ...and the engine prices one evaluation at a pair it is handed.
+  {
+    const lc = emptyLoadout(eng.cat, 'Mage', 35);
+    lc.gear.Slot_Weapon1 = { item: 'Staff_Magefrost', rarity: 'Rare', stars: 0, level: 35 };
+    lc.gear.Slot_Weapon2 = { item: 'Crescent_Dance', rarity: 'Rare', stars: 0, level: 35 };
+    lc.skills = { Slot_Weapon2: ['Crescent_Dance_Skill1', 'Crescent_Dance_Skill2'] };
+    const snow = (o) => (eng.evaluate(lc, { rank: 3, ...(o ? { catchVolley: o } : {}) }).throughput.lines ?? []).find((x) => x.id === `${buff.id}#Projectiles`);
+    const base = snow(null), same = snow({ catchShare: eng.opts.assume.catchShare, volleyLands: eng.opts.assume.volleyLands });
+    ok('an evaluation handed the engine\'s own shares prices as one handed none', base?.hits > 0 && same?.hits === base.hits && same.total.damage === base.total.damage, `${base?.hits} / ${same?.hits}`);
+    ok('...one that caught nothing throws no volley', !snow({ catchShare: 0 }));
+    const all = snow({ catchShare: 1, volleyLands: 1 }), halfLand = snow({ catchShare: 1, volleyLands: 0.5 });
+    near('...and half of each volley landing is half its snowballs', halfLand?.hits, all.hits * 0.5, 1e-9);
+    ok('...without touching the engine\'s own', eng.opts.assume.catchShare !== 1 && snow(null).hits === base.hits);
+  }
 } catch (e) { crashed(e); } })();
 
 // --- a refused press still moves the Mage chain counter ----------------------------

@@ -51,6 +51,22 @@ them together and refuses to run when they disagree.
 
 ### Fixed
 
+- **Snowballs are priced at a boss fight's catches, and `bench verify`
+  reads each fight's own.** Spinning Crescent's Snowballs rest on two
+  shares no game row holds: how many of your throws you walk into, and
+  how many snowballs of a volley reach the target. Both defaults came from
+  one session at a training dummy, 79% caught and 69% landing. On Emsay's
+  six Storm boss fights of 2026-12-06 (build 27147161) she caught 194 of
+  623 throws (31%), and 2,205 of the 6,000 snowballs of 500 volleys hit
+  the boss (37%): 12-43% caught and 19-41% landing a fight. Those are the
+  defaults now (`--catches 0.311`, `--volley-lands 0.368`). `bench verify`
+  counts a window's throws, catches and volleys and the snowballs' hits
+  on the target, prices the fight at that window's own shares and says
+  them; `--catches` and `--volley-lands` still name others. At the
+  dummy's shares the model threw three to twenty-one times the snowballs
+  those fights logged, and the six read 15.3% high (11.9-23.8% a fight);
+  at their own, each fight's snowballs come within -19% to +14% of the
+  rows, and the six read 3.8% high (3.0-7.3%), mean fight error 4.4%.
 - **Power-driven Current's Blast comes as often, and as large, as the game
   plays it.** The Scepter's passive plays its Blast on the first hit a
   weapon skill lands on a target only where the Storm Mark on that target
@@ -71,9 +87,11 @@ them together and refuses to run when they disagree.
   charge, counts toward Cadence Surge and starts its cooldown. On those
   two fights the golem's bolts landed 52% and 60% more hits than the rows
   name, and now 6% fewer; its beams 44% and 54% more, now 2% and 1%.
-  With the Blast's mark, the six fights read 3.2% high where they read
-  8.5% (Crabgantua 8.1% and 6.8% where it read 21.4% and 19.7%), and the
-  mean fight error is 4.8%. On staff builds the same casts hid a bolt
+  With the Blast's mark, the six fights read 15.3% high (Crabgantua 23.8%
+  and 21.2%), mean fight error 18.0%: Snowballs, priced at a training
+  dummy's shares, threw three to twenty-one times the snowballs those
+  fights logged; priced at each fight's own (below), they read 3.8% high,
+  mean fight error 4.4%. On staff builds the same casts hid a bolt
   that hits 6-10% under its live size: over the 33 earlier boss fights
   the golem's bolts land 3% fewer hits than the rows name where they
   landed 24% more, and the Mage reads 2.5% low where it read 0.4% low

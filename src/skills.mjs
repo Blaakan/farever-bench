@@ -17348,7 +17348,9 @@ export function buildSkillPlan(cdb, ctx, cat, combat, { classSkillSlots = CLASS_
    * throw's hit (n 22), the status set to 3 each time; 60 volleys, each
    * one stack spent at the use's proc (Frozen Orb, Ice Lance, Snow Dance and
    * both of its links), 20 projectiles a volley at rank 3 and 822 of the
-   * 1,200 landing on the dummy (3 to 20 a volley).
+   * 1,200 landing on the dummy (3 to 20 a volley). On six boss fights of
+   * 2026-12-06 the shares were far lower - 194 of 623 caught, 2,205 of 6,000
+   * landing - and those are the defaults (engine.mjs DEFAULT_ASSUME).
    *
    * READ: the catch - a step of the press's own row its script plays and
    * whose hit lands on its caster (`profile().casterHits`), the status set
