@@ -233,8 +233,10 @@ export function flagsBeyond({ flags = {}, repeated = {} } = {}, placed = {}) {
 // the build it starts from, the command itself, and every function of
 // bin/bench.mjs they hand `args` to, in any place among its arguments, as
 // `args` - is held or outside, no inert one is read there, and every held
-// path is in the record the command writes.
-const held = (path) => Object.freeze({ held: path });
+// path is in the record the command writes - but a `whenGiven` one, which
+// the record holds only where the flag was given, so that a run that never
+// gives it keeps the key it had before the flag existed.
+const held = (path, { whenGiven = false } = {}) => Object.freeze(whenGiven ? { held: path, whenGiven } : { held: path });
 const outside = (why) => Object.freeze({ outside: why });
 const inert = (why) => Object.freeze({ inert: why });
 const SWEPT = 'which pairs are swept - a pair is its file\'s name, not part of its record';
@@ -248,7 +250,7 @@ export const LAYOUTS_FLAGS = Object.freeze({
   exclude: held('settings.exclude'), 'include-all': held('settings.includeAll'),
   infusions: held('settings.infusions'), 'infusion-stat': held('settings.infusionStat'),
   'class-skills': held('settings.classSkills'), rank: held('settings.rank'), 'talent-points': held('settings.talentPoints'),
-  'weapon-rank': held('settings.weaponRanks'),
+  'weapon-rank': held('settings.weaponRanks', { whenGiven: true }),
   // the question
   goal: held('settings.goal'), weight: held('settings.weights'), mix: held('settings.mix'),
   // the fight

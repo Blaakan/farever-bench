@@ -32227,6 +32227,9 @@ if (on) await (async () => { try {
         && env1.run.settings.goal === 'dps', JSON.stringify(env1?.run ?? null).slice(0, 600));
     // Where the table says each flag is held, the record holds something -
     // null included - and the one flag it does not place is there as typed.
+    // A path held only when its flag is given (whenGiven: --weapon-rank, at
+    // settings.weaponRanks since 5071be6) is not asked of this sweep, which
+    // gives none of them; the flag group holds a sweep that gives one to it.
     const has = (obj, p) => {
       let o = obj;
       for (const k of p.split('.')) {
@@ -32235,12 +32238,25 @@ if (on) await (async () => { try {
       }
       return true;
     };
-    const missing = Object.entries(LAYOUTS_FLAGS).filter(([, w]) => w.held && !has(env1?.run, w.held)).map(([n, w]) => `--${n} at ${w.held}`);
+    const missing = Object.entries(LAYOUTS_FLAGS).filter(([, w]) => w.held && !w.whenGiven && !has(env1?.run, w.held)).map(([n, w]) => `--${n} at ${w.held}`);
     ok('every path LAYOUTS_FLAGS holds a flag at is in the record the sweep wrote', !!env1?.run && missing.length === 0, missing.join(', '));
     ok('...and a flag it does not place, given to the sweep, is in it as typed - the flags it places are not', !Object.hasOwn(LAYOUTS_FLAGS, 'top')
       && JSON.stringify(env1?.run?.settings?.flags) === JSON.stringify({ top: '5' }), JSON.stringify(env1?.run?.settings?.flags));
     ok('...and the index ranks it under the same record', !!index1?.run && JSON.stringify(index1.run) === JSON.stringify(env1?.run)
       && index1.pairs?.[0]?.score === env1.score && index1.pairs[0].restarts === 1, JSON.stringify(index1?.pairs?.[0] ?? null).slice(0, 300));
+    // A whenGiven path, given: --weapon-rank's ranks are in the record, and
+    // only that key sets it apart from the sweep that gave none.
+    {
+      const given = Object.entries(LAYOUTS_FLAGS).filter(([, w]) => w.whenGiven).map(([n]) => n);
+      const ranked = bench(...sweep, '--out', 'ranked', '--weapon-rank', `${W1}=1`);
+      const envR = readJson(join(dir, 'ranked', pair));
+      const ranks = envR?.run?.settings?.weaponRanks ?? null;
+      const rest = (run) => JSON.stringify({ ...run?.settings, weaponRanks: undefined });
+      ok('a sweep given --weapon-rank holds the ranks it resolves to at settings.weaponRanks, the one path held only when its flag is given, and differs from one given none there alone',
+        JSON.stringify(given) === JSON.stringify(['weapon-rank']) && ranked.status === 0 && ranks && Object.keys(ranks).length > 0
+          && Object.values(ranks).every((r) => r === 1) && rest(envR?.run) === rest(env1?.run),
+        `exit ${ranked.status}: ${JSON.stringify(ranks)} ${ranked.stderr.slice(-300)}`);
+    }
 
     // The default folder. This run's answer is put where its name says; a
     // "previous build" - the same data.cdb, other level files, a score of its
