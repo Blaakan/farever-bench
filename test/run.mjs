@@ -49434,8 +49434,17 @@ if (on) await (async () => { try {
   const ratios = Object.keys(bare).map((id) => [id, (stunned[id] ?? 0) / bare[id]]);
   ok('every line of a fight Yetiri stands stunned through deals four times what it deals without', ratios.length > 0 && ratios.every(([, r]) => Math.abs(r - 4) < 1e-6), JSON.stringify(ratios));
   const half = lines([{ status: 'SpaBoss_Charge_Stunned', stacks: 1, from: 0, to: 10 }]);
+  const rest = lines([{ status: 'SpaBoss_Charge_Stunned', stacks: 1, from: 10, to: 20 }]);
   const tot = (o) => Object.values(o).reduce((a, b) => a + b, 0);
-  ok('...half of it, between the two', tot(half) > tot(bare) * 1.5 && tot(half) < tot(stunned) * 0.75, JSON.stringify({ bare: tot(bare), half: tot(half), stunned: tot(stunned) }));
+  // Each half is priced four times on the hits that land inside it, so the two
+  // halves together pay the fight once bare and four times over: 5 x bare. How
+  // the damage splits between them is the rotation's (the opening, every
+  // cooldown ready, deals 69% of a 20 s fight since 2ed0c54's cast-end holds),
+  // so the check no longer asks the first half for under two thirds.
+  ok('...half of it, between the two, and the two halves together the fight bare once and stunned once',
+    tot(half) > tot(bare) && tot(half) < tot(stunned) && tot(rest) > tot(bare) && tot(rest) < tot(stunned)
+      && Math.abs(tot(half) + tot(rest) - 5 * tot(bare)) <= 1e-9 * tot(bare),
+    JSON.stringify({ bare: tot(bare), half: tot(half), rest: tot(rest), stunned: tot(stunned) }));
   const frenzy = lines([{ status: 'Yetina_BearFrenzy', stacks: 3, from: 0, to: 20 }]);
   ok('...and a status of the foe\'s that touches nothing it takes (Yetina\'s Bear Frenzy, its own damage) changes nothing',
     Object.keys(bare).every((id) => Math.abs((frenzy[id] ?? 0) - bare[id]) < 1e-9), JSON.stringify({ bare: tot(bare), frenzy: tot(frenzy) }));
