@@ -3661,7 +3661,10 @@ export function createEngine({ game, assume = {}, fight = {}, quiet = false, cla
            'Winterwaker and Stalagmite Ripper build at 1 and 1, 59.6 volleys over 22.6 catches. Holding the throw ' +
            'until its catch had landed (3,833.9 dps against 3,860.9), until its stacks were spent (3,806.2), or ' +
            'until they could be spent before the next catch (3,833.4) threw fewer crescents and no more volleys, ' +
-           'so the fight does not hold it. bench verify prices a window at ' +
+           'so the fight does not hold it. The throw is ranked in the press order on the volleys its catch buys ' +
+           '(catches x stacks laid x snowballs a volley x the share landing, at the volley\'s own hit) as well as ' +
+           'on its own hit: on its hit alone it came seventh of nine on that build and was thrown every 8.7 s; ' +
+           'ranked first, every 5.2 s, 101.9 volleys, 4,225.5 dps against 3,872.2. bench verify prices a window at ' +
            'its own (its throws\' end rows, the catches, the volleys and the volley\'s numbers on the target), so ' +
            'the Snowballs line\'s RATE there tests the volleys the fight throws, not the shares. A press bench ' +
            'verify\'s replay refused as not ready still spends a stack and throws: it was a weapon-skill use in game. ' +

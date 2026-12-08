@@ -61655,6 +61655,24 @@ if (on) await (async () => { try {
   const capped = line(run(V({ setsTo: false, cap: 2 }), { catchShare: 1, volleyLands: 1 }))?.hits ?? 0;
   ok('a status a catch adds to holds no more than its cap: two volleys a throw where three are laid',
     capped > 0 && Math.abs(capped - line(full).hits * 2 / 3) <= 20 * 2, `${capped} of ${line(full).hits}`);
+  // The throw is ranked on the volleys it buys as well as on its own hit. Here
+  // a weapon skill ready on every press deals twice the throw's hit: ranked on
+  // the hit alone the throw is never pressed; ranked on its three volleys of
+  // twenty it goes out whenever it is ready - and not for a build that never
+  // catches.
+  {
+    const busy = (v) => ({
+      active: [{ prof: P('Throw', 10), source: 't', applies: { self: [], target: [] } }, { prof: P('Use', 0.5), source: 't', applies: { self: [], target: [] } }],
+      filler: [{ prof: { ...P('Swing', 0), type: 'Attack', isFiller: true }, applies: { self: [], target: [] } }],
+      triggered: [], passive: [], dots: [], unmodelled: [], runes: [], rank: 3, catchVolleys: v ? [v] : [],
+    });
+    const play = (shares) => simulate({ rotation: busy(V()), cast: (p) => ({ damage: p.id === 'Use' ? 2 : 1, heal: 0, shield: 0, hits: 1 }),
+      dotOutput: () => ({ damage: 0, heal: 0 }), fight: 100, ...shares });
+    const ranked = play({ catchShare: 1, volleyLands: 1 }), never = play({ catchShare: 0, volleyLands: 1 });
+    ok('a throw is ranked on the volleys its catch buys: pressed whenever ready over a weapon skill whose own hit is larger',
+      casts(ranked, 'Throw') >= 9 && line(ranked)?.hits > 0, `${casts(ranked, 'Throw')} throws, ${line(ranked)?.hits ?? 0} snowballs`);
+    ok('...and on its own hit alone where nothing is caught: never, the other skill always ready', casts(never, 'Throw') === 0, `${casts(never, 'Throw')} throws`);
+  }
 
   // AS A WINDOW PLAYED IT. `bench verify` prices a window at its own shares:
   // the throws' end rows, the catches (the throw's hit on its own caster) and

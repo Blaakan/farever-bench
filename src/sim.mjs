@@ -1582,6 +1582,28 @@ function runFight(spec) {
     }
     if (moved) actives.sort((a, b) => b.density - a.density);
   }
+  // A THROW THAT BUYS A STATUS'S VOLLEYS (`rotation.catchVolleys`: Spinning
+  // Crescent's Snowballs) is ranked on them as well as on its own hit: its
+  // catch sets the status to `laid` stacks, and each stack is a volley of
+  // `count` projectiles on a later weapon-skill use - catchShare x laid x
+  // count x volleyLands of them a press. Ranked on its own hit alone, the
+  // crescent came seventh of nine on the level-35 Mage's Winterwaker and
+  // Stalagmite Ripper build (423 a second of its cast), pressed only when
+  // nothing above it was ready, while what it buys was the build's second
+  // line (690 of 3,860.9 dps). Only the ORDER reads this - the volleys are
+  // whatever the fight then throws.
+  {
+    let moved = false;
+    for (const v of rotation.catchVolleys ?? []) {
+      if (!v.prof) continue;
+      const a = actives.find((x) => x.prof.id === v.from);
+      if (!a) continue;
+      const out = cast(v.prof, bare);
+      const w = catchShare * v.laid * v.count * volleyLands * worth(out.damage ?? 0, out.heal ?? 0, out.shield ?? 0);
+      if (w > 0) { a.density += w / Math.max(a.occupancy ?? a.prof.occupancy, holdFloor); moved = true; }
+    }
+    if (moved) actives.sort((a, b) => b.density - a.density);
+  }
   // (A press that puts COOLDOWN REDUCTION on the hero is NOT ranked on the
   // cooldowns it shortens. It deals nothing, so it sorts last and is pressed
   // when nothing else is ready - the skills it finds on cooldown come back

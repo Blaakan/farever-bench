@@ -118,7 +118,13 @@ them together and refuses to run when they disagree.
   3,860.9 against 3,258.5. The crescent is still thrown whenever it is
   ready, though a catch that lands while stacks still stand resets them
   to three. Holding it back, at three timings tried, threw fewer crescents
-  and no more volleys, and scored 27 to 55 dps less. `bench verify`
+  and no more volleys, and scored 27 to 55 dps less. The crescent is also
+  ranked on the volleys it buys, not on its own hit alone: it came seventh
+  of nine in the press order and went out only when nothing above it was
+  ready, every 8.7 s. Ranked first, it goes out every 5.2 s, the Snowballs
+  volleys go from 59.6 to 101.9 a fight, and the Winterwaker and Stalagmite
+  Ripper build reads 4,225.5 against 3,872.2 (Eye of the Storm and
+  Stalagmite Ripper 3,874.2 against 3,649.3). `bench verify`
   counts a window's throws, catches and volleys and the snowballs' hits
   on the target, prices the fight at that window's own shares and says
   them; `--catches` and `--volley-lands` still name others. At the
