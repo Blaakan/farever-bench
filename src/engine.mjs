@@ -69,19 +69,18 @@ export const DEFAULT_ASSUME = {
   // bounces off what it hit and lands 1.5 s later 3 to 5 units off), and
   // the share of a volley thrown all around the hero that reaches the one
   // target (Snowballs' twenty a use). Both are the player's feet and where
-  // they stand, in no row. MEASURED on Emsay's six Storm boss fights of
-  // 2026-12-06 (build 27147161: Crabgantua twice, Sponge Blob four times,
-  // Spinning Crescent at rank 1, 12 a volley), as `bench verify` reads a
-  // window's own (verify.mjs catchVolleyShares): 194 catches of 623 throws,
-  // and 2,205 of the 6,000 snowballs of 500 volleys on the boss - 12 to 43%
-  // caught a fight, 19 to 41% landing. A training dummy read far more
-  // (2026-11-28, v14: 22 of 28 caught, 822 of 1,200 landing), the hero
-  // standing beside it; priced at that, Snowballs read +995% over its live
-  // rate on Crabgantua's second fight. A fight with a window is priced at
-  // the window's own; --catches and --volley-lands state another (1 is
-  // every catch, every snowball).
-  catchShare: 194 / 623,
-  volleyLands: 2205 / 6000,
+  // they stand, in no row, and the fight plays them as a player playing the
+  // build well does: every throw caught and every snowball on the target
+  // (the owner, 2026-12-08: the model prices optimal play; a log validates
+  // its numbers and does not set how it plays). Players catch far fewer: on
+  // Emsay's six Storm boss fights of 2026-12-06 (build 27147161) 194 of 623
+  // throws were caught and 2,205 snowballs of 500 volleys reached the boss,
+  // 4.4 a volley; at a training dummy (2026-11-28, v14) 22 of 28 and 822 of
+  // 1,200. `bench verify` prices a window at the window's own
+  // (verify.mjs catchVolleyShares), so its rates are judged on what that
+  // fight threw; --catches and --volley-lands state another.
+  catchShare: 1,
+  volleyLands: 1,
   // Spark Surge, pressed whenever its gauge is full (--spark-surge), and one
   // Spark Cube used at the pull (--spark-cube). Neither is in a number unless
   // asked: the gauge's skill is listed on no class's own unit row, and a
@@ -3646,16 +3645,23 @@ export function createEngine({ game, assume = {}, fight = {}, quiet = false, cla
     },
     {
       severity: 'assumption',
-      what: 'a throw the hero catches, and a volley thrown around the hero, land on the boss fights\' shares: Spinning Crescent caught 194 of 623 times, 2,205 of 6,000 Snowballs reaching the target',
+      what: 'a throw the hero catches, and a volley thrown around the hero, are priced as the build played well: every Spinning Crescent caught, every Snowball on the target',
       why: 'READ on build 26954612: Spinning Crescent\'s throw that hits plays its Catch area 1.5 s later (travelTime) ' +
            '3 to 5 units from the impact toward its owner (getRandomPosInRangeTowards), whose filter admits its owner; ' +
            'its hit sets Snowballs to vars.var1 (3) stacks, and each weapon-skill use spends one and throws ' +
            'vars.var1 (12, 20 from rank 2) snowballs from a ring around the hero (generation shape Circle). ' +
            'Whether the hero walks into the catch and how many of the ring reach the target are where the player ' +
-           'stands - in no row. MEASURED on Emsay\'s six Storm boss fights of 2026-12-06 (build 27147161, Spinning ' +
-           'Crescent at rank 1): 194 catches of 623 throws, and 2,205 of the 6,000 snowballs of 500 volleys on the ' +
-           'boss - 12 to 43% caught a fight, 19 to 41% landing; at a training dummy on 2026-11-28, 22 of 28 and 822 ' +
-           'of 1,200. The boss shares are the defaults (--catches, --volley-lands). bench verify prices a window at ' +
+           'stands - in no row. MEASURED on Emsay\'s six Storm boss fights of 2026-12-06 (build 27147161): 194 ' +
+           'catches of 623 throws, and 2,205 snowballs of 500 volleys on the boss, 4.4 a volley - 37% of rank 1\'s ' +
+           'twelve, as first read, and 22% of the twenty from rank 2 (the owner gives her Spinning Crescent rank 3); ' +
+           '12 to 43% caught a fight; at a training dummy on 2026-11-28, 22 of 28 and 822 ' +
+           'of 1,200. A player\'s misses are not the build\'s, so the defaults are 1 and 1, the build played well ' +
+           '(the owner, 2026-12-08); --catches and --volley-lands state another. A throw is pressed whenever it is ' +
+           'ready, and a catch that lands on standing stacks sets them to three, losing those: on the level-35 Mage\'s ' +
+           'Winterwaker and Stalagmite Ripper build at 1 and 1, 59.6 volleys over 22.6 catches. Holding the throw ' +
+           'until its catch had landed (3,833.9 dps against 3,860.9), until its stacks were spent (3,806.2), or ' +
+           'until they could be spent before the next catch (3,833.4) threw fewer crescents and no more volleys, ' +
+           'so the fight does not hold it. bench verify prices a window at ' +
            'its own (its throws\' end rows, the catches, the volleys and the volley\'s numbers on the target), so ' +
            'the Snowballs line\'s RATE there tests the volleys the fight throws, not the shares. A press bench ' +
            'verify\'s replay refused as not ready still spends a stack and throws: it was a weapon-skill use in game. ' +

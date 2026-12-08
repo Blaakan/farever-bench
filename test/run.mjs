@@ -61585,8 +61585,9 @@ if (on) await (async () => { try {
 // rank 1). The bench had no line for them: on Emsay's 2026-11-28 session they
 // were 799 hits, a fifth of her damage. Whether the hero walks into the catch
 // and how many of a ring thrown around her reach the target are her feet, in no
-// row: --catches and --volley-lands, measured on six boss fights by default,
-// and a verify window's own read off its rows.
+// row: --catches and --volley-lands, every catch and every snowball by default
+// (the build played well: a player's misses are not the build's), and a verify
+// window's own read off its rows.
 group('a status caught off a throw is spent a volley at a time: Spinning Crescent\'s Snowballs');
 if (on) await (async () => { try {
   const eng = createEngine({ quiet: true });
@@ -61615,8 +61616,8 @@ if (on) await (async () => { try {
   l.gear.Slot_Weapon2 = { item: 'Crescent_Dance', rarity: 'Rare', stars: 0, level: 35 };
   l.skills = { Slot_Weapon2: ['Crescent_Dance_Skill1', 'Crescent_Dance_Skill2'] };
   ok('the arsenal build holds it, the arsenal\'s', eng.plan.resolve(l, 3).catchVolleys.map((x) => `${x.status}@${x.source}`).join() === `${buff.id}@Slot_Weapon2`);
-  ok('the default shares are the six boss fights\': 194 catches of 623 throws, 2,205 of 6,000 snowballs',
-    eng.opts.assume.catchShare === 194 / 623 && eng.opts.assume.volleyLands === 2205 / 6000, `${eng.opts.assume.catchShare} / ${eng.opts.assume.volleyLands}`);
+  ok('the default shares are the build played well: every throw caught, every snowball on the target',
+    eng.opts.assume.catchShare === 1 && eng.opts.assume.volleyLands === 1, `${eng.opts.assume.catchShare} / ${eng.opts.assume.volleyLands}`);
 
   // The fight, on a controlled schedule: a throw every ten seconds, a weapon
   // skill every two, and the volley priced at one a snowball.
@@ -61699,7 +61700,9 @@ if (on) await (async () => { try {
     ok('...one that caught nothing throws no volley', !snow({ catchShare: 0 }));
     const all = snow({ catchShare: 1, volleyLands: 1 }), halfLand = snow({ catchShare: 1, volleyLands: 0.5 });
     near('...and half of each volley landing is half its snowballs', halfLand?.hits, all.hits * 0.5, 1e-9);
-    ok('...without touching the engine\'s own', eng.opts.assume.catchShare !== 1 && snow(null).hits === base.hits);
+    const mine = snow({ catchShare: 0.311, volleyLands: 0.22 });
+    ok('...and a player\'s own shares throw fewer, without touching the engine\'s',
+      mine?.hits > 0 && mine.hits < base.hits && eng.opts.assume.catchShare === 1 && snow(null).hits === base.hits, `${mine?.hits} of ${base.hits}`);
   }
 } catch (e) { crashed(e); } })();
 

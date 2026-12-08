@@ -10285,19 +10285,21 @@ Common flags
                           lands and is not a measurement - a build that holds
                           such a passive says what rides on it, and bench
                           audit names the rows and their numbers
-  --catches <f>           0..1   (default 0.311)
+  --catches <f>           0..1   (default 1)
                           the share of a thrown weapon's landings you walk
                           into, for a status the catch lays (Spinning
                           Crescent's Snowballs). Where it lands is random and
-                          whether you reach it is not in the game data: 0.311
-                          is 194 catches of 623 throws over six boss fights;
-                          bench verify reads a window's own
-  --volley-lands <f>      0..1   (default 0.368)
+                          whether you reach it is not in the game data: 1 is
+                          the build played well, every throw caught (six boss
+                          fights of one player caught 194 of 623); bench
+                          verify reads a window's own
+  --volley-lands <f>      0..1   (default 1)
                           the share of a volley thrown all around you that
                           reaches the target (Snowballs' twenty a weapon
-                          skill). Where you stand is not in the game data:
-                          0.368 is 2,205 of 6,000 snowballs over six boss
-                          fights; bench verify reads a window's own
+                          skill). Where you stand is not in the game data: 1
+                          is every snowball on the target (the same six
+                          fights put 4.4 of a volley on the boss); bench
+                          verify reads a window's own
   --spark-surge           play Spark Surge, pressed the moment its gauge is
                           full: 10 particles a first hit to 100, then 20s
                           that bank 20% of your damage and pay it back as Raw

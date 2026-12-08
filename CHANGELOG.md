@@ -102,15 +102,23 @@ them together and refuses to run when they disagree.
   training-dummy window of 2026-12-07 the replay reported the buff up
   35.4% of the fight against 24% in the rows. It now reports 24.3%, and
   the damage it prices does not move (2,087.3).
-- **Snowballs are priced at a boss fight's catches, and `bench verify`
+- **Snowballs are priced as the build played well, and `bench verify`
   reads each fight's own.** Spinning Crescent's Snowballs rest on two
   shares no game row holds: how many of your throws you walk into, and
   how many snowballs of a volley reach the target. Both defaults came from
-  one session at a training dummy, 79% caught and 69% landing. On Emsay's
-  six Storm boss fights of 2026-12-06 (build 27147161) she caught 194 of
-  623 throws (31%), and 2,205 of the 6,000 snowballs of 500 volleys hit
-  the boss (37%): 12-43% caught and 19-41% landing a fight. Those are the
-  defaults now (`--catches 0.311`, `--volley-lands 0.368`). `bench verify`
+  one session at a training dummy, 79% caught and 69% landing. They are
+  now every throw caught and every snowball on the target (`--catches 1`,
+  `--volley-lands 1`): the bench prices a build played well, and a
+  player's misses are not the build's. Players do miss: on Emsay's six
+  Storm boss fights of 2026-12-06 (build 27147161) she caught 194 of 623
+  throws (31%), and 2,205 snowballs of 500 volleys hit the boss, 4.4 a
+  volley (12-43% caught a fight). On the level-35 Mage's Winterwaker and
+  Stalagmite Ripper build the Snowballs come to about 690 dps, against
+  87.6 at her catches and 37% of each volley landing, and the build to
+  3,860.9 against 3,258.5. The crescent is still thrown whenever it is
+  ready, though a catch that lands while stacks still stand resets them
+  to three. Holding it back, at three timings tried, threw fewer crescents
+  and no more volleys, and scored 27 to 55 dps less. `bench verify`
   counts a window's throws, catches and volleys and the snowballs' hits
   on the target, prices the fight at that window's own shares and says
   them; `--catches` and `--volley-lands` still name others. At the
