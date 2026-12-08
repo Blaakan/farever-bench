@@ -558,6 +558,7 @@ export function buildCatalog(cdb, ctx, { levelFiles = null } = {}) {
     if (m && itemTypes.has(m[1])) upgradeSkillByType.set(m[1], s.id);
   }
   const preventUpgradeBit = cdb.enumValues('item', 'flags').indexOf('PreventUpgrade');
+  const uniqueItemBit = cdb.enumValues('item', 'flags').indexOf('Unique');
   if (preventUpgradeBit < 0) throw new Error('item.flags has no PreventUpgrade - the game changed shape');
 
   // Which `<type>_Upgrade` effect this item's stars unlock, or null.
@@ -1260,6 +1261,117 @@ export function buildCatalog(cdb, ctx, { levelFiles = null } = {}) {
       return items.filter((it) => it.isAugment && it.augmentType === socketType
         && !(exclude && exclude.test(it.id))
         && (includeUnreleased || !withheld(it)));
+    },
+
+    /**
+     * The armour and jewellery candidates of one slot that another candidate
+     * of the same slot BEATS OUTRIGHT, so a search need not try them: every
+     * pass of the ascent prices every candidate of every slot, and on a
+     * level-35 Mage 147 of the 380 armour rows were world-loot Uncommons of
+     * item level 7 to 32, the starter pieces and the white shirt, each of them
+     * worse on every line than the level-35 piece of its own family.
+     *
+     * A piece X is beaten by a piece Y when, for this class at this level and
+     * at the stars, rarity and roll each candidate carries:
+     *   - Y pays at least as much as X on every line the gear layer reads
+     *     (`contribute`: flat, ratio and multiplier lines, Armor included), and
+     *     strictly more on one, both bare and with the highest item-level
+     *     augment in each of X's sockets (Gear.getILevel@9760 adds a socketed
+     *     augment's iLevel to the host's, the same to both);
+     *   - X grants no skill and Y none either (a skill is not a number on the
+     *     sheet, so no line comparison can rank it), and X cannot be infused
+     *     (an infusion is a set piece and a bonus line no line here holds);
+     *   - every socket X has, Y has (an augment's lines are the socket's own);
+     *   - Y is of X's faction where X names one;
+     *   - Y is not held to one copy (the Unique flag), so the other ring slot
+     *     can wear it too.
+     * Weapons are never beaten here: each carries its own skills.
+     *
+     * `list` is a candidate list in either shape - `candidates`' ({item: row})
+     * or the search's ({item: id}) - with `stars` where the caller prices
+     * them. Returns { kept, beaten: [{ cand, by }] }, `kept` in list order.
+     */
+    beatenOutright(slotId, list, { aptitude, charLevel }) {
+      const rowOf = (c) => (typeof c.item === 'string' ? itemById.get(c.item) : c.item);
+      if (isWeaponSlot(slotId)) return { kept: list.slice(), beaten: [] };
+      // A piece the game holds to one copy (item flag Unique: the purchase
+      // check, ent.Element.implInlineBuyItem@7681 ops 20-36) beats nothing:
+      // two ring slots share one list, and a Ring of Zeal is the second
+      // ring's best where the first holds the only copy of its beater. On
+      // build 27147161 no gear row carries the flag (22 consumables and
+      // infusion patterns do), so it is a guard against a patch.
+      const oneCopy = (it) => uniqueItemBit >= 0 && (((it.raw?.flags ?? 0) >> uniqueItemBit) & 1) === 1;
+      const armorReduction = armorReductionFor(aptitude);
+      const linesOf = (it, c, socketed) => {
+        const mods = { flat: new Map(), addRatio: new Map(), mulRatio: new Map() };
+        contribute(it, slotId, {
+          aptitude, charLevel, armorReduction, stars: c.stars ?? 0, rarity: c.rarity ?? null,
+          generic: c.generic ?? null, socketed,
+        }, mods);
+        return mods;
+      };
+      // The highest iLevel an augment of each socket type can add, withheld
+      // rows included: the comparison holds at the most a socket can raise.
+      const topAugment = new Map();
+      const topFor = (type) => {
+        if (!topAugment.has(type)) {
+          const augs = items.filter((a) => a.isAugment && a.augmentType === type && (a.iLevel ?? 0) > 0);
+          topAugment.set(type, augs.length ? augs.reduce((b, a) => (a.iLevel > b.iLevel ? a : b)).id : null);
+        }
+        return topAugment.get(type);
+      };
+      const rows = list.map((c) => {
+        const it = c ? rowOf(c) : null;
+        if (!it) return null;
+        const sockets = socketsFor(it);
+        const raised = sockets.map(topFor).filter(Boolean);
+        return {
+          c, it, sockets: new Set(sockets), faction: factionOrigin(it),
+          plain: !(it.skills ?? []).length, oneCopy: oneCopy(it),
+          bare: linesOf(it, c, []), raised: raised.length ? raised : null,
+        };
+      });
+      // a >= b on every line; `strict` when one line is above.
+      const atLeast = (a, b) => {
+        let strict = false;
+        for (const [k, dflt] of [['flat', 0], ['addRatio', 0], ['mulRatio', 1]]) {
+          for (const key of new Set([...a[k].keys(), ...b[k].keys()])) {
+            const x = a[k].get(key) ?? dflt, y = b[k].get(key) ?? dflt;
+            if (x < y - 1e-9) return { ok: false, strict: false };
+            if (x > y + 1e-9) strict = true;
+          }
+        }
+        return { ok: true, strict };
+      };
+      const beats = (y, x) => {
+        if (!y.plain || y.oneCopy || y === x) return false;
+        if ([...x.sockets].some((s) => !y.sockets.has(s))) return false;
+        if (x.faction != null && y.faction !== x.faction) return false;
+        const bare = atLeast(y.bare, x.bare);
+        if (!bare.ok || !bare.strict) return false;
+        if (!x.raised) return true;
+        return atLeast(linesOf(y.it, y.c, x.raised), linesOf(x.it, x.c, x.raised)).ok;
+      };
+      // Each piece's beaters; a piece goes only while one of them stays, so
+      // every piece left out names a piece the search still tries.
+      const beaters = new Map();
+      for (const x of rows) {
+        if (!x || !x.plain || canInfuse(x.it)) continue;
+        const ys = rows.filter((y) => y && beats(y, x));
+        if (ys.length) beaters.set(x, ys);
+      }
+      const gone = new Set(beaters.keys());
+      for (let moved = true; moved;) {
+        moved = false;
+        for (const x of gone) {
+          if (!beaters.get(x).some((y) => !gone.has(y))) { gone.delete(x); moved = true; }
+        }
+      }
+      const beaten = rows.filter((x) => x && gone.has(x))
+        .map((x) => ({ cand: x.c, by: beaters.get(x).find((y) => !gone.has(y)).c }));
+      const goneCands = new Set(beaten.map((b) => b.cand));
+      const kept = list.filter((c) => !goneCands.has(c));
+      return { kept, beaten };
     },
   };
 }

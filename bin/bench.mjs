@@ -2921,6 +2921,15 @@ const commands = {
       const line = s.engine.cat.withheldLine();
       if (line) console.log(f.dim(line));
     }
+    // ...and the pieces it never tried because another piece of the same
+    // slot beats them on every line (catalog.mjs beatenOutright).
+    if (res.beatenOutright?.length) {
+      const bySlot = new Map();
+      for (const b of res.beatenOutright) bySlot.set(b.slot, (bySlot.get(b.slot) ?? 0) + 1);
+      console.log(f.dim(`beaten outright: ${res.beatenOutright.length} piece${res.beatenOutright.length === 1 ? '' : 's'} not tried, `
+        + 'each paying no more on any line than another piece of its slot that the search tried ('
+        + [...bySlot].map(([k, n]) => `${f.short(k)} ${n}`).join(', ') + '; the --json file names each and its beater)'));
+    }
     // The seeds are not all random. After `--restarts` random ones, the search
     // starts once from each secondary rating the class can wear, with every
     // armour slot filled by a piece that pays it - see `themeSeeds`. Saying
@@ -3021,6 +3030,9 @@ const commands = {
         // and the talent trees it did not enter for their root's release gate.
         withheldSigils: res.sigils?.withheld ?? [],
         talentTreesNotEntered: res.talentAlloc?.notEntered ?? [],
+        // ...and the pieces the candidate lists left out because another
+        // piece of their slot beats them on every line: [{slot, item, by}].
+        beatenOutright: res.beatenOutright ?? [],
         build: res.loadout,
         // The sets the build wears and each piece's bonus line, as the engine
         // attached them: {sets: [{id, name, pieces, slots, rank, title,

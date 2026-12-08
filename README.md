@@ -638,6 +638,19 @@ a statement about what the number does and does not contain:
   weapon skill) and no amount. `bench audit` has an entry per priced set
   with its counts and the reading that would settle the rest.
 
+A line added since: **`beaten outright:`** counts, slot by slot, the pieces
+the search never tried. Another piece for the same slot pays at least as
+much on every stat line and more on one, and nothing is lost by the swap.
+The skipped piece grants no skill, takes no infusion, has no socket the
+other lacks, and has the same faction where it names one. The beater grants
+no skill either, and is not held to one copy, so both ring slots can wear it.
+The level-35 green necklaces and rings stay: no other piece pays as much of
+their one rating. They are the world-loot Uncommons below your level, the
+starter pieces, a Rare faction piece next to its Epic twin, a low craft ring
+next to a higher one: at level 35, about three in five of a class's
+candidates and none of its weapons. The `--json` file names each piece and
+its beater. `bench items` and `bench rank` still list them all.
+
 One line of that output is a correction the first capture on this build
 forced: `Weapon2 EnchantWeapon (none)`. An enchant is a skill its formula
 grants, and the weapon in your arsenal hands out no skill from its sockets.

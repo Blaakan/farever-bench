@@ -312,6 +312,7 @@ function search(engine, spec, poolHolder) {
   }
 
   const candidates = new Map();
+  const beatenOutright = [];
   for (const slotId of freeSlots) {
     if (slotId === 'Slot_OffhandWeapon' && pinnedMainBlocksOffhand) {
       candidates.set(slotId, [null]);
@@ -328,8 +329,14 @@ function search(engine, spec, poolHolder) {
       generic: c.generic ?? null,
       stars: stars === 'max' ? cat.maxStars(c.item, c.rarity) : Math.min(stars, cat.maxStars(c.item, c.rarity)),
     })).filter((c) => !(slotId === 'Slot_Weapon1' && offhandPinnedFull && !cat.allowsOffhand(cat.itemById.get(c.item))));
-    if (allowEmpty || slotId === 'Slot_OffhandWeapon') list.push(null);
-    candidates.set(slotId, list);
+    // A piece another candidate of this slot beats on every line is never
+    // tried: whatever build wears it, the same build wearing its beater
+    // scores at least as well (catalog.mjs beatenOutright says what "beats"
+    // takes). The search said nothing of them; `beatenOutright` lists them.
+    const { kept, beaten } = cat.beatenOutright(slotId, list, { aptitude: cls.aptitude, charLevel: spec.loadout.level });
+    for (const b of beaten) beatenOutright.push({ slot: slotId, item: b.cand.item, by: b.by.item });
+    if (allowEmpty || slotId === 'Slot_OffhandWeapon') kept.push(null);
+    candidates.set(slotId, kept);
   }
   // "You pinned a shield and now nothing one-handed is left to put in the other
   // hand" - which is only a question when the mainhand is still being CHOSEN.
@@ -1970,6 +1977,9 @@ function search(engine, spec, poolHolder) {
     sigils: augCandidates.has('AugmentDemonSigil')
       ? { offered: augCandidates.get('AugmentDemonSigil').filter(Boolean), withheld: withheldSigils.slice(), includeAll }
       : null,
+    // The pieces the candidate lists left out because another piece of the
+    // same slot beats them on every line: [{slot, item, by}].
+    beatenOutright,
     evaluations: counter,
     // ...of which the scores fewer timelines could not tell apart, priced
     // again over more (SEARCH_GIVE_BACK_FIGHTS): how many at each count

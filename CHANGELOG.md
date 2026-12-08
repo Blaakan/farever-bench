@@ -49,6 +49,29 @@ them together and refuses to run when they disagree.
   Veteran price had hidden Frozen Orb's missing hits on Nepsilon, Sponge
   Blob and Gatsbee.
 
+### Changed
+
+- **A search skips pieces another piece for the same slot beats
+  outright.** `bench optimize`, `bench layouts`, the kit search of
+  `bench rotation` and the UI's optimizer try every candidate in every
+  slot on every pass. Most armour and jewellery rows can never win: the
+  world-loot Uncommons below your level, the starter pieces, a Rare
+  faction piece next to its Epic twin, a low craft ring next to a higher
+  one. A piece is now left out when another piece for its slot pays at
+  least as much on every stat line and more on one, with nothing lost by
+  the swap. The beaten piece grants no skill, takes no infusion, and has
+  no socket the other lacks; it has the same faction where it names one.
+  The beater grants no skill either, and can be worn in both ring slots
+  (no gear piece is held to one copy today). At level 35 that is 244 to 258 of
+  each class's 412 to 436 candidates, and 258 of the Mage's 310 armour
+  and jewellery rows. No weapon is left out, because each carries its
+  own skills. The level-35 green necklaces and rings stay, because no
+  other piece pays as much of their one rating. The exceptions are the
+  Ring and Ringlet of Zeal (Fervor 56): a craft ring pays Fervor 58 and
+  Vitality 12. The run says how many pieces it skipped, slot by slot, and
+  the `--json` file names each one and the piece that beats it.
+  `bench rank` and `bench items` still list every piece.
+
 ### Fixed
 
 - **A cast holds you through the step it plays after its cast bar.** A

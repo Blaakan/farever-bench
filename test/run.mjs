@@ -56,7 +56,7 @@ import { loadCdb } from '../src/cdb.mjs';
 import { buildContext, budget, resistForReduction, damageReduction, baseStats } from '../src/model.mjs';
 import { buildCatalog } from '../src/catalog.mjs';
 import { createEngine } from '../src/engine.mjs';
-import { emptyLoadout, illegalReason, pruneIllegal } from '../src/loadout.mjs';
+import { emptyLoadout, illegalReason, pruneIllegal, evaluate as loadoutSheet } from '../src/loadout.mjs';
 import { optimize } from '../src/optimize.mjs';
 import { simulate } from '../src/sim.mjs';
 import {
@@ -1595,6 +1595,174 @@ if (on) await (async () => { try {
     ok('...and all four ratings, not one', ratingsOf(got).length === 4,
       [...got.entries()].map(([k, v]) => k + '=' + v).join(' '));
   }
+} catch (e) { crashed(e); } })();
+
+// A search prices every candidate of every slot on every pass, and on a
+// level-35 Mage 147 of the armour rows were world-loot Uncommons of item level
+// 7 to 32, the starter pieces and the white shirt: each worse on every line
+// than the level-35 piece of its own family. catalog.mjs beatenOutright takes
+// out of a slot's list every piece another piece of the slot beats on every
+// line the gear layer reads, where nothing else the piece carries (a skill,
+// an infusion, a socket, a faction) is lost with it.
+group('a search never tries a piece another piece of its slot beats on every line');
+if (on) await (async () => { try {
+  const engine = createEngine();
+  // The engine's catalog, which a search reads, and not the file's bare one:
+  // that one reads no level files, so it cannot place a world-loot jewel in
+  // its band and prices the level-35 green rings at their row's level -
+  // under the craft rings, where the engine's prices them over.
+  const cat = engine.cat;
+  const LEVEL = 35;
+  const shape = (c) => ({ item: c.item.id, rarity: c.rarity, generic: c.generic ?? null, stars: cat.maxStars(c.item, c.rarity) });
+  const linesOf = (cls, slotId, c, socketed = []) => {
+    const mods = { flat: new Map(), addRatio: new Map(), mulRatio: new Map() };
+    cat.contribute(cat.itemById.get(c.item), slotId, {
+      aptitude: cls.aptitude, charLevel: LEVEL, armorReduction: cat.armorReductionFor(cls.aptitude),
+      stars: c.stars, rarity: c.rarity, generic: c.generic, socketed,
+    }, mods);
+    return mods;
+  };
+  const above = (a, b) => {
+    let strict = false;
+    for (const [k, d] of [['flat', 0], ['addRatio', 0], ['mulRatio', 1]]) {
+      for (const key of new Set([...a[k].keys(), ...b[k].keys()])) {
+        const x = a[k].get(key) ?? d, y = b[k].get(key) ?? d;
+        if (x < y - 1e-9) return { ok: false, line: `${key} ${x} < ${y}` };
+        if (x > y + 1e-9) strict = true;
+      }
+    }
+    return { ok: true, strict };
+  };
+
+  // Every class, every combat slot: what goes, and what it is held to.
+  const bad = [];
+  let goneAll = 0, weaponsGone = 0;
+  const mageChest = new Set();
+  for (const cls of cat.classes) {
+    for (const slot of cat.combatSlots()) {
+      const list = cat.candidates(slot.id, { aptitude: cls.aptitude, charLevel: LEVEL }).map(shape);
+      const { kept, beaten } = cat.beatenOutright(slot.id, list, { aptitude: cls.aptitude, charLevel: LEVEL });
+      goneAll += beaten.length;
+      if (cat.isWeaponSlot(slot.id)) weaponsGone += beaten.length;
+      if (kept.length + beaten.length !== list.length) bad.push(`${cls.unit} ${slot.id}: ${kept.length} kept + ${beaten.length} beaten of ${list.length}`);
+      for (const { cand: x, by: y } of beaten) {
+        const X = cat.itemById.get(x.item), Y = cat.itemById.get(y.item);
+        const tag = `${cls.unit} ${slot.id} ${x.item} <- ${y.item}`;
+        if (cls.unit === 'Mage' && slot.id === 'Slot_Chest') mageChest.add(x.item);
+        if (!kept.includes(y)) bad.push(`${tag}: its beater is not kept`);
+        if (X.skills.length || Y.skills.length) bad.push(`${tag}: a skill on one side`);
+        if (cat.canInfuse(X)) bad.push(`${tag}: the beaten piece takes an infusion`);
+        const ys = new Set(cat.socketsFor(Y));
+        if (cat.socketsFor(X).some((s) => !ys.has(s))) bad.push(`${tag}: a socket the beater lacks`);
+        if (cat.factionOrigin(X) != null && cat.factionOrigin(Y) !== cat.factionOrigin(X)) bad.push(`${tag}: another faction`);
+        const r = above(linesOf(cls, slot.id, y), linesOf(cls, slot.id, x));
+        if (!r.ok || !r.strict) bad.push(`${tag}: ${r.line ?? 'no line above'}`);
+      }
+    }
+  }
+  ok('every piece left out names a kept beater that pays at least as much on every line and more on one, '
+    + 'and neither side carries a skill, the beaten one no infusion, socket or faction the beater lacks',
+    bad.length === 0, bad.slice(0, 6).join('; '));
+  ok('pieces are left out at all, and no weapon is', goneAll > 0 && weaponsGone === 0,
+    `${goneAll} left out, ${weaponsGone} of them weapons`);
+
+  // The level-35 green jewels pay more of their one rating than any craft
+  // piece does (78 on a necklace, 56 on a ring, against a craft ring's 29 of
+  // two), so every class keeps them; the Mage's best build wears three.
+  const greens = ['Necklace_Z2_Mp', 'Necklace_Z2_Cri', 'Necklace_Z2_Fer', 'Finger_Mp', 'Finger_Z2_Mp', 'Finger_Cri'];
+  const greensGone = [];
+  for (const cls of cat.classes) {
+    for (const slotId of ['Slot_Neck', 'Slot_FingerLeft', 'Slot_FingerRight']) {
+      const list = cat.candidates(slotId, { aptitude: cls.aptitude, charLevel: LEVEL }).map(shape);
+      const { beaten } = cat.beatenOutright(slotId, list, { aptitude: cls.aptitude, charLevel: LEVEL });
+      for (const b of beaten) if (greens.includes(b.cand.item)) greensGone.push(`${cls.unit} ${slotId} ${b.cand.item} <- ${b.by.item}`);
+    }
+  }
+  ok('every class keeps the level-35 green necklaces and rings of one rating', greensGone.length === 0
+    && greens.every((id) => cat.itemById.get(id)?.rarity === 'Uncommon'), greensGone.join('; '));
+  // Ring of Zeal (Fervor 56) goes to a craft ring paying Fervor 58 and
+  // Vitality 12 - while both ring slots can wear that ring. Held to one copy
+  // (the item flag Unique, which no gear row carries on build 27147161), it
+  // beats nothing, and the Zeal ring stays for the other hand.
+  {
+    const mage = cat.classes.find((c) => c.unit === 'Mage');
+    const zealBy = (list) => cat.beatenOutright('Slot_FingerLeft', list, { aptitude: mage.aptitude, charLevel: LEVEL })
+      .beaten.find((b) => b.cand.item === 'Finger_Fer')?.by.item ?? null;
+    const list = cat.candidates('Slot_FingerLeft', { aptitude: mage.aptitude, charLevel: LEVEL }).map(shape);
+    const by = zealBy(list);
+    ok('Ring of Zeal is beaten by a craft ring that pays more Fervor', by != null, String(by));
+    const row = by && cat.itemById.get(by);
+    const bit = cdb.enumValues('item', 'flags').indexOf('Unique');
+    if (row && bit >= 0) {
+      const was = row.raw.flags;
+      // Every ring that beats it, held to one copy at once: what then beats
+      // it must be none of them.
+      const beaters = list.filter((c) => {
+        const r = cat.beatenOutright('Slot_FingerLeft', [list.find((x) => x.item === 'Finger_Fer'), c], { aptitude: mage.aptitude, charLevel: LEVEL });
+        return r.beaten.length === 1;
+      }).map((c) => cat.itemById.get(c.item));
+      const saved = beaters.map((r) => [r, r.raw.flags]);
+      try {
+        for (const r of beaters) r.raw.flags = (r.raw.flags ?? 0) | (1 << bit);
+        ok('...and stays when every ring that beats it is held to one copy', zealBy(list) === null,
+          `${beaters.length} beaters flagged; beaten by ${zealBy(list)}`);
+      } finally {
+        for (const [r, f] of saved) r.raw.flags = f;
+      }
+      ok('...the flags are as they were after', row.raw.flags === was);
+    }
+  }
+
+  // The case that asked for it: the Mage's world-loot chests below its level,
+  // the starter tunic and the white shirt go; a level-35 world-loot piece is
+  // beaten by nothing of its own family, and a faction Epic that takes an
+  // infusion always stays.
+  for (const id of ['Chest_Z1U1_FigWiz', 'Chest_Z2U2_Wiz', 'Chest_Z4U1_AssWiz', 'Chest_Starter_Wiz', 'Chest_C_BaseClothes']) {
+    if (!cat.itemById.has(id)) { ok(`${id} is in this build's data`, false); continue; }
+    ok(`a level-${LEVEL} Mage's search leaves out ${id}`, mageChest.has(id));
+  }
+  {
+    const mage = cat.classes.find((c) => c.unit === 'Mage');
+    const list = cat.candidates('Slot_Chest', { aptitude: mage.aptitude, charLevel: LEVEL }).map(shape);
+    const { kept } = cat.beatenOutright('Slot_Chest', list, { aptitude: mage.aptitude, charLevel: LEVEL });
+    const infusable = list.filter((c) => cat.canInfuse(cat.itemById.get(c.item)));
+    ok('every chest that takes an infusion is kept', infusable.length > 0 && infusable.every((c) => kept.includes(c)),
+      `${infusable.length} infusable`);
+
+    // The sheet, not the lines: wearing the beater instead of the piece it
+    // beats raises no finished attribute less, on a Mage otherwise bare.
+    const fewer = [];
+    const { beaten } = cat.beatenOutright('Slot_Chest', list, { aptitude: mage.aptitude, charLevel: LEVEL });
+    for (const { cand: x, by: y } of beaten) {
+      const wear = (c) => {
+        const l = emptyLoadout(cat, 'Mage', LEVEL);
+        l.gear.Slot_Chest = { item: c.item, rarity: c.rarity, stars: c.stars, generic: c.generic };
+        return loadoutSheet(cat, l, { baseStatsFor: engine.baseStatsFor }).sheet;
+      };
+      const sx = wear(x), sy = wear(y);
+      for (const k of Object.keys(sx)) {
+        if (typeof sx[k] === 'number' && typeof sy[k] === 'number' && sy[k] < sx[k] - 1e-9) fewer.push(`${x.item} <- ${y.item}: ${k} ${sy[k]} < ${sx[k]}`);
+      }
+    }
+    ok('on the finished sheet too, a beaten chest\'s beater gives no attribute less', beaten.length > 0 && fewer.length === 0,
+      fewer.slice(0, 4).join('; ') || `${beaten.length} pairs`);
+  }
+
+  // The search: what it was handed and what it says it left out.
+  const mage = emptyLoadout(cat, 'Mage', LEVEL);
+  mage.gear.Slot_Weapon1 = { item: 'Scepter_Storm', rarity: 'Legendary', stars: 5 };
+  mage.gear.Slot_Weapon2 = { item: 'Crescent_Dance', rarity: 'Legendary', stars: 5 };
+  const fast = createEngine({ fight: { giveBackFights: 1 } });
+  const res = optimize(fast, {
+    loadout: mage, goal: 'dps', target: fast.combat.foe('reference', LEVEL), rank: 3, restarts: 1,
+    pinnedGear: new Set(cat.combatSlots().map((s) => s.id).filter((id) => id !== 'Slot_Chest' && id !== 'Slot_Legs')),
+  });
+  const worn = new Set(Object.values(res.loadout.gear).map((g) => g?.item).filter(Boolean));
+  ok('the search reports the pieces it left out, slot by slot',
+    Array.isArray(res.beatenOutright) && res.beatenOutright.length > 0
+      && res.beatenOutright.every((b) => (b.slot === 'Slot_Chest' || b.slot === 'Slot_Legs') && b.item && b.by),
+    JSON.stringify(res.beatenOutright?.slice(0, 3)));
+  ok('...and wears none of them', res.beatenOutright.every((b) => !worn.has(b.item)));
 } catch (e) { crashed(e); } })();
 
 function ratingsOf(sheet) {
