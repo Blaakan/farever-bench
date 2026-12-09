@@ -650,9 +650,23 @@ function replayCombatLog(path, onRow) {
 // due clock takes it, and a later number of its type still in hand nearer
 // that due time is the tick instead. The clock is set again from each tick
 // it names, so it follows the game's own (the first tick can come up to
-// 50 ms early on the status_on row). A refresh may restart the loop or keep
-// it: the reader holds both phases until a tick says which. A number due on
-// no clock goes on to the cast window as before.
+// 50 ms early on the status_on row). A refresh keeps the clock, except on a
+// loop the refresh itself starts (`affinities.restarts`: its dealing step
+// fires on Refresh), where the reader holds both phases until a tick says
+// which. Measured over the live capture's sessions whose damage rows name
+// their skill (probes v10 to v16): of 16 statuses whose step fires on Start,
+// 4,273 ticks after a refresh came on the kept clock and none on a restarted
+// one (859 on neither, 730 of them Lethal Poison's),
+// the Daggers' duplicate poison, Hemorrhage and Hive Venom among them, while
+// Daggers_Demondash_Passive_Status, the one status whose loop fires on
+// Refresh, restarted 321 times and kept 2. Holding the restart phase for every
+// status let one clock take another's ticks: on a Mage dummy run of 2026-12-09
+// (build 27235224) Spark Burn ticks every second and is refreshed about as
+// often, and the restart phase of its refreshes took 9 of Hive Venom's 2 s
+// ticks (136 each against the burn's 63) - the burn read 37 hits, 21% over
+// its model a hit, and Hive Venom 5 - while all 28 of the burn's own ticks
+// sat on the clock set where it was first laid, through 25 refreshes. A
+// number due on no clock goes on to the cast window as before.
 // A THROW THAT BOUNCES IN A GROUND, where the caller hands the build's
 // (`bounces`, skills.mjs `groundBounceOf`: Steel Storm on Electrified Ground
 // at rank 3). Its tornado holds a ground of its source's - one standing at its
@@ -817,6 +831,7 @@ export function hitAttributor(onRow, { marks = null, affinities = null, bounces 
     ? (Math.abs(off) <= DOT_JITTER_MS ? Math.abs(off) : null)
     : (off >= -FIRST_TICK_EARLY_MS && off <= DOT_JITTER_MS ? Math.min(Math.abs(off), Math.abs(off + FIRST_TICK_LEAD_MS)) : null));
   const tickOf = affinities?.tick ?? null;
+  const restartsOf = affinities?.restarts ?? null;
   if (tickOf) counts.dot = 0;
   function dotDue(r, root) {
     let best = null;
@@ -1179,7 +1194,7 @@ export function hitAttributor(onRow, { marks = null, affinities = null, bounces 
         const bySummon = !!(owner && marks?.unit && archetype(r.source) === marks.unit);
         dotClocks.set(key, { source: bySummon ? owner : r.source, tick, next: r.ts + tick, anchored: false, alt: null });
       }
-      else if (r.event === 'status_refresh' && dotClocks.has(key)) dotClocks.get(key).alt = r.ts + tick;
+      else if (r.event === 'status_refresh' && dotClocks.has(key) && restartsOf?.has(r.skill)) dotClocks.get(key).alt = r.ts + tick;
     }
     if (r.event === 'press' && r.ts != null) {
       if (bounces?.length) bounceSeen(r);

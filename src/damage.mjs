@@ -377,6 +377,8 @@ export function buildCombat(cdb, ctx, assume = {}) {
     if (hitAffinitiesMemo) return hitAffinitiesMemo;
     const of = new Map();
     const tick = new Map();
+    // A loop a refresh starts again (its dealing step fires on Refresh).
+    const restarts = new Set();
     const none = new Set();
     const multi = new Set();
     const stepTypes = cdb.enumValues('skill@steps', 'type');
@@ -442,6 +444,7 @@ export function buildCombat(cdb, ctx, assume = {}) {
         if (deals && st.props?.loop?.tick != null && duration !== 0 && !tick.has(row.id)) {
           const t = skillVal(st.props.loop.tick, row, 0.5);
           if (t > 0) tick.set(row.id, t);
+          if (stepOnNames[st.on ?? 0] === 'Refresh') restarts.add(row.id);
         }
         if (st.props?.loop?.tick != null && duration !== 0) {
           const t = skillVal(st.props.loop.tick, row, 0.5);
@@ -488,7 +491,7 @@ export function buildCombat(cdb, ctx, assume = {}) {
     for (const k of notAfterHit) afterHit.delete(k);
     for (const k of afterHit) if (!atOnce.has(k)) afterHit.delete(k);
     hitAffinitiesMemo = {
-      of, tick, none, multi, steps, atOnce, afterHit, projectile, idle, attacks, attackOnly, root: (id) => affinityOf(id).root,
+      of, tick, restarts, none, multi, steps, atOnce, afterHit, projectile, idle, attacks, attackOnly, root: (id) => affinityOf(id).root,
       marks: marks.filter((m) => laid.get(m.status) === 1),
     };
     return hitAffinitiesMemo;

@@ -107,6 +107,20 @@ them together and refuses to run when they disagree.
 
 ### Fixed
 
+- **A refresh keeps a damage-over-time's tick clock.** The capture
+  reader names a tick by the clock of the status that deals it, and it
+  treated every refresh as one that might restart that clock. Only a
+  loop the refresh itself starts does. In the data that is one status,
+  Void Fangs' passive (its step fires on Refresh). The others keep their
+  clock: over the captures whose damage rows name their skill, 4,273
+  ticks after a refresh came on the kept clock and none on a restarted
+  one. On a level-35 Mage's 30 s training-dummy run of 2026-12-09 (build
+  27235224), Spark Burn is refreshed about every second. Its
+  refreshes took 9 of Hive Venom's 2 s ticks, so the burn read 37 hits at
+  81.2 against the model's 28 at 63.3, the only line verify judged off.
+  Hive Venom read 5 of its 14. Now the burn reads 28 at 63.6 and the
+  venom 14, the window has no line off, and the replay's per-hit error
+  goes from -2.6% to -0.9%.
 - **A cast holds you through the step it plays after its cast bar.** A
   step the game starts when the cast bar ends waits its delay from there;
   the bench read that delay from the press, so the step ended inside the

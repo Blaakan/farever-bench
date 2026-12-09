@@ -48149,14 +48149,18 @@ if (on) await (async () => { try {
   const { streamCapture } = await import('../src/capture.mjs');
   const eng = createEngine({ quiet: true });
   const affinities = eng.combat.hitAffinities();
-  const VM = 'Rogue_Talent_VirulentMagic_Status', DP = 'Daggers_DuplicatePoison_Skill1_Status', SHOOT = 'Daggers_Demondash_Skill2_Shoot';
+  const VM = 'Rogue_Talent_VirulentMagic_Status', DP = 'Daggers_DuplicatePoison_Skill1_Status', SHOOT = 'Daggers_Demondash_Skill2_Shoot',
+    DD = 'Daggers_Demondash_Passive_Status';
   ok('premise: Virulent Magic and Duplicate Poison\'s status each deal Raw on a 2 s loop, and Void Fangs\' shot deals nothing of its own',
     affinities.tick.get(VM) === 2 && affinities.tick.get(DP) === 2 && affinities.of.get(VM)?.has('Raw')
       && affinities.of.get(DP)?.has('Raw') && !affinities.of.has(SHOOT),
     `${affinities.tick.get(VM)} ${affinities.tick.get(DP)} ${affinities.of.has(SHOOT)}`);
+  ok('premise: Void Fangs\' passive status deals Raw on a 2 s loop its refresh starts (the step fires on Refresh), and neither poison\'s does',
+    affinities.tick.get(DD) === 2 && affinities.of.get(DD)?.has('Raw') && affinities.restarts.has(DD)
+      && !affinities.restarts.has(VM) && !affinities.restarts.has(DP), [...affinities.restarts].join(' '));
   const dir = mkdtempSync(join(tmpdir(), 'bench-dot-clock-'));
   const path = join(dir, 'v14.csv');
-  const raw = (ts, amount) => `${ts},inflict,Emsey,Dummy#1,,${amount},0,,,affinity=Raw;attack=0`;
+  const raw = (ts, amount, target = 'Dummy#1') => `${ts},inflict,Emsey,${target},,${amount},0,,,affinity=Raw;attack=0`;
   writeFileSync(path, [
     'ts_ms,event,source,target,skill_id,amount,crit,stacks,max_stacks,extra',
     `1000,status_on,Emsey,Dummy#1,${VM},,,1,,ok=1;dur=6;refresh_dur=6`,
@@ -48172,10 +48176,14 @@ if (on) await (async () => { try {
     raw(6000, 99),                        // due on neither clock
     `6500,status_off,,Dummy#1,${DP},,,,,reason=?`,
     raw(6915, 150),
+    `7000,status_on,Emsey,Dummy#2,${DD},,,1,,ok=1;dur=6;refresh_dur=6`,
     `7500,status_refresh,,Dummy#1,${VM},,,1,,dur=6;refresh_dur=6`,
-    raw(9415, 150),                       // on the refresh's phase: this one restarted the loop
-    raw(11415, 150),
-    `12000,status_off,,Dummy#1,${VM},,,,,reason=?`,
+    `8200,status_refresh,,Dummy#2,${DD},,,1,,dur=6;refresh_dur=6`,
+    raw(8915, 150),                       // on VM's old clock: a refresh keeps the loop
+    raw(10200, 40, 'Dummy#2'),            // on DD's refresh's phase: its refresh starts the loop
+    raw(10915, 150),
+    raw(12200, 40, 'Dummy#2'),
+    `12500,status_off,,Dummy#1,${VM},,,,,reason=?`,
     raw(13415, 150),
     '',
   ].join('\n'));
@@ -48200,10 +48208,79 @@ if (on) await (async () => { try {
     affinities.none.has(SHOOT) && got[2] === '3600:-:-', got[2]);
   ok('the clocks run on from the ticks they named', got[3] === `4915:${VM}:dot` && got[4] === `5420:${DP}:dot`, `${got[3]} ${got[4]}`);
   ok('a number due on neither clock falls to the standing status, as before', got[5] === `6000:${DP}:status`, got[5]);
-  ok('a refresh that restarts the loop moves the clock to its own phase',
-    got[6] === `6915:${VM}:dot` && got[7] === `9415:${VM}:dot` && got[8] === `11415:${VM}:dot`, got.slice(6, 9).join(' '));
-  ok('a status that ended names no tick', got[9] === '13415:-:-', got[9]);
-  ok('the reader counts the ticks the clocks named', counts?.dot === 7, JSON.stringify(counts));
+  ok('a refresh keeps the clock of a loop that started with the status',
+    got[6] === `6915:${VM}:dot` && got[7] === `8915:${VM}:dot` && got[9] === `10915:${VM}:dot`, [got[6], got[7], got[9]].join(' '));
+  ok('...and moves that of a loop its refresh starts to the refresh\'s phase',
+    got[8] === `10200:${DD}:dot` && got[10] === `12200:${DD}:dot`, `${got[8]} ${got[10]}`);
+  ok('a status that ended names no tick', got[11] === '13415:-:-', got[11]);
+  ok('the reader counts the ticks the clocks named', counts?.dot === 9, JSON.stringify(counts));
+  rmSync(dir, { recursive: true, force: true });
+} catch (e) { crashed(e); } })();
+
+// On a Mage dummy run of 2026-12-09 (build 27235224) the golem lays Spark
+// Burn, which ticks every second and which the golem's hits refresh about as
+// often, and Hive Venom ticks every 2 s beside it; both deal Magic. The burn's
+// own ticks are named on the golem's clock for it (Static Affliction, laid by
+// every golem hit, is refreshed at each tick's instant), so the reader's other
+// clock for the burn never met a tick of its own - and it held a restart
+// phase for every refresh. The burn's refreshes took 9 of the venom's ticks
+// on that phase (136 against the burn's 63): the burn read 37 hits, 21% over
+// its model a hit, and the venom 5 of its 14. A refresh keeps a loop's clock
+// unless the refresh starts that loop (capture.mjs hitAttributor, damage.mjs
+// hitAffinities `restarts`), and all 28 of the burn's own ticks were on the
+// clock it was first laid on.
+group('capture: a status refreshed every second keeps its clock, and takes no other status\'s tick on its refresh\'s phase');
+if (on) await (async () => { try {
+  const { streamCapture } = await import('../src/capture.mjs');
+  const eng = createEngine({ quiet: true });
+  const affinities = eng.combat.hitAffinities();
+  const BURN = 'Mage_Talent_MagicBurnMark_Burn', HIVE = 'Infusion_Bee_DPS_Dot', SA = 'Mage_Talent_StaticAffliction_Status';
+  ok('premise: Spark Burn deals Magic on a 1 s loop and Hive Venom on a 2 s one, each started with the status, not by its refresh',
+    affinities.tick.get(BURN) === 1 && affinities.tick.get(HIVE) === 2 && affinities.of.get(BURN)?.has('Magic')
+      && affinities.of.get(HIVE)?.has('Magic') && !affinities.restarts.has(BURN) && !affinities.restarts.has(HIVE),
+    `${affinities.tick.get(BURN)} ${affinities.tick.get(HIVE)}`);
+  const talents = Object.fromEntries(['SparkGolem:1', 'MagicBurnMark:1', 'StaticAffliction:1']
+    .map((s) => { const [k, v] = s.split(':'); return ['Mage_Talent_' + k, Number(v)]; }));
+  const golem = eng.plan.sparkGolemOf({ cls: 'Mage', talents, gear: {} }, { wield: { ranged: true } });
+  ok('premise: with Magic Burn Mark and Static Affliction the golem\'s every hit lays Static Affliction, and its burn ticks every second on its own clock',
+    golem?.marks?.summon?.includes(SA) && golem.marks.dots.some((d) => d.status === BURN && d.tick === 1), JSON.stringify(golem?.marks));
+  const dir = mkdtempSync(join(tmpdir(), 'bench-dot-refresh-'));
+  const path = join(dir, 'v18.csv');
+  const mag = (ts, amount) => `${ts},inflict,Emsay,Dummy#1,,${amount},0,,,affinity=Magic;attack=0`;
+  // (The burn's tick, with the golem hook's refresh at its instant.)
+  const burn = (ts) => [`${ts},status_refresh,,Dummy#1,${SA},,,1,,dur=3;refresh_dur=3`, mag(ts, 63)];
+  const refresh = (ts) => `${ts},status_refresh,,Dummy#1,${BURN},,,1,,dur=4;refresh_dur=4`;
+  writeFileSync(path, [
+    'ts_ms,event,source,target,skill_id,amount,crit,stacks,max_stacks,extra',
+    `0,status_on,Emsay,Dummy#1,${HIVE},,,1,,ok=1;dur=6;refresh_dur=6`,
+    `300,status_on,Mage_SparkGolem#-1,Dummy#1,${BURN},,,1,,ok=1;dur=4;refresh_dur=4`,
+    ...burn(1260),                        // the burn's first tick, 40 ms ahead of its row + 1 s
+    mag(1915, 136),                       // the venom's, 85 ms ahead
+    ...burn(2260),
+    refresh(2917),                        // a restarted loop would tick at 3917
+    ...burn(3260),
+    mag(3918, 136),                       // the venom's, on its own clock
+    ...burn(4260),
+    refresh(4917),
+    ...burn(5260),
+    mag(5918, 136),
+    ...burn(6260),
+    '',
+  ].join('\n'));
+  const read = async (opts) => {
+    const got = [];
+    await streamCapture(path, (row) => { if (row.event === 'inflict') got.push(`${row.ts}:${row.skill || '-'}:${row.by ?? '-'}`); }, opts);
+    return got;
+  };
+  const marks = { ...golem.marks, owner: 'Emsay' };
+  const both = await read({ marks, affinities: { ...affinities, restarts: new Set([BURN, HIVE]) } });
+  ok('control: holding a restart phase for both, the burn\'s refreshes take the venom\'s ticks after them',
+    both[4] === `3918:${BURN}:dot` && both[7] === `5918:${BURN}:dot`, both.join(' '));
+  const got = await read({ marks, affinities });
+  const want = [[1260, BURN, 'tick'], [1915, HIVE, 'dot'], [2260, BURN, 'tick'], [3260, BURN, 'tick'], [3918, HIVE, 'dot'],
+    [4260, BURN, 'tick'], [5260, BURN, 'tick'], [5918, HIVE, 'dot'], [6260, BURN, 'tick']];
+  ok('every tick is its own status\'s: the burn\'s on the golem\'s clock, the venom\'s on its own',
+    got.join(' ') === want.map((w) => w.join(':')).join(' '), got.join(' '));
   rmSync(dir, { recursive: true, force: true });
 } catch (e) { crashed(e); } })();
 
