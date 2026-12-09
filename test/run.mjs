@@ -61,6 +61,7 @@ import { optimize } from '../src/optimize.mjs';
 import { simulate } from '../src/sim.mjs';
 import {
   makePolicy, derivedApl, repairApl, searchApl, vocabularyFor, condLabel, conjoin, contradictory,
+  parseAplText, aplText, parseCond,
 } from '../src/rotation.mjs';
 import { slugOf, normalize, translate, commandLine } from '../src/questlog.mjs';
 import { compare, replaySchedule, catchVolleyShares } from '../src/verify.mjs';
@@ -31839,6 +31840,127 @@ if (on) await (async () => { try {
   ok('the search never returns worse than the derived order',
     got.score >= asDerived - 1e-6, `${got.score.toFixed(2)} vs ${asDerived.toFixed(2)}`);
   ok('...and reports how many fights it took', got.evaluations > 50, String(got.evaluations));
+} catch (e) { crashed(e); } })();
+
+// --- a priority list a person writes ------------------------------------------
+// The owner, 2026-12-09: the bench should stand on hand-crafted priority lists
+// more than on the order it guesses. A list is a text file - a line a press,
+// highest first, `<skill id> [if <cond> & <cond>]` - that the bench prices
+// (--rotation-file) and the driver's priority op plays in game. Its conditions
+// are the ones condLabel prints, and two more a person needs: how many stacks
+// stand (Ice Lance on 10 Freezing Cold), and what the fight keeps apart from
+// its status maps (Hand of Frost, the target's stacks, Snowballs).
+group('a priority list a person writes: read, printed back, and its stacks and statuses read');
+if (on) await (async () => { try {
+  const text = [
+    '# a comment, then a blank line',
+    '',
+    'A if buff.P.up            # a press on a proc',
+    'A if debuff.S.stacks>=10 & spark>=20',
+    'B if cd.A<=1.5 & charges>=2',
+    'C if buff.W.remains>=2 & holding.A',
+    'C if ready.B & debuff.S.stacks<=3 & rage<=10',
+    'A',
+  ].join('\n');
+  const got = parseAplText(text);
+  ok('a list with comments and a blank line reads with no problem', got.problems.length === 0, JSON.stringify(got.problems));
+  ok('...a line a press, in order, a skill on two lines kept twice', got.apl.entries.map((e) => e.skill).join(',') === 'A,A,B,C,C,A');
+  ok('...the conditions as the evaluator takes them',
+    JSON.stringify(got.apl.entries[0].cond) === JSON.stringify({ kind: 'buff', id: 'P', want: true })
+    && got.apl.entries[1].cond.kind === 'and'
+    && got.apl.entries[1].cond.all.some((c) => c.kind === 'stacks' && c.on === 'debuff' && c.id === 'S' && c.min === 10)
+    && got.apl.entries[1].cond.all.some((c) => c.kind === 'resource' && c.atb === 'Spark' && c.min === 20)
+    && got.apl.entries[4].cond.all.some((c) => c.kind === 'stacks' && c.max === 3)
+    && got.apl.entries[5].cond.kind === 'always', JSON.stringify(got.apl.entries.map((e) => e.cond)));
+  const back = parseAplText(aplText(got.apl, { header: ['a header line'] }));
+  ok('printed (aplText) and read again, the list is the same list', back.problems.length === 0
+    && JSON.stringify(back.apl.entries) === JSON.stringify(got.apl.entries));
+  ok('every condition condLabel prints reads back as itself', [
+    { kind: 'buff', id: 'X', want: false }, { kind: 'debuff', id: 'X', want: true },
+    { kind: 'remains', on: 'debuff', id: 'X', min: 1.5 }, { kind: 'stacks', on: 'buff', id: 'X', min: 3 },
+    { kind: 'cd', id: 'X', max: 2 }, { kind: 'ready', id: 'X' }, { kind: 'holding', id: 'X' }, { kind: 'charges', min: 2 },
+    { kind: 'resource', atb: 'ComboPoint', min: 4 }, { kind: 'resource', atb: 'Rage', max: 10 },
+  ].every((c) => JSON.stringify(parseCond(condLabel(c))) === JSON.stringify(c)));
+
+  const bad = parseAplText(['A if buff.P.up', 'not a line at all', 'B if mana>=3', 'C if buff.P.up & buff.P.down', 'D if', 'E if buff.P.sideways'].join('\n'));
+  ok('a line that is not one, an unknown resource, a line that can never hold, an empty if, an unknown form: each refused, by its line',
+    bad.problems.map((p) => p.line).join(',') === '2,3,4,5,6', JSON.stringify(bad.problems));
+  ok('...and an empty file is refused', parseAplText('# nothing\n').problems.length === 1);
+
+  // The evaluator, against a hand-built fight state, as 'new APL atoms' does.
+  const ctx = {
+    ready: [0, 1], actives: [{ prof: { id: 'A' } }, { prof: { id: 'B_Status' }, via: 'B' }], t: 4,
+    buffs: new Map(), debuffs: new Map(), pools: new Map(),
+    charges: () => 1, remains: () => 0,
+    // The fight's own view (sim.mjs statusSeen): a register the maps do not
+    // hold, and the target's stacks.
+    status: (id, on) => (on === 'buff' && id === 'P' ? { up: true, stacks: 1, until: 7 }
+      : on === 'debuff' && id === 'S' ? { up: true, stacks: 10, until: Infinity } : { up: false, stacks: 0, until: -Infinity }),
+  };
+  const holds = (line) => makePolicy(parseAplText(`A if ${line}`).apl)(ctx) === 0;
+  ok('buff.P.up holds on what the fight says stands, with nothing in its maps', holds('buff.P.up') && !holds('buff.P.down'));
+  ok('debuff.S.stacks>=10 holds at 10, and >=11 does not', holds('debuff.S.stacks>=10') && !holds('debuff.S.stacks>=11'));
+  ok('debuff.S.stacks<=10 holds at 10, <=9 does not, and a status not up has none', holds('debuff.S.stacks<=10') && !holds('debuff.S.stacks<=9')
+    && holds('debuff.Q.stacks<=0') && !holds('debuff.Q.stacks>=1'));
+  ok('buff.P.remains>=3 holds with 3 s left, >=3.5 does not', holds('buff.P.remains>=3') && !holds('buff.P.remains>=3.5'));
+  ok('a line naming the skill pressed finds a press the fight files under its status (via)',
+    makePolicy(parseAplText('B').apl)(ctx) === 1 && makePolicy(parseAplText('B_Status').apl)(ctx) === 1);
+  const { status, ...noView } = ctx;
+  ok('without the fight\'s view, a stack test counts a status in the maps as one stack',
+    makePolicy(parseAplText('A if buff.P.stacks>=1').apl)({ ...noView, buffs: new Map([[{ status: 'P' }, 9]]) }) === 0
+    && makePolicy(parseAplText('A if buff.P.stacks>=2').apl)({ ...noView, buffs: new Map([[{ status: 'P' }, 9]]) }) === -1);
+} catch (e) { crashed(e); } })();
+
+group('a hand-written list is priced as written; --write-rotation writes the order the fight derived as one');
+if (on) await (async () => { try {
+  const dir = mkdtempSync(join(tmpdir(), 'bench-text-rotation-'));
+  const bench = (...args) => spawnSync(process.execPath, [fileURLToPath(new URL('../bin/bench.mjs', import.meta.url)), ...args],
+    { encoding: 'utf8', env: { ...process.env, NO_COLOR: '1', FAREVER_BENCH_UPLOAD_LINK: 'none' }, timeout: 300_000 });
+  const dpsOf = (text) => Number((/^damage \/ s\s+([\d,.]+)/m.exec(text)?.[1] ?? 'NaN').replace(/,/g, ''));
+  try {
+    const kit = ['--class', 'Warrior', '--profile', 'armorpen', '--pin', 'weapon1=GA_Craft', '--pin', 'weapon2=GA_Demon', '--lookahead', '0', '--give-back-fights', '1'];
+    const file = join(dir, 'derived.txt');
+    const plain = bench('sheet', ...kit, '--write-rotation', file);
+    ok('--write-rotation writes a file', plain.status === 0 && existsSync(file), (plain.stderr || '').trim().split('\n').pop());
+    const read = parseAplText(readFileSync(file, 'utf8'));
+    ok('...that reads as a list, every line a bare skill, its header comments', read.problems.length === 0 && read.apl.entries.length > 1
+      && read.apl.entries.every((e) => e.cond.kind === 'always') && /^# farever-bench /.test(readFileSync(file, 'utf8')), JSON.stringify(read.problems));
+    const played = bench('sheet', ...kit, '--rotation-file', file);
+    near('...and played, it prices what the derived order priced', dpsOf(played.stdout), dpsOf(plain.stdout), 0.051);
+    const asJson = join(dir, 'derived.json');
+    writeFileSync(asJson, JSON.stringify(read.apl));
+    near('the same list as JSON prices the same', dpsOf(bench('sheet', ...kit, '--rotation-file', asJson).stdout), dpsOf(played.stdout), 0.051);
+    const broken = join(dir, 'broken.txt');
+    writeFileSync(broken, `${read.apl.entries[0].skill}\n${read.apl.entries[1].skill} if buff.X.sideways\n`);
+    const r1 = bench('sheet', ...kit, '--rotation-file', broken);
+    ok('a line it cannot read: not played, the line named', r1.status !== 0 && /not played - 1 line it cannot read/.test(r1.stderr) && /line 2: /.test(r1.stderr), r1.stderr.trim());
+    const nostatus = join(dir, 'nostatus.txt');
+    writeFileSync(nostatus, `${read.apl.entries[0].skill} if buff.Not_A_Status_Anywhere.up\n`);
+    const r2 = bench('sheet', ...kit, '--rotation-file', nostatus);
+    ok('a condition on a status the data does not have: not played, said', r2.status !== 0 && /Not_A_Status_Anywhere is not a status in the data/.test(r2.stderr), r2.stderr.trim());
+
+    // The statuses the fight keeps apart, read by a line (sim.mjs statusSeen):
+    // Ice Lance gated on Hand of Frost or 10 Freezing Cold stacks finds one
+    // or the other on every cast, and gated on Hand of Frost alone finds it
+    // on every cast. The Ice Lance line of the sheet counts both.
+    const mage = ['--class', 'Mage', '--level', '35', '--rank', '3', '--pin', 'weapon1=Staff_Magefrost', '--lookahead', '0', '--give-back-fights', '1'];
+    const gated = join(dir, 'gated.txt');
+    writeFileSync(gated, 'Staff_Magefrost_Skill1 if buff.Staff_Magefrost_Passive_Proc.up\nStaff_Magefrost_Skill1 if debuff.Staff_Magefrost_Passive_Stack.stacks>=10\nStaff_Magefrost_Skill2\n');
+    const g = bench('sheet', ...mage, '--rotation-file', gated);
+    const il = g.stdout.split('\n').find((x) => /^\s+Ice Lance\s/.test(x)) ?? '';
+    const casts = Number(/of its ([\d.]+) casts found Hand of Frost/.exec(il)?.[1]);
+    const crits = Number(/([\d.]+) reached 10 and were certain critical strikes/.exec(il)?.[1]);
+    ok('Ice Lance on Hand of Frost or 10 stacks: every cast found one or the other (all reached 10)', casts > 0 && crits === casts
+      && /the other [\d.]+ spent 10\.0 of the target's Freezing Cold stacks on average/.test(il), il.slice(0, 400) || g.stderr.trim());
+    const procOnly = join(dir, 'proc.txt');
+    writeFileSync(procOnly, 'Staff_Magefrost_Skill1 if buff.Staff_Magefrost_Passive_Proc.up\nStaff_Magefrost_Skill2\n');
+    const p = bench('sheet', ...mage, '--rotation-file', procOnly);
+    const il2 = p.stdout.split('\n').find((x) => /^\s+Ice Lance\s/.test(x)) ?? '';
+    const m2 = /([\d.]+) of its ([\d.]+) casts found Hand of Frost up/.exec(il2);
+    ok('Ice Lance on Hand of Frost alone: every cast found it', !!m2 && Number(m2[2]) > 0 && m2[1] === m2[2], il2.slice(0, 300) || p.stderr.trim());
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
 } catch (e) { crashed(e); } })();
 
 // --- the file bench rotation writes is the file --rotation-file reads ----------

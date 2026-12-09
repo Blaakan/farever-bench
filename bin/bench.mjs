@@ -50,7 +50,7 @@ import { optimize, rankSlot } from '../src/optimize.mjs';
 import { progressReporter } from '../src/progress.mjs';
 import { defaultPoolSize } from '../src/evalpool.mjs';
 import {
-  makePolicy, derivedApl, repairApl, searchApl, vocabularyFor, condLabel,
+  makePolicy, derivedApl, repairApl, searchApl, vocabularyFor, condLabel, parseAplText, aplText,
 } from '../src/rotation.mjs';
 import { slugOf, endpoints, normalize, translate } from '../src/questlog.mjs';
 import {
@@ -1693,13 +1693,36 @@ function commonSetup(args) {
     + 'a skill with no line is never pressed';
   let policy = null, policyNote = null, policyApl = null;
   if (typeof args.flags['rotation-file'] === 'string') {
-    let raw;
-    try { raw = JSON.parse(readFileSync(args.flags['rotation-file'], 'utf8')); } catch (e) {
-      die(`${args.flags['rotation-file']}: ${e.message}`);
+    const file = args.flags['rotation-file'];
+    let text;
+    try { text = readFileSync(file, 'utf8'); } catch (e) { die(`${file}: ${e.message}`); }
+    // JSON (what bench rotation --json writes) or a HAND-WRITTEN list
+    // (rotation.mjs parseAplText): a line a press, highest first, `<skill id>`
+    // or `<skill id> if <condition> & ...`. A text list with any line it cannot
+    // read is not played: read wrong, it is another rotation under its name.
+    let apl = null;
+    if (/^\s*[[{]/.test(text)) {
+      let raw;
+      try { raw = JSON.parse(text); } catch (e) { die(`${file}: ${e.message}`); }
+      apl = asApl(raw?.apl ?? raw?.rotation ?? raw);
+    } else {
+      const got = parseAplText(text);
+      if (got.problems.length) {
+        die(`${file}: not played - ${got.problems.length} line${got.problems.length === 1 ? '' : 's'} it cannot read:\n`
+          + got.problems.map((p) => `  line ${p.line}: ${p.why}`).join('\n'));
+      }
+      apl = got.apl;
+      // A status a condition names that the data has no status of can never
+      // stand: the line is dead, and a typo would say nothing.
+      const named = new Set(apl.entries.flatMap((e) => (e.cond.kind === 'and' ? e.cond.all : [e.cond]))
+        .filter((c) => ['buff', 'debuff', 'remains', 'stacks'].includes(c.kind)).map((c) => c.id));
+      const notStatus = [...named].filter((id) => !engine.cdb?.byId?.('skill')?.get(id)?.props?.status);
+      if (notStatus.length && engine.cdb?.byId) {
+        die(`${file}: not played - ${notStatus.join(', ')} ${notStatus.length === 1 ? 'is' : 'are'} not a status in the data, so a condition on ${notStatus.length === 1 ? 'it' : 'them'} could never hold`);
+      }
     }
-    const apl = asApl(raw?.apl ?? raw?.rotation ?? raw);
     if (!apl) {
-      die(`${args.flags['rotation-file']}: not a rotation - expected the file bench rotation --json writes, {entries:[{skill,...}]} or ["Skill_A", ...]`);
+      die(`${file}: not a rotation - expected the file bench rotation --json writes, {entries:[{skill,...}]}, ["Skill_A", ...] or a text list (a line a press: <skill id> [if <condition> & ...])`);
     }
     policyApl = apl;
     policy = makePolicy(apl);
@@ -2744,6 +2767,28 @@ const commands = {
     // --build <file>` prices the same build the same way. A bare --json
     // prints it instead of the sheet.
     const playedApl = s.policyApl ?? (s.savedRotation && !rotationGone ? s.savedRotation.apl : null);
+    // --write-rotation <file>: the order this build played, as a hand-written
+    // list (rotation.mjs aplText) to start one from - the authored list when
+    // one was played, else the order the fight derived, read off the presses
+    // it walks (a list pressing the first ready of them in that order).
+    if (typeof args.flags['write-rotation'] === 'string') {
+      let order = null;
+      if (!playedApl) {
+        s.engine.evaluate(loadout, {
+          target, rank: s.rank, mix: s.mix, goal: simGoalOf(s),
+          policy: (ctx) => { order ??= ctx.actives.map((a) => a.via ?? a.prof.id); return ctx.ready.length ? ctx.ready[0] : -1; },
+        });
+      }
+      const apl = playedApl ?? derivedApl([...new Set(order ?? [])]);
+      const nameOf = (id) => ruleName(s.engine.cdb, id);
+      const header = [
+        `farever-bench ${VERSION}, cdb ${String(s.engine.meta.cdbSha).slice(0, 8)}: ${playedApl ? 'the list played' : 'the order the fight derived'} for ${loadout.class ?? 'this build'}, ${ev.throughput.dps.toFixed(1)} dps`,
+        'a line a press, highest first: <skill id> [if <condition> & <condition>]; a skill on no line is never pressed',
+        ...apl.entries.map((e) => `  ${e.skill} = ${nameOf(e.skill)}`),
+      ];
+      writeFileSync(args.flags['write-rotation'], aplText(apl, { header }));
+      console.error(`the rotation -> ${resolvePath(args.flags['write-rotation'])}`);
+    }
     const asJson = args.flags.json == null ? null : {
       version: VERSION, cdbSha: s.engine.meta.cdbSha, bootSha: s.engine.meta.bootSha,
       goal: s.goal, weights: s.weights, target: s.targetName, targetLevel: s.targetLevel, targetLabel: target.name,
@@ -10175,10 +10220,20 @@ Common flags
                           8, two that 8 cannot tell apart over 64 and then
                           512, and its finalists over 512: the UI's 60 s Mage
                           search took 2,000 s, where all at 8 took 200 s
-  --rotation-file <json>  play an AUTHORED rotation instead of the derived
+  --rotation-file <file>  play an AUTHORED rotation instead of the derived
                           order and the lookahead: the file bench rotation
-                          --json writes, or a bare ["Skill_A", ...] priority
-                          list. Skills not listed are never pressed. bench
+                          --json writes, a bare ["Skill_A", ...] priority
+                          list, or a hand-written text list - a line a press,
+                          highest first: <skill id> [if <cond> & <cond>], a
+                          # starting a comment, the conditions buff.<status>
+                          .up|down, debuff.<status>.up|down, buff|debuff
+                          .<status>.remains>=<s>, .stacks>=<n> or <=<n>,
+                          cd.<skill><=<s>, ready.<skill>, holding.<skill>,
+                          charges>=<n>, spark|rage|combopoint>=<n> or <=<n>
+                          (the driver's priority op plays the same file in
+                          game). --write-rotation <file> writes the order the
+                          fight derived, to start one from. Skills not listed
+                          are never pressed. bench
                           sheet --build <that file> plays the rotation saved
                           in it without being asked, as long as the build
                           still holds every skill it presses, and says so

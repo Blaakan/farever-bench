@@ -7346,6 +7346,40 @@ function runFight(spec) {
         useFeedAt++;
       }
       if (sw && stateDirty) refresh(t);
+      // WHAT A LIST SEES OF A STATUS (rotation.mjs `buff.`, `debuff.`,
+      // `remains`, `stacks`): `{ up, stacks, until }` of one status on the hero
+      // (`buff`) or the target (`debuff`), at this instant. The two maps hold
+      // what the fight lays as a status; the counters it keeps apart are
+      // statuses in game, and a hand-written list names them as the game does -
+      // the target's stacks a press spends (`tBank`: Freezing Cold) and the
+      // register its roll puts up (Hand of Frost), a status caught off a throw
+      // (`cvState`: Snowballs) and an armed next-weapon-skill register
+      // (`wsRegs`). Their stacks are live counts; a status in the maps counts
+      // one while it stands. Read, never settled: a landing due by now is
+      // counted, and left for the fight's own settle.
+      const statusSeen = (id, on) => {
+        let up = false, stacks = 0, until = -Infinity;
+        const see = (n, end) => { if (n > 1e-9) { up = true; stacks = Math.max(stacks, n); until = Math.max(until, end); } };
+        // (A status in the maps is one stack while it stands: its object's
+        // `stacks` is the count it is priced at, often its cap, not a live one.)
+        for (const [b, e] of on === 'buff' ? upSelf : upFoe) if (b.status === id && e > t) see(1, e);
+        if (tBank && on === 'debuff' && tBank.status === id) {
+          let v = tBank.value;
+          for (const p of tBank.pending) if (p.at <= t + 1e-9) v = Math.min(tBank.cap, v + p.n);
+          see(v, Infinity);
+        }
+        if (tBank && on === 'buff' && tBank.register?.status === id && t <= tBank.procUntil) see(1, tBank.procUntil);
+        if (on === 'buff') {
+          for (const c of cvState) {
+            if (c.v.status !== id) continue;
+            let n = c.stacks;
+            for (const d of c.due) if (d <= t + 1e-9) n = c.v.setsTo ? catchShare * c.v.laid + (1 - catchShare) * n : Math.min(c.v.cap ?? Infinity, n + catchShare * c.v.laid);
+            see(n, Infinity);
+          }
+          for (const w of wsRegs) if (w.armed && w.r.status === id) see(w.stacks > 0 ? w.stacks : 1, w.until ?? Infinity);
+        }
+        return { up, stacks, until };
+      };
       const ready = [];
       for (let i = 0; i < actives.length; i++) {
         // A recast is there only inside the window its first press opened.
@@ -7433,6 +7467,7 @@ function runFight(spec) {
           pools,
           charges: (i) => state[i].charges,
           remains: (i) => Math.max(0, state[i].nextCharge - t),
+          status: statusSeen,
         });
         if (pressed >= 0 && !ready.includes(pressed)) pressed = -1;
         // A recorded press the schedule refused as not ready was a use in

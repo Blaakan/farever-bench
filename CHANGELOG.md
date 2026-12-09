@@ -9,6 +9,27 @@ them together and refuses to run when they disagree.
 ## [Unreleased]
 
 ### Added
+- **Priority lists you write by hand.** `--rotation-file` now also
+  reads a text file: a line a press, highest first, `<skill id>` or
+  `<skill id> if <condition> & <condition>`, with `#` starting a
+  comment. Conditions test a status on you (`buff.`) or on the target
+  (`debuff.`): up or down, time left, and a new one, `stacks>=<n>` or
+  `<=<n>`. They also test another skill's cooldown (`ready.`,
+  `holding.`, `cd.<skill><=<s>`), the line's own charges, and Spark,
+  Rage or combo points. A status the fight keeps apart from its status
+  lists can now be tested too: Freezing Cold's stacks on the target,
+  Hand of Frost and Snowballs. Stacks are counted live for those and the
+  next-weapon-skill registers; any other status counts as one stack while
+  it stands. `bench sheet --write-rotation <file>`
+  writes the order the fight derived, as a list to start from. A list
+  with a line it cannot read, or a condition on something that is not a
+  status in the data, is not played. The first list is
+  `rotations/mage-winterwaker-ripper.txt`: the derived order with Ice
+  Lance moved second when Hand of Frost stands or the target holds 10
+  Freezing Cold stacks. On the level-35 Mage's top build it prices
+  4,560.0 dps against the derived order's 4,266.1. The driver's in-game
+  priority player (farever-hlx) plays the same file.
+
 - **`capture cooldowns` reads what a fight's cooldowns did.** Captures
   said when a skill was pressed and never when it was ready, so a
   cooldown the game handed back and a player who waited read the same.

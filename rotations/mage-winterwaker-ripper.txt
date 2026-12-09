@@ -1,0 +1,17 @@
+# Mage, level 35: Winterwaker (Staff_Magefrost) in the main hand, Stalagmite Ripper (Crescent_Dance) in the arsenal.
+# A priority list, highest first: a line a press, <skill id> [if <condition> & <condition>]; a skill on no line is
+# never pressed. bench sheet --rotation-file <this file> prices it; the driver's priority op plays it in game.
+# A starting point written from the order the fight derived (bench sheet --write-rotation) - edit it.
+
+Crescent_Dance_Skill2                                                   # Spinning Crescent: its catch sets Snowballs, a volley on each weapon skill after
+Staff_Magefrost_Skill1 if buff.Staff_Magefrost_Passive_Proc.up            # Ice Lance on Hand of Frost: counts as 10 Freezing Cold spent, a certain crit
+Staff_Magefrost_Skill1 if debuff.Staff_Magefrost_Passive_Stack.stacks>=10 # Ice Lance on 10 Freezing Cold stacks on the target
+Staff_Magefrost_Skill2                                                  # Frozen Orb
+Crescent_Dance_Skill1_Recast_1                                          # Snow Dance 2
+Crescent_Dance_Skill1_Recast_2                                          # Snow Dance 3
+Staff_Magefrost_Skill1                                                  # Ice Lance, on fewer stacks
+Crescent_Dance_Skill1                                                   # Snow Dance
+Mage_RayOfSpark                                                         # Spark Beam
+Mage_ShieldOfSpark                                                      # Spark Shield
+Mage_MysticEmpowerment                                                  # Mystic Empowerment
+Mage_ChronoReset                                                        # Chrono Reset

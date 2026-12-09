@@ -1132,6 +1132,42 @@ narrower, not wider — which is exactly why the search kicks the incumbent
 instead of restarting at random. `--across-search` asks the stronger
 question and is described [below](#searching-a-rotation).
 
+### A priority list you write
+
+A list you write is a text file: one line a press, highest first. Each
+line is `<skill id>`, or `<skill id> if <condition> & <condition>`, and
+`#` starts a comment. A skill on no line is never pressed. A skill may
+sit on two lines: high up under a condition, and lower down bare.
+
+```
+Crescent_Dance_Skill2                                                   # Spinning Crescent
+Staff_Magefrost_Skill1 if buff.Staff_Magefrost_Passive_Proc.up            # Ice Lance on Hand of Frost
+Staff_Magefrost_Skill1 if debuff.Staff_Magefrost_Passive_Stack.stacks>=10 # ...or on 10 Freezing Cold stacks
+Staff_Magefrost_Skill2                                                  # Frozen Orb
+...
+```
+
+The conditions are the ones `bench rotation` prints, plus stacks:
+
+- `buff.<status>` tests a status on you, `debuff.<status>` one on the
+  target: `.up`, `.down`, `.remains>=<s>`, `.stacks>=<n>` or `<=<n>`;
+- `ready.<skill>`, `holding.<skill>` and `cd.<skill><=<s>` test another
+  skill's cooldown;
+- `charges>=<n>` tests the line's own charges;
+- `spark>=<n>`, `rage<=<n>` and the like test a resource.
+
+Stacks are counted live for Freezing Cold on the target, Snowballs and
+the next-weapon-skill registers; any other status counts as one stack
+while it stands.
+
+`bench sheet --rotation-file <list>` prices it. A line the bench cannot
+read, or a condition on something that is not a status in the data,
+stops the run and names the line. `bench sheet --write-rotation <file>`
+writes the order the fight derived for a build, as a list to start from.
+The lists live in [`rotations/`](rotations/). The in-game driver
+(farever-hlx) plays the same file with perfect input, so a list can be
+checked in game as written.
+
 ### `bench talents`
 
 The talent trees and runes, and how much of them is readable.

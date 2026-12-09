@@ -29,6 +29,15 @@
 //                          costs - inventing thresholds just widens the search
 //   ready.<id>             another skill is off cooldown  (pair two cooldowns)
 //   holding.<id>           another skill is ON cooldown   (fill the gap)
+//   buff.<id>.stacks>=<n>  how many stacks stand (Freezing Cold on the target
+//   debuff.<id>.stacks<=<n>  before Ice Lance) - written by hand, not searched
+//
+// A HAND-WRITTEN LIST (`parseAplText`, `bench sheet --rotation-file`): one line
+// a press, highest first, `<skill id>` or `<skill id> if <cond> & <cond>`, the
+// conditions as `condLabel` prints them; a skill on two lines under different
+// conditions is the usual way to say "this, else that". The driver's priority
+// op (farever-hlx driver) reads the same file and the same conditions off the
+// probe's rows, so a list priced here is the list played in game.
 //
 // THE SEARCH. Steepest-ascent hill climbing over four move types - reorder,
 // relocate, re-condition, drop/restore - with seeded random restarts. Every
@@ -70,6 +79,7 @@ export function condLabel(c, nameOf = (x) => x) {
     case 'ready': return `ready.${nameOf(c.id)}`;
     case 'holding': return `holding.${nameOf(c.id)}`;
     case 'charges': return `charges>=${c.min}`;
+    case 'stacks': return `${c.on}.${nameOf(c.id)}.stacks${c.max != null ? `<=${c.max}` : `>=${c.min}`}`;
     case 'and': return c.all.map((x) => condLabel(x, nameOf)).join(' & ');
     default: return '?';
   }
@@ -222,6 +232,77 @@ export function vocabularyFor(rot) {
   return out;
 }
 
+// The resources a line may test, as the fight's pools name them (sim.mjs
+// `resources`), matched whatever the case: `condLabel` prints them lower-case.
+const POOLS = ['Rage', 'Spark', 'ComboPoint', 'SpecialEnergy'];
+const NUM = '(\\d+(?:\\.\\d+)?)';
+
+/** One condition as a line writes it (the form `condLabel` prints), or null. */
+export function parseCond(text) {
+  const s = text.trim();
+  let m;
+  if ((m = new RegExp('^(buff|debuff)\\.(\\w+)\\.(up|down)$').exec(s))) return { kind: m[1], id: m[2], want: m[3] === 'up' };
+  if ((m = new RegExp(`^(buff|debuff)\\.(\\w+)\\.remains>=${NUM}$`).exec(s))) return { kind: 'remains', on: m[1], id: m[2], min: Number(m[3]) };
+  if ((m = new RegExp(`^(buff|debuff)\\.(\\w+)\\.stacks(>=|<=)${NUM}$`).exec(s))) {
+    return m[3] === '>=' ? { kind: 'stacks', on: m[1], id: m[2], min: Number(m[4]) } : { kind: 'stacks', on: m[1], id: m[2], max: Number(m[4]) };
+  }
+  if ((m = new RegExp(`^cd\\.(\\w+)<=${NUM}$`).exec(s))) return { kind: 'cd', id: m[1], max: Number(m[2]) };
+  if ((m = /^(ready|holding)\.(\w+)$/.exec(s))) return { kind: m[1], id: m[2] };
+  if ((m = /^charges>=(\d+)$/.exec(s))) return { kind: 'charges', min: Number(m[1]) };
+  if ((m = new RegExp(`^([A-Za-z]+)(>=|<=)${NUM}$`).exec(s))) {
+    const atb = POOLS.find((p) => p.toLowerCase() === m[1].toLowerCase());
+    if (!atb) return null;
+    return m[2] === '>=' ? { kind: 'resource', atb, min: Number(m[3]) } : { kind: 'resource', atb, max: Number(m[3]) };
+  }
+  return null;
+}
+
+const COND_FORMS = 'buff.<status>.up|down, debuff.<status>.up|down, buff|debuff.<status>.remains>=<s>, '
+  + 'buff|debuff.<status>.stacks>=<n> or <=<n>, cd.<skill><=<s>, ready.<skill>, holding.<skill>, charges>=<n>, '
+  + `${POOLS.map((p) => p.toLowerCase()).join('|')}>=<n> or <=<n>`;
+
+/**
+ * A priority list as a person writes it. One line a press, highest first:
+ * `<skill id>`, or `<skill id> if <condition> & <condition>`; `#` starts a
+ * comment. Returns `{ apl, problems }`, each problem `{ line, why }` - a list
+ * with any problem is not played, because a line read wrong is a different
+ * rotation priced under this one's name.
+ */
+export function parseAplText(text) {
+  const entries = [], problems = [];
+  String(text).split(/\r?\n/).forEach((raw, k) => {
+    const line = raw.replace(/#.*$/, '').trim();
+    if (!line) return;
+    const m = /^([A-Za-z_][A-Za-z0-9_]*)(?:\s+if\s+(.+))?$/.exec(line);
+    if (!m) {
+      problems.push({ line: k + 1, why: `'${line}' is not '<skill id>' or '<skill id> if <condition> & ...'` });
+      return;
+    }
+    const atoms = [];
+    for (const a of (m[2] ?? '').split('&').map((x) => x.trim()).filter(Boolean)) {
+      const c = parseCond(a);
+      if (!c) { problems.push({ line: k + 1, why: `'${a}' is not a condition (${COND_FORMS})` }); return; }
+      atoms.push(c);
+    }
+    if (m[2] != null && !atoms.length) { problems.push({ line: k + 1, why: `'if' with no condition` }); return; }
+    const cond = conjoin(atoms);
+    if (contradictory(cond)) { problems.push({ line: k + 1, why: `'${m[2]}' can never hold` }); return; }
+    entries.push({ skill: m[1], cond });
+  });
+  if (!entries.length && !problems.length) problems.push({ line: 0, why: 'no line names a skill' });
+  return { apl: { entries, excluded: [] }, problems };
+}
+
+/** The list as `parseAplText` reads it back: a line a press, the conditions as `condLabel` prints them. */
+export function aplText(apl, { header = [] } = {}) {
+  const out = header.map((h) => `# ${h}`);
+  for (const e of apl.entries) {
+    const c = condLabel(e.cond);
+    out.push(c ? `${e.skill} if ${c}` : e.skill);
+  }
+  return out.join('\n') + '\n';
+}
+
 /**
  * Compile an APL into the function `sim.mjs` asks for.
  *
@@ -238,6 +319,11 @@ export function makePolicy(apl, { appendUnlisted = false } = {}) {
     if (ctx.actives !== cachedActives) {
       cachedActives = ctx.actives;
       index = new Map(ctx.actives.map((a, i) => [a.prof.id, i]));
+      // ...and by the skill pressed, where the fight files a press under the
+      // status it puts up (`via`: Spark Shield is Mage_ShieldOfSpark pressed,
+      // Mage_ShieldOfSpark_Status in the fight) - a hand-written list, and the
+      // driver's press rows, name the key's skill.
+      ctx.actives.forEach((a, i) => { if (a.via && !index.has(a.via)) index.set(a.via, i); });
     }
     // `self` is the index of the entry being tested, because `charges>=n` asks
     // about the skill on that line rather than about somebody else's.
@@ -248,17 +334,27 @@ export function makePolicy(apl, { appendUnlisted = false } = {}) {
           for (const x of c.all) if (!holds(x, self)) return false;
           return true;
         }
+        // A status, where the fight can say more than its two maps hold
+        // (`ctx.status`, sim.mjs `statusSeen`): the counters it keeps apart -
+        // Freezing Cold's stacks on the target, Hand of Frost, Snowballs - are
+        // statuses in game, and a list names them as the game does.
         case 'buff': {
+          if (ctx.status) return ctx.status(c.id, 'buff').up === c.want;
           let up = false;
           for (const b of ctx.buffs.keys()) if (b.status === c.id) { up = true; break; }
           return up === c.want;
         }
         case 'debuff': {
+          if (ctx.status) return ctx.status(c.id, 'debuff').up === c.want;
           let up = false;
           for (const d of ctx.debuffs.keys()) if (d.status === c.id) { up = true; break; }
           return up === c.want;
         }
         case 'remains': {
+          if (ctx.status) {
+            const s = ctx.status(c.id, c.on);
+            return s.up && s.until - ctx.t >= c.min - 1e-9;
+          }
           // The fight hands over the live maps and the clock, so "how long is
           // left" needs no new state - only the subtraction nobody was doing.
           const src = c.on === 'buff' ? ctx.buffs : ctx.debuffs;
@@ -266,6 +362,12 @@ export function makePolicy(apl, { appendUnlisted = false } = {}) {
             if (b.status === c.id) return expires - ctx.t >= c.min - 1e-9;
           }
           return false;
+        }
+        case 'stacks': {
+          let n = 0;
+          if (ctx.status) n = ctx.status(c.id, c.on).stacks;
+          else for (const b of (c.on === 'buff' ? ctx.buffs : ctx.debuffs).keys()) if (b.status === c.id) { n = 1; break; }
+          return c.max != null ? n <= c.max + 1e-9 : n >= c.min - 1e-9;
         }
         case 'cd': {
           const i = index.get(c.id);
@@ -309,8 +411,8 @@ export function makePolicy(apl, { appendUnlisted = false } = {}) {
     if (appendUnlisted) {
       const listed = new Set(apl.entries.map((e) => e.skill));
       for (const i of ctx.ready) {
-        const id = ctx.actives[i].prof.id;
-        if (listed.has(id) || excluded.has(id)) continue;
+        const id = ctx.actives[i].prof.id, via = ctx.actives[i].via;
+        if (listed.has(id) || excluded.has(id) || (via && (listed.has(via) || excluded.has(via)))) continue;
         return i;
       }
     }
