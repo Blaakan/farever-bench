@@ -47820,6 +47820,89 @@ if (on) await (async () => { try {
 // On build 26954612 a hit's own row names no skill: the client's
 // DamageInfo.unserialize never reads it. The reader puts the skill back from
 // what the game sent at the same instant, and says which signal named it.
+group('capture: cooldown rows (bench-probe v17) say what the cooldowns did and how long a skill sat ready');
+if (on) await (async () => { try {
+  const { cooldownReader, parsePoll, readCooldowns, renderCooldowns } = await import('../src/capture-cooldowns.mjs');
+  ok('a poll row reads each skill as charges, max and the cooldown running',
+    JSON.stringify(parsePoll('Ice_Lance=0.4512/1@9.6|Blink=2/2@')) === JSON.stringify([
+      { skill: 'Ice_Lance', charges: 0.4512, max: 1, cdd: 9.6 }, { skill: 'Blink', charges: 2, max: 2, cdd: null }]));
+  // A synthetic capture, never a real one: Ice Lance on a 10 s cooldown, a script handing 1 s of it back,
+  // the server correcting it once and a poll re-anchoring it; Snow Dance on 12 s with its own 6 s refund.
+  const rows = [
+    '1000,press,Hero,T:Dummy,Ice_Lance,,,,,kind=Ice_Lance;spark=10;ch=1;cdd=10',
+    '1000,cd_start,Hero,,Ice_Lance,,,1,1,cdd=10;sim=1',
+    '1000,cd,Hero,,Ice_Lance,0,,,1,prev=1;req=0;cdd=10;sim=1',
+    '1000,cd_consume,Hero,,Ice_Lance,,,0,1,cdd=10;sim=1',
+    '3000,press,Hero,T:Dummy,Snow_Dance,,,,,kind=Snow_Dance;ch=1;cdd=12',
+    '3000,cd_start,Hero,,Snow_Dance,,,1,1,cdd=12;sim=1',
+    '3000,cd,Hero,,Snow_Dance,0,,,1,prev=1;req=0;cdd=12;sim=1',
+    '3000,cd_consume,Hero,,Snow_Dance,,,0,1,cdd=12;sim=1',
+    '3500,cd,Hero,,Snow_Dance,0.54,,,1,prev=0.04;req=0.54;cdd=12;sim=1',
+    '3500,cd_reduce,Hero,,Snow_Dance,6,,0.54,1,cdd=12;sim=1',
+    '5000,cd,Hero,,Ice_Lance,0.5,,,1,prev=0.4;req=0.5;cdd=10;sim=1',
+    '5000,cd_reduce,Hero,,Ice_Lance,1,,0.5,1,cdd=10;sim=1',
+    '5000,cd_script,Hero,,Mage_Talent_TemporalCompression,1,,,,how=weapons;of=',
+    '9500,press,Hero,T:Dummy,Snow_Dance,,,,,kind=Snow_Dance;ch=1;cdd=12',
+    '9500,cd_start,Hero,,Snow_Dance,,,1,1,cdd=12;sim=1',
+    '9500,cd,Hero,,Snow_Dance,0,,,1,prev=1;req=0;cdd=12;sim=1',
+    '9500,cd_consume,Hero,,Snow_Dance,,,0,1,cdd=12;sim=1',
+    '10500,press,Hero,T:Dummy,Ice_Lance,,,,,kind=Ice_Lance;ch=1;cdd=10',
+    '10500,cd_start,Hero,,Ice_Lance,,,1,1,cdd=10;sim=1',
+    '10500,cd,Hero,,Ice_Lance,0,,,1,prev=1;req=0;cdd=10;sim=1',
+    '10500,cd_consume,Hero,,Ice_Lance,,,0,1,cdd=10;sim=1',
+    '15500,cd_poll,Hero,,,2,,,,Ice_Lance=0.5/1@10|Snow_Dance=0.5/1@12',
+    '16000,cd,Hero,,Ice_Lance,0.6,,,1,prev=0.55;req=0.6;cdd=10;sim=0',
+    '16000,cd_sync,Hero,,Ice_Lance,0.6,,0.6,1,cdd=10;sim=0',
+    '20000,press,Hero,T:Dummy,Ice_Lance,,,,,kind=Ice_Lance;ch=1;cdd=10',
+    '20000,press,Other,T:Dummy,Ice_Lance,,,,,kind=Ice_Lance;ch=1;cdd=10',
+  ];
+  const r = cooldownReader({ source: 'Hero' });
+  const { splitRow } = await import('../src/capture.mjs');
+  for (const line of rows) {
+    const p = splitRow(line);
+    const n = (v) => (v === '' ? null : Number(v));
+    r.push({ ts: n(p[0]), event: p[1], source: p[2], target: p[3], skill: p[4], amount: n(p[5]), stacks: n(p[7]), maxStacks: n(p[8]), extra: p[9] });
+  }
+  const rep = r.end();
+  const ice = rep.skills.find((x) => x.skill === 'Ice_Lance');
+  const sd = rep.skills.find((x) => x.skill === 'Snow_Dance');
+  ok('only the named source is read: Ice Lance has its three presses, not the other hero\'s', ice?.presses === 3, ice?.presses);
+  ok('each cast\'s cooldown is the one it started on', ice?.cooldown?.median === 10 && sd?.cooldown?.median === 12);
+  ok('a cut a script made is the script\'s own skill\'s: 1 s of Ice Lance from Temporal Compression',
+    Math.abs(ice?.givers?.Mage_Talent_TemporalCompression?.seconds - 1) < 1e-9 && ice?.givers?.Mage_Talent_TemporalCompression?.how === 'weapons', JSON.stringify(ice?.givers));
+  ok('a cut with no script behind it stays the mechanism\'s alone: Snow Dance\'s refund is 6 s of reduce, no giver',
+    Math.abs(sd?.back?.reduce?.seconds - 6) < 1e-9 && !Object.keys(sd?.givers ?? {}).length, JSON.stringify(sd));
+  ok('the server\'s correction is its own line, signed, and not a give-back',
+    ice?.sync?.n === 1 && ice?.sync?.taken === 1 && Math.abs(ice?.sync?.seconds - 0.5) < 1e-9 && ice?.back?.sync == null, JSON.stringify(ice?.sync));
+  // Ice Lance: ready at 10.0 s (0.5 at 5.0 s, 10 s cooldown), pressed at 10.5 s; then 0.6 at 16.0 s, ready at
+  // 20.0 s, pressed at 20.0 s. Snow Dance: 0.54 at 3.5 s, ready at 3.5 + 0.46 x 12 = 9.02 s, pressed at 9.5 s.
+  ok('the wait from ready to press is computed from the charges and the cooldown running',
+    ice?.waited?.n === 2 && Math.abs(ice.waited.median - 0.25) < 1e-9 && ice.waited.onReady === 1, JSON.stringify(ice?.waited));
+  ok('a refund moves the moment the skill is ready', sd?.waited?.n === 1 && Math.abs(sd.waited.median - 0.48) < 1e-9, JSON.stringify(sd?.waited));
+  ok('a press no earlier than ready is never early', !ice?.early && !sd?.early);
+  // A press the rows say came before ready is EARLY: what the rows did not show.
+  const r2 = cooldownReader({});
+  r2.push({ ts: 0, event: 'cd', source: 'H', skill: 'X', amount: 0, maxStacks: 1, extra: 'prev=1;req=0;cdd=10;sim=1' });
+  r2.push({ ts: 0, event: 'cd_consume', source: 'H', skill: 'X', stacks: 0, maxStacks: 1, extra: 'cdd=10;sim=1' });
+  r2.push({ ts: 4000, event: 'press', source: 'H', skill: 'X', extra: 'ch=1;cdd=10' });
+  const x2 = r2.end().skills.find((x) => x.skill === 'X');
+  ok('a press 6 s before the projection said ready is early by 6 s', x2?.early?.n === 1 && Math.abs(x2.early.max - 6) < 1e-9, JSON.stringify(x2));
+  // The file reader keeps only press and cd* rows and names the probe's schema.
+  const dir = mkdtempSync(join(tmpdir(), 'bench-cd-'));
+  const path = join(dir, 'cd.csv');
+  writeFileSync(path, ['ts_ms,event,source,target,skill_id,amount,crit,stacks,max_stacks,extra',
+    '0,session,,,bench-probe,17,,,,build=1', '500,inflict,Hero,Dummy,Ice_Lance,100,0,,,', ...rows].join('\n') + '\n');
+  const fr = await readCooldowns(path, { source: 'Hero' });
+  ok('the file reader gives what the row reader gives, with the probe\'s schema',
+    fr.schema === 17 && JSON.stringify(fr.skills) === JSON.stringify(rep.skills));
+  ok('a window counts only its own presses and keeps the clock running through the rest',
+    (await readCooldowns(path, { source: 'Hero', windows: [{ from: 10000, to: 30000 }] })).skills.find((x) => x.skill === 'Ice_Lance')?.waited?.n === 2);
+  const text = renderCooldowns(rep, { source: 'Hero' });
+  ok('the table names each skill and the giver', /Ice_Lance/.test(text) && /Mage_Talent_TemporalCompression \(weapons\) 1\.00 s over 1/.test(text));
+  ok('a log with no cooldown rows says why', /older than v17/.test(renderCooldowns({ rows: 0, polls: 0, skills: [] })));
+  rmSync(dir, { recursive: true, force: true });
+} catch (e) { crashed(e); } })();
+
 group('capture: a hit that names no skill is named by what the game sent at the same instant');
 if (on) await (async () => { try {
   const { streamCapture } = await import('../src/capture.mjs');

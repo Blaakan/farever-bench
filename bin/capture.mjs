@@ -7,6 +7,12 @@
 //   node bin/capture.mjs sources [--top N]     who is in this capture
 //   node bin/capture.mjs skills --source NAME  per-skill hits/rate/bands/crit
 //   node bin/capture.mjs sessions --source NAME
+//   node bin/capture.mjs cooldowns --source NAME [--from MS] [--to MS]
+//                                              what the cooldowns did: the cooldown
+//                                              each cast started on, the time handed
+//                                              back and by whom, the server's
+//                                              corrections, how long each skill sat
+//                                              ready before its press (probe v17)
 //
 // Options: --file <csv> (defaults to <game>/hlx/logs/bench-probe.csv; a
 //          combat log another program wrote is read too - capture.mjs
@@ -22,13 +28,14 @@ import { requireGame } from '../src/lib/game.mjs';
 import {
   streamCapture, aggregate, sessions, UNATTRIBUTED, resolveCapture, describeMissingCapture, describeSessionBuild,
 } from '../src/capture.mjs';
+import { readCooldowns, renderCooldowns } from '../src/capture-cooldowns.mjs';
 
 const argv = process.argv.slice(2);
 const cmd = argv[0];
-const CMDS = ['info', 'sources', 'skills', 'sessions'];
+const CMDS = ['info', 'sources', 'skills', 'sessions', 'cooldowns'];
 if (!cmd || !CMDS.includes(cmd)) {
   console.error(
-    'usage: capture.mjs info | sources | skills | sessions\n' +
+    'usage: capture.mjs info | sources | skills | sessions | cooldowns\n' +
     '       [--file <csv>] [--source <name>] [--target <archetype>]\n' +
     '       [--event <name>] [--top <n>] [--json] [--game <path>]'
   );
@@ -196,4 +203,12 @@ if (cmd === 'info') {
       `${String(x.total).padStart(11)}${n(x.dps, 1).padStart(9)}${String(x.skills).padStart(8)}`
     );
   }
+} else if (cmd === 'cooldowns') {
+  if (!source) { console.error('cooldowns needs --source <name>'); process.exit(1); }
+  const from = opt('from'), to = opt('to');
+  const windows = from != null || to != null ? [{ from: from != null ? Number(from) : null, to: to != null ? Number(to) : null }] : null;
+  const rep = await readCooldowns(file, { source, windows });
+  if (asJson) { console.log(JSON.stringify(rep, null, 2)); process.exit(0); }
+  if (rep.schema != null && rep.schema < 17) console.log(`the last boot in this file was recorded by probe v${rep.schema}: cooldown rows start with v17`);
+  console.log(renderCooldowns(rep, { source }));
 }

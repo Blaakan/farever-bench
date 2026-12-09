@@ -105,7 +105,7 @@ export const UNATTRIBUTED = '???';
 // than dropped. A row that arrives with too FEW fields is malformed and is
 // counted, never guessed at - a shifted field would silently mis-attribute a
 // hit, which is exactly the class of error this file exists to prevent.
-function splitRow(line) {
+export function splitRow(line) {
   const p = line.split(',');
   if (p.length < COLUMNS.length) return null;
   if (p.length > COLUMNS.length) {

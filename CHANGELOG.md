@@ -9,6 +9,18 @@ them together and refuses to run when they disagree.
 ## [Unreleased]
 
 ### Added
+- **`capture cooldowns` reads what a fight's cooldowns did.** Captures
+  said when a skill was pressed and never when it was ready, so a
+  cooldown the game handed back and a player who waited read the same.
+  The probe's v17 rows record every change to a skill's charges, the
+  mechanism behind it and the script that gave it. From those,
+  `node bin/capture.mjs cooldowns --source <name> [--from ms] [--to ms]`
+  gives, skill by skill, the cooldown each cast started on, the time
+  handed back by mechanism and by the talent, rune or skill whose script
+  gave it, and the server's corrections. It also gives how long the skill
+  sat ready before each press: the charges fill at 1/cooldown a second
+  between rows, and a once-a-second poll re-anchors them. A log older
+  than v17 is said to be one.
 
 - **The suite runs over several processes at once.** `node test/run.mjs
   --shards <n>` deals the groups to n processes of the suite, longest
