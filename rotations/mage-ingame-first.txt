@@ -1,0 +1,10 @@
+# The driver's first in-game test (2026-12-09): Emsay at a dummy, her Staff of Frost and Crescent Dance
+# and Spark Beam only. No class key, because Blink sits on one of them, and no Snow Dance, because it
+# moves her. Spinning Crescent first (its catch buys Snowballs), then Ice Lance on Hand of Frost or
+# ten Freezing Cold stacks on the target, then Frozen Orb, then Ice Lance, then Spark Beam.
+Crescent_Dance_Skill2
+Staff_Magefrost_Skill1 if buff.Staff_Magefrost_Passive_Proc.up
+Staff_Magefrost_Skill1 if debuff.Staff_Magefrost_Passive_Stack.stacks>=10
+Staff_Magefrost_Skill2
+Staff_Magefrost_Skill1
+Mage_RayOfSpark

@@ -1,0 +1,13 @@
+# The bench's Mage list (mage-winterwaker-ripper.txt) on Emsay's weapon keys and Spark Beam, for the driver's
+# second in-game test (2026-12-09): the class skills are left out, because Blink sits on one of the class keys.
+# Snow Dance's recasts are pressed on Snow Dance's own key while their status stands (the driver reads that
+# from the game data), and Frozen Orb gets two taps (its first step is an aim).
+Crescent_Dance_Skill2
+Staff_Magefrost_Skill1 if buff.Staff_Magefrost_Passive_Proc.up
+Staff_Magefrost_Skill1 if debuff.Staff_Magefrost_Passive_Stack.stacks>=10
+Staff_Magefrost_Skill2
+Crescent_Dance_Skill1_Recast_1
+Crescent_Dance_Skill1_Recast_2
+Staff_Magefrost_Skill1
+Crescent_Dance_Skill1
+Mage_RayOfSpark
