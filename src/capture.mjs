@@ -948,6 +948,16 @@ export function hitAttributor(onRow, { marks = null, affinities = null, bounces 
       // the tick, and this one is not.
       if (buf.some((q) => q.target === r.target && summonsOwn(q) && Math.abs(q.ts - due) < Math.abs(r.ts - due))) continue;
       clocks.set(key, due + d.tick * 1000);
+      // ...and the status's own clock (`dotClocks`, by its type) is set from
+      // this tick as from one it named: left where its status row put it, it
+      // waited for a tick this clock had already taken. On the rot6 dummy
+      // run of 2026-12-09 (build 27235224) the burn's ticks came 6-53 ms
+      // before the clock its status row set, the golem's clock named every
+      // one, and the other clock, still due 40 ms on, took Snow Dance 3's
+      // critical 1,557 - 105 ms after its hit row, past HIT_LEAD_MS - as a
+      // burn tick.
+      const own = dotClocks.get(`${r.target}\t${d.status}`);
+      if (own) { own.next = r.ts + own.tick; own.anchored = true; own.alt = null; }
       return ['tick', d.status];
     }
     if (marks.rest && landsOf.has(marks.rest)) summonEnd(r, null, marks.rest);

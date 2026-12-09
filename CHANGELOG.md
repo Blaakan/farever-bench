@@ -107,6 +107,19 @@ them together and refuses to run when they disagree.
 
 ### Fixed
 
+- **A summon's tick moves its status's own clock too.** A status the
+  Spark Golem lays (Spark Burn) has two clocks in the capture reader: the
+  golem's, which names its ticks, and the status's own, set from its
+  status row. A tick the golem's clock named left the other where its
+  row put it, so it stayed due for a tick already taken and took the next
+  unnamed number near that time. On a 60 s dummy run of 2026-12-09 the
+  burn's ticks came 6 to 53 ms before that clock, and it took Snow Dance
+  3's critical 1,557, 105 ms after its hit row, as a burn tick. Now
+  verify reads Snow Dance 3 at 12 of 12 hits, 1,099.7 against the model's
+  1,096.5, and the burn at 59 ticks against the model's 59. On a 310 s
+  hand-played session Snow Dance 3 gets its 57th hit back and the error
+  per hit goes from -0.8% to -0.6%.
+
 - **A refresh keeps a damage-over-time's tick clock.** The capture
   reader names a tick by the clock of the status that deals it, and it
   treated every refresh as one that might restart that clock. Only a

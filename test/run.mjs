@@ -48234,7 +48234,8 @@ if (on) await (async () => { try {
   const { streamCapture } = await import('../src/capture.mjs');
   const eng = createEngine({ quiet: true });
   const affinities = eng.combat.hitAffinities();
-  const BURN = 'Mage_Talent_MagicBurnMark_Burn', HIVE = 'Infusion_Bee_DPS_Dot', SA = 'Mage_Talent_StaticAffliction_Status';
+  const BURN = 'Mage_Talent_MagicBurnMark_Burn', HIVE = 'Infusion_Bee_DPS_Dot', SA = 'Mage_Talent_StaticAffliction_Status',
+    SD3 = 'Crescent_Dance_Skill1_Recast_2';
   ok('premise: Spark Burn deals Magic on a 1 s loop and Hive Venom on a 2 s one, each started with the status, not by its refresh',
     affinities.tick.get(BURN) === 1 && affinities.tick.get(HIVE) === 2 && affinities.of.get(BURN)?.has('Magic')
       && affinities.of.get(HIVE)?.has('Magic') && !affinities.restarts.has(BURN) && !affinities.restarts.has(HIVE),
@@ -48262,7 +48263,11 @@ if (on) await (async () => { try {
     mag(3918, 136),                       // the venom's, on its own clock
     ...burn(4260),
     refresh(4917),
+    `5050,press,Emsay,T:Dummy#1,${SD3},,,,,kind=${SD3}`,
+    `5195,hit,Emsay,Dummy#1,${SD3},,,,,n=1`,
     ...burn(5260),
+    `5300,inflict,Emsay,Dummy#1,,1557,1,,,affinity=Magic;attack=0`,  // Snow Dance 3's crit, 105 ms after its hit row
+    `5371,skill_end,,Emsay,${SD3},,,,,`,
     mag(5918, 136),
     ...burn(6260),
     '',
@@ -48273,14 +48278,21 @@ if (on) await (async () => { try {
     return got;
   };
   const marks = { ...golem.marks, owner: 'Emsay' };
-  const both = await read({ marks, affinities: { ...affinities, restarts: new Set([BURN, HIVE]) } });
-  ok('control: holding a restart phase for both, the burn\'s refreshes take the venom\'s ticks after them',
-    both[4] === `3918:${BURN}:dot` && both[7] === `5918:${BURN}:dot`, both.join(' '));
   const got = await read({ marks, affinities });
+  // (Either rule alone saves the venom here: a restart phase a refresh would
+  // open is closed by the burn's own next tick, within the second, once the
+  // golem's clock moves the burn's own clock.)
+  const both = await read({ marks, affinities: { ...affinities, restarts: new Set([BURN, HIVE]) } });
+  ok('holding a restart phase for both changes nothing, since the burn\'s every tick moves its own clock', both.join(' ') === got.join(' '),
+    both.join(' '));
   const want = [[1260, BURN, 'tick'], [1915, HIVE, 'dot'], [2260, BURN, 'tick'], [3260, BURN, 'tick'], [3918, HIVE, 'dot'],
     [4260, BURN, 'tick'], [5260, BURN, 'tick'], [5918, HIVE, 'dot'], [6260, BURN, 'tick']];
   ok('every tick is its own status\'s: the burn\'s on the golem\'s clock, the venom\'s on its own',
-    got.join(' ') === want.map((w) => w.join(':')).join(' '), got.join(' '));
+    got.filter((g) => !g.startsWith('5300:')).join(' ') === want.map((w) => w.join(':')).join(' '), got.join(' '));
+  // (The golem's clock named the burn's tick at 5260; the burn's own clock,
+  // set from its status row at 300, was due at 5300 until that tick moved it.)
+  ok('a tick the golem\'s clock names moves the status\'s own clock too, so a late hit 40 ms after it falls to its cast, not to the burn',
+    got.includes(`5300:${SD3}:cast`), got.join(' '));
   rmSync(dir, { recursive: true, force: true });
 } catch (e) { crashed(e); } })();
 
