@@ -8,6 +8,18 @@ them together and refuses to run when they disagree.
 
 ## [Unreleased]
 
+## [0.8.0] - 2026-12-12
+
+> **Unverified release.** Cut with `--unverified`: no run of `test/run.mjs` vouches for this tree against the game build the model is accepted on.
+
+The model is accepted on build 27147161 (2026-12-04). The live game has been
+build 27235224 since 2026-12-08, and the bench has not accepted it yet, so
+every command and every page of the UI says that this install is not the
+build the model was accepted on. The bench still reads the install's own data.
+A Mage build priced the same on both builds, and Mage fights captured on
+27235224 read within about 1% a hit. The patch rebalanced the Rogue, and no
+Rogue number has been checked on it.
+
 ### Added
 - **Priority lists you write by hand.** `--rotation-file` now also
   reads a text file: a line a press, highest first, `<skill id>` or
