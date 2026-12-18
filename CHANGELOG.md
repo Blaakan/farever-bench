@@ -48,6 +48,15 @@ them together and refuses to run when they disagree.
   weapon's kill count.
 
 ### Fixed
+- `bench verify` files the Priest's Luminescent Cleave under its own line.
+  The Supremacy talent's script names that skill `Cleave`, and the bench
+  took the name for the skill itself, so a Luminescent Cleave hit that
+  carried Supremacy's debuff went to a "Cleave" line the model has no
+  price for. Over seven boss fights of 2026-12-18, 180 hits (1.7% of the
+  damage) move back to Luminescent Cleave, and the damage with no model
+  line falls from 5.1% to 3.4%. Found by reading the same dummy fight's
+  DPS Meter file beside bench-probe's log: the two record the same 153
+  hits, and the meter names all 7 of those Luminescent Cleave.
 - Each weapon is priced at its own level. Before, a weapon's Weapon Power
   and its share of its skills' scaling were priced at the character's
   level, even when the gear gave the weapon a lower level. A level-32

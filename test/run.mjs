@@ -48643,6 +48643,46 @@ if (on) await (async () => { try {
   rmSync(dir, { recursive: true, force: true });
 } catch (e) { crashed(e); } })();
 
+// A row a script names by a name of its own: Supremacy writes `var Cleave =
+// Skill.Priest_Talent_LuminescentCleave;` and lays its status on what
+// `dmg.skillId == Cleave` hits with a melee main hand. The mark was read as
+// the skill "Cleave", which no row is, and the Priest's Luminescent Cleave
+// numbers that rode Supremacy's status were filed under that name - the line
+// verify printed as "Cleave" on the Priest's logs of 2026-12-18. Read beside
+// the DPS Meter's file of the same 29 s dummy fight (build 27509207), all 7
+// were Luminescent Cleave's there.
+group('capture: a status a damage hook lays names the row the hook\'s guard names by an alias of the script\'s (Supremacy\'s Cleave)');
+if (on) await (async () => { try {
+  const { streamCapture } = await import('../src/capture.mjs');
+  const eng = createEngine({ quiet: true });
+  const affinities = eng.combat.hitAffinities();
+  const LC = 'Priest_Talent_LuminescentCleave', SUP = 'Priest_Talent_Supremacy', SUPS = 'Priest_Talent_Supremacy_Status';
+  const src = String(eng.cdb.byId('skill').get(SUP)?.script ?? '');
+  ok('premise: Supremacy names Luminescent Cleave Cleave and lays its status on what that name hits',
+    /\bvar\s+Cleave\s*=\s*Skill\.Priest_Talent_LuminescentCleave\s*;/.test(src) && /dmg\.skillId\s*==\s*Cleave\b[\s\S]*addStatus\s*\(\s*dmg\.target\s*,\s*Skill\.Priest_Talent_Supremacy_Status/.test(src),
+    src.slice(0, 300));
+  const m = affinities.marks.find((x) => x.status === SUPS);
+  ok('the mark names Luminescent Cleave, the row the alias stands for', m?.skill === LC && m.from === SUP, JSON.stringify(m));
+  const ids = new Set(eng.cdb.lines('skill').map((r) => r.id));
+  ok('...and every mark names rows the data has, its status and its skill', affinities.marks.length > 0
+    && affinities.marks.every((x) => ids.has(x.status) && ids.has(x.skill)), JSON.stringify(affinities.marks.filter((x) => !ids.has(x.status) || !ids.has(x.skill))));
+  ok('...beside the marks named by id, as before (Venom Infusion on Lethal Poison\'s blast)',
+    affinities.marks.some((x) => x.status === 'Rogue_Talent_VenomInfusion_Status' && x.skill === 'Rogue_Talent_LethalPoison_Status'));
+  const dir = mkdtempSync(join(tmpdir(), 'bench-alias-mark-'));
+  const path = join(dir, 'v21.csv');
+  const T = 'Dummy#1';
+  writeFileSync(path, [
+    'ts_ms,event,source,target,skill_id,amount,crit,stacks,max_stacks,extra',
+    `5000,status_on,Tester,${T},${SUPS},,,1,,ok=1;dur=4;refresh_dur=4`,
+    `5000,inflict,Tester,${T},,212,0,,,affinity=Magic;attack=0`,
+    '',
+  ].join('\n'));
+  const got = [];
+  await streamCapture(path, (r) => { if (r.event === 'inflict') got.push(`${r.skill || '-'}:${r.by ?? '-'}`); }, { affinities });
+  ok('a number with Supremacy\'s status laid just before it is Luminescent Cleave\'s', got[0] === `${LC}:mark`, got.join(' '));
+  rmSync(dir, { recursive: true, force: true });
+} catch (e) { crashed(e); } })();
+
 // Two readings Emsay's six Storm + Crescent Dance fights of 2026-12-06 showed
 // wrong (capture.mjs hitAttributor): a loop that deals nothing - Dazzling
 // Storm's Debuff Area, every 0.2 s beside its Damage loop's second - wrote a

@@ -387,9 +387,17 @@ export function buildCombat(cdb, ctx, assume = {}) {
     const marks = [];
     const laid = new Map();
     const bare = (s) => String(s ?? '').replace(/\/\*[\s\S]*?\*\//g, ' ').replace(/\/\/[^\n]*/g, ' ');
+    // A row is named by its id, or by a name its script gives it - `var
+    // Cleave = Skill.Priest_Talent_LuminescentCleave;` in Supremacy (build
+    // 27062809 on), whose mark was filed under "Cleave", a name no row has,
+    // until build 27509207's logs were read beside the DPS Meter's. A name
+    // that is still no row's id after that is not read as one.
+    const rowIds = new Set(cdb.lines('skill').map((r) => r.id));
     for (const row of cdb.lines('skill')) {
       const body = bare(row.script);
-      for (const m of body.matchAll(/\baddStatus\s*\(\s*[\w.?]+\s*,\s*(?:Skill\.)?(\w+)/g)) laid.set(m[1], (laid.get(m[1]) ?? 0) + 1);
+      const aliases = new Map([...body.matchAll(/\bvar\s+(\w+)\s*=\s*Skill\.(\w+)\s*;/g)].map((x) => [x[1], x[2]]));
+      const idOf = (n) => aliases.get(n) ?? n;
+      for (const m of body.matchAll(/\baddStatus\s*\(\s*[\w.?]+\s*,\s*(?:Skill\.)?(\w+)/g)) laid.set(idOf(m[1]), (laid.get(idOf(m[1])) ?? 0) + 1);
       for (const st of row.steps ?? []) {
         const ref = st.props?.status?.ref;
         if (ref) laid.set(ref, (laid.get(ref) ?? 0) + 1);
@@ -398,7 +406,7 @@ export function buildCombat(cdb, ctx, assume = {}) {
       const hook = /function\s+onInflictDamage\s*\(\s*(\w+)\s*\)\s*\{\s*if\s*\(([^{}]*)\)\s*\{\s*addStatus\s*\(\s*\1\.target\s*,\s*(?:Skill\.)?(\w+)\s*\)\s*;\s*\}\s*\}/.exec(body);
       const by = hook && hook[2].split('&&').map((t) => t.trim())
         .map((t) => new RegExp(`^${hook[1]}\\.skillId\\s*==\\s*(?:Skill\\.)?(\\w+)$`).exec(t)?.[1]).find(Boolean);
-      if (by) marks.push({ status: hook[3], skill: by, from: row.id });
+      if (by && rowIds.has(idOf(by)) && rowIds.has(idOf(hook[3]))) marks.push({ status: idOf(hook[3]), skill: idOf(by), from: row.id });
     }
     const steps = new Map();
     const atOnce = new Map();
