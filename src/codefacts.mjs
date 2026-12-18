@@ -102,7 +102,7 @@ function factsOf(game) {
       unitMerge: readUnitMerge(code),
       tooltip: readTooltip(code),
       stackFactor: readStackFactor(code),
-      charge: readChargeSpend(code),
+      charge: { ...readChargeSpend(code), ...readResetFloor(code) },
     };
   } catch (e) {
     out = none(`hlboot.dat could not be parsed (${e.message})`);
@@ -370,6 +370,29 @@ function readChargeSpend(code) {
 }
 
 /**
+ * Whether this install's st.skill.Skill.resetCooldown drops what had
+ * recharged of the next charge, read off its listing (the function found by
+ * its NAME): it writes charges + 1, held to maxCharges, through set_charges -
+ * floored first (std.math_floor) up to build 27147161
+ * (Skill.resetCooldown@16793 ops 2-4), as it stands on build 27478629
+ * (Skill.resetCooldown@16902). So a skill that still lacks a charge after the
+ * reset - Fire Blast (Book_Start_Skill2) at two charges, both spent - goes
+ * on recharging from where it was on the later build, and from nothing on the
+ * earlier ones; a skill the reset fills is full either way.
+ *
+ *   resetFloors   true, false, or null where the code is not read
+ */
+function readResetFloor(code) {
+  const name = 'st.skill.Skill.resetCooldown';
+  const f = code.functions.find((x) => code.nameOf(x.findex) === name);
+  if (!f) return { resetFloors: null };
+  const text = disasm(code, f.findex);
+  const write = text.search(/st\.skill\.Skill\.set_charges@/);
+  if (write < 0 || !/this\.maxCharges/.test(text.slice(0, write))) return { resetFloors: null };
+  return { resetFloors: /math_floor/.test(text.slice(0, write)), resetAt: `${name}@${f.findex}` };
+}
+
+/**
  * What the unit merge's compiled closure does with a stub's levelMultiplier
  * on this install (see `readUnitMerge`).
  *
@@ -416,7 +439,8 @@ export function scalingCodeFacts(game) {
 }
 
 /**
- * When this install's charge spend keeps the charge a reset handed back
+ * When this install's charge spend keeps the charge a reset handed back, and
+ * whether a reset drops what had recharged of the next (`readResetFloor`)
  * during the press (see `readChargeSpend`).
  *
  * @param game  the install directory (cdb.meta.game), or null

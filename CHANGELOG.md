@@ -8,6 +8,40 @@ them together and refuses to run when they disagree.
 
 ## [Unreleased]
 
+### Changed
+- **The model follows build 27478629 (2026-12-17).** The bench still
+  prices earlier builds by their own rules: each rule below that moves a
+  price is read off the install's scripts or bytecode. What changed:
+  - Storm Mark (Storm scepter): a hit of a status that a weapon skill laid
+    now lays and spends the mark as a weapon skill's hit does. A volley of
+    Snow Dance's Snowballs therefore sets off a Blast wherever a mark
+    stands. The level-35 Mage with the Storm scepter and the Crescent
+    prices 4.0% higher than on 27147161. Read, not measured.
+  - A cooldown reset no longer drops what had recharged of a skill's next
+    charge. It matters only to a skill that is still short of a charge
+    after the reset.
+  - Energy Accumulation (the Hasaki Katana) scales with 0.03 instead of
+    0.025, and a movement skill restarts its loop at every weapon rank. On
+    the saved top builds the Warrior prices 2.9% higher. The Rogue prices
+    2.3% higher, with Shadowstep and Knives Tempest raised as well.
+  - Resilience no longer cuts Raw damage. No unit a hero fights has any.
+  - The Zealot and Devote weapon enchants roll once a swing, on its first
+    hit, instead of on every hit of it. A swing that hits more than once
+    raises them less often.
+  - Frozen Orb's chill (Frost staff) now counts as a slow. Whatever pays
+    against a slowed target gets more from it: the Manfish infusion's Wet,
+    the Craft staff's and the Water Uppercut fists' first skills, and the
+    Totem halos' second.
+  - Spell Cast Time reduction and Knock Resistance are gone from the game.
+    Nothing granted either, so no price moves.
+
+### Fixed
+- `bench verify` reads Snowballs' catches off their stacks when a log holds
+  no hit row of yours, as bench-probe v19 writes on this build. Before, it
+  counted no catch and left every Snowball with no model line. On six boss
+  fights of 2026-12-17 that was about a quarter of the damage, and the
+  model's Snowball now reads within 1.1% of theirs.
+
 ## [0.8.0] - 2026-12-12
 
 > **Unverified release.** Cut with `--unverified`: no run of `test/run.mjs` vouches for this tree against the game build the model is accepted on.

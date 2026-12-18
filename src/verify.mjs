@@ -223,7 +223,7 @@ export function catchVolleyShares(catchVolleys = [], counts = [], hitsOf = () =>
     const thrown = c.volleys * (v.count ?? 0);
     each.push({
       from: v.from, status: v.status, name: v.name ?? v.status, count: v.count ?? null,
-      casts: c.casts, catches: c.catches, volleys: c.volleys, hits,
+      casts: c.casts, catches: c.catches, volleys: c.volleys, hits, ...(c.by ? { by: c.by } : {}),
       catchShare: Math.min(1, c.catches / c.casts),
       volleyLands: thrown > 0 ? Math.min(1, hits / thrown) : null,
     });

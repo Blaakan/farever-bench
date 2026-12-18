@@ -1164,9 +1164,10 @@ while it stands.
 read, or a condition on something that is not a status in the data,
 stops the run and names the line. `bench sheet --write-rotation <file>`
 writes the order the fight derived for a build, as a list to start from.
-The lists live in [`rotations/`](rotations/). The in-game driver
-(farever-hlx) plays the same file with perfect input, so a list can be
-checked in game as written.
+The lists live in `rotations/`, the first of them
+[`mage-winterwaker-ripper.txt`](rotations/mage-winterwaker-ripper.txt).
+The in-game driver (farever-hlx) plays the same file with perfect input,
+so a list can be checked in game as written.
 
 ### `bench talents`
 

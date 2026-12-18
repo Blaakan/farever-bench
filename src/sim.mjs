@@ -652,6 +652,7 @@ export const FIGHT_STORES = {
   detoState: { side: 'split', foe: ['value', 'stacks', 'last'], line: ['fires', 'damage'] },
   mcState: { side: 'split', foe: ['count'], line: ['fed', 'fires', 'damage', 'hits'] },
   cvState: { side: 'hero', line: ['throws', 'caught', 'uses', 'volleys', 'thrown', 'damage', 'hits', 'split'] },
+  statusMarks: 'fixed', statusHitCredit: 'hero',
   wsResetReadyAt: 'hero', wsResetShield: 'report', wsResetFires: 'report', summonCursor: 'hero',
   golSt: { side: 'split', foe: ['markUntil'], line: ['lines', 'heal'] },
   golemPause: 'fixed',
@@ -766,6 +767,10 @@ function runFight(spec) {
     // profile's own (two frames at --fps, 0.1s on the authored clock - see
     // HOLD_FLOOR in damage.mjs); 0.05s is only for a caller with no clock.
     holdFloor = 0.05,
+    // Whether a cooldown reset leaves a skill that still lacks a charge what
+    // had recharged of it (build 27478629), or drops it (the builds before:
+    // codefacts.mjs `readResetFloor`).
+    resetKeepsPartial = false,
     // With fights = 1, how many timelines a build that holds a cooldown the
     // game hands back on a roll is played in, those rolls rolled and every
     // other chance at its expected rate (see "THE COOLDOWNS HANDED BACK ON A
@@ -773,6 +778,21 @@ function runFight(spec) {
     // high; the engine passes GIVE_BACK_FIGHTS.
     giveBackFights = 1,
   } = spec;
+  // A COOLDOWN RESET, on a skill's clock: the next charge is due now, and -
+  // where a reset keeps the partial recharge and the skill is still short of
+  // its bank after it - the one after comes when the one now handed over
+  // would have (`owed`, taken by the recharge loops at the hand-over).
+  const resetClock = (st, max, at) => {
+    if (!(st.nextCharge > at)) return false;
+    st.owed = resetKeepsPartial && st.charges + 1 < max ? st.nextCharge - at : 0;
+    st.nextCharge = at;
+    return true;
+  };
+  const rechargeStep = (st, full) => {
+    const step = st.owed > 0 ? st.owed : full;
+    st.owed = 0;
+    return step;
+  };
   // The objective the derived player maximises - see `goalWeights`.
   const [wDmg, wHeal, wShield] = goalWeights(goal);
   const worth = (dmg, heal, shield) => dmg * wDmg + heal * wHeal + shield * wShield;
@@ -2183,7 +2203,7 @@ function runFight(spec) {
   function rollout(pick, t0, state0, self0, foe0, live0, chainIdx0 = 0, timeCursors = null, memory0 = null) {
     const horizon = Math.min(t0 + lookahead, fight);
     // Cheap copies: the horizon is short and these are all small.
-    const cd = state0.map((s) => ({ charges: s.charges, nextCharge: s.nextCharge, cdScale: s.cdScale ?? 1, useAt: s.useAt }));
+    const cd = state0.map((s) => ({ charges: s.charges, nextCharge: s.nextCharge, cdScale: s.cdScale ?? 1, useAt: s.useAt, owed: s.owed ?? 0 }));
     // ...including the pools. Without them the rollout believes it can spend a
     // resource it does not have and scores a rotation nobody can play.
     const bank = new Map([...pools].map(([k, p]) => [k, p.value]));
@@ -2351,7 +2371,7 @@ function runFight(spec) {
         // what it is worth here, as in the fight.)
         for (const mu of cdMutations) {
           if (!mu.atPress || mu.host !== a.prof.id || cd[mu.targetIdx].charges >= actives[mu.targetIdx].maxCharges) continue;
-          if (mu.kind === 'reset') { if (cd[mu.targetIdx].nextCharge > t) cd[mu.targetIdx].nextCharge = t; } else cd[mu.targetIdx].nextCharge -= mu.seconds;
+          if (mu.kind === 'reset') resetClock(cd[mu.targetIdx], actives[mu.targetIdx].maxCharges, t); else cd[mu.targetIdx].nextCharge -= mu.seconds;
         }
         // (What it finds in a pool it empties, before it empties it.)
         const found = poolHeldBy(a.prof, (atb) => bank.get(atb));
@@ -2398,7 +2418,7 @@ function runFight(spec) {
       for (let i = 0; i < actives.length; i++) {
         while (cd[i].charges < actives[i].maxCharges && cd[i].nextCharge <= t) {
           cd[i].charges++;
-          cd[i].nextCharge += scaledCooldown(actives[i], cd[i].cdScale ?? 1);
+          cd[i].nextCharge += rechargeStep(cd[i], scaledCooldown(actives[i], cd[i].cdScale ?? 1));
         }
       }
     }
@@ -3571,7 +3591,34 @@ function runFight(spec) {
         mcFeed(o, n, at);
         critEarn(o, n);
         noteCrits(at, o.magicCrits ?? 0, o.magicCritHits ?? 0, n);
+        // (...and is a hit of a status a weapon skill laid, for a mark that
+        // takes those: the volley's first snowball to land on the target. It
+        // is raised at the use, before the press's own hit: the two land
+        // within a tenth of a second of each other, in either order.)
+        if (o.damage > 0) statusSkillHit(s.v.status, s.v.from, at, k * (1 - (1 - volleyLands) ** s.v.count));
       }
+    };
+    // A HIT OF A STATUS A WEAPON SKILL LAID, AS A MARK ON THE TARGET HEARS IT
+    // (`rule.mark.statuses`, `mu.mark.statuses`: Power-driven Current's Storm
+    // Mark on build 27478629, skills.mjs `weaponSkillStatusHits`). The hook is
+    // raised on the first hit a context lands on a unit (BaseSkill.onHit@12224
+    // on that build: ctx.hitObjects), the hit's skill is the status, and the
+    // script asks the standing mark's getSourceSkill - the skill that laid the
+    // status, a status's being its instigatorSkill's - against that status: no
+    // mark is ever the status's own, so a hit that finds one standing plays
+    // the step whoever laid it, its own last one included. The mark it lays
+    // goes by the skill behind the status, so that skill's own next hit finds
+    // its own. `q`: the share of one such hit this is, banked to whole ones.
+    const statusMarks = triggers.some((g) => g.distinct && g.rule.mark?.statuses) || cdMutations.some((mu) => mu.mark?.statuses);
+    let statusHitCredit = 0;
+    const statusSkillHit = (status, from, at, q = 1) => {
+      if (!statusMarks || !(q > 0)) return;
+      if (rand) { if (!(rand() < q)) return; } else {
+        statusHitCredit += q;
+        if (statusHitCredit < 1 - 1e-9) return;
+        statusHitCredit -= 1;
+      }
+      applyDots(status, at, { statusHit: from, subUse: true, hits: 1, landed: true });
     };
     // The passive's own cooldown is a cooldown like any other: it opens the
     // fight ready and it takes the sheet's Cooldown Reduction.
@@ -4155,7 +4202,7 @@ function runFight(spec) {
           if (by?.ownSpent && id === by.cast && rs.ownEntrySpent?.includes(id)) {
             tl.spentAnyway = (tl.spentAnyway ?? 0) + 1;
           } else if (state[i].charges < actives[i].maxCharges) {
-            if (state[i].nextCharge > at) state[i].nextCharge = at;
+            resetClock(state[i], actives[i].maxCharges, at);
             tl.given++;
           }
           stateResets.set(rs.from, tl);
@@ -5276,7 +5323,7 @@ function runFight(spec) {
           const stT = state[mu.targetIdx];
           if (stT.charges >= actives[mu.targetIdx].maxCharges) continue;   // nothing to give back
           noteGiven(mu);
-          if (mu.kind === 'reset') { if (stT.nextCharge > at) stT.nextCharge = at; } else stT.nextCharge -= mu.seconds;
+          if (mu.kind === 'reset') resetClock(stT, actives[mu.targetIdx].maxCharges, at); else stT.nextCharge -= mu.seconds;
         }
       }
     };
@@ -5738,7 +5785,7 @@ function runFight(spec) {
           } else if (x.kind === 'reset') {
             bk.resets++;
             const i = actives.findIndex((a) => a.prof.id === x.target);
-            if (i >= 0 && state[i].charges < actives[i].maxCharges && state[i].nextCharge > at) { state[i].nextCharge = at; bk.resetsGiven++; }
+            if (i >= 0 && state[i].charges < actives[i].maxCharges && resetClock(state[i], actives[i].maxCharges, at)) bk.resetsGiven++;
           }
         }
         if (stateDirty) refresh(at);
@@ -6332,7 +6379,7 @@ function runFight(spec) {
                 : mu.on === 'attack' ? attack
                   : mu.on === 'combo' ? combo
                     : mu.on === 'attack-or-combo' ? (attack || combo)
-                      : weaponSkill;
+                      : weaponSkill || (ev.statusHit != null && mu.mark?.statuses === true);
         if (!hit) continue;
         if (readOff) {
           if (state[mu.targetIdx].charges < actives[mu.targetIdx].maxCharges) pendingReset.add(mu.targetIdx);
@@ -6403,7 +6450,7 @@ function runFight(spec) {
         if (stT.charges >= aT.maxCharges) continue;   // nothing to give back
         if (mu.atPress) noteGiven(mu);
         if (mu.kind === 'reset') {
-          if (stT.nextCharge > at) stT.nextCharge = at;
+          resetClock(stT, aT.maxCharges, at);
         } else {
           // The seconds can be one of two authored values, picked by whether
           // a named status is on the target at the hit (`alt`): Venomous
@@ -6444,7 +6491,8 @@ function runFight(spec) {
               // landed a hit (the script's hook is onInflictDamage) - each
               // only where the row's guard names it.
               : g.on === 'weapon-skill-or-combo'
-                ? (((g.rule.weaponSkill === true && weaponSkill) || (g.rule.combo === true && combo))
+                ? (((g.rule.weaponSkill === true && weaponSkill) || (g.rule.combo === true && combo)
+                  || (ev.statusHit != null && g.rule.mark?.statuses === true))
                   && ev.landed !== false && (ev.hits ?? 1) > 0)
               : g.on === 'attack-or-combo' ? (attack || combo)
                 : g.on === 'attack' ? attack : combo;
@@ -6477,9 +6525,11 @@ function runFight(spec) {
         // ...and one behind a mark on the foe plays where the mark stands in
         // another skill's name, and the landing lays it again in its own.
         if (g.distinct && g.rule.mark) {
-          const k = kindOf(skillId);
+          // (...and for a hit of a status a weapon skill laid - `statusSkillHit` -
+          // any mark standing is another's, and the one it lays its skill's.)
+          const k = ev.statusHit ?? kindOf(skillId);
           const life = g.rule.mark.life;
-          const other = g.markKind != null && g.markKind !== k && !(life > 0 && at - g.markAt > life);
+          const other = g.markKind != null && (ev.statusHit != null || g.markKind !== k) && !(life > 0 && at - g.markAt > life);
           g.markKind = k; g.markAt = at;
           if (!other) continue;
         } else if (g.distinct) {
@@ -7155,7 +7205,7 @@ function runFight(spec) {
           const stT = state[mu.targetIdx];
           if (stT.charges >= actives[mu.targetIdx].maxCharges) continue;
           if (mu.atPress) noteGiven(mu);
-          if (mu.kind === 'reset') { if (stT.nextCharge > f.t) stT.nextCharge = f.t; } else stT.nextCharge -= mu.seconds;
+          if (mu.kind === 'reset') resetClock(stT, actives[mu.targetIdx].maxCharges, f.t); else stT.nextCharge -= mu.seconds;
         }
         for (const r of fedRegs) if (r.chainSpend.status === f.status) { r.armed = true; r.armedAt = f.t; }
         // (...and a finisher's bank of projectiles, Blizzard's Ice Stakes, holds
@@ -7290,7 +7340,7 @@ function runFight(spec) {
         const nx = policy.peek();
         const i = nx && nx.t <= t + 0.05 ? actives.findIndex((x) => x.prof.id === nx.id || x.via === nx.id) : -1;
         if (i >= 0 && pendingReset.has(i) && state[i].charges < 1 && state[i].nextCharge > t) {
-          state[i].nextCharge = t;
+          resetClock(state[i], actives[i].maxCharges, t);
           pendingReset.delete(i);
           resetsRead++;
         }
@@ -7320,7 +7370,7 @@ function runFight(spec) {
           // through here too (a reset sets the clock to now and this loop
           // hands the charge over), as it raises the hook in game.
           if (weaponSkillIds.has(a.prof.id) && !a.recast) chargeGained(st.nextCharge);
-          st.nextCharge += scaledCooldown(a, st.cdScale ?? 1);
+          st.nextCharge += rechargeStep(st, scaledCooldown(a, st.cdScale ?? 1));
           // (A full bank has nothing left for a roll to hand it.)
           if (st.charges >= a.maxCharges && st.slack) st.slack = 0;
         }
@@ -7718,7 +7768,8 @@ function runFight(spec) {
         // this fight does not track, and that is stated in the plan.
         if (wsReset && weaponSkillIds.has(a.prof.id) && t >= wsResetReadyAt) {
           wsResetReadyAt = t + wsReset.every * cooldownMult * cdScaleNow;
-          st.nextCharge = t + execOffset;
+          // (A reset like the others, made at the use: `resetClock`.)
+          if (!resetClock(st, a.maxCharges, t + execOffset)) st.nextCharge = t + execOffset;
           if (wsReset.shieldAmount > 0) { wsResetShield += wsReset.shieldAmount; shieldSet(t); }
           wsResetFires++;
         }
@@ -7774,7 +7825,7 @@ function runFight(spec) {
             fireConduits(t);
           }
           chain.p += (1 - chain.p) * chain.chance;
-          if (chain.chainSpend.resetsCooldown && st.nextCharge > t) st.nextCharge = t;
+          if (chain.chainSpend.resetsCooldown) resetClock(st, a.maxCharges, t);
         }
         // What the price took from a pool a spend counter watches (Combat
         // Focus), and the cooldown it hands back.

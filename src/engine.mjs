@@ -2099,8 +2099,9 @@ export function createEngine({ game, assume = {}, fight = {}, quiet = false, cla
     // damage, for the parts that ride it: the crowd controls it ATTEMPTS, by
     // status (the one reader, `crowdControlOf`, minus what it holds but the
     // fight cannot count), and the knockbacks: one per effect of the cast
-    // that authors `sideEffects.knockBack` with a force. No unit row authors
-    // KnockResistance (attribute 19, what getKnockRatio@4589 subtracts), so a
+    // that authors `sideEffects.knockBack` with a force. No unit row authored
+    // KnockResistance (what getKnockRatio@12598 subtracted, build 27147161), and
+    // build 27478629 holds neither the attribute nor the function, so a
     // knock is counted on any target. One per effect and one per control,
     // however many hits carry it: a floor - and kept one by leaving out the
     // entries that author NO force (`noForce`, counted apart so the build can
@@ -4661,8 +4662,10 @@ export function createEngine({ game, assume = {}, fight = {}, quiet = false, cla
                   + 'attempt, landed or not" is the hook\'s name and the one tooltip that describes it '
                   + '(Domination\'s, same hook: "even if the target is immune") - the same authority the stun-armed '
                   + 'register stands on - and it is what puts this debuff on a Boss, which refuses the control '
-                  + 'itself. A knock is counted on any target: getKnockRatio@4589 is 1 - KnockResistance and no '
-                  + 'unit row authors that attribute. '
+                  + 'itself. A knock is counted on any target: '
+                  + (cdb.lines('attribute').some((a) => a.id === 'KnockResistance')
+                    ? 'the game scales it by 1 - KnockResistance and no unit row authors that attribute. '
+                    : 'nothing in this install resists one (it holds no KnockResistance attribute). ')
                   + (noPush
                     ? `The unit flag NoPushback is on ${noPush.count} of the ${noPush.of} unit rows`
                       + `${noPush.presets.length ? ` (the ${noPush.presets.join(' and ')} target${noPush.presets.length === 1 ? '' : 's'} of this bench among them)` : ''}`

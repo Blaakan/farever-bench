@@ -1723,13 +1723,32 @@ const CD_MUT = /(?<![.\w?])(resetCooldown|reduceCooldown)\s*\(\s*(?:Skill\.([A-Z
 // scripts on every evaluation, and the answer is a function of the text alone.
 // (Bounded: past LIVE_SCRIPTS texts it starts over.)
 const blank = (s) => s.replace(/[^\n]/g, ' ');
+// "A WEAPON SKILL'S HIT, OR A HIT OF A STATUS ONE LAID". Build 27478629 writes
+// Power-driven Current's guard as
+//
+//   (hit.isWeaponSkill || (hit.status != null
+//     && hit.status.getSourceSkill().isWeaponSkill()))
+//
+// (script.skills.Scepter_Storm_Passive.onInflictHitNewTarget@39982: the
+// skill's own isWeaponSkill@12140, type 7 or 8, else the hit's skill cast to
+// an st.skill.Status and its getSourceSkill@12325 - its instigatorSkill's -
+// asked the same), where build 27147161 asked `hit.isWeaponSkill` alone. The
+// readers below know the plain test, so the live script holds that in its
+// place, at the same length; what the rest of it adds is asked of the script
+// itself (`weaponSkillStatusHits`), and a reader that does not count those
+// hits says so.
+const WS_OR_ITS_STATUS = /\(\s*(\w+)\.isWeaponSkill\s*\|\|\s*\(\s*\1\.status\s*!=\s*null\s*&&\s*\1\.status\.getSourceSkill\s*\(\s*\)\s*\.\s*isWeaponSkill\s*\(\s*\)\s*\)\s*\)/g;
+/** Whether a script's weapon-skill test also takes a hit of a status a weapon skill laid. */
+export const weaponSkillStatusHits = (src) => new RegExp(WS_OR_ITS_STATUS.source).test(
+  String(src ?? '').replace(/\/\*[\s\S]*?\*\//g, blank).replace(/\/\/[^\n]*/g, blank));
 const liveScripts = new Map();
 const LIVE_SCRIPTS = 20000;
 export const liveScript = (src) => {
   const text = String(src);
   let live = liveScripts.get(text);
   if (live === undefined) {
-    live = text.replace(/\/\*[\s\S]*?\*\//g, blank).replace(/\/\/[^\n]*/g, blank);
+    live = text.replace(/\/\*[\s\S]*?\*\//g, blank).replace(/\/\/[^\n]*/g, blank)
+      .replace(WS_OR_ITS_STATUS, (m, h) => `${h}.isWeaponSkill${blank(m.slice(h.length + '.isWeaponSkill'.length))}`);
     if (liveScripts.size >= LIVE_SCRIPTS) liveScripts.clear();
     liveScripts.set(text, live);
   }
@@ -3655,9 +3674,15 @@ export function buildSkillPlan(cdb, ctx, cat, combat, { classSkillSlots = CLASS_
       }
     }
     for (const pid of heldPassives) {
-      const f = compactFn(compactScript(pid), 'onTryApplyKnockUp');
-      const m = f ? new RegExp(`^addStatus\\(owner,Skill\\.(\\w+),1,skill\\);$`).exec(f.body) : null;
-      if (m && compactScript(pid).replace(/function\w+\([^)]*\)\{[^{}]*\}/, '') === '') {
+      // (Build 27478629 makes it `onTryApplyKnock(ctx) { if (ctx.upForce > 0) {
+      // addStatus(..); } }`: one hook for every knock, the lift asked of it.)
+      const c = compactScript(pid);
+      const up = compactFn(c, 'onTryApplyKnockUp'), any = up ? null : compactFn(c, 'onTryApplyKnock');
+      const lay = 'addStatus\\(owner,Skill\\.(\\w+),1,skill\\);';
+      const m = up ? new RegExp(`^${lay}$`).exec(up.body)
+        : any ? new RegExp(`^if\\(${any.param}\\.upForce>0\\)(?:${lay}|\\{${lay}\\})$`).exec(any.body) : null;
+      if (m && c === `function${up ? 'onTryApplyKnockUp' : 'onTryApplyKnock'}(${(up ?? any).param}){${(up ?? any).body}}`) {
+        m[1] ??= m[2];
         feed(m[1], { kind: 'knock', from: pid, fromName: nameOfRow(pid) });
       }
     }
@@ -3695,7 +3720,12 @@ export function buildSkillPlan(cdb, ctx, cat, combat, { classSkillSlots = CLASS_
       const refresh = compactFn(c, 'onStatusRefresh');
       const rm = refresh ? new RegExp(`^if\\(rank>=(\\d+)&&stacks>=maxStacks\\)\\{?playStep\\(Steps\\.${proc.id}\\);\\}?$`).exec(refresh.body) : null;
       const use = compactFn(c, 'onUseSkill');
-      const um = use ? new RegExp(`^if\\(rank>=(\\d+)&&${use.param}\\.skill\\.isDash\\(\\)\\)\\{?playStep\\(Steps\\.${loop.id}\\);\\}?$`).exec(use.body) : null;
+      // (From build 27478629 `(rank >= 3 && ctx.skill.isDash()) ||
+      // ctx.skill.isMovement()`: the two ask one flag - BaseSkill.isDash@12147 and
+      // isMovement@12145 there are both flags & 16 - so every rank restarts the
+      // loop on a movement skill: `um[1]` 1.)
+      let um = use ? new RegExp(`^if\\(rank>=(\\d+)&&${use.param}\\.skill\\.isDash\\(\\)\\)\\{?playStep\\(Steps\\.${loop.id}\\);\\}?$`).exec(use.body) : null;
+      if (use && !um && new RegExp(`^if\\(\\(rank>=\\d+&&${use.param}\\.skill\\.isDash\\(\\)\\)\\|\\|${use.param}\\.skill\\.isMovement\\(\\)\\)\\{?playStep\\(Steps\\.${loop.id}\\);\\}?$`).test(use.body)) um = [use.body, 1];
       // Nothing else in the script: three hooks, each read whole or absent.
       const rest = ['onStepTick', 'onStatusRefresh', 'onUseSkill'].reduce((s, h) => {
         const fn = compactFn(s, h);
@@ -9527,6 +9557,9 @@ export function buildSkillPlan(cdb, ctx, cat, combat, { classSkillSlots = CLASS_
                 status: stId,
                 duration: typeof mr?.duration === 'number' && mr.duration > 0 ? mr.duration : null,
                 stacks: Math.max(1, mr?.props?.status?.maxStacks ?? 1),
+                // (...consumed by the hit of a status a weapon skill laid too,
+                // where the layer's script takes one.)
+                statuses: weaponSkillStatusHits(skills.get(layer)?.script),
               },
               chance: 1, critGated: false, kind: 'reduce', seconds,
               alt: null, via: null, instant: null,
@@ -11689,7 +11722,12 @@ export function buildSkillPlan(cdb, ctx, cat, combat, { classSkillSlots = CLASS_
             const status = al.get(gm[3]) ?? gm[3].replace(/^Skill\./, '');
             const row = skills.get(status);
             if (row) {
-              markOther = { status, life: typeof row.duration === 'number' && row.duration > 0 ? row.duration : null };
+              // (...and whether a hit of a status a weapon skill laid lays and
+              // spends the mark as the skill's own does: build 27478629.)
+              markOther = {
+                status, life: typeof row.duration === 'number' && row.duration > 0 ? row.duration : null,
+                statuses: weaponSkillStatusHits(skills.get(skillId)?.script),
+              };
               cleaned = cleaned.replace(test[0], ' ');
             }
           }
@@ -11733,12 +11771,24 @@ export function buildSkillPlan(cdb, ctx, cat, combat, { classSkillSlots = CLASS_
           // here that nobody computes it would be false of those.
           const pays = (step.effects ?? []).filter((e) => ['Damage', 'Heal', 'Shield'].includes(e.kind));
           if (pays.length && pays.every((e) => e.kind === 'Damage' && e.hasDynVal && !(e.baseVal || e.scaling?.length))) {
-            const dv = /setDynVal\s*\(\s*\d+\s*,\s*([^;]+?)\)\s*;/.exec(blockAround(body, m.index))?.[1]?.trim() ?? null;
+            // The value is set in the play's block or one around it: build
+            // 27478629 put Castigate's play behind `if (lastProjHit != null)`
+            // inside the block that sets it - so the last setDynVal written
+            // before the play in the hook's body.
+            const dv = /setDynVal\s*\(\s*\d+\s*,\s*([^;]+?)\)\s*;/.exec(blockAround(body, m.index))?.[1]?.trim()
+              ?? [...body.slice(0, m.index).matchAll(/setDynVal\s*\(\s*\d+\s*,\s*([^;]+?)\)\s*;/g)].at(-1)?.[1]?.trim() ?? null;
             const stepRow = (s?.steps ?? []).find((x) => x.id === step.stepId);
+            // Who the area leaves out is who the step is played on: the
+            // enemy the cast was aimed at (Castigate up to build 27478629,
+            // `proj.skillContext.aimTarget`), or the one its last bolt hit
+            // (since, `lastProjHit.target`).
+            const on = /playStep\s*\(\s*Steps\.\w+\s*,\s*([^,)]+)/.exec(body.slice(m.index))?.[1]?.trim() ?? '';
+            const leftOut = /aimTarget$/.test(on) ? 'the enemy the cast was aimed at'
+              : /\.target$/.test(on) ? `the enemy it is played on (\`${on}\`)` : 'the enemy it is played on';
             why ??= `${label} is played from ${hook}, and its amount is not in the row: the script sets it`
               + (dv ? ` to \`${dv}\`` : '')
               + (stepRow?.props?.area?.ignoreMainTarget
-                ? ' and the area leaves out the enemy the cast was aimed at - so it is worth nothing at one target, and at more it is a share this reader does not compute'
+                ? ` and the area leaves out ${leftOut} - so it is worth nothing at one target, and at more it is a share this reader does not compute`
                 : ', which is a number this reader does not compute');
             continue;
           }
@@ -11853,10 +11903,15 @@ export function buildSkillPlan(cdb, ctx, cat, combat, { classSkillSlots = CLASS_
             mark: markOther,
             why: `${label} is played on the first hit a weapon skill lands where the ${mName} on the target was laid by another `
               + `weapon skill${markOther.life ? ` in the last ${markOther.life}s` : ''}, and every such hit lays it again in its own name`
+              + (markOther.statuses ? ', a hit of a status a weapon skill laid among them - which finds any mark standing another\'s (counted for the volleys of a status caught off a throw; '
+                + 'the first tick of a burn a weapon skill lays is one too, and is not counted: a floor)' : '')
               + `${crit}${roll}${paidAt}`,
           };
         } else if (ev.has('weapon-skill')) {
-          rule = { kind: 'per-weapon-skill', chance, critGated, why: `${label} is played on every weapon skill you press${crit}${roll}` };
+          // (A hit of a status a weapon skill laid is counted for a mark alone.)
+          const more = weaponSkillStatusHits(skills.get(skillId)?.script)
+            ? ' - and on a hit of a status one laid, which is not counted: a floor' : '';
+          rule = { kind: 'per-weapon-skill', chance, critGated, why: `${label} is played on every weapon skill you press${crit}${roll}${more}` };
         } else if (onOwnCast) {
           // The host's own landing. For a chain link that IS the combo or a
           // swing; for anything else it is one fire per cast of the host -
@@ -13085,28 +13140,31 @@ export function buildSkillPlan(cdb, ctx, cat, combat, { classSkillSlots = CLASS_
    * 34-38 call the script's proto 5 (SkillScript.onStart) when the skill
    * simulates the server, the run the game's own rules are (ops 40-42 call
    * proto 6, onClientStart, otherwise), as the skill starts and before any of
-   * its steps. The closure (Mage_ChronoReset.onStart@47676 op 10, fn@47678)
-   * is SkillScript.resetCooldown@7074 on each skill
+   * its steps. The closure onStart makes at op 10 (fn@47678 on build 26790459,
+   * Mage_ChronoReset.onStart@47676) is SkillScript.resetCooldown@7074 on each skill
    * SkillScript.forAllWeaponSkills@7095 passes (BaseSkill.isWeaponSkill@6342),
    * and Skill.resetCooldown@9976 sets the charges to min(maxCharges,
    * floor(charges + 1)): one charge back, what had recharged of the next one
-   * dropped, nothing for a skill that is ready. The rune's clause (fn@47679
-   * ops 0-16, handed on at onStart op 24 behind hasMastery, ops 11-13) is
+   * dropped, nothing for a skill that is ready. (Build 27478629 has no floor:
+   * min(maxCharges, charges + 1), so what had recharged is kept - which of the
+   * two this install does is read off its listing, codefacts.mjs
+   * chargeCodeFacts().resetFloors.) The rune's clause
+   * (fn@47679 on build 26790459, ops 0-16, handed on at onStart op 24 behind hasMastery, ops 11-13) is
    * SkillScript.reduceCooldown@7069 on every class skill but this one
    * (SkillScript.forAllClassSkills@7096), `vars.dur1` at the rune's vars (15 s
    * with Alignment; the row's own 1 without).
    *
    * THE CLOSURE IS READ BY ITS PARAMETER, in every spelling the sheet writes
    * a one-parameter closure in: `s -> e`, `(s) -> e`, `(s) -> { e; }` and
-   * `function(s) { e; }` are one closure to the compiler (on build 26790459
-   * Chrono Reset's `(s) -> resetCooldown(s.kind)` is fn@47678, `r3 = s.kind;
+   * `function(s) { e; }` are one closure to the compiler (Chrono Reset's
+   * `(s) -> resetCooldown(s.kind)`, fn@47678 on build 26790459, is `r3 = s.kind;
    * SkillScript.resetCooldown@7074(this, r3)`, and Cheesebane's bare
    * `s -> reduceCooldown(s.kind, vars.time)` is the same call on each skill,
    * Daggers_DuplicatePoison_ComboAttack.onInflictDamageEval@46574 ops
    * 78-87) - with the `if`'s statement braced or not, the kind test either
    * way round and against `skill.kind` or the bare `kind` (the script's own
    * skill), or as the way out `if (s.kind == skill.kind) return;`, which is
-   * what Alignment's `!=` compiles to (fn@47679 ops 1-6: past the call when
+   * what Alignment's `!=` compiles to (fn@47679 on build 26790459, ops 1-6: past the call when
    * the two kinds are equal). A test in the closure that asks nothing of the
    * skill it is handed (`hasMastery(...) && s.kind != skill.kind`) gates the
    * press like one in front of the call. The call may sit in a helper
@@ -18524,7 +18582,9 @@ export function buildSkillPlan(cdb, ctx, cat, combat, { classSkillSlots = CLASS_
       const orbitFn = fire[4];
       const orbitOk = O && new RegExp(`function${esc(orbitFn)}\\((\\w+)=true\\)\\{var(\\w+)=getStatus\\(owner,Skill\\.${esc(O)}\\);var(\\w+)=\\2\\?\\.getSkillObjects\\(\\);if\\(\\3!=null\\)\\{var(\\w+)=\\3\\[\\3\\.length-1\\];if\\(\\4!=null\\)\\{playStep\\(Steps\\.${esc(fire[3])},owner\\.getTarget\\(\\),null,\\4\\.position\\);if\\(\\1\\)\\{\\4\\.remove\\(\\);\\}\\}\\}\\}`).test(c);
       const phantomM = new RegExp(`if\\((\\w+)\\.isAttack\\)\\{var(\\w+)=getSkill\\(Skill\\.(\\w+)\\);if\\(\\2!=null&&checkProba\\(\\2\\.vars\\.(\\w+)\\)\\)\\{${esc(orbitFn)}\\(false\\);\\}\\}`).exec(c);
-      const pickupM = O ? new RegExp(`if\\(event==SkillObjectEvent\\.Pickup\\)\\{if\\(hasTalent\\(Skill\\.(\\w+)\\)&&!hasStatusMaxStacked\\(owner,Skill\\.${esc(O)}\\)\\)\\{addStatus\\(owner,Skill\\.${esc(O)}\\);\\w+\\.remove\\(\\);\\}\\}`).exec(c) : null;
+      // (Build 27478629 asks first that the blade was picked up by its owner,
+      // `target == owner &&`: in one hero's fight nobody else picks one up.)
+      const pickupM = O ? new RegExp(`if\\(event==SkillObjectEvent\\.Pickup\\)\\{if\\((?:\\w+==owner&&)?hasTalent\\(Skill\\.(\\w+)\\)&&!hasStatusMaxStacked\\(owner,Skill\\.${esc(O)}\\)\\)\\{addStatus\\(owner,Skill\\.${esc(O)}\\);\\w+\\.remove\\(\\);\\}\\}`).exec(c) : null;
       const T = spend[8], CR = spawn[2], G = lay.props?.stepGlobal?.globalId ?? null;
       const owned = new Set(ownedIds);
       const bank = {
@@ -19173,7 +19233,8 @@ export function buildSkillPlan(cdb, ctx, cat, combat, { classSkillSlots = CLASS_
    * WHAT ENTERING A STATUS SETS OFF: `onReceiveStatus(s) { if (s.kind ==
    * Skill.X) { ... } }`. Read inside that block:
    *   resetCooldown(Skill.Y)                    - Y's cooldown handed back
-   *     (Skill.resetCooldown@16729: one charge, capped at maxCharges);
+   *     (Skill.resetCooldown@16729: one charge, capped at maxCharges - and from
+   *     build 27478629 what had recharged of the next one kept);
    *   owner.doAllSkills(s -> { if (isMainWeaponSkill(s)) resetCooldown(s.kind); })
    *                                             - every skill of the main-hand
    *     weapon (SkillScript.isMainWeaponSkill@39062 ops 1-7 on build 26954612: the skill's item

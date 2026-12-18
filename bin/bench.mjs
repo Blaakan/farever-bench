@@ -7316,7 +7316,7 @@ const commands = {
       // ...and a status of the build's caught off a throw, for its window's
       // throws, catches and volleys (verify.mjs catchVolleyShares).
       catchVolleys: (() => {
-        try { return (engine.plan.resolve(built.loadout, rank).catchVolleys ?? []).filter((v) => v.prof).map((v) => ({ from: v.from, status: v.status })); } catch { return null; }
+        try { return (engine.plan.resolve(built.loadout, rank).catchVolleys ?? []).filter((v) => v.prof).map((v) => ({ from: v.from, status: v.status, laid: v.laid })); } catch { return null; }
       })(),
     });
     // THE WINDOW'S OWN CATCHES AND VOLLEYS (verify.mjs catchVolleyShares):
@@ -9083,7 +9083,7 @@ const commands = {
       const lands = cvRead.asked.volleyLands ? `${pct(given.volleyLands)} landing (--volley-lands)`
         : cvRead.volleyLands != null ? `${pct(cvRead.volleyLands)} landing` : `${pct(given.volleyLands)} landing (the window threw no volley to read)`;
       for (const x of cvRead.each) {
-        console.log(f.dim(`${x.name}: the window cast ${ruleName(engine.cdb, x.from)} ${x.casts.toLocaleString()} times and caught it ${x.catches.toLocaleString()} (${pct(x.catchShare)}), `
+        console.log(f.dim(`${x.name}: the window cast ${ruleName(engine.cdb, x.from)} ${x.casts.toLocaleString()} times and caught it ${x.catches.toLocaleString()} (${pct(x.catchShare)}${x.by === 'stacks' ? ', read off its stacks: the log holds no hit row of yours' : ''}), `
           + `and threw ${x.volleys.toLocaleString()} volley${x.volleys === 1 ? '' : 's'} of ${x.count}`
           + `${x.volleyLands != null ? `, ${x.hits.toLocaleString()} of their ${(x.volleys * x.count).toLocaleString()} projectiles on the target (${pct(x.volleyLands)})` : ''}`
           + `; the model is priced at ${caught} and ${lands}`

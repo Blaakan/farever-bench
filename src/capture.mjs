@@ -1903,14 +1903,23 @@ export async function aggregate(path, {
   // ends and 194 hits of it on Emsay, against 192 rows that set Snowballs to
   // 3 (status_on, status_refresh or status_stacks at 3); 500 Snowballs
   // steps, against 506 rows that took one stack off - the counts verify
-  // prices the window's shares from (verify.mjs catchVolleyShares).
+  // prices the window's shares from (verify.mjs catchVolleyShares). A log
+  // with no `hit` row of the source's at all has none of its catches either
+  // (probe v19 on build 27478629, whose onHit it could not hook: 94 catches,
+  // no row): there they are the rows that set the status to what a catch
+  // lays (`laid`), and the count says so (`by: 'stacks'`).
   const cvCount = (catchVolleys ?? []).filter((v) => v?.from && v?.status).map((v) => ({ from: v.from, status: v.status, casts: 0, catches: 0, volleys: 0 }));
+  const cvLaid = (catchVolleys ?? []).filter((v) => v?.from && v?.status).map((v) => ({ laid: v.laid ?? null, sets: 0 }));
+  let ownHitRows = 0;
   const receipt = await streamCapture(path, (r) => {
     if (cvCount.length && source && r.ts != null && r.skill && (since === null || r.ts >= since) && (until === null || r.ts <= until) && inWindows(r.ts)) {
-      for (const c of cvCount) {
+      if (r.event === 'hit' && r.source === source) ownHitRows++;
+      for (const [i, c] of cvCount.entries()) {
         if (r.skill === c.from && r.event === 'skill_end' && r.target === source) c.casts++;
         else if (r.skill === c.from && r.event === 'hit' && r.source === source && r.target === source) c.catches++;
         else if (r.skill === c.status && r.event === 'step' && r.source === source) c.volleys++;
+        else if (r.skill === c.status && r.target === source && cvLaid[i].laid != null && r.stacks === cvLaid[i].laid
+          && (r.event === 'status_on' || r.event === 'status_refresh' || r.event === 'status_stacks')) cvLaid[i].sets++;
       }
     }
     if (r.event === 'skill_end' && marks?.unit && r.ts != null && r.skill && archetype(r.target) === marks.unit
@@ -1980,7 +1989,7 @@ export async function aggregate(path, {
     // ...and, for each status caught off a throw asked for (`catchVolleys`),
     // the window's throws cast, catches and volleys: [{ from, status, casts,
     // catches, volleys }] (empty without it).
-    catchVolleys: cvCount,
+    catchVolleys: cvCount.map((c, i) => (!ownHitRows && cvLaid[i].sets ? { ...c, catches: cvLaid[i].sets, by: 'stacks' } : c)),
     // The target INSTANCES the source's own rows landed on ("Dummy#2180"),
     // when one source was asked for.
     instances: [...hitInstances],

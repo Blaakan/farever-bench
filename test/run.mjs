@@ -2603,7 +2603,8 @@ if (on) await (async () => { try {
 
   // A charge is a banked cast: it buys (charges - 1) extra casts over a fight
   // and changes nothing about the sustained rate. Rogue_KnivesTempest is 2
-  // charges on a 30s cooldown, and its M1 rune makes that 3.
+  // charges on a 30s cooldown (25s since build 27478629), and its M1 rune
+  // makes that 3. The short fight is under either cooldown: the bank alone.
   const castsIn = (seconds, rune) => {
     const eng = createEngine({ fight: { seconds } });
     const l = JSON.parse(JSON.stringify(rogue));
@@ -2611,8 +2612,8 @@ if (on) await (async () => { try {
     const line = eng.evaluate(l, { rank: 3 }).throughput.lines.find((x) => x.id === 'Rogue_KnivesTempest');
     return line ? Math.round(seconds / line.interval) : 0;
   };
-  const short2 = castsIn(30, null), short3 = castsIn(30, 'Rogue_KnivesTempest_M1');
-  ok('a charged skill opens the fight with its whole bank', short2 === 2, `${short2} casts in 30s`);
+  const short2 = castsIn(20, null), short3 = castsIn(20, 'Rogue_KnivesTempest_M1');
+  ok('a charged skill opens the fight with its whole bank', short2 === 2, `${short2} casts in 20s`);
   ok('and an extra charge is an extra cast', short3 === short2 + 1, `${short3} vs ${short2}`);
   const long2 = castsIn(200, null), long3 = castsIn(200, 'Rogue_KnivesTempest_M1');
   ok('over a long fight the extra charge is worth exactly one more cast',
@@ -6485,6 +6486,14 @@ if (on) await (async () => { try {
         ok(`${name}: the one-point edit does not hand its checks to it on this build, so implSetTalentRank holds them`, !/setTalentRankReason/.test(edit));
         continue;
       }
+      // Once the accepted fingerprint records its body (build 27478629
+      // recompiled it, the same program by its listing), the citation gate
+      // holds it as it holds the others.
+      if (recorded.has(name)) {
+        ok(`${name}, which implSetTalentRank hands its checks to: the accepted fingerprint records its body and src/talents.mjs cites it, so the citation gate holds it`,
+          citesIt(name), 'src/talents.mjs no longer cites it: the gate would not see the body change');
+        continue;
+      }
       const got = fx == null ? null : drift.bodyShape(code, fx)?.shape;
       ok(`${name}, which implSetTalentRank hands its checks to, is the body src/talents.mjs transcribes, and it cites it`, got === shape && citesIt(name),
         `its shape is ${got}, the one read was ${shape}; cited ${citesIt(name)}`);
@@ -8379,7 +8388,14 @@ if (on) await (async () => { try {
     sourceSlot != null && new RegExp(`\\.proto${sourceSlot}\\(\\)`).test(listing('$HSkill.getStepEffectVal'))
       && /\$HSkill\.getStepEffectScaling@/.test(listing('$HSkill.getStepEffectVal')), String(sourceSlot));
   ok('...which is the skill\'s originItem', /this\.originItem/.test(listing('st.skill.BaseSkill.getSourceItem')));
-  ok('...set to the weapon that grants it', /set_originItem@/.test(listing('st.item.Weapon.applySkills')));
+  // (Build 27478629 hands the weapon to the skill's creation instead:
+  // applySkills calls tryCreateSkill with itself, and createSkill sets the
+  // item it is handed through setOriginItem.)
+  ok('...set to the weapon that grants it', /set_originItem@/.test(listing('st.item.Weapon.applySkills'))
+    || (/GameObject\.tryCreateSkill@\d+\(r1, r\d+, r0, r\d+\)/.test(listing('st.item.Weapon.applySkills'))
+      && /GameObject\.createSkill@\d+\(r0, r1, r2, r\d+\)/.test(listing('ent.GameObject.tryCreateSkill'))
+      && /BaseSkill\.setOriginItem@\d+\(r\d+, r2, r\d+\)/.test(listing('ent.GameObject.createSkill'))
+      && /set_originItem@|this\.originItem = r1/.test(listing('st.skill.BaseSkill.setOriginItem'))));
   // (Build 27062809 sets it through BaseSkill.setOriginItem, which sets a
   // clone where the skill owns its item and the item itself otherwise: the
   // same stats either way.)
@@ -10025,11 +10041,13 @@ if (on) await (async () => { try {
 } catch (e) { crashed(e); } })();
 
 // --- the cast bar's own modifier -------------------------------------------------
-// SkillStep.get_duration@5998 multiplies a Cast step by the caster's
-// getSpellCastTimeModifier@4599 - 1 minus SpellCastTimeReduction - and the
-// model prices every cast bar at its authored length. That is the game's only
-// while nothing hands the attribute out: this group holds both halves, and the
-// first build whose rows grant it fails here, by name, so it is priced then.
+// SkillStep.get_duration@5998 multiplied a Cast step by the caster's
+// getSpellCastTimeModifier@12609 (build 27147161) - 1 minus SpellCastTimeReduction -
+// and the model prices every cast bar at its authored length. That is the
+// game's only while nothing hands the attribute out: this group holds both
+// halves, and the first build whose rows grant it fails here, by name, so it
+// is priced then. Build 27478629 removed the attribute and the function: a
+// Cast step's duration takes the context's factor alone.
 group('a cast bar lasts what its row authors while nothing grants Spell Cast Time reduction');
 if (on) await (async () => { try {
   const { readHlb, disasm } = await import('../src/lib/hl.mjs');
@@ -10040,11 +10058,17 @@ if (on) await (async () => { try {
   const ATTR = 'SpellCastTimeReduction';
   const idx = eng.cdb.lines('attribute').findIndex((a) => a.id === ATTR);
   const mod = listing('ent.GameObject.getSpellCastTimeModifier');
-  ok('the modifier is 1 minus the caster\'s Spell Cast Time reduction, read at that attribute\'s index',
-    idx >= 0 && new RegExp(`= ${idx} ;`).test(mod) && /atbVal@\d+/.test(mod), mod.split('\n').slice(3, 9).join(' | '));
   const dur = listing('st.skill.SkillStep.get_duration');
-  ok('...and a Cast step\'s duration takes it, and nothing else does', /getSpellCastTimeModifier@\d+/.test(dur)
-    && eng.cdb.enumValues('skill@steps', 'type')[3] === 'Cast' && /r\d+ = 3 ;/.test(dur));
+  if (idx >= 0) {
+    ok('the modifier is 1 minus the caster\'s Spell Cast Time reduction, read at that attribute\'s index',
+      new RegExp(`= ${idx} ;`).test(mod) && /atbVal@\d+/.test(mod), mod.split('\n').slice(3, 9).join(' | '));
+    ok('...and a Cast step\'s duration takes it, and nothing else does', /getSpellCastTimeModifier@\d+/.test(dur)
+      && eng.cdb.enumValues('skill@steps', 'type')[3] === 'Cast' && /r\d+ = 3 ;/.test(dur));
+  } else {
+    ok('the attribute is gone and so is the function that read it', mod === '', mod.slice(0, 200));
+    ok('...and a Cast step\'s duration reads the context\'s factor and nothing of the caster\'s', /castTimeFactor/.test(dur)
+      && !/atbVal@|Modifier@/.test(dur) && eng.cdb.enumValues('skill@steps', 'type')[3] === 'Cast' && /r\d+ = 3 ;/.test(dur), dur.slice(0, 600));
+  }
   // Every sheet, every row: the attribute's own row is its only mention.
   const named = [];
   for (const sh of eng.cdb.raw.sheets ?? []) {
@@ -10335,10 +10359,12 @@ if (on) await (async () => { try {
 
   // Castigate: the Splash is played when the cast's last bolt ends, and what
   // it deals is a number the script computes. (The hook takes a second
-  // argument since build 26790459, `onProjectileEnd(proj, wasHit)`.)
+  // argument since build 26790459, `onProjectileEnd(proj, wasHit)`, and
+  // since build 27478629 the Splash goes on the last enemy a bolt hit, behind
+  // `if (lastProjHit != null)`, instead of the one the cast was aimed at.)
   const cast = row('Staff_Censer_Combo');
   ok('Castigate plays its Splash from onProjectileEnd, behind the last-projectile test, with a script-set amount',
-    /function\s+onProjectileEnd\s*\(\s*(\w+)\s*(?:,\s*\w+\s*)?\)\s*\{\s*if\s*\(\s*\1\.skillContext\.projectiles\.length\s*<=\s*1\s*\)\s*\{\s*setDynVal\s*\(\s*1\s*,\s*totalDmg\s*\*\s*vars\.\w+\s*\)\s*;\s*playStep\s*\(\s*Steps\.Splash\b/.test(cast.script), cast.script);
+    /function\s+onProjectileEnd\s*\(\s*(\w+)\s*(?:,\s*\w+\s*)?\)\s*\{\s*if\s*\(\s*\1\.skillContext\.projectiles\.length\s*<=\s*1\s*\)\s*\{\s*setDynVal\s*\(\s*1\s*,\s*totalDmg\s*\*\s*vars\.\w+\s*\)\s*;\s*(?:if\s*\(\s*\w+\s*!=\s*null\s*\)\s*\{\s*)?playStep\s*\(\s*Steps\.Splash\b/.test(cast.script), cast.script);
   const end = (() => {
     const code = readHlb(requireBoot([]));
     return [...code.fnNames].some(([, n]) => n === 'ent.Projectile.onProjectileEnd');
@@ -23533,7 +23559,8 @@ if (on) await (async () => { try {
   };
   for (const [what, edit, text] of [
     ['a roll written as an expression', (s) => s.replace(/checkProba\(vars\.chance\)/, 'checkProba(vars.chance * 1)'), /behind a roll its script writes as checkProba\(vars\.chance \* 1\)/],
-    ['a first-hit test held in a local written twice', (s) => s.replace(/if\( hit\.isBaseAttack\)/, 'var first = hit.isFirstHit;\n\tif (hit.critical) first = true;\n\tif (hit.isBaseAttack && first)'),
+    // (Build 27478629 wrote Zealot's own guard `hit.isFirstHit && hit.isBaseAttack`.)
+    ['a first-hit test held in a local written twice', (s) => s.replace(/if\( (?:hit\.isFirstHit && )?hit\.isBaseAttack ?\)/, 'var first = hit.isFirstHit;\n\tif (hit.critical) first = true;\n\tif (hit.isBaseAttack && first)'),
       /behind a test of the first hit written `first`/],
   ]) {
     const e = respelled(Z, edit);
@@ -23820,8 +23847,33 @@ if (on) await (async () => { try {
       /forAllWeaponSkills@\d+\(/.test(listing('script.skills.Mage_ChronoReset.onStart'))
         && /forAllClassSkills@\d+\(/.test(listing('script.skills.Mage_ChronoReset.onStart')));
     const reset = listing('st.skill.Skill.resetCooldown');
-    ok('a reset is one charge back, floored and capped: min(maxCharges, floor(charges + 1))',
-      /math_floor/.test(reset) && /maxCharges/.test(reset) && /set_charges@\d+\(/.test(reset), reset);
+    const facts = chargeCodeFacts(eng.cdb.meta?.game ?? null);
+    ok('a reset is one charge back, capped at the bank - min(maxCharges, charges + 1) - and floored only where the code facts say so',
+      /maxCharges/.test(reset) && /set_charges@\d+\(/.test(reset) && facts.resetFloors === /math_floor/.test(reset), JSON.stringify(facts) + reset);
+  }
+  // WHAT HAD RECHARGED OF THE NEXT CHARGE. By hand: A holds two charges and
+  // recharges one every 30 s, CR resets it. A at 0 and 1, CR at 2 finds it
+  // empty with its first charge due at 30: one comes back (A at 3), and the
+  // one after is due at 30 still where the reset keeps the partial recharge
+  // (build 27478629), at 32 where it drops it. So a 31.5 s fight holds a
+  // fourth A on the first rule alone; with a single charge the two rules are
+  // one, the reset filling the bank.
+  {
+    const P = (id, cooldown, type, charges = 1) => ({ id, name: id, cooldown, occupancy: 1, charges, isCombo: false, type });
+    const act = (id, cd, type, charges) => ({ prof: P(id, cd, type, charges), source: 't', applies: { self: [], target: [] } });
+    const mu = { host: 'CR', target: 'A', on: 'host', per: 'cast', chance: 1, kind: 'reset', seconds: 0, atPress: true };
+    const casts = (charges, resetKeepsPartial) => simulate({
+      rotation: {
+        active: [act('A', 30, 'WeaponSkill', charges), act('CR', 60, 'ClassSkill')],
+        filler: [{ prof: { ...P('Swing', 0, 'Attack'), isFiller: true }, applies: { self: [], target: [] } }],
+        triggered: [], passive: [], dots: [], unmodelled: [], runes: [], rank: 3, cdMutations: [mu],
+      },
+      cast: (prof) => ({ damage: prof.id === 'CR' ? 0 : 1, heal: 0, shield: 0, hits: prof.id === 'CR' ? 0 : 1 }),
+      dotOutput: () => ({ damage: 0, heal: 0 }), fight: 31.5, resetKeepsPartial,
+    }).lines.find((x) => x.id === 'A')?.casts ?? 0;
+    const got = [casts(2, true), casts(2, false), casts(1, true), casts(1, false)];
+    ok('a reset leaves a skill still short of a charge what had recharged of it, where the install\'s reset does: 4 casts against 3; one charge alone is the same either way',
+      got[0] === 4 && got[1] === 3 && got[2] === got[3], JSON.stringify(got));
   }
   // The fight, on a schedule this test controls. A 30 s weapon skill and a
   // 60 s press that resets it, 120 s, priority order: A at 0, the reset at 1
@@ -25215,8 +25267,12 @@ if (on) await (async () => { try {
   const listing = (name) => disasm(code, [...code.fnNames].find(([, n]) => n === name)?.[0]) ?? '';
   ok('a hit counts itself into its context (BaseSkill.onHit: ctx.hitCount + 1)',
     /r\d+ = r\d+\.hitCount[\s\S]{0,60}Incr[\s\S]{0,60}\.hitCount = r\d+/.test(listing('st.skill.BaseSkill.onHit')));
+  // (Build 27478629 moved the count onto the hit: onHit writes its
+  // context's count to hit.hitCount, and the damage result copies that.)
   ok('the damage a probe row is made from copies that count (the row\'s hits=)',
-    /ctx[\s\S]{0,80}hitCount[\s\S]{0,40}this\._hitCount = r\d+/.test(listing('st.skill.$DamageResult.__constructor__')));
+    /ctx[\s\S]{0,80}hitCount[\s\S]{0,40}this\._hitCount = r\d+/.test(listing('st.skill.$DamageResult.__constructor__'))
+      || (/: r(\d+) = r1\.hitCount[^\n]*\n\s*\d+: this\._hitCount = r\1\b/.test(listing('st.skill.$DamageResult.__constructor__'))
+        && /r(\d+) = r\d+\.hitCount[^\n]*\n[\s\S]{0,120}: r1\.hitCount = r\1\b/.test(listing('st.skill.BaseSkill.onHit'))));
   ok('the gauge pays on the context\'s first hit only (hitCount == 1)',
     /hitCount[\s\S]{0,80}r\d+ = 1\b[\s\S]{0,80}if r\d+ != r\d+[\s\S]{0,400}gainSparkParticle/.test(listing('script.skills.SparkSurge.onInflictHit')));
   ok('the recast delays one closure an orb, and a script\'s playStep is BaseSkill.playStep, a server-only stub here',
@@ -25816,9 +25872,12 @@ if (on) await (async () => { try {
   // critical hit: the same scripts on 25632706 and 26790459.)
   // (Since build 26790459 the Snowball toy's two throws, Activity_Snowball and
   // Activity_Snowball_Big, hold their target in a status with no duration of
-  // its own, which its onTouchGround stops: no seconds, and said so.)
-  ok('...and the ones with a reason are the two that wait on the foe moving, two whose hook or test this reader does not take, and the Snowball toy\'s two, which have no duration',
-    JSON.stringify([...excused].sort()) === JSON.stringify(['Activity_Snowball', 'Activity_Snowball_Big', 'Book_Start_Skill2', 'Halos_Demon_Skill2', 'Scepter_Start_Skill1', 'Staff_Censer_Skill2']),
+  // its own, which its onTouchGround stops: no seconds, and said so. Build
+  // 27478629 has one throw in their place, Activity_Snowball_Skill1, holding
+  // it the same way.)
+  const toy = ['Activity_Snowball', 'Activity_Snowball_Big', 'Activity_Snowball_Skill1'].filter((id) => eng.cdb.byId('skill').has(id));
+  ok('...and the ones with a reason are the two that wait on the foe moving, two whose hook or test this reader does not take, and the Snowball toy\'s own, which have no duration',
+    JSON.stringify([...excused].sort()) === JSON.stringify([...toy, 'Book_Start_Skill2', 'Halos_Demon_Skill2', 'Scepter_Start_Skill1', 'Staff_Censer_Skill2']),
     [...excused].sort().join(', '));
 
   // --- which of a cast's own hits land inside its own control -----------------------
@@ -50508,8 +50567,14 @@ if (on) await (async () => { try {
     && s2s.effects[0].status === 'Katana_Hasaki_EnergyAccumulation');
   const at3 = katanaLoadout(eng, 3).rot.stackBolts;
   const b = at3.find((x) => x.status === 'Katana_Hasaki_EnergyAccumulation');
-  ok('at rank 3 it is read whole: its tick, life and cap, the cap strike (rank 2), the restart on a movement skill (rank 3)',
-    b && b.tick === ea.vars.time && b.life === ea.duration && b.cap === ea.props.status.maxStacks && b.atCap === 2 && b.onMove === 3
+  // (Build 27478629 writes the restart `(rank >= 3 && ctx.skill.isDash()) ||
+  // ctx.skill.isMovement()`, and the two ask one flag: every rank has it.)
+  const anyRank = /\|\|\s*ctx\.skill\.isMovement\(\)/.test(ea.script);
+  const same = (f) => listing(f).match(/r\d+ = (\d+) ;/g)?.join() ?? f;
+  ok('premise: where the script asks both, isDash and isMovement are one test', !anyRank
+    || (same('st.skill.BaseSkill.isDash') === same('st.skill.BaseSkill.isMovement') && /= 16 ;/.test(same('st.skill.BaseSkill.isDash'))), same('st.skill.BaseSkill.isDash'));
+  ok('at rank 3 it is read whole: its tick, life and cap, the cap strike (rank 2), the restart on a movement skill (rank 3, or any where the script asks it of any)',
+    b && b.tick === ea.vars.time && b.life === ea.duration && b.cap === ea.props.status.maxStacks && b.atCap === 2 && b.onMove === (anyRank ? 1 : 3)
       && b.movers.includes('Warrior_Charge'), JSON.stringify(b ? { ...b, prof: undefined } : null));
   ok('...stacked by the ground while you stand on it', b?.feeds.length === 1 && b.feeds[0].kind === 'ground' && b.feeds[0].host === 'Katana_Hasaki_Skill2' && b.feeds[0].life === 10);
   ok('below rank 3 the ground lays none', !katanaLoadout(eng, 2).rot.stackBolts.length);
@@ -58566,10 +58631,11 @@ if (on) await (async () => { try {
   const eng = createEngine({ quiet: true });
   const skills = eng.cdb.byId('skill');
   const applied = (id, rank = 3) => eng.plan.statusesOf(id, { rank }).applied;
-  // A bare isBaseAttack: the applier fires on the finisher too.
+  // A bare isBaseAttack: the applier fires on the finisher too. (Build
+  // 27478629 asks for the swing's first hit as well: once a swing, not a hit.)
   const zealot = skills.get('Enchant_Zealot');
   ok('Blessing of the Zealot guards on a bare hit.isBaseAttack',
-    /if\s*\(\s*hit\.isBaseAttack\s*\)/.test(zealot.script) && !/isFinalCombo|isFinalAttack/.test(zealot.script), zealot.script);
+    /if\s*\(\s*(?:hit\.isFirstHit\s*&&\s*)?hit\.isBaseAttack\s*\)/.test(zealot.script) && !/isFinalCombo|isFinalAttack/.test(zealot.script), zealot.script);
   ok('...and is applied on a base attack or a combo finisher',
     applied('Enchant_Zealot')[0]?.trigger?.on === 'attack-or-combo', JSON.stringify(applied('Enchant_Zealot')[0]?.trigger));
   // Groundswell Strike: "All your [Attack]s reduce the cooldown".
@@ -59669,9 +59735,10 @@ if (on) await (async () => { try {
   // that wears the shield (Status.setShield@15840 hands it to `this.owner`'s
   // GameObject.onSkillScripts@4624), so the status is yours, applied each
   // time a shield is set on you - by the function, and by the capture's 70
-  // Water Veils on the hero who held the Book.
+  // Water Veils on the hero who held the Book. (Build 27478629 gave
+  // onSkillScripts a second optional flag, so the call carries one null more.)
   const setShield = disasm(code, fn('st.skill.Status.setShield')?.findex ?? -1);
-  const ownerCall = /r(\d+) = this\.owner[\s\S]*?r\d+ = r\1\.proto(\d+)\(r\d+, r\d+\)/.exec(setShield);
+  const ownerCall = /r(\d+) = this\.owner[\s\S]*?r\d+ = r\1\.proto(\d+)\(r\d+(?:, r\d+){1,2}\)/.exec(setShield);
   const goProto = code.types.find((t) => t.name === 'ent.GameObject')?.protos?.find((p) => p.pindex === Number(ownerCall?.[2]));
   ok('Status.setShield hands onShield to the scripts of the status\'s owner',
     !!ownerCall && goProto?.name === 'onSkillScripts', `${ownerCall?.[0] ?? setShield.slice(0, 400)} -> ${goProto?.name}`);
@@ -60880,7 +60947,8 @@ if (on) await (async () => { try {
   const name = row?.texts?.name ?? PDC;
   const src = String(row?.script ?? '');
   const PLAY = /playStep\s*\(\s*Steps\.Blast\b[^;]*;/;
-  const OUTER = /if\s*\(\s*hit\.isWeaponSkill\b[^{]*\{/;
+  // (Build 27478629 opens it `if ((hit.isWeaponSkill || (hit.status != null && ...`.)
+  const OUTER = /if\s*\(\s*\(?\s*hit\.isWeaponSkill\b[^{]*\{/;
   const LAST = /addStatus\s*\(\s*hit\.target\s*,\s*Mark\b[^;]*;/;
   const END = /\n\}\s*$/;
   const shipped = readOf(PDC, null);
@@ -61028,6 +61096,45 @@ if (on) await (async () => { try {
   const marked = fires({ ...base, mark: { status: 'M', life: 15 } }), memory = fires(base);
   ok('a fight plays the Blast where the mark on the foe is another skill\'s and stands - twice in six presses - where the memory of the last skill alone plays it four times',
     marked === 2 && memory === 4, JSON.stringify({ marked, memory }));
+  // A HIT OF A STATUS A WEAPON SKILL LAID (build 27478629: `hit.isWeaponSkill
+  // || (hit.status != null && hit.status.getSourceSkill().isWeaponSkill())`).
+  // The script's two spellings are one rider, the second with the statuses'
+  // hits in it; commented out, it is the plain one.
+  const PLAIN = 'hit.isWeaponSkill && !isAlly(hit.target)';
+  const WIDE = '(hit.isWeaponSkill || (hit.status != null && hit.status.getSourceSkill().isWeaponSkill())) && !isAlly(hit.target)';
+  const wideNow = src.includes(WIDE);
+  ok('premise: the script asks one of the two', wideNow !== src.includes(`if (${PLAIN})`), src.slice(0, 200));
+  const plainR = ruleOf(wideNow ? src.replace(WIDE, PLAIN) : src), wideR = ruleOf(wideNow ? src : src.replace(PLAIN, WIDE));
+  ok('both spellings ride the mark, and the wide one alone takes a hit of a status a weapon skill laid, and says so',
+    plainR?.mark?.statuses === false && wideR?.mark?.statuses === true && /a status a weapon skill laid/.test(wideR.why)
+      && !/a status a weapon skill laid/.test(plainR.why) && shipped.mark.statuses === wideNow
+      && JSON.stringify({ ...plainR, why: 0, mark: 0 }) === JSON.stringify({ ...wideR, why: 0, mark: 0 }), JSON.stringify({ plainR, wideR }));
+  ok('...and one commented out is the plain one', ruleOf((wideNow ? src.replace(WIDE, PLAIN) : src).replace('{', `{ // ${WIDE}\n`))?.mark?.statuses === false);
+  // By hand: T throws at 0 and its catch at 1 lays three Snowballs, each spent
+  // by a weapon-skill use as a volley, at A's presses at 3, 5 and 7; A again
+  // at 9 spends none. T lays the mark at 0. At 3 the volley finds T's (a
+  // Blast) and lays T's again, which A finds (a Blast) and takes; at 5 the
+  // volley finds A's (one) and A T's (one), and at 7 the same: six. At 9 A
+  // finds its own. Where the mark takes no status's hit, A at 3 finds T's and
+  // that is all.
+  const volleys = (statuses) => {
+    const sch = replaySchedule([[0, 'T'], [3, 'A'], [5, 'A'], [7, 'A'], [9, 'A']].map(([t, id]) => ({ t, id })), { fight: 11 });
+    const r = simulate({
+      rotation: {
+        active: [entry(P('T')), entry(P('A'))], filler: [],
+        triggered: [{ prof: P('Blast', { type: 'Passive' }), source: 't', rule: { ...base, mark: { status: 'M', life: 15, statuses } } }],
+        catchVolleys: [{ from: 'T', status: 'V', laid: 3, setsTo: true, cap: 10, catchAt: 1, count: 4, prof: P('V#P', { type: 'Status' }), name: 'V' }],
+        passive: [], dots: [], unmodelled: [], runes: [], rank: 3,
+      },
+      cast: () => ({ damage: 10, heal: 0, shield: 0, hits: 1 }), dotOutput: () => ({ damage: 0, heal: 0 }),
+      fight: 11, policy: sch.policy, holdChain: true,
+    });
+    const v = r.lines.find((l) => l.id === 'V#P');
+    return { blasts: r.lines.find((l) => l.id === 'Blast')?.hits ?? 0, volleys: v ? r.elapsed / v.interval : 0 };
+  };
+  const wide = volleys(true), plain = volleys(false);
+  ok('a volley of a status a weapon skill laid finds any mark standing another\'s, and lays its skill\'s: six Blasts against one, by hand',
+    wide.blasts === 6 && plain.blasts === 1 && Math.abs(wide.volleys - 3) < 1e-9 && Math.abs(plain.volleys - 3) < 1e-9, JSON.stringify({ wide, plain }));
 } catch (e) { crashed(e); } })();
 
 // A memory over the play asked through a local that keeps a helper's answer
@@ -61058,7 +61165,8 @@ if (on) await (async () => { try {
   const name = row?.texts?.name ?? PDC;
   const src = String(row?.script ?? '');
   const PLAY = /playStep\s*\(\s*Steps\.Blast\b[^;]*;/;
-  const OUTER = /if\s*\(\s*hit\.isWeaponSkill\b[^{]*\{/;
+  // (Build 27478629 opens it `if ((hit.isWeaponSkill || (hit.status != null && ...`.)
+  const OUTER = /if\s*\(\s*\(?\s*hit\.isWeaponSkill\b[^{]*\{/;
   const END = /\n\}\s*$/;
   const shipped = readOf(PDC, null);
   const blast = (r) => JSON.stringify(r.riders.filter((x) => x.step === 'Blast'));
@@ -61996,6 +62104,23 @@ if (on) await (async () => { try {
     const read = catchVolleyShares([{ from: 'Crescent_Dance_Skill2', status: 'Crescent_Dance_Skill2_Buff', count: 12, name: 'Snowballs' }], cap.catchVolleys, hitsOf);
     ok('...priced at catches over throws and its numbers on the target over the volleys\' projectiles',
       read?.catchShare === 1 / 4 && read.volleyLands === 3 / 36 && read.each[0].hits === 3, JSON.stringify(read));
+    // A log with no hit row of the hero's at all (probe v19 on build 27478629)
+    // has the catches in the status's own rows: those that set it to what a
+    // catch lays, not the ones that take a stack off.
+    const set = (ts, ev, n, who = 'Tester') => `${ts},${ev},,${who},Crescent_Dance_Skill2_Buff,,,${n},,`;
+    const rows = ['ts_ms,event,source,target,skill_id,amount,crit,stacks,max_stacks,extra',
+      end(1000), end(2000), set(2100, 'status_on', 3), step(2200), set(2200, 'status_stacks', 2), end(3000), set(3100, 'status_stacks', 3),
+      end(4000), set(4100, 'status_refresh', 3, 'Other'), set(5000, 'status_off', 3), num(5100)];
+    const cvl = [{ ...cv[0], laid: 3 }];
+    const agg = async (more, asked) => { writeFileSync(path, [...rows, ...more, ''].join('\n')); return JSON.stringify((await aggregate(path, { source: 'Tester', target: 'Dummy', groupBy: 'skill', since: 900, until: 8000, catchVolleys: asked })).catchVolleys[0]); };
+    const base = { from: cv[0].from, status: cv[0].status, casts: 4 };
+    const noHits = await agg([], cvl);
+    ok('a log with no hit row of the hero\'s reads its catches off the rows that set the status to what a catch lays, and says so',
+      noHits === JSON.stringify({ ...base, catches: 2, volleys: 1, by: 'stacks' }), noHits);
+    const hitsElsewhere = await agg(['6000,hit,Tester,Dummy#1,Crescent_Dance_Skill2,,,,,n=1'], cvl);
+    ok('...a log that holds hit rows keeps counting them: none on the hero is no catch', hitsElsewhere === JSON.stringify({ ...base, catches: 0, volleys: 1 }), hitsElsewhere);
+    const noLaid = await agg([], cv);
+    ok('...and nothing is read off the stacks where what a catch lays is not known', noLaid === JSON.stringify({ ...base, catches: 0, volleys: 1 }), noLaid);
     rmSync(dir, { recursive: true, force: true });
   }
   {
@@ -62398,11 +62523,18 @@ if (on) await (async () => { try {
   const findexOf = (name) => [...code.fnNames].find(([, n]) => n === name)?.[0];
   const listing = (name) => disasm(code, findexOf(name));
   const result = listing('st.skill.$DamageResult.__constructor__');
-  ok('a damage result takes its hit count from the hit\'s own context',
-    /r(\d+) = r\d+\.ctx[^\n]*\n[^\n]*NullCheck \1[^\n]*\n\s*\d+: r(\d+) = r\1\.hitCount[^\n]*\n\s*\d+: this\._hitCount = r\2/.test(result));
   const onHit = listing('st.skill.BaseSkill.onHit');
+  // Build 27478629 moved the count onto the hit. onHit takes a flag more,
+  // `counted` (true when none is given), raises its context's counter only
+  // where it is set, and writes the counter (0 where it is not) to
+  // hit.hitCount, which the damage result copies.
+  const onTheHit = /^fn st\.skill\.BaseSkill\.onHit@\d+: .*, ref<bool>\) -> void$/m.test(onHit);
+  ok('a damage result takes its hit count from the hit\'s own context',
+    onTheHit ? /: r(\d+) = r1\.hitCount[^\n]*\n\s*\d+: this\._hitCount = r\1\b/.test(result)
+      : /r(\d+) = r\d+\.ctx[^\n]*\n[^\n]*NullCheck \1[^\n]*\n\s*\d+: r(\d+) = r\1\.hitCount[^\n]*\n\s*\d+: this\._hitCount = r\2/.test(result));
   ok('...which onHit raises on the context the hit carries, before anything else',
-    /\b1: r(\d+) = r1\.ctx[^\n]*\n[^\n]*\n\s*3: r(\d+) = r\1\.hitCount[^\n]*\n\s*4: Incr \2[^\n]*\n\s*5: r\1\.hitCount = r\2/.test(onHit));
+    onTheHit ? /\b1: r(\d+) = true\s+\/\/ counted[\s\S]*?: r(\d+) = r1\.ctx[^\n]*\n\s*\d+: if !r\1 -> \d+[^\n]*\n[^\n]*NullCheck \2[^\n]*\n\s*\d+: r(\d+) = r\2\.hitCount[^\n]*\n\s*\d+: Incr \3[^\n]*\n\s*\d+: r\2\.hitCount = r\3[\s\S]{0,240}: r1\.hitCount = r\3\b/.test(onHit)
+      : /\b1: r(\d+) = r1\.ctx[^\n]*\n[^\n]*\n\s*3: r(\d+) = r\1\.hitCount[^\n]*\n\s*4: Incr \2[^\n]*\n\s*5: r\1\.hitCount = r\2/.test(onHit));
   // "Nothing sets a counter back" is a sentence about the whole image, so the
   // whole image is asked: every op that writes hitCount on a SkillContext,
   // with the op before it. There are two - onHit's, which adds one, and an
@@ -62420,12 +62552,22 @@ if (on) await (async () => { try {
     });
   }
   const adds = writers.filter((w) => /\bIncr\b/.test(w.before)), takes = writers.filter((w) => /\bDecr\b/.test(w.before));
-  ok('two ops of the image write a context\'s hit counter, and onHit\'s is the one that adds',
-    writers.length === 2 && adds.length === 1 && adds[0].name === 'st.skill.BaseSkill.onHit',
+  ok(onTheHit ? 'one op of the image writes a context\'s hit counter, onHit\'s, and it adds' : 'two ops of the image write a context\'s hit counter, and onHit\'s is the one that adds',
+    writers.length === (onTheHit ? 1 : 2) && adds.length === 1 && adds[0].name === 'st.skill.BaseSkill.onHit',
     writers.map((w) => `${w.name ?? 'unnamed'} after ${w.before.trim()}`).join(' | '));
-  ok('...the other is an unnamed closure of a projectile that takes one off just before it calls onHit',
-    takes.length === 1 && takes[0].name == null && /Projectile\.hx$/.test(takes[0].file) && /st\.skill\.BaseSkill\.onHit@/.test(takes[0].after),
-    takes.map((w) => `${w.name ?? 'unnamed'} ${w.file}`).join(' | '));
+  if (onTheHit) {
+    // ...and a projectile's hit closure, which took one off before calling
+    // onHit, now hands it whether its step deals anything instead.
+    const closures = code.functions.filter((f) => code.fnNames.get(f.findex) == null && /Projectile\.hx$/.test(code.debugFiles[f.debug?.[0]] ?? ''))
+      .map((f) => disasm(code, f.findex)).filter((l) => /st\.skill\.BaseSkill\.onHit@\d+\(/.test(l));
+    ok('...and a projectile\'s hit closure hands onHit whether its step has effects, taking nothing off',
+      closures.length === 1 && /r(\d+) = true\s+\/\/ hasEffects[\s\S]*Mov (\d+), \1[^\n]*\n\s*\d+: Ref (\d+), \2[^\n]*\n\s*\d+: r\d+ = st\.skill\.BaseSkill\.onHit@\d+\(r\d+, r1, r\d+, r\3\)/.test(closures[0])
+        && !/\bDecr\b/.test(closures[0]), `${closures.length} closure(s)`);
+  } else {
+    ok('...the other is an unnamed closure of a projectile that takes one off just before it calls onHit',
+      takes.length === 1 && takes[0].name == null && /Projectile\.hx$/.test(takes[0].file) && /st\.skill\.BaseSkill\.onHit@/.test(takes[0].after),
+      takes.map((w) => `${w.name ?? 'unnamed'} ${w.file}`).join(' | '));
+  }
   const entry = eng.combat.audit.find((a) => /^a passive that runs its own cooldown as a clock/.test(a.what));
   const why = entry?.why ?? '';
   const cut = why.indexOf('INFERRED: that it is the last missile shot');

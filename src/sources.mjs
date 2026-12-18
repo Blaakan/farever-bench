@@ -1838,6 +1838,12 @@ const REVIEWED = new Set([
   'cdb craft.unlockSource -> item',
   'cdb item.texts.inherit -> item',
   'cdb skill.props.status.skinOverride.gear[].item -> item',
+  // A weapon a status lends for as long as it stands, read on build 27478629:
+  // st.skill.Status.applyWeaponOverride@12320 equips a made copy on
+  // Slot_WeaponTemporary and refreshes the hero's skills, and Status.doStop
+  // takes it off again. The Snowball event's Activity_Snowball_Status alone
+  // names one, the event's own Snowball.
+  'cdb skill.props.status.weaponOverride -> item',
   'prefab element.dialog[].choices[].visibleConds.carryItems[].kind -> item',
   ...['back', 'bodyArmor', 'boots', 'gloves', 'helmet', 'offhandWeapon', 'pants', 'shoulders', 'weapon', 'weapon2']
     .map((slot) => `prefab element.props.npc.npcGear.${slot} -> item`),
@@ -1935,7 +1941,9 @@ const ROW_SHOP_COLUMN = /^shop/;
 
 // Rows whose id reads like a developer's scratch entry. They ship in data.cdb
 // like everything else and, unflagged, become candidates the optimiser offers.
-export const DEV_ROW = /^test$|(^|_)test(r|_delete)?$|_Test$|^TODO_|^infusion_test/i;
+// A numbered one counts too: build 27478629 added S_Test2 beside S_Test, a
+// second nameless sword with no aptitudes (no other id of the install reads so).
+export const DEV_ROW = /^test$|(^|_)test(r|_delete)?$|_Test\d*$|^TODO_|^infusion_test/i;
 
 /** A row the candidate lists hold back for its id (DEV_ROW) - a TODO_ row is a live one waiting for its final id. */
 export const isDevRow = (id) => !/^TODO_/.test(String(id)) && DEV_ROW.test(String(id));

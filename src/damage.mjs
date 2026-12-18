@@ -47,9 +47,10 @@
 
 import { budget, resistForReduction, damageReduction } from './model.mjs';
 import { simulate, GIVE_BACK_FIGHTS } from './sim.mjs';
-import { enclosingBlock, liveScript, castSkillView } from './skills.mjs';
+import { enclosingBlock, liveScript, castSkillView, weaponSkillStatusHits } from './skills.mjs';
 import { buildSources } from './sources.mjs';
 import { addRateProvenance } from './rate-record.mjs';
+import { chargeCodeFacts } from './codefacts.mjs';
 import { skillName, skillNameOf } from './cdb.mjs';
 import { CAPTURE_2026_10, CAPTURE_2026_08, BY_HAND_2026_07, CAPTURE_2026_11_PTR } from './claims.mjs';
 
@@ -1488,8 +1489,8 @@ export function buildCombat(cdb, ctx, assume = {}) {
   // READ on build 27147161. The area is set where the step's targeting puts
   // it: AimPosition is the skill context's aimPosition (SkillStep.
   // getTargetingInfo@48668, position-origin case 4), which a context given a
-  // target and no point takes from that target's position ($SkillContext.
-  // __constructor__@48517 ops 59-79), and which SkillStep.update@48712 ops
+  // target and no point takes from that target's position
+  // ($SkillContext.__constructor__@48517 ops 59-79), and which SkillStep.update@48712 ops
   // 224-255 moves onto the aimed target every frame of the cast while it
   // turns the hero to face it. So with a target the area goes down on its
   // centre, facing away from the hero. ScriptBase.moveForward@38798 moves it
@@ -1825,8 +1826,9 @@ export function buildCombat(cdb, ctx, assume = {}) {
   // `shouldPlayInstantly`) or the caller's config says so, the cast's context
   // gets `castTimeFactor = 0`. Then
   //   * SkillStep.get_duration@5998 ops 21-41: a step of type Cast (enum
-  //     index 3, the only type tested) lasts duration x
-  //     getSpellCastTimeModifier x castTimeFactor - nothing;
+  //     index 3, the only type tested) lasts duration x castTimeFactor
+  //     (x the caster's spell-cast-time modifier up to build 27147161, 1 for
+  //     every hero; build 27478629 has none) - nothing;
   //   * SkillStep.canStart@5993 ops 16-47: on such a context
   //     (get_isInstantCast@5236) a Visuals step authored on Start and any
   //     step carrying `cond.skipWhenInstant` do not start at all;
@@ -3897,12 +3899,14 @@ export function buildCombat(cdb, ctx, assume = {}) {
       // Both are always booleans; the `Why` strings say read or assumed.
       ccImmune, ccImmuneWhy,
       stunImmune, stunImmuneWhy,
-      // Hero-sourced damage is also cut by (1 - target Resilience/100), with
-      // NO Raw guard - computeDamage@4920 ops 88-115. Exactly one unit row
-      // in the game authors Resilience (BaseHero, 70) and its heirs are the
-      // four classes and Dummy_Support ("Ally dummy"), so this reads 0
-      // against every foe - the term is here so the first patch that gives
-      // a foe Resilience moves the answer instead of silently not.
+      // Hero-sourced damage is also cut by (1 - target Resilience/100):
+      // computeDamage@4920 ops 88-115, Raw included up to build 27147161 and
+      // left out of it since build 27478629 (`mitigate`). Exactly one unit row
+      // in the game authors Resilience (BaseHero: 70, 90 on build 27062809, 85
+      // on 27478629) and its heirs are the four classes and Dummy_Support
+      // ("Ally dummy"), so this reads 0 against every foe - the term is here
+      // so the first patch that gives a foe Resilience moves the answer
+      // instead of silently not.
       resilience: unitId
         ? (mergedStats(unitId, mode.heroicRows).find((s) => s.attribute === 'Resilience')?.value ?? 0)
         : 0,
@@ -4221,9 +4225,11 @@ export function buildCombat(cdb, ctx, assume = {}) {
 
   function mitigate(effect, sheet, target, foe = NO_DEBUFF, mods = NO_MODS, attackerLevel = null, ignoreResistance = false, skillIgnore = null) {
     const aff = affinityOf(effect.affinity);
-    // Hero-sourced damage is cut by (1 - target Resilience/100) with NO Raw
-    // guard - computeDamage@4920 ops 88-115 - so it multiplies every branch
-    // below, the Raw one included. Zero against every current foe.
+    // Hero-sourced damage is cut by (1 - target Resilience/100) -
+    // computeDamage@4920 ops 88-115 - on every branch below but the Raw one:
+    // build 27478629's ent.Unit.computeDamage@13036 asks the hit's affinity
+    // first and leaves a Raw hit whole, where the builds up to 27147161 cut
+    // that one too. Zero against every current foe.
     const resil = 1 - Math.min(100, Math.max(0, target.resilience ?? 0)) / 100;
     // Raw bypasses the ATTRIBUTE side of the receiving pipeline:
     // computeDamage@4920 ops 69-73 skip the DamageTakenModifier attribute for
@@ -4231,7 +4237,7 @@ export function buildCombat(cdb, ctx, assume = {}) {
     // Script taken-riders are seeded before that gate (op 11), so Death Mark's
     // +15% still lands on a Raw tick - through the rider bracket, where
     // castOutput adds `foe.scriptAdd` for every affinity.
-    if (aff.root === 'Raw') return resil;
+    if (aff.root === 'Raw') return 1;
     if (!aff.resist) return foe.taken * resil;
     // A hit flagged `ignoreResistance` never builds the pool at all
     // (getAffinityDamageReduction@4582 ops 8-11), so armour, its debuffs, the
@@ -5702,6 +5708,9 @@ export function buildCombat(cdb, ctx, assume = {}) {
       statusHitScale: statusHit, whileTyped,
       // The least a press holds the hero, the profile's own (`HOLD_FLOOR`).
       holdFloor: HOLD_FLOOR,
+      // Whether a cooldown reset keeps what had recharged of the next charge,
+      // as this install's Skill.resetCooldown writes it (codefacts.mjs).
+      resetKeepsPartial: chargeCodeFacts(cdb.meta?.game ?? null).resetFloors === false,
       // Inner Demon's register, with its shield priced here where the sheet
       // is: the shield equals the life paid, health x lifeFrac, and the
       // resting claim is current ~ max.
@@ -7250,7 +7259,10 @@ export function buildCombat(cdb, ctx, assume = {}) {
            'where it simulates the server (BaseSkill.start@6145 ops 32-36, proto 5) - the press; Skill.resetCooldown@9615 ' +
            'sets the charges to min(maxCharges, floor(charges + 1)): one charge back, what had recharged of the next ' +
            'dropped, nothing for a skill already ready (the same on build 27062809, Skill.resetCooldown@16704 ops 0-13, whose flag is ' +
-           'cooldownChanged where 26954612\'s was resetCD). Its GainAtb step is MaxSpark into Spark (the pool filled). ' +
+           'cooldownChanged where 26954612\'s was resetCD). Build 27478629 dropped the floor (Skill.resetCooldown@16902: min(maxCharges, ' +
+           'charges + 1)), so there a skill still short of a charge after the reset keeps what had recharged of it; which of the two this install does is ' +
+           `read off its bytecode (${{ true: 'it floors', false: 'it keeps the part' }[chargeCodeFacts(cdb.meta?.game ?? null).resetFloors] ?? 'not readable here, so priced as floored'}). ` +
+           'Its GainAtb step is MaxSpark into Spark (the pool filled). ' +
            'Alignment adds forAllClassSkills(owner, s -> if (s.kind != skill.kind) reduceCooldown(s.kind, vars.dur1)) ' +
            '(its other closure: fn@45591 on build 26297974, fn@40611 on build 26954612; 15 s, the rune\'s vars); Rekindle takes vars.time (1 s) off its own cooldown in onConduitTriggers, ' +
            'which ent.hero.MageComponent.triggerAllConduits@30806 calls on every skill once a trigger (ops 74-131, after ' +
@@ -8204,6 +8216,17 @@ export function buildCombat(cdb, ctx, assume = {}) {
            'SETTLES IT: the Grimoire at weapon rank 3 on the Dummy, the chain alone and then with ' +
            'Pyroball kept up - Scorch\'s critical share is the sheet\'s in the first block and 25 points ' +
            'over it in the second.' },
+    ...(cdb.lines('skill').some((r) => r.script && weaponSkillStatusHits(r.script)) ? [{
+      severity: 'assumption', what: 'a volley of Snowballs sets off the Storm Mark - read on build 27478629, not measured',
+      why: 'Power-driven Current\'s guard reads `hit.isWeaponSkill || hit.status.getSourceSkill().isWeaponSkill()` there ' +
+           '(script.skills.Scepter_Storm_Passive.onInflictHitNewTarget@39982), so the first hit on a target of a status a weapon skill ' +
+           'laid counts as a weapon skill\'s. The mark it finds is tested by the skill that laid it against the STATUS, which is never the same one, ' +
+           'so a volley sets off the Blast wherever any mark stands, its own last one included, and lays the mark in its ' +
+           'skill\'s name. The fight counts one such hit a volley of a status caught off a throw (Snow Dance\'s Snowballs), raised ' +
+           'just before the press that spends it. NOT COUNTED: the first tick of a burn a weapon skill lays (Grimoire, the ' +
+           'starting scepter), about one Blast an application. WHAT SETTLES IT: the Storm scepter and the Crescent on the Dummy - ' +
+           'land a Storm skill, catch one Snow Dance, then press a Storm skill: the Blast should strike twice at that press, once for the Snowballs ' +
+           'and once for the skill itself.' }] : []),
     { severity: 'assumption', what: 'a mark a weapon skill\'s hit leaves on the target is spent by the next finisher hit - read, not measured',
       why: 'Thrill of the Hunter (Horns of the Wind) is one hook: onInflictHit adds vars.damage to the ' +
            'hit\'s dmgMult and consumes the mark when the hit is the finisher\'s and the target wears ' +
@@ -8442,10 +8465,18 @@ export function buildCombat(cdb, ctx, assume = {}) {
            '+25% would put none below 292. So the +25% is REFUSED on those rows (skills.mjs ' +
            '`INSTANT_RIDER_ROWS`), the reset and the instant cast priced; the read stays in the cast\'s own ' +
            'sentence. Pyroclasm and Ram Veil are read, not measured.' },
-    { severity: 'verified', what: 'a cast bar lasts what its row authors: the spell-cast-time modifier is read, and nothing on this build grants it',
+    !cdb.lines('attribute').some((a) => a.id === 'SpellCastTimeReduction') ? {
+      severity: 'verified', what: 'a cast bar lasts what its row authors: this install holds no spell-cast-time attribute',
+      key: 'cast-bar-duration', measured: [],
+      why: 'READ on build 27478629: st.skill.SkillStep.get_duration@48894 gives a step of type Cast its duration ' +
+           'times the context\'s castTimeFactor and nothing of the caster\'s, and st.skill.Skill.getPlayRate@16871 plays ' +
+           'a row flagged SCTScaling at that factor alone. Builds up to 27147161 multiplied both by 1 - the caster\'s ' +
+           'SpellCastTimeReduction, which no row of any sheet granted; the attribute and the function that read it are ' +
+           'gone. So the authored cast bar is the game\'s for every hero.' } : {
+      severity: 'verified', what: 'a cast bar lasts what its row authors: the spell-cast-time modifier is read, and nothing on this build grants it',
       key: 'cast-bar-duration', measured: [],
       why: 'SkillStep.get_duration@5998 ops 21-41 give a step of type Cast its duration times ' +
-           'GameObject.getSpellCastTimeModifier@4599 (max(0, 1 - the caster\'s SpellCastTimeReduction), ' +
+           'GameObject.getSpellCastTimeModifier@12609 on build 27147161 (max(0, 1 - the caster\'s SpellCastTimeReduction), ' +
            'atbVal at that attribute\'s index) times the context\'s castTimeFactor, and Skill.getPlayRate@9584 ' +
            'plays a row flagged SCTScaling at the same rate (flags & 512, ops 0-12); the row\'s own duration ' +
            '(BaseSkill.evalDuration@6151) is ' +
@@ -8781,7 +8812,10 @@ export function buildCombat(cdb, ctx, assume = {}) {
            'one. THAT ONE BOLT, READ AND MEASURED: a logged row\'s hits= is the counter of the context its hit was ' +
            'made on ($DamageResult.__constructor__@15281 ops 42-45 take hit.ctx.hitCount; BaseSkill.onHit@6233 ops ' +
            '1-5 add to it; the one other function that writes a context\'s counter, a projectile\'s hit closure at ' +
-           'Projectile.hx:1545, takes one off just before it calls onHit; nothing starts it over), and exactly one bolt of each of the ' +
+           'Projectile.hx:1545, takes one off just before it calls onHit; nothing starts it over. Build 27478629 moved the count ' +
+           'onto the hit, $DamageResult.__constructor__@48617 ops 50-51 taking hit.hitCount, which BaseSkill.onHit@12224 ops 0-16 ' +
+           'set from the context\'s counter, raised only for a hit that counts - every hit but a projectile\'s whose step deals ' +
+           'nothing, which that closure now says instead of taking one off), and exactly one bolt of each of the ' +
            'eight Demonic Discharge presses of the capture reads 1 while the others run on one counter - its hit ' +
            'is on a context that had landed nothing. On the four presses that spent the Decree that bolt alone is ' +
            'priced without the bracket: 31, 31 and 48 critical at twenty charges, 58 critical against 68 / 104 at ' +
