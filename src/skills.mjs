@@ -1737,7 +1737,16 @@ const blank = (s) => s.replace(/[^\n]/g, ' ');
 // place, at the same length; what the rest of it adds is asked of the script
 // itself (`weaponSkillStatusHits`), and a reader that does not count those
 // hits says so.
-const WS_OR_ITS_STATUS = /\(\s*(\w+)\.isWeaponSkill\s*\|\|\s*\(\s*\1\.status\s*!=\s*null\s*&&\s*\1\.status\.getSourceSkill\s*\(\s*\)\s*\.\s*isWeaponSkill\s*\(\s*\)\s*\)\s*\)/g;
+//
+// Build 27509207 guards the source skill too -
+//
+//   (hit.isWeaponSkill || (hit.status != null
+//     && hit.status.getSourceSkill() != null
+//     && hit.status.getSourceSkill().isWeaponSkill()))
+//
+// - which only skips a status that has no source skill, where the unguarded
+// call failed; the test is the same, and read the same.
+const WS_OR_ITS_STATUS = /\(\s*(\w+)\.isWeaponSkill\s*\|\|\s*\(\s*\1\.status\s*!=\s*null\s*&&\s*(?:\1\.status\.getSourceSkill\s*\(\s*\)\s*!=\s*null\s*&&\s*)?\1\.status\.getSourceSkill\s*\(\s*\)\s*\.\s*isWeaponSkill\s*\(\s*\)\s*\)\s*\)/g;
 /** Whether a script's weapon-skill test also takes a hit of a status a weapon skill laid. */
 export const weaponSkillStatusHits = (src) => new RegExp(WS_OR_ITS_STATUS.source).test(
   String(src ?? '').replace(/\/\*[\s\S]*?\*\//g, blank).replace(/\/\/[^\n]*/g, blank));

@@ -9,6 +9,11 @@ them together and refuses to run when they disagree.
 ## [Unreleased]
 
 ### Changed
+- **The model follows build 27509207 (2026-12-18).** No price moves.
+  Hidden Power (the Censer of Wool Hollow) now damages enemies in the
+  game, and the bench already priced it that way. The Storm scepter's
+  passive gained a safety check, which the bench reads as the same rule.
+  Without that, a Storm Mage would have priced 10% lower on this build.
 - **The model follows build 27478629 (2026-12-17).** The bench still
   prices earlier builds by their own rules: each rule below that moves a
   price is read off the install's scripts or bytecode. What changed:

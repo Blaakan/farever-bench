@@ -8297,29 +8297,37 @@ if (on) await (async () => { try {
   }
 
   // THE FLAT, on every weapon in the game: the item ratio x the MEAN over the
-  // item's aptitudes of each one's primary curve. Recomputed here from the
-  // aptitude rows, not through the model.
+  // item's aptitudes of each one's primary curve, at the weapon's own level
+  // (the level Gear.updateInf writes into the item's def, which
+  // getStepEffectItemScaling's closure reads): the character's for a weapon
+  // made at it, the item's own where it is pinned above. Recomputed here from
+  // the aptitude rows, not through the model; only the level is the
+  // catalogue's.
   const aptRow = (id) => eng.cdb.byId('aptitude').get(id);
-  const curve = (id) => {
+  const curve = (id, lvl = 25) => {
     const r = (aptRow(id)?.atbScaling ?? []).find((e) => (e.statGroup ?? 0) === 0);
-    return r ? budget(25, r.start, r.end, K.earlyMaxLevel) : null;
+    return r ? budget(lvl, r.start, r.end, K.earlyMaxLevel) : null;
   };
+  const ownLevel = (it) => eng.cat.instanceLevel(it, { charLevel: 25, level: null });
   const cls = eng.cat.classes.find((c) => c.unit === 'Warrior');
-  let weapons = 0, dual = 0;
+  let weapons = 0, dual = 0, above = 0;
   const wrong = [];
   for (const it of eng.cat.items) {
     if (!eng.cat.isWeaponType(it.type) || !(it.aptitudes ?? []).length || !it.chain?.includes('MainhandWeapon')) continue;
-    const curves = it.aptitudes.map(curve);
+    const lvl = ownLevel(it);
+    const curves = it.aptitudes.map((a) => curve(a, lvl));
     if (curves.some((c) => c == null)) continue;
     weapons++;
     if (curves.length > 1) dual++;
+    if (lvl > 25) above++;
     const wl = { class: 'Warrior', level: 25, gear: { Slot_Weapon1: { item: it.id } }, augments: {}, skills: {}, runes: {}, talents: {} };
     const got = eng.combat.weaponPowerFor(eng.cat, wl, cls);
     const want = itemRatio * curves.reduce((s, c) => s + c, 0) / curves.length;
     if (Math.abs(got - want) > 1e-9) wrong.push(`${it.id} ${got.toFixed(3)} vs ${want.toFixed(3)}`);
   }
   ok('there are weapons of one aptitude and of two to tell a mean from a sum', weapons > dual && dual > 0, `${dual} of ${weapons}`);
-  ok('every mainhand weapon\'s flat is the item ratio x the mean of its aptitude curves', wrong.length === 0, wrong.slice(0, 6).join('; '));
+  ok('some mainhand weapons stand above a level-25 character\'s level, so the weapon\'s own level is told from the character\'s', above > 0 && above < weapons, `${above} of ${weapons}`);
+  ok('every mainhand weapon\'s flat is the item ratio x the mean of its aptitude curves at its own level', wrong.length === 0, wrong.slice(0, 6).join('; '));
   // The sharpest case of mean-not-sum: two aptitudes on the SAME curve give
   // the flat of one. Beefury is Fighter + Cleric, both 30..540; Judgement is
   // Fighter alone. A sum prices the sword at twice the greataxe.
@@ -8330,7 +8338,7 @@ if (on) await (async () => { try {
   if (sameCurve) {
     const wl = { class: 'Warrior', level: 25, gear: { Slot_Weapon1: { item: sameCurve.id } }, augments: {}, skills: {}, runes: {}, talents: {} };
     near(`${sameCurve.id}: two aptitudes on one curve are worth one budget, not two`,
-      eng.combat.weaponPowerFor(eng.cat, wl, cls), itemRatio * curve(sameCurve.aptitudes[0]), 1e-9);
+      eng.combat.weaponPowerFor(eng.cat, wl, cls), itemRatio * curve(sameCurve.aptitudes[0], ownLevel(sameCurve)), 1e-9);
   }
 
   // WHO reads WeaponPower. Up to build 25959898 only a base attack scaled on
@@ -39569,7 +39577,13 @@ if (on) await (async () => { try {
       && /^ACCEPTED {3}/m.test(first.stdout), `exit ${first.status}: ${first.stdout.split('\n').slice(0, 6).join(' | ')}`);
     const files = () => ['fingerprint.json', 'accepted-build.json'].map((n) => (existsSync(join(box, 'model', n)) ? readFileSync(join(box, 'model', n), 'utf8') : null)).join('\u0000');
     const before = files();
-    if (here.verdict !== 'live') {
+    // What --accept records is branchVerdict's word, not the install's alone:
+    // where Steam's appinfo cannot speak for a fully installed public build
+    // (Steam's client of 2026-12-18 keeps it as appcache/appinfo/appinfo_XX.vdf
+    // shards, not one appinfo.vdf), the app manifest decides and it is
+    // accepted as live, so the refusal is checked only where the gate refuses.
+    const gate = drift.branchVerdict(here), recorded = drift.branchVerdict(here, { preview: true }).recorded;
+    if (!gate.ok) {
       const plain = bench('--accept', '--with-stale-citations');
       ok(`this install is ${here.verdict}: --accept is refused, names --preview, and writes nothing`, plain.status === 1 && /Not accepted:/.test(plain.stdout)
         && /--preview/.test(plain.stdout) && files() === before, `exit ${plain.status}: ${plain.stdout.split('\n').slice(-3).join(' | ')}`);
@@ -39597,7 +39611,8 @@ if (on) await (async () => { try {
     const pv = bench('--accept', '--preview', '--with-stale-citations');
     const stamp = existsSync(join(box, 'model', 'accepted-build.json')) ? JSON.parse(readFileSync(join(box, 'model', 'accepted-build.json'), 'utf8')) : null;
     ok('with --preview it is accepted, and the stamp records the Steam build, its branch and its verdict', pv.status === 0 && /Accepted:/.test(pv.stdout)
-      && stamp?.steam?.build === here.build && stamp.steam.branch === here.branch && stamp.steam.verdict === here.verdict && stamp.cdbSha === cdb.meta.cdbSha,
+      && stamp?.steam?.build === here.build && stamp.steam.branch === here.branch && stamp.steam.verdict === recorded
+      && (stamp.steam.basis ?? null) === (gate.basis ?? null) && stamp.cdbSha === cdb.meta.cdbSha,
       `exit ${pv.status}: ${pv.stdout.split('\n').slice(-6).join(' | ')} / ${JSON.stringify(stamp)}`);
     const ledger = drift.loadWorklog(box);
     // The copy holds the repository's own ledger, and whatever earlier
@@ -39656,9 +39671,9 @@ if (on) await (async () => { try {
         && withJson.status === 1 && /^--reread records, and runs nothing else: --json would not run/m.test(withJson.stderr) && !existsSync(join(box, 'out.json')) && state() === was,
       `${withAccept.stderr.trim()} | ${withJson.stderr.trim()}`);
     const check = spawnSync(process.execPath, [join(box, 'tools', 'release.mjs'), '--check'], { encoding: 'utf8', env, timeout: 120_000 });
-    ok(here.verdict === 'live' ? 'tools/release.mjs --check does not refuse a live acceptance for its branch'
+    ok(recorded === 'live' ? 'tools/release.mjs --check does not refuse a live acceptance for its branch'
       : 'tools/release.mjs --check refuses the tree, because its acceptance is not of the live build',
-    check.status === 1 && (here.verdict === 'live' ? !/not the live one/.test(check.stderr) : /not the live one/.test(check.stderr)), check.stderr.trim());
+    check.status === 1 && (recorded === 'live' ? !/not the live one/.test(check.stderr) : /not the live one/.test(check.stderr)), check.stderr.trim());
   } finally {
     rmSync(box, { recursive: true, force: true });
   }
@@ -61246,14 +61261,21 @@ if (on) await (async () => { try {
   // hits in it; commented out, it is the plain one.
   const PLAIN = 'hit.isWeaponSkill && !isAlly(hit.target)';
   const WIDE = '(hit.isWeaponSkill || (hit.status != null && hit.status.getSourceSkill().isWeaponSkill())) && !isAlly(hit.target)';
-  const wideNow = src.includes(WIDE);
-  ok('premise: the script asks one of the two', wideNow !== src.includes(`if (${PLAIN})`), src.slice(0, 200));
-  const plainR = ruleOf(wideNow ? src.replace(WIDE, PLAIN) : src), wideR = ruleOf(wideNow ? src : src.replace(PLAIN, WIDE));
+  // Build 27509207 guards the source skill - the same test, a status with no
+  // source skill skipped where the unguarded call failed.
+  const GUARDED = '(hit.isWeaponSkill || (hit.status != null && hit.status.getSourceSkill() != null && hit.status.getSourceSkill().isWeaponSkill())) && !isAlly(hit.target)';
+  const live = [WIDE, GUARDED].find((w) => src.includes(w)) ?? null;
+  const wideNow = live != null;
+  ok('premise: the script asks one of the spellings', wideNow !== src.includes(`if (${PLAIN})`), src.slice(0, 200));
+  const as = (w) => (wideNow ? src.replace(live, w) : src.replace(PLAIN, w));
+  const plainR = ruleOf(wideNow ? src.replace(live, PLAIN) : src), wideR = ruleOf(as(WIDE)), guardedR = ruleOf(as(GUARDED));
   ok('both spellings ride the mark, and the wide one alone takes a hit of a status a weapon skill laid, and says so',
     plainR?.mark?.statuses === false && wideR?.mark?.statuses === true && /a status a weapon skill laid/.test(wideR.why)
       && !/a status a weapon skill laid/.test(plainR.why) && shipped.mark.statuses === wideNow
       && JSON.stringify({ ...plainR, why: 0, mark: 0 }) === JSON.stringify({ ...wideR, why: 0, mark: 0 }), JSON.stringify({ plainR, wideR }));
-  ok('...and one commented out is the plain one', ruleOf((wideNow ? src.replace(WIDE, PLAIN) : src).replace('{', `{ // ${WIDE}\n`))?.mark?.statuses === false);
+  ok('...the guarded spelling of build 27509207 reads as the wide one, to the letter', guardedR != null && JSON.stringify(guardedR) === JSON.stringify(wideR),
+    JSON.stringify({ guardedR, wideR }));
+  ok('...and one commented out is the plain one', ruleOf((wideNow ? src.replace(live, PLAIN) : src).replace('{', `{ // ${live ?? WIDE}\n`))?.mark?.statuses === false);
   // By hand: T throws at 0 and its catch at 1 lays three Snowballs, each spent
   // by a weapon-skill use as a volley, at A's presses at 3, 5 and 7; A again
   // at 9 spends none. T lays the mark at 0. At 3 the volley finds T's (a

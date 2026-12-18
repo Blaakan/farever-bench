@@ -1,21 +1,22 @@
 {
- "at": "2026-12-17T20:41:47.934Z",
- "cdbSha": "edfa1649c0d8201e8bb777d2450c551ebfea8c08a3460c90fb802284ffab724f",
- "bootSha": "dcd4ad2e1551d481a808183ce59679da3329cb661e4cec923c9f5940bed8d4f1",
+ "at": "2026-12-18T16:42:20.074Z",
+ "cdbSha": "ebd926258b7c54629ab2e45f6c7922fe04c55da5fe56e97ecb0a55067b50e90f",
+ "bootSha": "dd4e39f7df332b844863aede9d4804518730061c1bab244246ba3b7197c0d255",
  "levelsSha": "8c7cc964d32b108f9b9e5b8e16b0b6365de970b4a049a782d91aeeb678732004",
  "levelsRecipe": 3,
  "steam": {
-  "build": "27478629",
+  "build": "27509207",
   "branch": "public",
   "verdict": "live",
-  "live": "27478629",
-  "manifest": "5300929244509956400",
-  "source": "steam"
+  "live": null,
+  "manifest": "1930786126978668499",
+  "source": "steam",
+  "basis": "Steam's app manifest alone - the public branch, fully installed; appinfo.vdf was not found"
  },
  "owed": {
   "in-game": 310,
   "sheet": 408,
-  "model": 847,
+  "model": 845,
   "server": 51
  }
 }
