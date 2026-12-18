@@ -48683,6 +48683,64 @@ if (on) await (async () => { try {
   rmSync(dir, { recursive: true, force: true });
 } catch (e) { crashed(e); } })();
 
+// A number its mark names takes its row's step and hit row with it. On the
+// Priest's two Veteran Phrixes fights of 2026-12-18 (build 27509207) a combo
+// finisher's instant wrote Luminescent Cleave's chain step and Purging
+// Strikes' Damage step, then the swing's number, Supremacy's status, the
+// Cleave's number and Purging Strikes'; the mark named the Cleave's, and the
+// chain step, left unused, named Purging Strikes' (108 numbers). Where
+// Sunlight was consumed, its number came about 30 ms after its own step and
+// hit row, and the Cleave's unused hit row took it (27). The DPS Meter's
+// file of the same fights names both as the amounts do.
+group('capture: a number a mark names spends its row\'s step and hit row, so the numbers after it keep their own (Luminescent Cleave, Purging Strikes, Sunlight)');
+if (on) await (async () => { try {
+  const { streamCapture } = await import('../src/capture.mjs');
+  const eng = createEngine({ quiet: true });
+  const affinities = eng.combat.hitAffinities();
+  const LC = 'Priest_Talent_LuminescentCleave', PS = 'Priest_Talent_PurgingStrikes_Status', SUN = 'Priest_Talent_Sunlight_Status',
+    SUPS = 'Priest_Talent_Supremacy_Status', COMBO = 'Sword_Swarm_Combo';
+  ok('premise: Purging Strikes\' Damage step is played at once by a hook on the hero\'s hit, and Luminescent Cleave\'s chain at once',
+    affinities.afterHit.has(`${PS}\tDamage`) && affinities.atOnce.get(`${LC}\tLightchain`) === 'chain', JSON.stringify([...affinities.atOnce].filter(([k]) => k.startsWith('Priest_Talent_'))));
+  ok('premise: Sunlight\'s Damage step is played from its Trigger step, so not at once', !affinities.atOnce.has(`${SUN}\tDamage`));
+  ok('premise: Supremacy\'s status marks Luminescent Cleave', affinities.marks.some((m) => m.status === SUPS && m.skill === LC));
+  const dir = mkdtempSync(join(tmpdir(), 'bench-mark-spends-'));
+  const path = join(dir, 'v21.csv');
+  const T = 'Phrixes#7';
+  const mag = (ts, n) => `${ts},inflict,Tester,${T},,${n},0,,,affinity=Magic;attack=0`;
+  writeFileSync(path, [
+    'ts_ms,event,source,target,skill_id,amount,crit,stacks,max_stacks,extra',
+    // a combo finisher with Purging Strikes standing
+    `4986,hit,Tester,${T},${COMBO},,,,,n=1`,
+    `5000,step,Tester,${T},${LC},,,,,k=Lightchain;i=;g=`,
+    `5000,step,Tester,${T},${PS},,,,,k=Damage;i=;g=`,
+    `5000,inflict,Tester,${T},,900,0,,,affinity=Physical;attack=1`,
+    `5000,status_refresh,,${T},${SUPS},,,1,,dur=6`,
+    mag(5000, 720),                                                          // the Cleave's: 0.8 of the swing
+    mag(5000, 190),                                                          // Purging Strikes'
+    `5001,hit,Tester,${T},${LC},,,,,n=1`,
+    `5002,hit,Tester,${T},${PS},,,,,n=4`,
+    // a combo finisher that consumes Sunlight
+    `7986,hit,Tester,${T},${COMBO},,,,,n=1`,
+    `8000,step,Tester,${T},${LC},,,,,k=Lightchain;i=;g=`,
+    `8000,step,Tester,${T},${SUN},,,,,k=Trigger;i=;g=`,
+    `8000,inflict,Tester,${T},,880,0,,,affinity=Physical;attack=1`,
+    `8000,status_refresh,,${T},${SUPS},,,1,,dur=6`,
+    mag(8000, 704),                                                          // the Cleave's
+    `8000,step,Tester,${T},${SUN},,,,,k=Damage;i=;g=`,
+    `8001,hit,Tester,${T},${LC},,,,,n=1`,
+    `8002,hit,Tester,${T},${SUN},,,,,n=1`,
+    mag(8031, 960),                                                          // Sunlight's, a frame later
+    '',
+  ].join('\n'));
+  const got = [];
+  await streamCapture(path, (r) => { if (r.event === 'inflict') got.push(`${r.amount}:${r.skill || '-'}:${r.by ?? '-'}`); }, { affinities });
+  ok('the swings are their own', got[0] === `900:${COMBO}:attack` && got[3] === `880:${COMBO}:attack`, got.join(' '));
+  ok('the Cleave\'s number is named by Supremacy\'s status', got[1] === `720:${LC}:mark` && got[4] === `704:${LC}:mark`, got.join(' '));
+  ok('...and Purging Strikes\' number after it at the same instant keeps its own step', got[2] === `190:${PS}:step`, got[2]);
+  ok('...and Sunlight\'s number a frame later keeps its own hit row', got[5] === `960:${SUN}:hit`, got[5]);
+  rmSync(dir, { recursive: true, force: true });
+} catch (e) { crashed(e); } })();
+
 // Two readings Emsay's six Storm + Crescent Dance fights of 2026-12-06 showed
 // wrong (capture.mjs hitAttributor): a loop that deals nothing - Dazzling
 // Storm's Debuff Area, every 0.2 s beside its Damage loop's second - wrote a

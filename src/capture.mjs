@@ -1047,7 +1047,27 @@ export function hitAttributor(onRow, { marks = null, affinities = null, bounces 
     const deals = (skill) => fits(skill) && !affinities?.none?.has(skill);
     if (r.lead?.length) {
       const sk = r.lead.map((s) => skillMark.get(s)).find((x) => x && fits(x));
-      if (sk) { if (landsOf.has(sk)) summonEnd(r, root, sk); return ['mark', sk]; }
+      if (sk) {
+        if (landsOf.has(sk)) summonEnd(r, root, sk);
+        // A number its mark names is that row's, and the row's own step at
+        // its instant and its hit row go with it, as a step's own hit row
+        // goes with the step (below). Left unused they named the next
+        // number on that target: on the Priest's two Veteran Phrixes fights
+        // of 2026-12-18 (build 27509207), Luminescent Cleave's chain step,
+        // its number named by the Supremacy status laid in front of it, took
+        // Purging Strikes' number that came after it at the same instant
+        // (108 numbers, 105 of them inside Purging Strikes' own range and at
+        // 1.36 x Luminescent Cleave's), and its hit row took Sunlight's
+        // number 30 ms later (27, at 1.02 x Sunlight's). The DPS Meter's
+        // file of the same fights names all of those as the amounts do.
+        const pool = [...recent, ...buf];
+        const step = pool.find((x) => x.event === 'step' && x.skill === sk && sameInstant(x, r, root));
+        if (step) spend(step, root);
+        const hit = pool.find((x) => x.event === 'hit' && x.skill === sk && free(x, root) && x.source === r.source && x.target === r.target
+          && x.ts >= r.ts - HIT_LEAD_MS && x.ts - r.ts <= STEP_HIT_TRAIL_MS);
+        if (hit) spend(hit, root);
+        return ['mark', sk];
+      }
       if (r.lead.some((s) => summonMark.has(s))) return summonHit(r);
       // A status laid as a summon's hit spends a mark (`marks.spent`) proves
       // the number after it the summon's: its tick on its clock, else the

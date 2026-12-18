@@ -48,6 +48,15 @@ them together and refuses to run when they disagree.
   weapon's kill count.
 
 ### Fixed
+- `bench verify` keeps the Priest's procs apart when they land on one
+  swing. Luminescent Cleave's hit is named by the debuff Supremacy lays
+  just before it, but its step and hit rows stayed unused and took the
+  next numbers: Purging Strikes' at the same instant, and Sunlight's a
+  frame later. On two Veteran Phrixes fights the bench and the DPS Meter
+  now name the same skill on all but 15 of the hits both name (190
+  before). Over seven boss fights of 2026-12-18, Purging Strikes reads
+  0.0% on its ordinary hits (it read -12.6%), Sunlight gets 36 of its hits
+  back, and Luminescent Cleave keeps only its own.
 - `bench verify` files the Priest's Luminescent Cleave under its own line.
   The Supremacy talent's script names that skill `Cleave`, and the bench
   took the name for the skill itself, so a Luminescent Cleave hit that
