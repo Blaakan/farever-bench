@@ -42,9 +42,9 @@ import { emptyLoadout, infusionSets } from './loadout.mjs';
 import { unreadFields } from './capture.mjs';
 
 // A WEAPON SKILL'S RANK decides whole hooks - a script that opens `if (rank
-// >= 3)` is invisible below it - and neither source here records one: the
-// dump has the item, and the snapshot's snap_wskill names the slotted skill
-// and its weapon, no rank. The game answers 1 for a skill the character has
+// >= 3)` is invisible below it. The dump records none, and a snapshot only
+// from probe v21 on (snap_wrank, every rank the hero holds: capture.mjs
+// `weaponRanks`, which verify prices). The game answers 1 for a skill the character has
 // no entry for (Progress.getWeaponSkillRank@9384 reads the weapon-skill map
 // alone and returns 1 when it has none; its caller, Progress.getSkillRank,
 // raises that to a reputation's rank where one grants more, and floors it at
@@ -344,7 +344,13 @@ export function fromSnapshot(cat, snap, { level = null, unit = null, rank = null
     unreadOther.length
       ? `the snapshot's rows carry fields this bench does not read: ${unreadOther.map(([k, n]) => `${k} (${n})`).join(', ')}`
       : null,
-    rankGap(rank, { lead: 'no weapon-skill rank is in a field this bench reads', unread: unreadNamed(snap) }),
+    // A v21 snapshot records every rank the hero holds (snap_wrank): what is
+    // priced is then the snapshot's, unless a typed --rank, a --build file's
+    // or a typed --weapon-rank asks for another, which is said.
+    snap.weaponRanks
+      ? (rank?.from === 'snapshot' ? null
+        : `the snapshot records the weapon-skill ranks, and ${rank?.from === 'flag' ? `--rank ${rank.value}` : rank?.from === 'build' ? 'the --build file\'s rank' : rank?.from === 'pins' ? '--weapon-rank' : `the bench's default rank${rank?.value != null ? ` (${rank.value})` : ''}`} applies instead`)
+      : rankGap(rank, { lead: 'no weapon-skill rank is in a field this bench reads', unread: unreadNamed(snap) }),
     // Said by what was read: a probe that wrote the statuses standing on the
     // hero (snap_buff) recorded them, and the build does not read them.
     snap.buffs?.length

@@ -6906,6 +6906,14 @@ const commands = {
     // import takes no window from a snapshot either - unless --snapshot names
     // one, whose span is then the window, as a given one.
     const buildSnap = imported ? null : snap;
+    // A v21 SNAPSHOT RECORDS THE RANKS (snap_wrank: every weapon-skill rank
+    // the hero holds, capture.mjs `weaponRanks`). Where nothing typed or
+    // saved asks for another rank, they are the ranks priced: every weapon
+    // skill the build holds at the rank recorded for it, 1 where none is (set
+    // once the build is settled, below). A typed --weapon-rank still pins
+    // the skills it names on top.
+    const snapRanks = buildSnap?.weaponRanks && rankFacts.from === 'default' ? buildSnap.weaponRanks : null;
+    if (snapRanks) rankFacts.from = 'snapshot';
     if (imported && args.flags.snapshot != null && snap && !asked.windows) asked.windows = [{ from: snap.ts, to: snap.until ?? null, snapshot: snap.index }];
     // --- end of where the build comes from ---------------------------------------
     // A WINDOW --replay CANNOT PLAY is refused as soon as the windows are
@@ -7567,6 +7575,14 @@ const commands = {
     let fightLen = null;
     let chainFeeds = null;
     let useFeeds = null;
+    // The snapshot's ranks, on the build as now settled (its arsenal picks
+    // included): Progress.getWeaponSkillRank@48313 answers the recorded
+    // rank, 1 for a skill with no entry (ops 7-9).
+    if (snapRanks) {
+      let held = [];
+      try { held = heldRankable(engine, built.loadout).map((h) => h.skill); } catch { held = []; }
+      engine.opts.weaponRanks = { ...Object.fromEntries(held.map((id) => [id, snapRanks[id] ?? 1])), ...(engine.opts.weaponRanks ?? {}) };
+    }
     let divergence = null;
     let replayOpens = null;
     let replayOpensFrom = null;
@@ -8756,7 +8772,12 @@ const commands = {
     const unreadKinds = buildSnap ? Object.entries(unreadNamed(snap)) : [];
     const weaponRanks = engine.opts.weaponRanks ?? {};
     const pinnedHeld = rankHeld.filter((id) => weaponRanks[id] != null);
+    const typedPins = new Set((args.repeated['weapon-rank'] ?? []).length ? Object.keys(weaponRanksOf(engine, args.repeated['weapon-rank'])) : []);
     const rankNote = !rankHeld.length ? null
+      : rankFacts.from === 'snapshot'
+        ? `rank: the ${rankHeld.length} weapon skill${rankHeld.length === 1 ? '' : 's'} this build holds ${rankHeld.length === 1 ? 'is' : 'are'} priced at the rank${rankHeld.length === 1 ? '' : 's'} the snapshot records `
+          + `(${rankHeld.map((id) => `${id} ${weaponRanks[id] ?? rankFacts.value}${typedPins.has(id) ? ' by --weapon-rank' : buildSnap.weaponRanks[id] == null ? ', none recorded' : ''}`).join(', ')}), of ${rankFacts.max}`
+          + ' - a skill the snapshot records no rank for is rank 1 (Progress.getWeaponSkillRank answers 1 for a skill with no entry)'
       : `rank: the ${rankHeld.length} weapon skill${rankHeld.length === 1 ? '' : 's'} this build holds ${rankHeld.length === 1 ? 'is' : 'are'} priced at rank ${rankFacts.value} of ${rankFacts.max}`
         + (rankFacts.from === 'flag' ? ' (--rank)'
           : rankFacts.from === 'sheet' ? `, as ${imported.path} records it`
@@ -9038,7 +9059,10 @@ const commands = {
         // `weaponRanks`: the skills --weapon-rank (or the --build file) prices
         // at their own rank instead, skill id -> rank, where any are.
         rank: { ...rankFacts, held: rankHeld, ...(rankFacts.from === 'default' ? { unread: unreadKinds.map(([k]) => k) } : {}),
-          ...(Object.keys(weaponRanks).length ? { weaponRanks: { ...weaponRanks } } : {}) },
+          ...(Object.keys(weaponRanks).length ? { weaponRanks: { ...weaponRanks } } : {}),
+          // (v21: the ranks the snapshot records, and each weapon's kills.)
+          ...(buildSnap?.weaponRanks ? { recorded: { ...buildSnap.weaponRanks } } : {}),
+          ...(buildSnap?.weaponExp ? { kills: { ...buildSnap.weaponExp } } : {}) },
         // What the snapshot carries that this bench does not read: its row
         // kinds, its gear rows' keys, and (`fields`, only when there is one)
         // every key or column of a row of a known kind, each with how many

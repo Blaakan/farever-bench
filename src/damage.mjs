@@ -4469,8 +4469,10 @@ export function buildCombat(cdb, ctx, assume = {}) {
       // HISTORY: this used to be priced pure for Raw, on the accepted
       // 2026-08-11 build's capture ("4 x Dex 166 where the mix would say
       // 159"). That reading is that build's and is not reproduced here.
-      const mixFlats = opts.weaponMix?.ids?.has(prof.id) ? opts.weaponMix.flats
-        : opts.tickScaling?.mixIds?.has(prof.id) ? opts.tickScaling.flats
+      // (Each at the level of the weapon that grants it: engine.mjs
+      // `weaponLevelOf`, the main hand's where no other weapon claims it.)
+      const mixFlats = opts.weaponMix?.ids?.has(prof.id) ? (opts.weaponMix.flatsBy?.get(prof.id) ?? opts.weaponMix.flats)
+        : opts.tickScaling?.mixIds?.has(prof.id) ? (opts.tickScaling.flatsBy?.get(prof.id) ?? opts.tickScaling.flats)
           : null;
       // The TRINKET channel is the same function with the item share at 1:
       // getStepEffectScaling@21777 ops 27-35 set itemRatio to 1 when the
@@ -5975,11 +5977,19 @@ export function buildCombat(cdb, ctx, assume = {}) {
   // readings fitted that build's rule (the SUM of the budgets, see below)
   // and are not readings of this one.
   //
-  // TRAINED level, not drop level: weapons level per kills
-  // (WeaponKills_PerSkillRankPoint), and the same axe whose stats still read
-  // the level-11 drop budget swings with the level-25 curve once trained.
-  // Assumed fully trained to the character's level, alongside the bench's
-  // existing "fully mastered" default.
+  // THE PIECE'S OWN LEVEL: the closure reads `level` off the item's def
+  // ($HSkill.getStepEffectItemScaling@3845's fn@3844 op 14 on build
+  // 27478629), which st.item.Gear.updateInf@47276 ops 2-8 set from
+  // Gear.level - the `level=` of a snapshot's snap_gear row. A piece the
+  // loadout gives no level stands where the catalog puts an unpinned one
+  // (instanceLevel: the character's level for a weapon, the drops scaling to
+  // it), so a search prices every weapon at the character's level as before.
+  // (On the accepted 2026-08-11 build an axe whose stats read the level-11
+  // drop budget swung on the level-25 curve: the server sets Gear.level, and
+  // what it holds is what the curve reads.) MEASURED 2026-12-18 (build
+  // 27478629, Emsei, Priest 32 with level-25 weapons, 277 s on Yetiri): at
+  // the character's level her three swings read +20.8%, +20.7% and +16.0% per
+  // hit; at their own +2.1%, +2.1% and -1.5% at rank 1.
   //
   // ONLY the main hand. This used to sum both weapon slots at the arsenal's 0.4
   // factor, so equipping an arsenal weapon raised every base attack by ~40% -
@@ -6072,7 +6082,7 @@ export function buildCombat(cdb, ctx, assume = {}) {
           start += row.start ?? 0; end += row.end ?? 0; n++;
         }
       }
-      if (n) sum += budget(loadout.level, start / n, end / n, ctx.consts.earlyMaxLevel);
+      if (n) sum += budget(cat.instanceLevel(item, { charLevel: loadout.level, level: g.level ?? null }), start / n, end / n, ctx.consts.earlyMaxLevel);
     }
     return share * sum / primaries.length;
   }

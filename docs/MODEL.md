@@ -1138,6 +1138,13 @@ skills — *passives included* — takes **two upgrades**, so a skill runs rank 
 2 → 3 and `WeaponSkill_MaxRank` = 3 is that ceiling. A fully mastered weapon is
 every skill at rank 3, which is what `--rank` defaults to.
 
+The game keeps the rank per SKILL, on the hero's `Progress.weaponSkills`
+(skill id -> rank; no entry is rank 1), and each weapon's kills on
+`Progress.weaponProgress` (item id -> exp). bench-probe v21 logs both with
+every snapshot (`snap_wrank`, `snap_wxp`), and `bench verify` prices a v21
+snapshot's held weapon skills at their recorded ranks unless a typed `--rank`
+asks for another.
+
 A **class** skill does not rank. It offers three runes and you choose.
 
 The data separates them completely, which is worth stating because the two look
@@ -3272,8 +3279,15 @@ swing = R × MEAN over the weapon's aptitudes i of
 ```
 
 `R` is the swing row's authored ratio, `budget_i` the primary budget of
-aptitude i at the WEAPON's level (priced at the character's, a weapon being
-trained up to it), 0.4 is `WeaponPowerRatio.MainhandWeaponSkill`. It is the
+aptitude i at the WEAPON's level, 0.4 is `WeaponPowerRatio.MainhandWeaponSkill`.
+The weapon's level is the piece's own (`Gear.level`, the `level=` of a
+snapshot's `snap_gear` row): the closure of `$HSkill.getStepEffectItemScaling`
+reads `level` off the item's def (build 27478629: fn@3844 op 14), which
+`Gear.updateInf@47276` ops 2-8 set from `Gear.level`. A piece the loadout
+gives no level is priced at the character's. Until 2026-12-18 every weapon was
+priced at the character's level; a level-32 Priest with level-25 weapons read
++16.8% over seven boss fights, and -0.4% at the weapons' own level. Each held
+weapon prices its own skills at its own level (engine.mjs `weaponLevelOf`). It is the
 ordinary 60/40 weapon-skill mix, averaged over the aptitudes the weapon
 names. No handedness factor exists anywhere in the damage path; rarity, stars
 and iLevel bonuses never enter the flat.

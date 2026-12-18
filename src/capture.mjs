@@ -2593,6 +2593,9 @@ const SNAP_READS = {
   snap_talent: { keys: [], columns: ['stacks'] },
   snap_arsenal: { keys: ['value'], columns: [] },
   snap_wskill: { keys: ['host'], columns: [] },
+  // (v21: `count=0` rides the `none` marker of each.)
+  snap_wrank: { keys: ['count'], columns: ['stacks'] },
+  snap_wxp: { keys: ['count'], columns: ['amount'] },
   // (`stacks` is the slot index; the rows' order is what is read.)
   snap_conduit: { keys: [], columns: ['stacks'] },
   // (`count=0` rides the `none` marker.)
@@ -2818,6 +2821,27 @@ export async function snapshots(path, { source = null } = {}) {
         s.weaponSkills[x.host ?? '?'].push(r.skill);
         break;
       }
+      // EVERY WEAPON SKILL'S RANK the hero holds (probe v21): one row per
+      // entry of the hero's Progress.weaponSkills, `skill_id` the skill and
+      // `stacks` its rank; `none` with count=0 when the map is empty. The game
+      // answers 1 for a skill with no entry (Progress.getWeaponSkillRank@48313
+      // ops 7-9), and no reputation reward in the data raises a weapon skill
+      // (Progress.getSkillRank@48314 takes the larger). `weaponRanks` is set
+      // only by a probe that wrote the rows, so an older snapshot reads as
+      // "not recorded", never as "rank 1 everywhere".
+      case 'snap_wrank':
+        s.weaponRanks ??= {};
+        if (r.skill !== 'none' && Number.isInteger(r.stacks)) s.weaponRanks[r.skill] = r.stacks;
+        break;
+      // EVERY WEAPON'S KILLS (probe v21): Progress.weaponProgress, the item id
+      // in `skill_id` and its exp in `amount` - what its skill points come
+      // from (Progress.getWeaponXp@48318). Written with the snapshot, which a
+      // kill does not write: what they stood at then. Carried, priced nowhere
+      // (the points buy ranks, which snap_wrank records).
+      case 'snap_wxp':
+        s.weaponExp ??= {};
+        if (r.skill !== 'none' && r.amount != null) s.weaponExp[r.skill] = r.amount;
+        break;
       // The runes actually SLOTTED, one row per rune with its host skill -
       // read off each skill instance's replicated masteries list, i.e. what
       // BaseSkill.hasMastery@6196 would answer. The jobs dump lists what is KNOWN;
@@ -2904,7 +2928,7 @@ export function snapshotAt(snaps, ts) {
 // every change, so two snapshots are not two builds until something a build
 // is made of differs: a worn piece (its upgrade, level, rarity, infusion), a
 // talent's rank, a slotted weapon skill, a rune, a socketed augment, a
-// conduit, the level. The sheet and affix rows are left out on purpose: they
+// conduit, the level, a weapon skill's rank. The sheet and affix rows are left out on purpose: they
 // follow from those facts, and they also catch whatever buff happened to be
 // up when the snapshot was written.
 //
@@ -2928,6 +2952,8 @@ export function buildDiff(a, b, { relevant = null } = {}) {
     }
     for (const t of s.talents ?? []) m.set(`talent ${t.id}`, String(t.rank ?? '?'));
     for (const [host, ids] of Object.entries(s.weaponSkills ?? {})) m.set(`skills of ${host}`, [...ids].sort().join('+'));
+    // (v21: a weapon skill's rank; not the kills, which every fight moves.)
+    for (const [id, rank] of Object.entries(s.weaponRanks ?? {})) m.set(`rank of ${id}`, String(rank));
     for (const r of s.runes ?? []) m.set(`rune ${r.id}`, 'slotted');
     for (const k of s.sockets ?? []) m.set(`socket ${k.host ?? '?'} [${k.index ?? '?'}]`, k.augment);
     (s.conduits ?? []).forEach((c, i) => m.set(`conduit ${i}`, c));

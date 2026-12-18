@@ -319,6 +319,37 @@ export function createEngine({ game, assume = {}, fight = {}, quiet = false, cla
     const side = behindFraction ?? assumeAll.behindFraction ?? behindShareFor(tgt);
     const sideFrom = behindFraction != null ? 'asked' : assumeAll.behindFraction != null ? 'engine' : (tgt?.unit === 'Dummy' ? 'dummy' : 'other');
     const weaponPower = combat.weaponPowerFor(cat, loadout, cls);
+    // EACH HELD WEAPON AT ITS OWN LEVEL. The item half of a weapon's scaling
+    // is that piece's budget curve at the piece's level: the closure of
+    // $HSkill.getStepEffectItemScaling@3845 reads `level` off the item's def
+    // (fn@3844 op 14), which st.item.Gear.updateInf@47276 ops 2-8 set from
+    // Gear.level - the `level=` a snapshot's snap_gear row logs. A piece the
+    // loadout gives no level stands where the catalog puts an unpinned one
+    // (instanceLevel: the character's level for a weapon, the drops scaling
+    // to it). MEASURED 2026-12-18 (build 27478629, Emsei, Priest 32 with
+    // level-25 weapons, 277 s on Yetiri): priced at the character's level her
+    // three swings read +20.8%, +20.7% and +16.0% per hit; at their own level
+    // +2.1%, +2.1% and -1.5% (rank 1), +0.5%, +0.4% and -3.5% (rank 2).
+    const weaponLevelOf = (slot) => {
+      const g = loadout.gear[slot];
+      const item = g?.item ? cat.itemById.get(g.item) : null;
+      return item ? cat.instanceLevel(item, { charLevel: loadout.level, level: g.level ?? null }) : null;
+    };
+    // The mix's one map is the main hand's (its swings, combo and passives
+    // are most of what mixes, and what a proc or a status joins the set by
+    // below is priced at it); a skill another held weapon grants, standing at
+    // another level, takes that weapon's (`flatsBy`).
+    const mixLevel = weaponLevelOf('Slot_Weapon1') ?? loadout.level;
+    const mixFlatsBy = (entries) => {
+      const by = new Map();
+      for (const slot of ['Slot_Weapon2', 'Slot_OffhandWeapon']) {
+        const lvl = weaponLevelOf(slot);
+        if (lvl == null || lvl === mixLevel) continue;
+        const flats = combat.attributeBudgets(lvl);
+        for (const x of entries) if (x.source === slot) by.set(x.id, flats);
+      }
+      return by.size ? by : null;
+    };
     const rot = rotationFor(loadout, rank);
     // WeaponPower's other half: every read of it adds the mean of the ITEM's
     // aptitude attributes off whatever sheet is being consulted, at the
@@ -326,9 +357,9 @@ export function createEngine({ game, assume = {}, fight = {}, quiet = false, cla
     // ItemScaling; the whole mean on the accepted build, where Beefury swung
     // with 6.5% Strength + 6.5% Faith) - see scalingValue in damage.mjs. And
     // a MAINHAND skill's attribute scalings mix 60% attribute with 40% of
-    // that attribute's own budget curve at the CHARACTER's level
-    // (WeaponPowerRatio's 0.4), ten integers measured exact on the accepted
-    // build - so the fight knows which casts are the mainhand's and which
+    // that attribute's own budget curve at the weapon's level (WeaponPowerRatio's
+    // 0.4; `weaponLevelOf` below), ten integers measured exact on the accepted
+    // build, where the weapon stood at the character's level - so the fight knows which casts are the mainhand's and which
     // attributes its swings read.
     const mainItem = loadout.gear.Slot_Weapon1?.item
       ? cat.itemById.get(loadout.gear.Slot_Weapon1.item) : null;
@@ -634,7 +665,8 @@ export function createEngine({ game, assume = {}, fight = {}, quiet = false, cla
           .map((x) => x.prof.id));
         const shieldCast = (slot) => unshared(slot);
         return {
-          flats: combat.attributeBudgets(loadout.level),
+          flats: combat.attributeBudgets(mixLevel),
+          flatsBy: mixFlatsBy(rot.active.map((x) => ({ source: x.source, id: x.prof.id }))),
           ids: new Set([
             ...rot.filler.map((x) => x.prof.id),
             ...rot.active
@@ -657,7 +689,8 @@ export function createEngine({ game, assume = {}, fight = {}, quiet = false, cla
           return !!item && combat.scaling.itemShareOf(item) === combat.scaling.itemRatio;
         };
         return {
-          flats: combat.attributeBudgets(loadout.level),
+          flats: combat.attributeBudgets(mixLevel),
+          flatsBy: mixFlatsBy((rot.dots ?? []).map((d) => ({ source: d.source, id: d.status }))),
           mixIds: new Set((rot.dots ?? [])
             .filter((d) => typeof d.source === 'string' && WEAPON_SLOTS.has(d.source) && shared(d.source))
             .map((d) => d.status)),
@@ -833,6 +866,18 @@ export function createEngine({ game, assume = {}, fight = {}, quiet = false, cla
     // it is its own source (BaseSkill.getSourceSkill@6149), not weapon-based,
     // and takes no item - pure attributes, beside a blast of the same weapon
     // that takes the mix. The audit names the pair and the measurement.
+    // What joins the mix below takes the level of the weapon it comes from:
+    // a slot's own (`mixAt`), or the skill it follows (`mixLike`) - a status
+    // an arsenal skill lays is that weapon's, not the main hand's.
+    const mixAt = (id, slot) => {
+      const lvl = weaponLevelOf(slot);
+      if (lvl == null || lvl === mixLevel) return;
+      (evalOpts.weaponMix.flatsBy ??= new Map()).set(id, combat.attributeBudgets(lvl));
+    };
+    const mixLike = (id, from) => {
+      const f = from != null ? evalOpts.weaponMix.flatsBy?.get(from) : null;
+      if (f) evalOpts.weaponMix.flatsBy.set(id, f);
+    };
     if (evalOpts.weaponMix) {
       // ...and a step a weapon's PASSIVE plays on its own clock (a use
       // rider's, skills.mjs useRiderOf): WeaponPassive is a weapon-based type
@@ -847,6 +892,7 @@ export function createEngine({ game, assume = {}, fight = {}, quiet = false, cla
         const host = cat.itemById.get(loadout.gear[u.source]?.item);
         if (host && combat.scaling.itemShareOf(host) !== combat.scaling.itemRatio) continue;
         evalOpts.weaponMix.ids.add(u.critStep.prof.id);
+        mixAt(u.critStep.prof.id, u.source);
       }
       // ...and the projectiles a counted register's status fires (Bladeleaf's
       // volley, skills.mjs otherSpendOf): a status is asked through its
@@ -854,6 +900,7 @@ export function createEngine({ game, assume = {}, fight = {}, quiet = false, cla
       for (const w of rot.wsRiders ?? []) {
         if (w.otherSpend?.prof && (w.armedBy === 'combo' || (w.armedBy instanceof Set && [...w.armedBy].some((id) => evalOpts.weaponMix.ids.has(id))))) {
           evalOpts.weaponMix.ids.add(w.status);
+          if (w.armedBy instanceof Set) mixLike(w.status, [...w.armedBy].find((id) => evalOpts.weaponMix.ids.has(id)));
         }
       }
       for (const x of rot.triggered ?? []) {
@@ -866,7 +913,11 @@ export function createEngine({ game, assume = {}, fight = {}, quiet = false, cla
           && ['Slot_Weapon1', 'Slot_Weapon2'].includes(x.source)
           && cat.itemById.get(loadout.gear[x.source]?.item)?.skills?.includes(x.rule.window.from);
         if ((host && evalOpts.weaponMix.ids.has(host)) || ownSlot
-          || (x.rule?.window && evalOpts.weaponMix.ids.has(x.rule.window.from))) evalOpts.weaponMix.ids.add(id);
+          || (x.rule?.window && evalOpts.weaponMix.ids.has(x.rule.window.from))) {
+          evalOpts.weaponMix.ids.add(id);
+          if (ownSlot) mixAt(id, x.source);
+          else mixLike(id, host && evalOpts.weaponMix.ids.has(host) ? host : x.rule?.window?.from);
+        }
       }
     }
 
@@ -2967,6 +3018,10 @@ export function createEngine({ game, assume = {}, fight = {}, quiet = false, cla
       // ...and the profile ids whose item-scaled attributes take the weapon
       // mix (`weaponMix` above), or null.
       weaponMixIds: evalOpts.weaponMix?.ids ?? null,
+      // (Each at its weapon's level: the main hand's map, and the skills
+      // another held weapon at another level grants, by id.)
+      weaponMixFlats: evalOpts.weaponMix?.flats ?? null,
+      weaponMixFlatsBy: evalOpts.weaponMix?.flatsBy ?? null,
       // ...and on the pass that closed it (`evaluate`), what it was closed
       // on: the interval the first pass played each applier at. Null on a
       // pass that priced the gate off cooldowns - which is every evaluation

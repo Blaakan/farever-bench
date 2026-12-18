@@ -8442,6 +8442,44 @@ if (on) await (async () => { try {
   ok('...not off the main hand\'s Intellect alone', Math.abs(read - main) > 1e-6);
 } catch (e) { crashed(e); } })();
 
+// --- each weapon at its own level ------------------------------------------------
+// The item half of a weapon's scaling is the piece's budget curve at the
+// PIECE's level: $HSkill.getStepEffectItemScaling's closure reads `level` off
+// the item's def, which Gear.updateInf sets from Gear.level - snap_gear's
+// `level=`. MEASURED 2026-12-18 (a level-32 Priest with level-25 weapons, 277 s
+// on a boss): priced at the character's level her swings read +16 to +21% per
+// hit, at their own -1.5 to +2.1%. A piece given no level stands where the
+// catalog puts an unpinned one: the character's level.
+group('each held weapon is priced at its own level: its WeaponPower and the item half of its mix read the piece\'s level, the character\'s where the piece names none, and what another weapon grants takes that weapon\'s');
+if (on) await (async () => { try {
+  const eng = createEngine({ quiet: true });
+  const cls = eng.cat.classes.find((c) => c.unit === 'Priest');
+  ok('premise: a Priest sword and an arsenal spear', ['Sword_Swarm', 'Spear_Eruption'].every((id) => eng.cat.itemById.has(id)));
+  const build = (charLevel, mainLevel, spearLevel) => {
+    const l = emptyLoadout(eng.cat, 'Priest', charLevel);
+    l.gear.Slot_Weapon1 = { item: 'Sword_Swarm', rarity: 'Rare', stars: 0, ...(mainLevel != null ? { level: mainLevel } : {}) };
+    if (spearLevel !== undefined) l.gear.Slot_Weapon2 = { item: 'Spear_Eruption', rarity: 'Rare', stars: 0, ...(spearLevel != null ? { level: spearLevel } : {}) };
+    eng.plan.pruneSelection(l);
+    return l;
+  };
+  const wp = (l, slot) => eng.combat.weaponPowerFor(eng.cat, l, cls, slot);
+  const sameMap = (a, b) => !!a && !!b && a.size === b.size && [...a].every(([k, v]) => Math.abs(v - b.get(k)) < 1e-9);
+  near('a level-25 sword on a level-32 character has the WeaponPower of a level-25 sword on a level-25 one', wp(build(32, 25)), wp(build(25, null)), 1e-9);
+  ok('...which is not the level-32 sword\'s', Math.abs(wp(build(32, 25)) - wp(build(32, null))) > 1, `${wp(build(32, 25))} / ${wp(build(32, null))}`);
+  near('a sword given no level stands at the character\'s', wp(build(32, null)), wp(build(32, 32)), 1e-9);
+  near('...and the arsenal spear at its own', wp(build(32, 25, 28), 'Slot_Weapon2'), wp(build(28, null, null), 'Slot_Weapon2'), 1e-9);
+  const ev = eng.evaluate(build(32, 25, 28), { rank: 3, fight: 30 });
+  ok('the mix\'s map is the main hand\'s budget at the sword\'s level', sameMap(ev.weaponMixFlats, eng.combat.attributeBudgets(25)));
+  const spearIds = new Set(eng.cat.itemById.get('Spear_Eruption').skills);
+  const by = ev.weaponMixFlatsBy;
+  const spearMixed = [...(ev.weaponMixIds ?? [])].filter((id) => spearIds.has(id));
+  ok('premise: the spear\'s skills mix', spearMixed.length > 0, [...(ev.weaponMixIds ?? [])].join(', '));
+  ok('...each at the spear\'s level, and nothing of the sword\'s', spearMixed.every((id) => sameMap(by?.get(id), eng.combat.attributeBudgets(28)))
+    && ![...(by?.keys() ?? [])].some((id) => eng.cat.itemById.get('Sword_Swarm').skills.includes(id)), JSON.stringify([...(by?.keys() ?? [])]));
+  ok('a spear at the sword\'s level needs no map of its own', eng.evaluate(build(32, 25, 25), { rank: 3, fight: 30 }).weaponMixFlatsBy == null);
+  ok('a sword given no level mixes at the character\'s', sameMap(eng.evaluate(build(32, null), { rank: 3, fight: 30 }).weaponMixFlats, eng.combat.attributeBudgets(32)));
+} catch (e) { crashed(e); } })();
+
 // --- each weapon at its own rank -------------------------------------------------
 // The game keeps a weapon-skill rank per SKILL - Progress.getSkillRank reads
 // Progress.getWeaponSkillRank, the weaponSkills map keyed by the skill's id -
@@ -55448,8 +55486,9 @@ if (on) await (async () => { try {
 // --- a snapshot shape nobody has seen -----------------------------------------------------
 // The snapshot reader dropped a row kind it had no case for (`default: break;`)
 // and mapped only the gear keys it knew, so a probe rebuilt for the patch with
-// rank rows in the very shape proposed for them (snap_wrank, rank in `stacks`)
-// was read without a word - and verify said "the snapshot records no rank" and
+// rank rows in the very shape proposed for them (snap_wrank, rank in `stacks`;
+// probe v21 writes that kind since, and the bench reads it - so the rows here
+// are of an invented kind, snap_wfuture, in the same shape) was read without a word - and verify said "the snapshot records no rank" and
 // priced rank 3 beside three rows saying rank 1. A bought piece's merchant,
 // price and currency keys vanished the same way.
 group('verify: a snapshot that carries rows or gear keys this bench does not read names them, and never says it records no rank beside them');
@@ -55481,9 +55520,9 @@ if (on) await (async () => { try {
     ].join('\n'));
     return log;
   };
-  const wrankRows = [...held.map((id) => `snap_wrank,Tester,,${id},,,1,,`), 'snap_wallet,Tester,,Gold,1234,,,,'];
-  const wrank = write('wrank', { rows: wrankRows });
-  const newkeys = write('newkeys', { rows: wrankRows, gearExtra: ';source=merchant;price=1500;currency=Gold' });
+  const futureRows = [...held.map((id) => `snap_wfuture,Tester,,${id},,,1,,`), 'snap_wallet,Tester,,Gold,1234,,,,'];
+  const future = write('future', { rows: futureRows });
+  const newkeys = write('newkeys', { rows: futureRows, gearExtra: ';source=merchant;price=1500;currency=Gold' });
   const v10 = write('v10', { probe: 10 });
   // (The second status is an invented id: a real row's name here is a citation
   // the patch-day pipeline reads, and routes as model work when the row goes.)
@@ -55494,7 +55533,7 @@ if (on) await (async () => { try {
 
   const s1 = (await snapsOf(newkeys, { source: 'Tester' })).snapshots[0];
   ok('the reader counts each row kind it has no case for, and each gear key it does not map, on the snapshot',
-    JSON.stringify(s1.unread) === JSON.stringify({ snap_wrank: held.length, snap_wallet: 1 })
+    JSON.stringify(s1.unread) === JSON.stringify({ snap_wfuture: held.length, snap_wallet: 1 })
       && JSON.stringify(s1.unreadGearKeys) === JSON.stringify({ source: gear.length, price: gear.length, currency: gear.length }), JSON.stringify([s1.unread, s1.unreadGearKeys]));
   const s0 = (await snapsOf(v10, { source: 'Tester' })).snapshots[0];
   ok('...and a snapshot of the shapes it reads carries neither key - the object it always was', !('unread' in s0) && !('unreadGearKeys' in s0) && !('buffs' in s0), Object.keys(s0).join(','));
@@ -55506,18 +55545,18 @@ if (on) await (async () => { try {
   const run = (log, ...a) => spawnSync(process.execPath, [BENCH, 'verify', '--character', 'Tester', '--class', 'Warrior', '--capture', log, '--target', 'Dummy', ...a],
     { encoding: 'utf8', env: { ...process.env, NO_COLOR: '1' }, timeout: 180_000 });
   const asJson = (r) => { try { return JSON.parse(r.stdout); } catch { return null; } };
-  const kinds = `snap_wrank (${held.length}), snap_wallet (1)`;
-  const wj = asJson(run(wrank, '--json'));
+  const kinds = `snap_wfuture (${held.length}), snap_wallet (1)`;
+  const wj = asJson(run(future, '--json'));
   ok('verify names the kinds and their counts in the gaps and in --json snapshotUnread', wj?.gaps?.includes(`the snapshot carries rows this bench does not read: ${kinds} - a newer probe's; nothing in them reached the build`)
-    && JSON.stringify(wj.snapshotUnread) === JSON.stringify({ kinds: { snap_wrank: held.length, snap_wallet: 1 }, gearKeys: {} }), JSON.stringify([wj?.gaps, wj?.snapshotUnread]));
+    && JSON.stringify(wj.snapshotUnread) === JSON.stringify({ kinds: { snap_wfuture: held.length, snap_wallet: 1 }, gearKeys: {} }), JSON.stringify([wj?.gaps, wj?.snapshotUnread]));
   ok('...the rank it priced says it is the default beside rows it did not read, which may hold one, and --json names them',
-    wj?.rank?.from === 'default' && JSON.stringify(wj.rank.unread) === '["snap_wrank","snap_wallet"]'
-      && wj.gaps.includes(`no weapon-skill rank is in a field this bench reads - the bench's default rank (${engine.ctx.consts.weaponSkillMaxRank}) applies - the snapshot carries what it does not read (snap_wrank ${held.length}, snap_wallet 1), which may hold one`),
+    wj?.rank?.from === 'default' && JSON.stringify(wj.rank.unread) === '["snap_wfuture","snap_wallet"]'
+      && wj.gaps.includes(`no weapon-skill rank is in a field this bench reads - the bench's default rank (${engine.ctx.consts.weaponSkillMaxRank}) applies - the snapshot carries what it does not read (snap_wfuture ${held.length}, snap_wallet 1), which may hold one`),
     JSON.stringify([wj?.rank, wj?.gaps]));
-  const wt = run(wrank);
+  const wt = run(future);
   const rankLine = wt.stdout.split('\n').find((x) => /^rank:/.test(x)) ?? '';
-  ok('...and the printed rank line never says "records no rank": it names snap_wrank as read as no evidence', wt.status === 0 && !/records no rank/.test(wt.stdout)
-    && /holds no rank in a field this bench reads; it carries what this bench does not read \(snap_wrank \d+, snap_wallet 1\), and none of it was read as evidence/.test(rankLine), rankLine || wt.stderr.slice(-300));
+  ok('...and the printed rank line never says "records no rank": it names snap_wfuture as read as no evidence', wt.status === 0 && !/records no rank/.test(wt.stdout)
+    && /holds no rank in a field this bench reads; it carries what this bench does not read \(snap_wfuture \d+, snap_wallet 1\), and none of it was read as evidence/.test(rankLine), rankLine || wt.stderr.slice(-300));
   const nj = asJson(run(newkeys, '--json'));
   ok('a bought piece\'s merchant, price and currency keys are named, with the rows carrying each', nj?.gaps?.includes(`the snapshot's gear rows carry keys this bench does not read: source (${gear.length}), price (${gear.length}), currency (${gear.length})`)
     && JSON.stringify(nj.snapshotUnread.gearKeys) === JSON.stringify({ source: gear.length, price: gear.length, currency: gear.length }), JSON.stringify(nj?.gaps));
@@ -55532,7 +55571,7 @@ if (on) await (async () => { try {
   const listed = spawnSync(process.execPath, [BENCH, 'verify', '--character', 'Tester', '--capture', newkeys, '--snapshots'], { encoding: 'utf8', env: { ...process.env, NO_COLOR: '1' }, timeout: 180_000 });
   const listedJ = asJson(spawnSync(process.execPath, [BENCH, 'verify', '--character', 'Tester', '--capture', newkeys, '--snapshots', '--json'], { encoding: 'utf8', env: { ...process.env, NO_COLOR: '1' }, timeout: 180_000 }));
   ok('--snapshots marks a snapshot that carries what this bench does not read, in the text and in --json',
-    /carries what this bench does not read: snap_wrank \(\d+\), snap_wallet \(1\), snap_gear source/.test(listed.stdout) && listedJ?.[0]?.unread?.kinds?.snap_wallet === 1
+    /carries what this bench does not read: snap_wfuture \(\d+\), snap_wallet \(1\), snap_gear source/.test(listed.stdout) && listedJ?.[0]?.unread?.kinds?.snap_wallet === 1
       && listedJ[0].unread.gearKeys.price === gear.length, listed.stdout.slice(-600));
   rmSync(dir, { recursive: true, force: true });
 } catch (e) { crashed(e); } })();
@@ -55629,6 +55668,111 @@ if (on) await (async () => { try {
   ok('a snapshot shaped as the real captures: snapshotUnread null, rank.unread empty, no gap of fields not read, and the plain rank line', rt.status === 0
     && rj?.snapshotUnread === null && JSON.stringify(rj.rank.unread) === '[]' && !rj.gaps.some((g) => /does not read/.test(g))
     && /the snapshot holds no rank in a field this bench reads, and a weapon/.test(rt.stdout) && !/carries what/.test(rt.stdout), `${rt.status} ${JSON.stringify([rj?.snapshotUnread, rj?.gaps])} ${rt.stderr.slice(-300)}`);
+  rmSync(dir, { recursive: true, force: true });
+} catch (e) { crashed(e); } })();
+
+// --- a v21 snapshot's ranks are the ranks priced ----------------------------------------
+// Probe v21 writes every weapon-skill rank the hero holds (snap_wrank: the
+// skill, its rank in `stacks`) and every weapon's kills (snap_wxp: the item,
+// its exp in `amount`), off the hero's Progress. verify prices the weapon
+// skills the build holds at the recorded ranks - 1 where none is recorded, as
+// Progress.getWeaponSkillRank answers for a skill with no entry - unless a
+// typed --rank asks for another; a typed --weapon-rank still pins the skills
+// it names. A rank change is a build change; a kill is not.
+group('verify: a v21 snapshot\'s recorded weapon-skill ranks are the ranks priced, 1 where it records none; a typed --rank replaces them and a --weapon-rank pins on top; the kills are carried; a rank is a build fact and a kill is not');
+if (on) await (async () => { try {
+  const { bootFacts, snapshots: snapsOf, buildDiff } = await import('../src/capture.mjs');
+  const { heldRankable } = await import('../src/charsheet.mjs');
+  const { dirname } = await import('node:path');
+  const boot = bootFacts(dirname(requireBoot()));
+  const engine = createEngine({ quiet: true });
+  const slotIds = ['Slot_Weapon1', 'Slot_Head', 'Slot_Chest', 'Slot_Hands', 'Slot_Legs', 'Slot_Feet'];
+  const gear = slotIds.map((slot) => engine.cat.candidates(slot, { aptitude: 'Fighter', charLevel: 25 })[0]).filter(Boolean);
+  const l = emptyLoadout(engine.cat, 'Warrior', 25);
+  l.gear.Slot_Weapon1 = { item: gear[0].item.id, rarity: gear[0].rarity, stars: 0, level: 25 };
+  const held = heldRankable(engine, l).map((h) => h.skill);
+  ok('premise: the weapon holds two skills or more a rank decides', held.length >= 2, held.join(', '));
+  const weapon = gear[0].item.id;
+  const t0 = Math.max(Date.now(), boot.mtimeMs + 60_000);
+  const dir = mkdtempSync(join(tmpdir(), 'bench-verify-ranks-'));
+  const write = (name, rows, probe = 21) => {
+    const log = join(dir, `${name}.csv`);
+    writeFileSync(log, [
+      'ts_ms,event,source,target,skill_id,amount,crit,stacks,max_stacks,extra',
+      `${t0},session,,,bench-probe,${probe},,,,probe=v${probe};boot_bytes=${boot.bytes};boot_mtime_ms=${Math.floor(boot.mtimeMs / 1000) * 1000}`,
+      `${t0 + 500},snap,Tester,,,,,,,level=25;key=k1`,
+      ...gear.map((g) => `${t0 + 500},snap_gear,Tester,,${g.item.id},,,,,upgrade=0;rarity=${g.rarity};level=25;ilevel=250`),
+      ...rows.map((r) => `${t0 + 500},${r}`),
+      ...[1, 2, 3, 4, 5, 6].map((i) => `${t0 + 1000 * i},inflict,Tester,Dummy#3,Not_A_Model_Skill,${90 + i},0,,,affinity=Physical;hits=1;tlvl=1`),
+      '',
+    ].join('\n'));
+    return log;
+  };
+  const recorded = write('ranks', [`snap_wrank,Tester,,${held[0]},,,2,,`, `snap_wxp,Tester,,${weapon},1234,,,,`]);
+  const empty = write('empty', ['snap_wrank,Tester,,none,,,,,count=0', 'snap_wxp,Tester,,none,,,,,count=0']);
+  const old = write('old', [], 20);
+
+  const sr = (await snapsOf(recorded, { source: 'Tester' })).snapshots[0];
+  const se = (await snapsOf(empty, { source: 'Tester' })).snapshots[0];
+  const so = (await snapsOf(old, { source: 'Tester' })).snapshots[0];
+  ok('the reader keeps each recorded rank and each weapon\'s kills, and counts nothing of them as unread',
+    JSON.stringify(sr.weaponRanks) === JSON.stringify({ [held[0]]: 2 }) && JSON.stringify(sr.weaponExp) === JSON.stringify({ [weapon]: 1234 })
+      && !('unread' in sr) && !('unreadKeys' in sr) && !('unreadColumns' in sr), JSON.stringify([sr.weaponRanks, sr.weaponExp, sr.unread, sr.unreadKeys, sr.unreadColumns]));
+  ok('...the `none` markers record empty maps, not missing ones', JSON.stringify(se.weaponRanks) === '{}' && JSON.stringify(se.weaponExp) === '{}'
+    && !('unreadKeys' in se), JSON.stringify([se.weaponRanks, se.weaponExp, se.unreadKeys]));
+  ok('...and an older snapshot carries neither: not recorded, never "rank 1 everywhere"', !('weaponRanks' in so) && !('weaponExp' in so), Object.keys(so).join(','));
+  const at = (ranks, exp) => ({ ...sr, weaponRanks: ranks, weaponExp: exp });
+  ok('a rank spent is a build change, and the diff names it', buildDiff(sr, at({ [held[0]]: 3 }, sr.weaponExp)).some((d) => d.includes(held[0])),
+    JSON.stringify(buildDiff(sr, at({ [held[0]]: 3 }, sr.weaponExp))));
+  ok('...a kill is not', buildDiff(sr, at(sr.weaponRanks, { [weapon]: 1300 })).length === 0, JSON.stringify(buildDiff(sr, at(sr.weaponRanks, { [weapon]: 1300 }))));
+
+  const BENCH = fileURLToPath(new URL('../bin/bench.mjs', import.meta.url));
+  const run = (log, out, ...a) => spawnSync(process.execPath, [BENCH, 'verify', '--character', 'Tester', '--class', 'Warrior', '--capture', log, '--target', 'Dummy', ...(out ? ['--json', out] : []), ...a],
+    { encoding: 'utf8', env: { ...process.env, NO_COLOR: '1' }, timeout: 180_000 });
+  const readJson = (p) => { try { return JSON.parse(readFileSync(p, 'utf8')); } catch { return null; } };
+  const max = engine.ctx.consts.weaponSkillMaxRank;
+  const want = Object.fromEntries(held.map((id, i) => [id, i === 0 ? 2 : 1]));
+  const jr = (() => { const o = join(dir, 'ranks.json'); const t = run(recorded, o); return { t, j: readJson(o) }; })();
+  ok('verify prices every held weapon skill at the rank the snapshot records, and 1 where it records none', jr.t.status === 0 && jr.j?.rank?.from === 'snapshot'
+    && JSON.stringify(jr.j.rank.weaponRanks) === JSON.stringify(want), `${jr.t.status} ${JSON.stringify(jr.j?.rank)} ${jr.t.stderr.slice(-300)}`);
+  ok('...--json carries what was recorded and each weapon\'s kills', JSON.stringify(jr.j?.rank?.recorded) === JSON.stringify({ [held[0]]: 2 })
+    && JSON.stringify(jr.j?.rank?.kills) === JSON.stringify({ [weapon]: 1234 }), JSON.stringify(jr.j?.rank));
+  ok('...and no gap says a rank was not recorded or another applies', !jr.j?.gaps?.some((g) => /weapon-skill rank/.test(g)), JSON.stringify(jr.j?.gaps));
+  const tr = run(recorded, null);
+  const rankLine = tr.stdout.split('\n').find((x) => /^rank:/.test(x)) ?? '';
+  ok('the printed rank line names each skill\'s rank and which were not recorded',
+    rankLine.includes(`priced at the ranks the snapshot records (${held[0]} 2, ${held[1]} 1, none recorded`) && rankLine.includes(`of ${max}`), rankLine || tr.stderr.slice(-300));
+  {
+    const o = join(dir, 'flag.json');
+    const t = run(recorded, o, '--rank', '2');
+    const j = readJson(o);
+    ok('a typed --rank replaces the recorded ranks, and the gap says so', t.status === 0 && j?.rank?.from === 'flag' && !j.rank.weaponRanks
+      && j.gaps.includes('the snapshot records the weapon-skill ranks, and --rank 2 applies instead'), `${t.status} ${JSON.stringify([j?.rank, j?.gaps])}`);
+  }
+  {
+    const o = join(dir, 'pin.json');
+    const t = run(recorded, o, '--weapon-rank', `${held[1]}=3`);
+    const j = readJson(o);
+    const line = (run(recorded, null, '--weapon-rank', `${held[1]}=3`).stdout.split('\n').find((x) => /^rank:/.test(x)) ?? '');
+    ok('a typed --weapon-rank pins the skill it names on top of the recorded ranks', t.status === 0 && j?.rank?.from === 'snapshot'
+      && JSON.stringify(j.rank.weaponRanks) === JSON.stringify({ ...want, [held[1]]: 3 }) && line.includes(`${held[1]} 3 by --weapon-rank`), `${JSON.stringify(j?.rank)} ${line}`);
+  }
+  {
+    const oe = join(dir, 'empty.json'), oo = join(dir, 'old.json');
+    const te = run(empty, oe);
+    const to = run(old, oo, '--weapon-rank', `${weapon}=1`);
+    const je = readJson(oe), jo = readJson(oo);
+    // (The window's rows name no skill of the model, so its fight is empty
+    // and the pins are what is compared: the engine prices them as the
+    // per-rank group holds.)
+    ok('a snapshot recording no rank pins every held skill at 1 - as --weapon-rank <weapon>=1 pins them on an older one',
+      te.status === 0 && to.status === 0 && JSON.stringify(je?.rank?.weaponRanks) === JSON.stringify(Object.fromEntries(held.map((id) => [id, 1])))
+        && held.every((id) => jo?.rank?.weaponRanks?.[id] === 1), `${JSON.stringify(je?.rank?.weaponRanks)} / ${JSON.stringify(jo?.rank?.weaponRanks)}`);
+    const tf = run(old, join(dir, 'old-default.json'));
+    const jf = readJson(join(dir, 'old-default.json'));
+    ok('...and the older snapshot alone keeps the default rank and its gap', tf.status === 0 && jf?.rank?.from === 'default'
+      && jf.gaps.some((g) => g.startsWith('no weapon-skill rank is in a field this bench reads')), JSON.stringify(jf?.gaps));
+  }
   rmSync(dir, { recursive: true, force: true });
 } catch (e) { crashed(e); } })();
 

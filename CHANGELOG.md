@@ -35,7 +35,20 @@ them together and refuses to run when they disagree.
   - Spell Cast Time reduction and Knock Resistance are gone from the game.
     Nothing granted either, so no price moves.
 
+### Added
+- `bench verify` reads the weapon-skill ranks that bench-probe v21 records,
+  and prices each weapon skill at its recorded rank, or at 1 where none is
+  recorded, as the game does. A typed `--rank` replaces them, and a typed
+  `--weapon-rank` still sets the skills it names. `--json` also lists each
+  weapon's kill count.
+
 ### Fixed
+- Each weapon is priced at its own level. Before, a weapon's Weapon Power
+  and its share of its skills' scaling were priced at the character's
+  level, even when the gear gave the weapon a lower level. A level-32
+  Priest with level-25 weapons read 16.8% above her logged damage over
+  seven boss fights, and now reads 0.4% below it. A weapon with no level
+  given is still priced at the character's level.
 - `bench verify` reads Snowballs' catches off their stacks when a log holds
   no hit row of yours, as bench-probe v19 writes on this build. Before, it
   counted no catch and left every Snowball with no model line. On six boss
