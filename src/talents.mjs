@@ -696,6 +696,8 @@ export function buildTalentPlan(cdb, ctx, cat, combat, plan) {
     }
     // A second cast started from a press, while a state stands.
     const start = /\w+\.skillId\s*==\s*Skill\.(\w+)\s*&&\s*hasStatus[\s\S]*?var\s+(\w+)\s*=\s*startSkill(?:AtPosition)?\s*\(\s*Skill\.(\w+)[\s\S]*?\2\.dmgMult\s*\*=\s*vars\.(\w+)/.exec(body);
+    // (The fight plays the one written on a press's own: skills.mjs `pressStartOf`.)
+    if (start && plan.pressStartOf(skillId, rank)) return null;
     if (start) {
       return {
         kind: notPlayed,
@@ -706,6 +708,8 @@ export function buildTalentPlan(cdb, ctx, cat, combat, plan) {
     // What its entry hands over that the fight does not play.
     for (const g of plan.gainRidersOf(skillId).statuses) {
       const gs = liveScript(skills.get(g.status)?.script ?? '');
+      // (The fight plays the one a finisher ends: skills.mjs `swingReplaceOf`.)
+      if (g.via === 'addStatus' && plan.swingReplaceOf(g.status)) return null;
       if (g.via === 'addStatus' && /function\s+replaceSkillUse\b[\s\S]*?isBasicAttack\s*\(\s*\)[\s\S]*?AttackCombo/.test(gs)) {
         return {
           kind: notPlayed,
@@ -748,6 +752,8 @@ export function buildTalentPlan(cdb, ctx, cat, combat, plan) {
               : null;
       // (The fight plays the burn: skills.mjs `critBurnOf`, sim.mjs `burnLit`.)
       if (burn && plan.critBurnOf(skillId, rank)) return null;
+      // (...and the crit chance on that one row's hits: `rowCritOf`.)
+      if (plan.rowCritOf(skillId, rank)?.skill === on) return null;
       if (what) {
         return { kind: notPlayed, why: `${what} - the fight prices ${sn(on)}'s hit on your swings, and carries no rider of this kind onto it` };
       }
@@ -1069,11 +1075,15 @@ export function buildTalentPlan(cdb, ctx, cat, combat, plan) {
       ...gain.resets.map((r) => `resets ${r.mainWeapon ? 'your main-hand weapon skills' : (skillName(cdb, r.target))} on entering ${stateName(r.on)}`),
       ...gain.statuses.filter((g) => g.via === 'step' && skills.get(g.status)?.duration > 0)
         .map((g) => `${skillName(cdb, g.status)} for ${skills.get(g.status).duration}s on entering ${stateName(g.on)}`),
+      ...gain.statuses.filter((g) => g.via === 'addStatus' && plan.swingReplaceOf(g.status))
+        .map((g) => `your next swing is your combo finisher on entering ${stateName(g.on)} (${skillName(cdb, g.status)})`),
       ...lengthens.map((x) => `+${x.amount}s to ${stateName(x.status)} per combo finisher while it stands`),
       // (A bank each released prayer adds to, and the press that spends it.)
       ...((b) => (b ? [`+${pct(b.per)} on the next ${b.spentBy === 'combo' ? 'finisher' : 'weapon skill'} per prayer released while ${stateName(b.while)} stands, `
         + `${b.cap} stacks${b.life ? `, ${b.life}s` : ''}${b.free ? `; at ${b.cap} it casts ${b.freeName} as well` : ''}`] : []))(plan.prayerBankOf(skillId, rank)),
       // (A burn a critical of another line of yours leaves on the target.)
+      ...((c) => (c ? [`+${pct(c.amount)} crit chance on ${skillName(cdb, c.skill)}'s hits`] : []))(plan.rowCritOf(skillId, rank)),
+      ...((c) => (c ? [`each ${skillName(cdb, c.press)} while ${stateName(c.while)} stands also casts ${skillName(cdb, c.skill)} at ${pct(c.share)} of its damage`] : []))(plan.pressStartOf(skillId, rank)),
       ...((b) => (b ? [`a critical ${b.onName} leaves a burn (${b.name}) of ${pct(b.share)} of it over ${b.life}s, a new one replacing what is left`] : []))(plan.critBurnOf(skillId, rank)),
     ];
     // A CHAIN A SWING'S HIT SETS OFF, which the fight plays (skills.mjs

@@ -452,6 +452,42 @@ from the game's constants:
 So the count moves on its own if a patch moves it, and a level-12 character
 correctly gets two main-hand skills and only one arsenal skill.
 
+### A status can make the next swing the finisher
+
+A status whose script answers `replaceSkillUse` for a base attack hands back
+the hero's combo finisher, and the finisher that lands ends it
+(`skills.mjs swingReplaceOf`; `sim.mjs`, `swRepl`). Three are played: Miraculous
+Surge, put up by each entry of Ascendancy; the Storm scepter's Lightning
+Speed at its five stacks, one for each mark laid where none stood and one for
+each mark another skill spends (rank 3); and Thunderlink's, below. The chain goes on from its first link
+after it, and one finisher ends every such status standing. MEASURED on the
+level-35 Priest's session of 2026-12-19 (build 27509207): the swing after one
+was the finisher 85 times of 85 and 75 of 77. NOT PLAYED: the other statuses
+of that shape in the data (Big Game's, the Swarowl infusion's), since nothing
+in the fight puts them up.
+
+**Thunderlink's link breaks as you step away from it** (`skills.mjs
+linkBreakOf`). READ: a weapon skill's hit lays the link on what it hits, and
+going 2 units further from that enemy than you were when it was laid breaks
+it: a Magic hit of 2 x WeaponPower, a shield, and from rank 3 six seconds in
+which your next swing is the finisher. One link stands at a time here.
+ASSUMED: you break every one, 0.7 s after it is laid, and the step costs no
+swing. The 0.7 s is MEASURED on the other players the probe logged with it up
+to 2026-12-19: 554 of the 707 links that ended while watched were broken, half
+of them within 0.70 s and a quarter within 0.38 s. NOT MEASURED: what the break
+deals, since a capture holds only the recording player's own numbers and that
+player has not used the passive. With several targets one link is played, where
+the game lays one on each enemy hit: a floor.
+
+**One skill between two swings keeps the chain, two do not.** The chain
+restarts when a swing starts more than `ComboWindow` (0.6 s) after the last one
+ended, whatever came between (`ent.Hero.getNextAttackSkill@13465` ops 43-54 on
+build 27509207). MEASURED on the same Priest's two sessions of 2026-12-18 and
+-19: with nothing or a skill between, 1,315 swings that started under 0.6 s
+went on to the next link and 4 restarted; of 82 that started 0.75 to 2.5 s
+after, 54 restarted, 15 were a finisher a status handed and 13 went on. Most
+Priest presses take 0.3 to 0.5 s.
+
 ### The chain is the weapon's own rows
 
 **On build 25782799 the base-attack chain is the swing rows the item lists,

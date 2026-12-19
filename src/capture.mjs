@@ -772,15 +772,25 @@ const SUMMON_EARLY_MS = 40;
 // hit rows and its numbers in orders that do not always agree, and a tick
 // named by its clock takes whichever number comes first. So two numbers of one
 // source on one target within HIT_LEAD_MS, the reach the reader pairs a number
-// and a hit row over, trade names where the log's own sizes say so on all four
-// counts: each is foreign to the line it was given - at most SWAP_FOREIGN of
-// that line's last SWAP_KEEP numbers lie within SWAP_NEAR of it - and at home
-// in the other's, SWAP_HOME of them or more.
+// and a hit row over, trade names where the log's own sizes make the trade
+// SWAP_ODDS times likelier than the names as given: of each line's last
+// SWAP_KEEP numbers, the share within SWAP_NEAR of a size is how likely that
+// line is to send it, so the odds are the two shares under the traded names
+// over the two under the given (each with half a number added, so none is
+// nothing).
+// MEASURED against names the game wrote: the probe of 2026-11-29 (build
+// 26297974, two boots) named every one of its 22,722 numbers beside the rows
+// this reader works from. With the names hidden from it and then compared, the
+// trade at 30 set 215 right and 4 wrong; at 10, 213 and 34; at 100, 185 and
+// none. The rule before it - each foreign to its own line (2% of the last
+// sixty at most) and at home in the other's (10% or more) - set 37 right and
+// none wrong: a line that already held a few strays of a size was no longer
+// foreign to it, and kept the next one.
 // Never against a size the model gives. MEASURED on the level-35 Priest's log
 // of 2026-12-18: 59 such pairs in 23,193 numbers, 1 ms apart at the median;
 // one of them, a Smite of 526 filed as a Swarm Poison tick (32 to 47) with
 // the tick filed as the Smite, put the poison's mean over a whole pull 25% up.
-const SWAP_KEEP = 60, SWAP_LEAST = 12, SWAP_NEAR = Math.log(1.2), SWAP_FOREIGN = 0.02, SWAP_HOME = 0.1;
+const SWAP_KEEP = 60, SWAP_LEAST = 12, SWAP_NEAR = Math.log(1.2), SWAP_ODDS = 30;
 // (A critical is compared as the ordinary hit it was, at about the game's own
 // critical multiplier: SWAP_NEAR is wider than any gear's difference in it.)
 const SWAP_CRIT = 1.55;
@@ -797,6 +807,7 @@ export function nameSwapper(onRow) {
     return n / list.length;
   };
   const counted = (r) => r.event === 'inflict' && r.skill && r.amount > 0 && r.source && r.target && r.ts != null;
+  const likely = (share) => share + 1 / (2 * SWAP_KEEP);
   let swaps = 0;
   const hand = (r) => {
     if (counted(r)) {
@@ -819,8 +830,8 @@ export function nameSwapper(onRow) {
           if (Math.abs(x - y) <= SWAP_NEAR) continue;
           const a = lineOf(r), b = lineOf(q);
           const xa = nearIn(x, a), yb = nearIn(y, b);
-          if (xa == null || yb == null || xa > SWAP_FOREIGN || yb > SWAP_FOREIGN) continue;
-          if (nearIn(x, b) < SWAP_HOME || nearIn(y, a) < SWAP_HOME) continue;
+          if (xa == null || yb == null) continue;
+          if (likely(nearIn(x, b)) * likely(nearIn(y, a)) < SWAP_ODDS * likely(xa) * likely(yb)) continue;
           [r.skill, q.skill] = [q.skill, r.skill];
           [r.by, q.by] = [q.by, r.by];
           swaps++;

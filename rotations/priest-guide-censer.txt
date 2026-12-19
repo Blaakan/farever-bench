@@ -1,0 +1,26 @@
+# Priest, level 35: the community guide that came with the current build (2026-12), Censer staff in the main hand.
+# "Weapon skill - arsenal skill - weapon skill - arsenal skill, an auto between each, and a 3-prayer Judgment as often
+# as you can." A main-weapon skill readies Prayer: Life, an arsenal skill Prayer: Virtue, the combo finisher Prayer: Smite.
+# `swung` is the guide's auto between two skills: the chain forgets its place 0.6 s after a swing ends, which one
+# short cast fits in and two do not.
+# A priority list, highest first: a line a press, <skill id> [if <condition> & <condition>]; a skill on no line is
+# never pressed. Two arsenal weapons are written in, Thunderlink and the Storm scepter: the lines of the one a build
+# does not hold are passed over. With a third, add its two skills where theirs stand.
+
+Staff_Censer_Ultimate                                                   # Hidden Power: charged, it takes Judgment's key until it is cast
+Priest_Sig_DivineIntervention if ready.Priest_Prayer_Life & ready.Priest_Prayer_Smite & ready.Priest_Prayer_Shield   # Judgment, on three prayers only
+Priest_Crusader                                                         # class buffs
+Priest_FaithfulWinds
+Staff_Censer_Skill2 if swung & holding.Priest_Prayer_Life               # Blinding Light, where Life is the prayer missing
+Staff_Censer_Skill1 if swung & holding.Priest_Prayer_Life               # Luon Shackles
+Thrown_Thunderlink_Skill2 if swung & holding.Priest_Prayer_Shield       # Blades Maelstrom, where Virtue is
+Thrown_Thunderlink_Skill1 if swung & holding.Priest_Prayer_Shield       # Storm Flip
+Scepter_Storm_Skill2 if swung & holding.Priest_Prayer_Shield             # Dazzling Storm
+Scepter_Storm_Skill1 if swung & holding.Priest_Prayer_Shield             # Lightning Strike
+Staff_Censer_Skill2 if swung                                            # ...and otherwise on cooldown, an auto between each
+Thrown_Thunderlink_Skill2 if swung
+Staff_Censer_Skill1 if swung
+Thrown_Thunderlink_Skill1 if swung
+Scepter_Storm_Skill2 if swung
+Scepter_Storm_Skill1 if swung
+Priest_RadiantVerdict if swung

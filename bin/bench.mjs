@@ -1717,6 +1717,13 @@ function commonSetup(args) {
       const named = new Set(apl.entries.flatMap((e) => (e.cond.kind === 'and' ? e.cond.all : [e.cond]))
         .filter((c) => ['buff', 'debuff', 'remains', 'stacks'].includes(c.kind)).map((c) => c.id));
       const notStatus = [...named].filter((id) => !engine.cdb?.byId?.('skill')?.get(id)?.props?.status);
+      // ...and a cooldown or a prayer asked of by an id that is no skill, the same.
+      const asked = new Set(apl.entries.flatMap((e) => (e.cond.kind === 'and' ? e.cond.all : [e.cond]))
+        .filter((c) => ['ready', 'holding', 'cd'].includes(c.kind)).map((c) => c.id));
+      const notSkill = [...asked].filter((id) => !engine.cdb?.byId?.('skill')?.get(id));
+      if (notSkill.length && engine.cdb?.byId) {
+        die(`${file}: not played - ${notSkill.join(', ')} ${notSkill.length === 1 ? 'is' : 'are'} not a skill in the data, so a condition on ${notSkill.length === 1 ? 'it' : 'them'} could never hold`);
+      }
       if (notStatus.length && engine.cdb?.byId) {
         die(`${file}: not played - ${notStatus.join(', ')} ${notStatus.length === 1 ? 'is' : 'are'} not a status in the data, so a condition on ${notStatus.length === 1 ? 'it' : 'them'} could never hold`);
       }
@@ -10263,8 +10270,10 @@ Common flags
                           # starting a comment, the conditions buff.<status>
                           .up|down, debuff.<status>.up|down, buff|debuff
                           .<status>.remains>=<s>, .stacks>=<n> or <=<n>,
-                          cd.<skill><=<s>, ready.<skill>, holding.<skill>,
-                          charges>=<n>, spark|rage|combopoint>=<n> or <=<n>
+                          cd.<skill><=<s>, ready.<skill>, holding.<skill>
+                          (a prayer's id too: ready to be released, or not),
+                          charges>=<n>, spark|rage|combopoint>=<n> or <=<n>,
+                          swung (you have swung since your last press)
                           (the driver's priority op plays the same file in
                           game). --write-rotation <file> writes the order the
                           fight derived, to start one from. Skills not listed

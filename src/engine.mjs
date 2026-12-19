@@ -1203,7 +1203,7 @@ export function createEngine({ game, assume = {}, fight = {}, quiet = false, cla
     // whatever route puts it up, so two routes renew one life.
     const pressedIds = new Set((rot.active ?? []).map((a) => a.prof.id));
     const stateHeld = new Map();
-    const stateBuffs = { routes: [], gains: [], resets: [], extends: [], auras: [] };
+    const stateBuffs = { routes: [], gains: [], resets: [], extends: [], auras: [], swings: [] };
     const stateGaps = [];
     // Whether a reset that lands between a press and its charge spend keeps
     // the charge, as this install's Skill.doConsumeCharge decides
@@ -1328,6 +1328,16 @@ export function createEngine({ game, assume = {}, fight = {}, quiet = false, cla
       for (const [id] of held) {
         for (const g of plan.gainRidersOf(id).statuses) {
           const row = cdb.byId('skill').get(g.status);
+          // A status its entry puts on you that turns your next swing into
+          // your combo finisher (Miraculous Surge; skills.mjs
+          // `swingReplaceOf`): the fight keeps it and swings it (sim.mjs
+          // `swArm`).
+          const swing = g.via === 'addStatus' ? plan.swingReplaceOf(g.status) : null;
+          if (swing) {
+            if (stateHeld.has(g.on)) stateBuffs.swings.push({ of: g.on, ...swing, from: id });
+            else stateGaps.push({ id, kind: 'off in this build', why: `${rowName(id)} turns your next swing into your combo finisher on entering ${stName(g.on)}, and nothing in this build puts that up` });
+            continue;
+          }
           // (An area with a hitFilter of its own, laying a Buff - which never
           // goes on an enemy, the rule Path 1 of statusesOf holds a Status
           // step to: so it lands on you, in the area at its centre.)
@@ -1457,6 +1467,11 @@ export function createEngine({ game, assume = {}, fight = {}, quiet = false, cla
       const slot = (bag[ai.root] ??= { add: 0, set: 0 });
       if (ai.set) slot.set = Math.max(slot.set, ai.amount);
       else slot.add += ai.amount;
+    }
+    // ...and crit chance a talent gives one named row's hits (Oppressive Rays).
+    for (const rc of rot.rowCrits ?? []) {
+      const bag = (mods.critChanceBySkill ??= {});
+      bag[rc.skill] = (bag[rc.skill] ?? 0) + rc.amount;
     }
     // Modifiers whose scope this fight does not separate. Named, not dropped.
     const unreadMods = [];
@@ -2717,6 +2732,15 @@ export function createEngine({ game, assume = {}, fight = {}, quiet = false, cla
         why: `${name} is scored, and one clause of its script is READ and worth zero here: ${mu.why}. `
           + `You stated ${want} target${want === 1 ? '' : 's'}, so it never fires - --targets `
           + `${nt.op === '>' ? nt.n + 1 : nt.n} prices it`,
+      });
+    }
+    // ...and a finisher's share for the enemies around the one it hits.
+    for (const cs of rot.castShares ?? []) {
+      if (!cs.effect.area.ignoreMainTarget || (evalOpts.targets ?? 1) > 1) continue;
+      extraGaps.push({
+        id: `${cs.id}#${cs.step}`, name: cs.name, source: 'script', kind: 'off at this target count',
+        why: `${cs.name}'s ${cs.step} is READ and worth zero here: ${+(cs.share * 100).toFixed(2)}% of what the cast's bolts dealt, on the enemies `
+          + `within ${cs.effect.area.range} of the one they hit and not on that one. You stated 1 target - --targets 2 prices it`,
       });
     }
     // The finisher's mark carries one clause the fight does not price: crit

@@ -2339,30 +2339,16 @@ export function buildCombat(cdb, ctx, assume = {}) {
   // slot "Slot_Weapon1"). Absent, the hero is read as holding nothing ranged -
   // which is what the game reads with an empty main hand (a null moveSet
   // casts to false at op 86). `wieldOf(loadout)` builds it.
-  // WHAT A CAPTURE SHOWS A SCRIPT-PLAYED STEP PAYS, where its scaling's rank
-  // test reads a rank the data does not give. $HSkill.matchesEffectConds@3844
-  // tests each scaling entry's minRank/maxRank against the rank of the skill
-  // whose context plays the step (getStepEffectVal@3827 op 112,
-  // getSkillInfo(ctx.skill).rank, BaseSkill.get_rank@12011: internalRank),
-  // and a step a script plays from a hook gets its context on the server
-  // (BaseSkill.playStep@12147 is stripped from the client), so which skill
-  // that is cannot be read. The rows show it:
-  //   Power-driven Current's Blast (Scepter_Storm_Passive, 1 x WeaponPower
-  //   to rank 1, 1.25 from rank 2), from its onInflictHitNewTarget.
-  //   MEASURED 2026-12-06 (Emsay, six boss fights on build 27147161, Eye of
-  //   the Storm at rank 3 - the passive's `rank >= 3` Counter laid 342 times
-  //   and refreshed 4 114): of 1 131 Blasts a Lightning Strike played, with
-  //   the strike's number and then the Blast's at the step's instant, the
-  //   Blast's non-critical one sat at 227-246 (p10-p90, mean 237.8) where
-  //   the strike's own 1.5 x put the weapon-power unit at 225 - the rank-1
-  //   entry; the 1.25 prices 296. Blasts a Snow Dance or Spinning Crescent
-  //   played (the arsenal's skills, rank 1) land 20-40 ms after their step at
-  //   the same 200-249.
-  // A row here is read at its rank, never above (`rank`); a step not here
-  // is read at its skill's rank, as the data says.
-  const STEP_SCALING_RANK = {
-    'Scepter_Storm_Passive\tBlast': { rank: 1, date: '2026-12-06', who: "Emsay's rows", build: '27147161', heldRank: 3, n: 1131, paid: '227-246', ranked: 296 },
-  };
+  // A SCRIPT-PLAYED STEP'S SCALING is read at its skill's rank, like any
+  // other's. Power-driven Current's Blast (Scepter_Storm_Passive, 1 x
+  // WeaponPower to rank 1, 1.25 from rank 2) was held to its rank-1 entry from
+  // 2026-12-06: on build 27147161, with the passive at rank 3, 1,131 Blasts
+  // sat at 227-246 where 1.25 prices 296. Builds 27478629 and 27509207 pay
+  // the held rank's: MEASURED on the level-35 Priest's three Heroic Nepsilon
+  // pulls of 2026-12-19 (27509207), 282 Blasts read -31.6%, -25.6% and -23.1%
+  // at the rank-1 entry and +1.1%, +2.0% and -2.9% at rank 3's. Which skill's
+  // rank a step played from a hook is tested against is the server's
+  // (BaseSkill.playStep@12147 is stripped from the client).
   function profile(skillId, rank, runes = null, wield = null) {
     rank = rankOf(skillId, rank);
     const ranged = wield?.ranged === true;
@@ -2659,15 +2645,11 @@ export function buildCombat(cdb, ctx, assume = {}) {
         // A status carried by an EFFECT rides the hit: it lands on what was hit.
         if (e.status) statusRefs.push({ ref: e.status, on: stepOnNames[st.on ?? -1] ?? null, target: 'Target' });
         const scaling = [];
-        // (A step a capture shows paying a lower rank's entry is read at that
-        // rank: `STEP_SCALING_RANK`.)
-        const paid = st.id ? STEP_SCALING_RANK[`${skillId}\t${st.id}`] : null;
-        const scaleRank = paid && rank > paid.rank ? paid.rank : rank;
         for (const sc of e.scaling ?? []) {
           const cc = sc.conds ?? {};
-          if (cc.minRank != null && scaleRank < cc.minRank) continue;
-          if (cc.maxRank != null && scaleRank > cc.maxRank) continue;
-          if (cc.equalRank != null && scaleRank !== cc.equalRank) continue;
+          if (cc.minRank != null && rank < cc.minRank) continue;
+          if (cc.maxRank != null && rank > cc.maxRank) continue;
+          if (cc.equalRank != null && rank !== cc.equalRank) continue;
           if (sc.atb) scaling.push({ atb: sc.atb, ratio: num(sc.ratio) });
         }
         // A script may have filled this effect's `dynVal` with a number the
@@ -4804,7 +4786,9 @@ export function buildCombat(cdb, ctx, assume = {}) {
           ? 'Attack'
           : cat;
         const critBonus = (mods.critDamageByType?.[tickCat] ?? 0) + scriptCritDmg;
-        const chanceBonus = mods.critChanceByType?.[tickCat] ?? 0;
+        // (...and what a talent gives this one row's hits: skills.mjs `rowCritOf`.)
+        const chanceBonus = (mods.critChanceByType?.[tickCat] ?? 0)
+          + (mods.critChanceBySkill?.[String(prof.id).split('#')[0]] ?? 0);
         // WHICH status ticks crit is the statusType's DoT/HoT flag, not the
         // fact of being a status: SkillContext.initVars@5241 zeroes ctx.critChance only for
         // flagged types, and everything else rolls the chance of the
@@ -7544,6 +7528,19 @@ export function buildCombat(cdb, ctx, assume = {}) {
            'Shadowstep then three swing chains, five times - one ShootBlade row per blade laid since the last finisher (one ' +
            'per Shadowstep and Finisher), on the finisher\'s own millisecond, each the same amount; and with Spiritual Blade ' +
            'and Kinetic Energy, standing in melee, the Spiritual Blades shields counted against the throws.' },
+    { severity: 'assumption', what: 'Thunderlink\'s link is broken every time, 0.7 s after the weapon skill that laid it, at no cost in swings - how soon is measured on other players, what the break deals is not',
+      why: 'It was filed "everything it does lives in its hscript body" and priced at nothing. READ: the passive\'s ' +
+           'onInflictHit lays Thrown_Thunderlink_Passive_Link on whatever a weapon skill hits; the link\'s onUpdate plays its ' +
+           'Break step (2 x WeaponPower, Magic) once you are vars.range (2) further from it than when it was laid, and from ' +
+           'rank 3 puts up Thrown_Thunderlink_Passive_Free_FCA, which makes the next swing the combo finisher. When you step ' +
+           'away is yours to choose, so the script states no rate. MEASURED on the other players the probe logged with it up ' +
+           'to 2026-12-19: 554 of the 707 links that ended while watched were broken (78%), a quarter of those within 0.38 s, ' +
+           'half within 0.70 s, three quarters within 1.59 s. The fight breaks every one at the median, as it takes every ' +
+           'choice that is the player\'s at its best, so a player who breaks fewer deals less. NOT MEASURED: the break\'s ' +
+           'damage (a capture holds the recording player\'s numbers alone, and that player has not used the passive), and ' +
+           'whether the step away costs a melee weapon a swing. With several targets one link is played, where the game lays ' +
+           'one on each enemy hit: a floor. WHAT SETTLES IT: the passive picked at rank 3 on the dummy, one weapon skill and ' +
+           'two steps back, ten times - ten Break rows, and a finisher after each.' },
     { severity: 'assumption', what: 'Flame Bomb (Radiance) is a counter every non-periodic Magic hit of yours climbs on the target, popping at its cap - measured on other players',
       why: 'It was filed "everything it does lives in its hscript body" and priced at nothing. READ: the passive\'s ' +
            'onInflictDamage puts a stack of Staff_Craft_Passive_Status on the target for each damage instance with ' +
@@ -9399,9 +9396,6 @@ export function buildCombat(cdb, ctx, assume = {}) {
 
   return {
     profile, foe, foes: Object.keys(NAMED), namedTargets: NAMED, targetsByUnit, armourIntent, armourSplits,
-    // The rank a capture shows a script-played step's scaling paid at, or null
-    // (`STEP_SCALING_RANK`).
-    stepScalingRank: (skillId, stepId) => STEP_SCALING_RANK[`${skillId}\t${stepId}`] ?? null,
     // The character's own weapon-skill ranks, per skill (see `rankOf`).
     setRankPins, rankOf, rankPinKey: () => pinKey,
     rankPinned: () => (pinOf ? new Map(pinOf) : new Map()),

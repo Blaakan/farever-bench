@@ -632,7 +632,18 @@ const RANK_CMP = /\brank\s*(>=|<=|==|!=|>|<)\s*(\d+)/g;
 // and `hasTalent(Skill.X)`, so a pattern that only allows `Skill.` captures the
 // literal word "Mastery" as the id, finds no such rune, and silently deletes the
 // branch - which is worse than not reading the guard at all.
-const HAS_BUILD = /\b(?:hasTalent|hasMastery|hasGlobalMastery)\s*\(\s*(?:[A-Za-z_$][A-Za-z0-9_$]*\s*,\s*)?(?:(?:Mastery|Skill|Talent|Attribute)\.)?([A-Za-z0-9_]+)/g;
+// HOW SOON A LINK THAT BREAKS AS YOU STEP AWAY IS BROKEN (`linkBreakOf`), in
+// seconds: the player's own doing, so the script cannot say. MEASURED on the
+// other players the probe logged with Thunderlink up to 2026-12-19: 554 of 707
+// links that ended while watched were broken, half of them within 0.70 s of
+// being laid (a quarter within 0.38 s); the one who used it most broke 235 of
+// 278. The fight breaks every one, at that median, and takes the step to cost
+// no swing: how the bench takes every choice that is the player's.
+const LINK_BREAK = { after: 0.7, why: 'other players broke 554 of 707 in the log, half of them within 0.7s' };
+// (`hasSkill(Skill.<talent>)` asks the same of a talent: Sunlight's AreaDamage
+// behind Sun Halo. Not listed, the step played at two targets and more in a
+// build without the talent, 41 k of 726 k at two on the Censer Priest of 2026-12-19.)
+const HAS_BUILD = /\b(?:hasTalent|hasSkill|hasMastery|hasGlobalMastery)\s*\(\s*(?:[A-Za-z_$][A-Za-z0-9_$]*\s*,\s*)?(?:(?:Mastery|Skill|Talent|Attribute)\.)?([A-Za-z0-9_]+)/g;
 // A damage multiplier scaled by the COUNT of a status the owner carries -
 // `hit.dmgMult += getStatusCount(owner, Skill.S) * vars.X`. `DMG_FIELD` cannot
 // see it, because it demands a bare `vars.X` on the right of the `+=`, and
@@ -5145,6 +5156,8 @@ export function buildSkillPlan(cdb, ctx, cat, combat, { classSkillSlots = CLASS_
     // on a row nobody casts and has to be carried to the skill it names.
     // Under the same two exclusions, for the same reasons.
     const armorIgnores = [];
+    // ...and the crit chance a talent gives one named row's hits (`rowCritOf`).
+    const rowCrits = [];
     // A RIDER THE NEXT SKILL OF A KIND TAKES, ON THE ROW'S OWN COOLDOWN.
     // Queen's Decree (the Wingsabers' passive), to the letter of its script:
     //
@@ -6183,6 +6196,28 @@ export function buildSkillPlan(cdb, ctx, cat, combat, { classSkillSlots = CLASS_
           : '';
       };
 
+      // A LINK A WEAPON SKILL'S HIT LAYS, that deals as you step away
+      // (`linkBreakOf`: Thunderlink): a rider on weapon skills, one a link,
+      // and the finisher each break hands you.
+      const lb = linkBreakOf(id, rank);
+      const lbProf = lb ? combat.profile(lb.link, rk(lb.link, rank), runes) : null;
+      const lbStep = (lbProf?.scripted ?? []).find((x) => x.stepId === lb?.step);
+      if (lbStep) {
+        triggered.push({
+          prof: riderProf(lbProf, lbStep), source,
+          rule: {
+            kind: 'per-weapon-skill-or-combo', chance: 1, weaponSkill: true, combo: false,
+            link: { status: lb.link, after: LINK_BREAK.after, ...(lb.free ? { free: lb.free } : {}) },
+            why: `${prof.name}'s link is laid by a weapon skill's hit where none stands, and its ${lb.step} step is played when you are ${lb.range} units further from the enemy `
+              + `than where it was laid - taken as ${LINK_BREAK.after}s after, every time (${LINK_BREAK.why})`
+              + (lb.free ? `; each break makes your next swing your combo finisher (${skillName(cdb, lb.free.status)})` : ''),
+          },
+        });
+        accountedLate.add(id);
+        accountedLate.add(lb.link);
+        if (ownAffixes.length || alwaysOn.length) keepAlwaysOn();
+        return;
+      }
       if (carries) {
         const rule = triggerRule(id, prof, extra, guardOpts);
         if (usableRule(rule)) {
@@ -6363,10 +6398,7 @@ export function buildSkillPlan(cdb, ctx, cat, combat, { classSkillSlots = CLASS_
               why: `${prof.name}'s ${memo.step} step is played on the first hit of ${memo.events.join(' or ')} whose row is not the `
                 + 'one that played it last (the first one always does), and the fight remembers that row'
                 + (memo.ranks ? ` (its script asks ${memo.ranks.map((r) => `\`${r}\``).join(' and ')}, which rank ${rank} meets)` : '')
-                + ((memoStep.effects ?? []).some((e) => e.area) ? ` - an area around you, taken to reach the target` : '')
-                + ((m) => (m && rk(id, rank) > m.rank
-                  ? ` - its scaling paid at its rank-${m.rank} entry, as ${m.who} show it (build ${m.build}, ${m.n} at ${m.paid} where rank ${m.heldRank}'s prices ${m.ranked})`
-                  : ''))(combat.stepScalingRank?.(id, memo.step)),
+                + ((memoStep.effects ?? []).some((e) => e.area) ? ` - an area around you, taken to reach the target` : ''),
             },
           });
           if (ownAffixes.length || alwaysOn.length) keepAlwaysOn();
@@ -7008,6 +7040,12 @@ export function buildSkillPlan(cdb, ctx, cat, combat, { classSkillSlots = CLASS_
           if (ai.wield && (ai.wield === 'ranged') !== wield.ranged) continue;
           if (ai.skill && ai.skill !== id) armorIgnores.push({ ...ai, from: id, name: nodeName });
         }
+      }
+      // ...and crit chance on one named row's hits (`rowCritOf`: Oppressive
+      // Rays on Sunlight's), carried to that row the same way.
+      {
+        const rc = rowCritOf(id, nodeRank);
+        if (rc) { rowCrits.push(rc); accountedLate.add(id); }
       }
       // A CHAIN A SWING'S HIT SETS OFF while a state stands (`swingChainOf`:
       // Luminescent Cleave, under Ascendancy). Its one step's amount is a
@@ -10773,6 +10811,35 @@ export function buildSkillPlan(cdb, ctx, cat, combat, { classSkillSlots = CLASS_
     const prayerBanks = prayerBanksOf(loadout).filter((b) => (b.spentBy === 'combo'
       ? filler.some((x) => x.prof.isCombo) : active.some((a) => a.prof.type === 'WeaponSkill')));
     for (const b of prayerBanks) accountedLate.add(b.from);
+    // ...and the share of its bolts' damage a finisher's cast deals the enemies
+    // around (`castShareOf`: Castigate's Splash), which the fight pays at the
+    // swing (sim.mjs `castShares`), where the enemies stated are more than
+    // the one it is played on.
+    const castShares = [];
+    for (const f of filler) {
+      const cs = f.prof.isCombo === true ? castShareOf(f.prof.id, f.prof.rank ?? rank) : null;
+      if (!cs) continue;
+      castShares.push({ ...cs, id: f.prof.id, name: f.prof.name, prof: { ...f.prof, effects: [cs.effect], scripted: [], hitTimes: undefined } });
+      accountedLate.add(`${f.prof.id}#${cs.step}`);
+    }
+    // ...and the cast a press starts besides its own (`pressStartOf`:
+    // Ascendant Verdict), where the build makes that press: a rider on it,
+    // priced as the started row at its share, played where the state stood
+    // when the press was made (sim.mjs `whileUp`).
+    for (const [tid, pts] of Object.entries(loadout?.talents ?? {})) {
+      const ps = pts > 0 ? pressStartOf(tid, pts) : null;
+      const sp = ps && active.some((a) => a.prof.id === ps.press) ? combat.profile(ps.skill, 1, runes) : null;
+      if (!sp) continue;
+      accountedLate.add(tid);
+      triggered.push({
+        prof: { ...sp, id: `${ps.skill}#${tid}`, name: `${skillName(cdb, ps.skill)} (${skillName(cdb, tid)})`, scripted: [], occupancy: 0, cooldown: 0, charges: 1, costs: [] },
+        source: 'talent',
+        rule: {
+          kind: 'per-parent-cast', parent: ps.press, chance: 1, divisor: 1, whileUp: ps.while, ctxAdd: ps.share - 1,
+          why: `${nameOfRow(tid)}: each ${nameOfRow(ps.press)} pressed while ${nameOfRow(ps.while)} stands also casts ${nameOfRow(ps.skill)} at ${Math.round(ps.share * 100)}% of its damage`,
+        },
+      });
+    }
     // ...and the burns a line's critical hits leave (`critBurnOf`), each where
     // the build plays the line.
     const critBurns = Object.entries(loadout?.talents ?? {}).map(([tid, pts]) => (pts > 0 ? critBurnOf(tid, pts) : null))
@@ -10833,7 +10900,7 @@ export function buildSkillPlan(cdb, ctx, cat, combat, { classSkillSlots = CLASS_
       // A status on you its talents put up and stretch, which the fight holds
       // as a window (sim.mjs `selfWin`); the finisher's banks armed off a
       // named cast; cooldown handed back every so many points spent.
-      selfWindow, finisherBanks, spendBanks, prayerBanks, critBurns, blockStrikes,
+      selfWindow, finisherBanks, spendBanks, prayerBanks, critBurns, castShares, blockStrikes,
       golem,
       stackBolts,
       // `accountedLate` is filled by passes that run after `accounted` is
@@ -10864,7 +10931,7 @@ export function buildSkillPlan(cdb, ctx, cat, combat, { classSkillSlots = CLASS_
       wsRiders,
       comboRider,
       ownerRiders,
-      armorIgnores,
+      armorIgnores, rowCrits,
       wsReset,
       // Chainstrike (Mage_Talent_ChainStrike), read by its shape:
       // `onInflictDamageEval(hit) { if (hit.skill.isBaseAttack() &&
@@ -11801,9 +11868,18 @@ export function buildSkillPlan(cdb, ctx, cat, combat, { classSkillSlots = CLASS_
             if (row) {
               // (...and whether a hit of a status a weapon skill laid lays and
               // spends the mark as the skill's own does: build 27478629.)
+              // ...and the stack it banks on YOU for each mark laid where none
+              // stood and each it spends (`if (rank >= 3) addStatus(owner,
+              // X)` in the one branch, `else if (mark == null && rank >= 3)`
+              // in the other), where X turns the next swing into the
+              // finisher (`swingReplaceOf`: Lightning Speed).
+              const flat = hb.replace(/\s+/g, '');
+              const bank = new RegExp(`if\\(rank>=(\\d+)\\)\\{?addStatus\\(owner,(?:Skill\\.)?(\\w+)\\);\\}?\\}elseif\\(${gm[1]}==null&&rank>=\\1\\)\\{?addStatus\\(owner,(?:Skill\\.)?\\2\\);`).exec(flat);
+              const swing = bank && (opts.rank ?? prof.rank ?? 1) >= Number(bank[1]) ? swingReplaceOf(al.get(bank[2]) ?? bank[2], opts.rank ?? 1) : null;
               markOther = {
                 status, life: typeof row.duration === 'number' && row.duration > 0 ? row.duration : null,
                 statuses: weaponSkillStatusHits(skills.get(skillId)?.script),
+                ...(swing ? { swing } : {}),
               };
               cleaned = cleaned.replace(test[0], ' ');
             }
@@ -11972,9 +12048,6 @@ export function buildSkillPlan(cdb, ctx, cat, combat, { classSkillSlots = CLASS_
           // fight keeps it per foe - `mark` - and plays the step where the
           // mark stands in another skill's name.)
           const mName = skillName(cdb, markOther.status);
-          const paidAt = ((m) => (m && (opts.rank ?? 1) > m.rank
-            ? ` - its scaling paid at its rank-${m.rank} entry, as ${m.who} show it (build ${m.build}, ${m.n} at ${m.paid} where rank ${m.heldRank}'s prices ${m.ranked})`
-            : ''))(combat.stepScalingRank?.(skillId, step.stepId));
           rule = {
             kind: 'per-weapon-skill-or-combo', chance, critGated, weaponSkill: true, combo: false, distinct: true,
             mark: markOther,
@@ -11982,7 +12055,7 @@ export function buildSkillPlan(cdb, ctx, cat, combat, { classSkillSlots = CLASS_
               + `weapon skill${markOther.life ? ` in the last ${markOther.life}s` : ''}, and every such hit lays it again in its own name`
               + (markOther.statuses ? ', a hit of a status a weapon skill laid among them - which finds any mark standing another\'s (counted for the volleys of a status caught off a throw; '
                 + 'the first tick of a burn a weapon skill lays is one too, and is not counted: a floor)' : '')
-              + `${crit}${roll}${paidAt}`,
+              + `${crit}${roll}`,
           };
         } else if (ev.has('weapon-skill')) {
           // (A hit of a status a weapon skill laid is counted for a mark alone.)
@@ -19379,6 +19452,74 @@ export function buildSkillPlan(cdb, ctx, cat, combat, { classSkillSlots = CLASS_
   }
 
   /**
+   * A STATUS THAT TURNS YOUR NEXT BASE ATTACK INTO YOUR COMBO FINISHER:
+   *
+   *   function replaceSkillUse(s) {
+   *     if (s.isBasicAttack() [&& hasStatusMaxStacked(owner, skill.kind)]) { ...
+   *       return owner.getSkillByType(AttackCombo); }
+   *     return null; }
+   *   function onSkillProc(ctx) { if (ctx.isFinalCombo ...) { ... } }
+   *
+   * the finisher that starts ending it (consumeStatus or stop). Miraculous
+   * Surge's, on each entry of Ascendancy, and the Storm scepter's Lightning
+   * Speed, at five stacks. MEASURED on the level-35 Priest's session of
+   * 2026-12-19 (build 27509207): Miraculous Surge went up 85 times with a
+   * finisher after it and no other swing came between, and Lightning Speed
+   * at five stacks was ended by the next swing, a finisher, 75 times of 77;
+   * with both up, one finisher ended both (30 times). Read whole or not at
+   * all: another test on the swing, or a status no finisher ends, is null.
+   * Returns { status, cap, life } - the stacks it takes, and its row's life in
+   * seconds (null: until spent).
+   */
+  function swingReplaceOf(statusId, rank = 1) {
+    const row = skills.get(statusId);
+    const body = liveScript(row?.script ?? '');
+    const rep = body ? stateHook(body, 'replaceSkillUse') : null;
+    const end = body ? stateHook(body, 'onSkillProc') : null;
+    const s = rep?.params[0], c = end?.params[0];
+    if (!s || !c) return null;
+    const m = new RegExp(`^if\\(${s}\\.isBasicAttack\\(\\)(&&hasStatusMaxStacked\\(owner,skill\\.kind\\))?\\)\\{(?:\\w+=true;)?returnowner\\.getSkillByType\\(AttackCombo\\);\\}returnnull;$`)
+      .exec(rep.text.replace(/\s+/g, ''));
+    const spent = new RegExp(`^if\\(${c}\\.isFinalCombo(?:&&[^{}]*)?\\)\\{[\\s\\S]*(?:consumeStatus\\(owner,skill\\.kind\\)|(?<![\\w.])stop\\(\\));`)
+      .test(end.text.replace(/\s+/g, ''));
+    if (!m || !spent) return null;
+    return { status: statusId, cap: m[1] ? Math.max(1, maxStacksOf(statusId, rank) ?? 1) : 1, life: row.duration > 0 ? row.duration : null };
+  }
+
+  /**
+   * A LINK A WEAPON SKILL'S HIT LAYS ON WHAT IT HITS, that deals once you are
+   * further from it than where it was laid (Thunderlink):
+   *
+   *   passive: onInflictHit(h) { if (h.isWeaponSkill && h.target.isEnemy(owner))
+   *              addStatus(h.target, Skill.<Link>); }
+   *   link:    onStart()  { start = sourceObject.position.distance(owner.position); }
+   *            onUpdate() { var range = start + vars.range;
+   *              if (sourceObject.position.distanceSq(owner.position) > range * range) {
+   *                playStep(Steps.<S>, owner); ...
+   *                if (rank >= n) { addStatus(sourceObject, Skill.<Free>); } stop(); } }
+   *
+   * <Free> a status that turns the next swing into the finisher
+   * (`swingReplaceOf`). Returns { link, step, range, free } or null for any
+   * other spelling.
+   */
+  function linkBreakOf(skillId, rank = 1) {
+    const r = rk(skillId, rank);
+    const flat = (id, hook) => { const f = stateHook(liveScript(skills.get(id)?.script ?? ''), hook); return f ? { p: f.params?.[0], text: f.text.replace(/\s+/g, '') } : null; };
+    const hit = flat(skillId, 'onInflictHit');
+    const lay = hit?.p ? new RegExp(`^if\\(${hit.p}\\.isWeaponSkill&&${hit.p}\\.target\\.isEnemy\\(owner\\)\\)\\{?addStatus\\(${hit.p}\\.target,Skill\\.(\\w+)\\);\\}?$`).exec(hit.text) : null;
+    if (!lay) return null;
+    const link = lay[1];
+    const at = /^(\w+)=sourceObject\.position\.distance\(owner\.position\);$/.exec(flat(link, 'onStart')?.text ?? '');
+    const up = at ? new RegExp(`^var(\\w+)=${at[1]}\\+vars\\.(\\w+);if\\(sourceObject\\.position\\.distanceSq\\(owner\\.position\\)>\\(?\\1\\*\\1\\)?\\)\\{playStep\\(Steps\\.(\\w+),owner\\);(.*)stop\\(\\);\\}$`)
+      .exec(flat(link, 'onUpdate')?.text ?? '') : null;
+    const range = up ? varsOf(link, r)?.[up[2]] : null;
+    if (!(range > 0)) return null;
+    const free = [...up[4].matchAll(/(?:if\(rank>=(\d+)\)\{?)?addStatus\(sourceObject,Skill\.(\w+)\);/g)]
+      .filter((m) => !m[1] || r >= Number(m[1])).map((m) => swingReplaceOf(m[2], r)).find(Boolean) ?? null;
+    return { link, step: up[3], range, free };
+  }
+
+  /**
    * TIME ADDED TO A STATUS SOMETHING ELSE PUTS UP, on an event the fight
    * raises: `onInflictDamage(dmg) { if (dmg.isFirstHit && dmg.isFinalCombo)
    * extendStatusDuration(owner, Skill.X, vars.t); }` - once a combo finisher
@@ -19672,6 +19813,91 @@ export function buildSkillPlan(cdb, ctx, cat, combat, { classSkillSlots = CLASS_
       // One tick at a value of 1: the fight pays it the tick's share.
       prof: { ...sp, effects: [{ ...e, baseVal: 1, hasDynVal: false, dynVal: undefined, spread: false, ticks: 1, hits: 1 }] },
     };
+  }
+  /**
+   * A SHARE OF WHAT A CAST'S BOLTS DEALT, on the enemies around the one they
+   * hit (Castigate's Splash):
+   *
+   *   onDamage(dmg):          if (dmg.stepId == Steps.<A>) total += dmg.amount;
+   *   onProjectileEnd(proj):  if (proj.skillContext.projectiles.length <= 1) {
+   *                             setDynVal(n, total * vars.x);
+   *                             ... playStep(Steps.<B>, ...); ... total = 0; }
+   *
+   * once a cast, when its last bolt ends, <B> an area of that one script-set
+   * amount. MEASURED on the level-35 Priest's session of 2026-12-19 (build
+   * 27509207), 41 casts whose four bolts hit one enemy and whose Splash hit
+   * one other: 0.35 of the four bolts' sum as dealt (criticals in) at rank 2
+   * and up, the enemy the bolts hit left out. It is a hit of the same cast:
+   * what the press wrote in the cast's context rides it again (three stacks
+   * of Hysterical Prayer, x1.9, read 0.67), it rolls its own critical, and it
+   * sets off what a finisher's hit does - Cleave, Sunlight and Purging
+   * Strikes were logged on the splashed enemy beside it.
+   * Returns { of, step, share, effect } - the effect at a value of 1 - or
+   * null for any other spelling.
+   */
+  function castShareOf(skillId, rank = 1) {
+    const r = rk(skillId, rank);
+    const row = skills.get(skillId);
+    const body = liveScript(row?.script ?? '');
+    const dmg = stateHook(body, 'onDamage'), end = stateHook(body, 'onProjectileEnd');
+    const p = dmg?.params[0], q = end?.params[0];
+    if (!p || !q) return null;
+    const sum = new RegExp(`if\\(${p}\\.stepId==Steps\\.(\\w+)\\)\\{?(\\w+)\\+=${p}\\.amount;`).exec(dmg.text.replace(/\s+/g, ''));
+    const play = sum ? new RegExp(`^if\\(${q}\\.skillContext\\.projectiles\\.length<=1\\)\\{setDynVal\\((\\d+),${sum[2]}\\*vars\\.(\\w+)\\);(?:if\\(\\w+!=null\\)\\{)?playStep\\(Steps\\.(\\w+),[\\s\\S]*${sum[2]}=0;\\}$`)
+      .exec(end.text.replace(/\s+/g, '')) : null;
+    const share = play ? varsOf(skillId, r)?.[play[2]] : null;
+    const eff = play ? (combat.profile(skillId, r)?.scripted?.find((x) => x.stepId === play[3])?.effects ?? []) : [];
+    const [e] = eff;
+    if (!(share > 0) || eff.length !== 1 || e.kind !== 'Damage' || !e.area || e.dynVal !== Number(play[1]) || e.baseVal || e.scaling.length) return null;
+    return { of: sum[1], step: play[3], share, effect: { ...e, baseVal: 1, hasDynVal: false, dynVal: undefined } };
+  }
+  /**
+   * CRIT CHANCE A TALENT GIVES ONE NAMED ROW'S HITS, the whole hook:
+   *
+   *   function onInflictDamageEval(dmg) {
+   *     if (dmg.skillId == Skill.X) { dmg.critChance += vars.y; } }
+   *
+   * Oppressive Rays, on Sunlight's hit (build 27509207). The write lands on
+   * the hit before its roll (criticalRoll@6320: critChance >= random), so it
+   * adds to the chance that row's hits carry and to no other hit's. Returns
+   * { skill, amount, from } or null for any other spelling.
+   */
+  function rowCritOf(skillId, rank = 1) {
+    const r = rk(skillId, rank);
+    const fn = stateHook(liveScript(skills.get(skillId)?.script ?? ''), 'onInflictDamageEval');
+    const p = fn?.params[0];
+    const m = p ? new RegExp(`^if\\(${p}\\.skillId==Skill\\.(\\w+)\\)\\{?${p}\\.critChance\\+=vars\\.(\\w+);\\}?$`).exec(fn.text.replace(/\s+/g, '')) : null;
+    const amount = m ? varsOf(skillId, r)?.[m[2]] : null;
+    return m && m[1] !== skillId && skills.has(m[1]) && amount > 0 ? { skill: m[1], amount, from: skillId } : null;
+  }
+  /**
+   * A SECOND CAST STARTED BY A PRESS, at a share of its damage, while a state
+   * stands:
+   *
+   *   function onSkillProc(ctx) {
+   *     if (ctx.skillId == Skill.<Press> && hasStatus(owner, Skill.<State>)) {
+   *       var v = startSkillAtPosition(Skill.<Cast>, owner.position, true);
+   *       if (v != null) v.dmgMult *= vars.damage; } }
+   *
+   * Ascendant Verdict: Judgment also casts Radiant Verdict at 25% (50% at two
+   * points). READ, not measured - no capture holds a build with the node
+   * (Priest_Talent_AscendantVerdict.onSkillProc@40820, build 27509207): the
+   * write is on the started cast's own context, whose dmgMult every hit of it
+   * starts from (1 for any cast), so the share is that much off the bracket
+   * the hit's other riders add into (`ctxAdd`). What startSkill does with a
+   * skill that is not slotted runs on the server; other rows are started by
+   * name with no slot (the Frozenground book's area), so it is taken to play.
+   * Returns { press, while, skill, share, from } or null.
+   */
+  function pressStartOf(skillId, rank = 1) {
+    const r = rk(skillId, rank);
+    const fn = stateHook(liveScript(skills.get(skillId)?.script ?? ''), 'onSkillProc');
+    const p = fn?.params[0];
+    const m = p ? new RegExp(`^if\\(${p}\\.skillId==Skill\\.(\\w+)&&hasStatus\\(owner,Skill\\.(\\w+)\\)\\)\\{var(\\w+)=startSkill(?:AtPosition)?\\(Skill\\.(\\w+)(?:,owner\\.position(?:,true)?)?\\);`
+      + `if\\(\\3!=null\\)\\{?\\3\\.dmgMult\\*=vars\\.(\\w+);\\}?\\}$`).exec(fn.text.replace(/\s+/g, '')) : null;
+    const share = m ? varsOf(skillId, r)?.[m[5]] : null;
+    return m && [m[1], m[2], m[4]].every((x) => skills.has(x)) && share > 0
+      ? { press: m[1], while: m[2], skill: m[4], share, from: skillId } : null;
   }
   function swingChainOf(skillId, rank = 1, held = {}) {
     rank = rk(skillId, rank);
@@ -20028,8 +20254,8 @@ export function buildSkillPlan(cdb, ctx, cat, combat, { classSkillSlots = CLASS_
     slotOpeners, cooldownWindowOf, comboPointGainsOf, selfWindowNodeOf,
     ccStepOf, triggerRule, sparkGolemOf, golemNodeOf,
     releaseCounterOf: memoState('release', releaseCounterOf), companionsOf: memoState('companions', companionsOf), hitStatusOf,
-    gainRidersOf: memoState('gain', gainRidersOf), stateExtendsOf: memoState('extends', stateExtendsOf),
-    swingChainOf, critBurnOf: memoState('burn', critBurnOf), blockStepOf, blockStrikesOf, hitRidersOf, prayerReadyGiftOf, prayerReleaseGiftOf, prayerBankOf, nearReachOf,
+    gainRidersOf: memoState('gain', gainRidersOf), swingReplaceOf, linkBreakOf, stateExtendsOf: memoState('extends', stateExtendsOf),
+    swingChainOf, rowCritOf, pressStartOf, castShareOf, critBurnOf: memoState('burn', critBurnOf), blockStepOf, blockStrikesOf, hitRidersOf, prayerReadyGiftOf, prayerReleaseGiftOf, prayerBankOf, nearReachOf,
     comboPointCapOf: (runes) => comboPointCap(cdb, runes),
     // (A rule with a condition over the play this does not read is not one the
     // audit can call read: null, as for a row without the shape.)

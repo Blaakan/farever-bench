@@ -3933,11 +3933,259 @@ if (on) await (async () => { try {
     return !v.readable && !v.said;
   });
   ok('every node of the Sunlight tree is priced or named', !!sunTree && unnamed.length === 0, unnamed.map((n) => n.name).join(', '));
-  ok('...and a rider on Sunlight\'s hit the fight does not carry says which', /crit chance on Sunlight's hits - the fight prices/.test(eng.talents.readableValue('Priest_Talent_OppressiveRays', 1).said?.why ?? ''),
-    JSON.stringify(eng.talents.readableValue('Priest_Talent_OppressiveRays', 1).said));
+  ok('...and a crit chance on Sunlight\'s hit is priced, and said as that', /^\+10% crit chance on Sunlight's hits/.test(eng.talents.readableValue('Priest_Talent_OppressiveRays', 1).kind)
+    && !eng.talents.readableValue('Priest_Talent_OppressiveRays', 1).said, JSON.stringify(eng.talents.readableValue('Priest_Talent_OppressiveRays', 1).kind));
   ok('...and the one it carries, Piercing Light\'s armour ignore, is priced and said as that',
     /^50% of the target's MagicArmor ignored on Sunlight's hits/.test(eng.talents.readableValue('Priest_Talent_PiercingLight', 1).kind)
       && !eng.talents.readableValue('Priest_Talent_PiercingLight', 1).said, eng.talents.readableValue('Priest_Talent_PiercingLight', 1).kind);
+} catch (e) { crashed(e); } })();
+
+// A status whose script answers `replaceSkillUse` for a base attack hands back
+// the combo finisher, and the finisher ends it: Miraculous Surge, put up by
+// each entry of Ascendancy, and the Storm scepter's Lightning Speed, at five
+// stacks. On the level-35 Priest's session of 2026-12-19 the swing after one
+// was the finisher 85 times of 85 and 75 of 77, one finisher ending both where
+// both stood. The node was refused ("this fight's chain has no swing a status
+// replaces") and the counter was not named at all.
+group('a status that turns your next swing into your combo finisher does, until a finisher ends it: Miraculous Surge and Lightning Speed');
+if (on) await (async () => { try {
+  const SURGE = 'Priest_Talent_MiraculousSurge', SU = 'Priest_Talent_MiraculousSurge_Status', LS = 'Scepter_Storm_Passive_Counter', PDC = 'Scepter_Storm_Passive';
+  const eng = createEngine({ quiet: true });
+  const skills = eng.cdb.byId('skill');
+  const su = eng.plan.swingReplaceOf(SU), ls = eng.plan.swingReplaceOf(LS, 3);
+  ok('read: Miraculous Surge stands until spent, at one stack; Lightning Speed at the stacks and the life of its row',
+    su?.cap === 1 && su.life === null && ls?.cap === skills.get(LS).props.status.maxStacks && ls.cap > 1 && ls.life === skills.get(LS).duration, JSON.stringify({ su, ls }));
+  const readAs = (edit) => { const e2 = createEngine({ quiet: true }); const r = e2.cdb.byId('skill').get(SU); r.script = edit(String(r.script)); return e2.plan.swingReplaceOf(SU); };
+  ok('...and one that asks anything else of the swing, or that no finisher ends, is not read as one',
+    readAs((x) => x.replace(/(\w+)\.isBasicAttack\(\)/, '$1.isBasicAttack() && $1.isRanged()')) === null
+      && readAs((x) => x.replace(/\.isFinalCombo/g, '.isWeaponSkill')) === null && readAs((x) => x.replace(/AttackCombo/g, 'Attack2')) === null);
+  const markOf = (rank) => eng.plan.scriptedRiders(PDC, eng.combat.profile(PDC, rank), { rank, runes: new Set() }).riders.find((r) => r.step.stepId === 'Blast')?.rule.mark;
+  ok('Lightning Speed is banked by the Storm Mark\'s rider from rank 3, and by none under it', markOf(3)?.swing?.status === LS && markOf(2) && !markOf(2).swing, JSON.stringify([markOf(2), markOf(3)]));
+
+  // By hand, every press and swing one second long, the chain S1 S2 S3 F:
+  // Enter at 0 and 10 puts the state up; fight 20.
+  const Pr = (id, type, extra = {}) => ({ id, name: id, cooldown: 0, occupancy: 1, charges: 1, isCombo: false, type, ...extra });
+  const link = (id, type = 'Attack') => ({ prof: Pr(id, type, { isFiller: true, isCombo: type === 'AttackCombo' }), applies: { self: [], target: [] } });
+  const chain = [link('S1'), link('S2', 'Attack2'), link('S3', 'Attack3'), link('F', 'AttackCombo')];
+  const sim = (swings, { active = [{ prof: Pr('Enter', 'ClassSkill', { cooldown: 10 }), source: 'class', applies: { self: [], target: [] } }], triggered = [], fight = 20, comboWindow = 2, policy = null } = {}) => {
+    const r = simulate({
+      rotation: { active, filler: chain, triggered, passive: [], dots: [], unmodelled: [], runes: [], rank: 3 },
+      cast: () => ({ damage: 1, heal: 0, shield: 0, hits: 1 }), dotOutput: () => ({ damage: 0, heal: 0 }), fight, comboWindow, timedBuffs: [], ...(policy ? { policy } : {}),
+      stateBuffs: { routes: [{ cast: 'Enter', buff: { status: 'State', duration: 5, affixes: [], stacks: 1 }, trigger: {} }], gains: [], resets: [], extends: [], swings },
+    });
+    const n = (id) => r.lines.find((l) => l.id === id)?.hits ?? 0;
+    return { f: n('F'), s: ['S1', 'S2', 'S3'].map(n).join(), of: r.swingRepls };
+  };
+  const without = sim([]), one = sim([{ of: 'State', status: 'X', cap: 1, life: null, from: 'T' }]);
+  ok('by hand: 18 swings hold four finishers, and six where each of two entries makes the next swing one - the chain goes on from its first link after it',
+    without.f === 4 && without.s === '5,5,4' && one.f === 6 && one.s === '4,4,4' && one.of?.[0]?.armed === 2 && one.of[0].spent === 2, JSON.stringify({ without, one }));
+  ok('...one of a state nothing here enters makes none', JSON.stringify(sim([{ of: 'Other', status: 'X', cap: 1, life: null, from: 'T' }]).s) === JSON.stringify(without.s));
+  const both = sim([{ of: 'State', status: 'X', cap: 1, life: null, from: 'T' }, { of: 'State', status: 'Y', cap: 1, life: null, from: 'U' }]);
+  ok('...one finisher ends two that stand together', both.f === one.f && both.of.every((x) => x.armed === 2 && x.spent === 2), JSON.stringify(both));
+  const second = sim([{ of: 'State', status: 'X', cap: 2, life: null, from: 'T' }]), lapsed = sim([{ of: 'State', status: 'X', cap: 2, life: 5, from: 'T' }]);
+  ok('...one that takes two stacks stands at the second entry, and never where the first has run out by then',
+    second.of[0].armed === 1 && second.of[0].spent === 1 && lapsed.of[0].armed === 0 && lapsed.s === without.s, JSON.stringify({ second, lapsed }));
+  // A stack for each mark laid where none stood and each another skill spends:
+  // A B from 0, a second apart, every 4 s: A lays (1), B spends A's (2, full), and
+  // the swing after them is the finisher, three times in 12 s.
+  const press = (id) => ({ prof: Pr(id, 'WeaponSkill', { cooldown: 4 }), source: 'Slot_Weapon1', applies: { self: [], target: [] } });
+  const blast = (swing, kinds) => sim([], { fight: 12, active: kinds.map(press),
+    triggered: [{ prof: Pr('Blast', 'Passive', { occupancy: 0 }), source: 't', rule: { kind: 'per-weapon-skill-or-combo', chance: 1, weaponSkill: true, combo: false, distinct: true, mark: { status: 'M', life: 15, statuses: false, ...(swing ? { swing } : {}) } } }] });
+  const bank = { status: 'L', cap: 2, life: 15 };
+  const two = blast(bank, ['A', 'B']), alone = blast(bank, ['A']), plain = blast(null, ['A', 'B']);
+  ok('a mark\'s bank takes one stack where none stood and one for each mark another skill spends, none for a skill\'s own: six presses of two skills fill two stacks three times, one skill\'s never',
+    two.of[0].armed === 3 && two.of[0].spent === 3 && two.f === 3 && plain.f === 1 && alone.of[0].armed === 0 && plain.of.length === 0, JSON.stringify({ two, alone, plain }));
+  // In a replay the recorded swing is the one played.
+  const rec = sim([{ of: 'State', status: 'X', cap: 1, life: null, from: 'T' }], { policy: Object.assign(({ ready }) => (ready.length ? ready[0] : -1), { nextSwing: (t) => ({ at: t, id: 'S1' }), swingTaken() {} }) });
+  ok('a recorded swing is played as recorded, whatever stands', rec.f === 0 && rec.of[0].spent === 0, JSON.stringify(rec));
+
+  // The bench's own fight.
+  const P = (talents) => {
+    const l = emptyLoadout(eng.cat, 'Priest', 35);
+    l.gear.Slot_Weapon1 = { item: 'Staff_Censer', rarity: 'Rare', stars: 3, level: 35 };
+    l.gear.Slot_Weapon2 = { item: 'Mace_Benediction', rarity: 'Rare', stars: 3, level: 35 };
+    l.talents = talents;
+    return eng.evaluate(l, { target: eng.combat.foe('none', 35), rank: 3 });
+  };
+  const root = { Priest_Talent_Ascendancy: 1 };
+  const fins = (e) => e.throughput.lines.find((x) => x.id === 'Staff_Censer_Combo')?.hits ?? 0;
+  const a = P(root), b = P({ ...root, [SURGE]: 1 });
+  const r = b.throughput.swingRepls.find((x) => x.status === SU);
+  ok('a Priest who holds the node swings more finishers and deals more, one for each entry', fins(b) > fins(a) && b.throughput.dps > a.throughput.dps && r?.armed > 0 && r.armed - r.spent <= 1,
+    `${fins(a)} -> ${fins(b)} bolts, ${a.throughput.dps.toFixed(2)} -> ${b.throughput.dps.toFixed(2)}; ${JSON.stringify(b.throughput.swingRepls)}`);
+  const v = eng.talents.readableValue(SURGE, 1);
+  ok('...the node is priced and says what it does, and the report names nothing left out of it',
+    v.readable && !v.said && /your next swing is your combo finisher on entering/.test(v.kind) && !b.throughput.unmodelled.some((u) => [SURGE, SU].includes(u.id)), `${v.kind} ${JSON.stringify(b.throughput.unmodelled.filter((u) => [SURGE, SU].includes(u.id)))}`);
+  const none = P({ [SURGE]: 1 });
+  ok('...and held without the state it says nothing puts that up', none.throughput.swingRepls.length === 0
+    && none.throughput.unmodelled.some((u) => u.id === SURGE && u.kind === 'off in this build' && /nothing in this build puts that up/.test(u.why)), JSON.stringify(none.throughput.unmodelled.filter((u) => u.id === SURGE)));
+} catch (e) { crashed(e); } })();
+
+// Thunderlink's passive lays a link on what a weapon skill hits; stepping two
+// units further from it than where it was laid breaks it: a hit of twice weapon
+// power and, from rank 3, a status that makes the next swing the finisher. It was
+// filed "everything it does lives in its hscript body" and priced at nothing,
+// so no search could pick it. How soon a link is broken is the player's (0.7 s,
+// the median of 554 broken links of other players up to 2026-12-19).
+group('a link a weapon skill\'s hit lays deals as you step away from it and hands you your finisher: Thunderlink');
+if (on) await (async () => { try {
+  const PAS = 'Thrown_Thunderlink_Passive', LINK = 'Thrown_Thunderlink_Passive_Link', FREE = 'Thrown_Thunderlink_Passive_Free_FCA';
+  const eng = createEngine({ quiet: true });
+  const skills = eng.cdb.byId('skill');
+  const r3 = eng.plan.linkBreakOf(PAS, 3), r2 = eng.plan.linkBreakOf(PAS, 2);
+  ok('read: the link, the step it plays, how far, and the free finisher from rank 3 alone',
+    r3?.link === LINK && r3.step === 'Break' && r3.range === 2 && r3.free?.status === FREE && r3.free.cap === 1 && r3.free.life === skills.get(FREE).duration && r2?.step === 'Break' && r2.free === null, JSON.stringify({ r2, r3 }));
+  const readAs = (id, edit) => { const e2 = createEngine({ quiet: true }); const r = e2.cdb.byId('skill').get(id); const was = String(r.script); r.script = edit(was); return r.script !== was && e2.plan.linkBreakOf(PAS, 3) === null; };
+  ok('...and one laid by any hit, or broken by anything but the distance, is not read as one',
+    readAs(PAS, (x) => x.replace(/\w+\.isWeaponSkill\s*&&/, '')) && readAs(LINK, (x) => x.replace(/distanceSq/g, 'distance')) && readAs(LINK, (x) => x.replace(/vars\.range/g, '3')));
+
+  // By hand, every press and swing one second long, the chain S1 S2 S3 F, A
+  // every 4 s from 0: its link breaks at 0.7 and the swing at 1 is the finisher.
+  const Pr = (id, type, extra = {}) => ({ id, name: id, cooldown: 0, occupancy: 1, charges: 1, isCombo: false, type, ...extra });
+  const swing = (id, type = 'Attack') => ({ prof: Pr(id, type, { isFiller: true, isCombo: type === 'AttackCombo' }), applies: { self: [], target: [] } });
+  const press = (id) => ({ prof: Pr(id, 'WeaponSkill', { cooldown: 4 }), source: 'Slot_Weapon1', applies: { self: [], target: [] } });
+  const sim = (kinds, link, fight = 12) => {
+    const r = simulate({
+      rotation: { active: kinds.map(press), filler: [swing('S1'), swing('S2', 'Attack2'), swing('S3', 'Attack3'), swing('F', 'AttackCombo')], passive: [], dots: [], unmodelled: [], runes: [], rank: 3,
+        triggered: [{ prof: Pr('Break', 'Passive', { occupancy: 0 }), source: 't', rule: { kind: 'per-weapon-skill-or-combo', chance: 1, weaponSkill: true, combo: false, link } }] },
+      cast: () => ({ damage: 1, heal: 0, shield: 0, hits: 1 }), dotOutput: () => ({ damage: 0, heal: 0 }), fight, comboWindow: 2, timedBuffs: [],
+    });
+    const n = (id) => r.lines.find((l) => l.id === id)?.hits ?? 0;
+    return { breaks: n('Break'), f: n('F'), of: r.swingRepls };
+  };
+  const free = { status: 'X', cap: 1, life: 6 };
+  const one = sim(['A'], { status: 'L', after: 0.7, free }), bare = sim(['A'], { status: 'L', after: 0.7 });
+  ok('by hand: three presses in 12 s are three breaks and three finishers, and without the free one the chain makes its own two',
+    one.breaks === 3 && one.f === 3 && one.of[0].armed === 3 && one.of[0].spent === 3 && bare.breaks === 3 && bare.f === 2 && !bare.of?.length, JSON.stringify({ one, bare }));
+  const two = sim(['A', 'B'], { status: 'L', after: 0.7, free }), slow = sim(['A', 'B'], { status: 'L', after: 1.5, free });
+  ok('...a second skill lays its own where the first has broken, and none while it stands; one swing spends two',
+    two.breaks === 6 && two.f === 3 && slow.breaks === 3 && slow.f === 3, JSON.stringify({ two, slow }));
+  const late = sim(['A'], { status: 'L', after: 0.7, free: { ...free, life: 0.2 } }), cut = sim(['A'], { status: 'L', after: 0.7, free }, 8.5);
+  ok('...a finisher that lapses before the next swing is not swung, and a link the fight ends on does not break',
+    late.breaks === 3 && late.of[0].spent === 0 && late.f === bare.f && cut.breaks === 2, JSON.stringify({ late, cut }));
+
+  // The bench's own fight.
+  const P = (picks, rank = 3) => {
+    const l = emptyLoadout(eng.cat, 'Priest', 35);
+    l.gear.Slot_Weapon1 = { item: 'Staff_Censer', rarity: 'Rare', stars: 3, level: 35 };
+    l.gear.Slot_Weapon2 = { item: 'Thrown_Thunderlink', rarity: 'Rare', stars: 3, level: 35 };
+    l.skills = { ...l.skills, Slot_Weapon2: picks };
+    return eng.evaluate(l, { target: eng.combat.foe('none', 35), rank });
+  };
+  const line = (e, id) => e.throughput.lines.find((x) => x.id === id);
+  const a = P(['Thrown_Thunderlink_Skill1']), b = P(['Thrown_Thunderlink_Skill1', PAS]);
+  ok('the passive picked deals its break and swings more finishers, and the report names nothing left out but the shield',
+    !line(a, `${LINK}#Break`) && line(b, `${LINK}#Break`)?.hits > 0 && line(b, 'Staff_Censer_Combo').hits > (line(a, 'Staff_Censer_Combo')?.hits ?? 0) && b.throughput.dps > a.throughput.dps
+      && !b.throughput.unmodelled.some((u) => [PAS, LINK, FREE].includes(u.id)), `${a.throughput.dps.toFixed(2)} -> ${b.throughput.dps.toFixed(2)} ${JSON.stringify(b.throughput.unmodelled.filter((u) => /Thunderlink/.test(u.id)).map((u) => [u.id, u.kind]))}`);
+  // (Two rows of one ratio and one weapon: the hit is priced as the dash's.)
+  ok('...its hit is twice weapon power, the same as the dash\'s at the same ratio', Math.abs(line(b, `${LINK}#Break`).perCast.damage / line(b, 'Thrown_Thunderlink_Skill1_TP').perCast.damage - 1) < 1e-9,
+    JSON.stringify([line(b, `${LINK}#Break`).perCast, line(b, 'Thrown_Thunderlink_Skill1_TP').perCast].map((x) => x?.damage)));
+} catch (e) { crashed(e); } })();
+
+// Oppressive Rays writes `dmg.critChance += vars.chance` behind `dmg.skillId ==
+// Skill.Priest_Talent_Sunlight_Status`, and Ascendant Verdict starts a Radiant
+// Verdict at a share of its damage from each Judgment pressed while Ascendancy
+// stands. Both were read, named and not played.
+group('a talent\'s crit chance on one named row\'s hits is that row\'s alone, and a cast it starts from a press is played where its state stood before the press: Oppressive Rays and Ascendant Verdict');
+if (on) await (async () => { try {
+  const eng = createEngine({ quiet: true });
+  const skills = eng.cdb.byId('skill');
+  const OR = 'Priest_Talent_OppressiveRays', AV = 'Priest_Talent_AscendantVerdict', SUN = 'Priest_Talent_Sunlight_Status';
+  const JUDG = 'Priest_Sig_DivineIntervention', RV = 'Priest_RadiantVerdict', ASC = 'Priest_Talent_Ascendancy_Status';
+  const at = (id, r, k) => (r > 1 ? (skills.get(id).props?.rankOverride ?? []).filter((o) => o.minRank <= r).at(-1)?.vars?.[k] : null) ?? skills.get(id).vars[k];
+  ok('read: the chance is the row\'s var at its rank, on Sunlight\'s hits',
+    [1, 2].every((r) => { const c = eng.plan.rowCritOf(OR, r); return c?.skill === SUN && c.amount === at(OR, r, 'chance'); }), JSON.stringify([1, 2].map((r) => eng.plan.rowCritOf(OR, r))));
+  ok('read: Judgment under Ascendancy starts Radiant Verdict at the row\'s share',
+    [1, 2].every((r) => { const p = eng.plan.pressStartOf(AV, r); return p?.press === JUDG && p.while === ASC && p.skill === RV && p.share === at(AV, r, 'damage'); }), JSON.stringify([1, 2].map((r) => eng.plan.pressStartOf(AV, r))));
+  const readAs = (id, edit, fn) => { const e2 = createEngine({ quiet: true }); const x = e2.cdb.byId('skill').get(id); x.script = edit(String(x.script)); return e2.plan[fn](id, 1); };
+  ok('...and neither where the script asks or does anything more', readAs(OR, (s) => s.replace('== Skill.', '!= Skill.'), 'rowCritOf') === null
+    && readAs(OR, (s) => s.replace(/if \(/, 'if (dmg.isFinalCombo && '), 'rowCritOf') === null && readAs(AV, (s) => s.replace('&& hasStatus', '&& !hasStatus'), 'pressStartOf') === null);
+  const priest = (talents, skillsOff = null) => {
+    const l = emptyLoadout(eng.cat, 'Priest', 35);
+    l.gear.Slot_Weapon1 = { item: 'Staff_Censer', rarity: 'Rare', stars: 3, level: 35 };
+    l.gear.Slot_Weapon2 = { item: 'Mace_Benediction', rarity: 'Rare', stars: 3, level: 35 };
+    l.talents = talents;
+    if (skillsOff) skillsOff(l);
+    return eng.evaluate(l, { target: eng.combat.foe('none', 35), rank: 3 });
+  };
+  const line = (e, id) => e.throughput.lines.find((l) => l.id === id);
+  const per = (e, id) => { const x = line(e, id); return x && x.hits > 0 ? x.total.damage / x.hits : null; };
+  const base = { Priest_Talent_Sunlight: 1, Priest_Talent_PurgingStrikes: 1 };
+  const bare = priest(base), two = priest({ ...base, [OR]: 2 });
+  const c = at(OR, 2, 'chance'), split = (e) => line(e, `${SUN}#Damage`).split;
+  ok('two points move the chance Sunlight\'s hit crits at by exactly theirs, at every chance the fight gives it',
+    ['pLo', 'pHi'].every((k) => Math.abs(split(two)[k] - split(bare)[k] - c) < 1e-9) && per(two, `${SUN}#Damage`) > per(bare, `${SUN}#Damage`), JSON.stringify([split(bare), split(two)]));
+  near('...and no other line\'s', per(two, 'Priest_Talent_PurgingStrikes_Status#Damage') / per(bare, 'Priest_Talent_PurgingStrikes_Status#Damage'), 1, 1e-9);
+  // (Nova of Absolution hands Judgment back as Ascendancy is entered, so some
+  // are pressed under it.)
+  const root = { Priest_Talent_Ascendancy: 1, Priest_Talent_NovaOfAbsolution: 1 }, ID = `${RV}#${AV}`;
+  const r0 = priest(root), r1 = priest({ ...root, [AV]: 1 }), r2 = priest({ ...root, [AV]: 2 });
+  ok('Ascendant Verdict is a line of its own, on fewer Judgments than are pressed', !line(r0, ID) && line(r1, ID)?.hits > 0 && line(r1, ID).hits < line(r1, JUDG).casts,
+    `${line(r1, ID)?.hits} of ${line(r1, JUDG)?.casts}`);
+  near('...twice as much a cast at two points as at one, as its shares are', per(r2, ID) / per(r1, ID), at(AV, 2, 'damage') / at(AV, 1, 'damage'), 0.02);
+  ok('...and a build that holds no Ascendancy plays none', !(line(priest({ [AV]: 1 }), ID)?.hits > 0));
+  for (const id of [OR, AV]) { const v = eng.talents.readableValue(id, 1); ok(`${skills.get(id).texts.name} is priced and says what it does`, v.readable && !v.said && /Sunlight's hits|also casts Radiant Verdict/.test(v.kind), JSON.stringify(v.kind)); }
+  ok('...and the report names neither as left out', ![...two.throughput.unmodelled, ...r1.throughput.unmodelled].some((u) => [OR, AV].includes(u.id)));
+  // By hand: Press every 10 s from 0 puts up a state of 25 s; the cast it
+  // starts asks for the state as it stood before the press, so the first
+  // press starts none, and its share is written on the cast's own context.
+  const Pr = (id, type, extra = {}) => ({ id, name: id, cooldown: 0, occupancy: 1, charges: 1, isCombo: false, type, ...extra });
+  const seen = new Set();
+  const r = simulate({
+    rotation: {
+      active: [{ prof: Pr('Press', 'SignatureSkill', { cooldown: 10 }), source: 'class', applies: { self: [], target: [] } }], filler: [],
+      triggered: [{ prof: Pr('Cast#T', 'ClassSkill', { occupancy: 0 }), source: 'talent', rule: { kind: 'per-parent-cast', parent: 'Press', chance: 1, divisor: 1, whileUp: 'State', ctxAdd: -0.75 } }],
+      passive: [], dots: [], unmodelled: [], runes: [], rank: 3,
+    },
+    cast: (prof, st, xr) => { if (prof.id === 'Cast#T' && xr?.add) seen.add(xr.add); return { damage: prof.id === 'Cast#T' ? 100 * (1 + (xr?.add ?? 0)) : 1, heal: 0, shield: 0, hits: 1 }; },
+    dotOutput: () => ({ damage: 0, heal: 0 }), fight: 40, timedBuffs: [],
+    stateBuffs: { routes: [{ cast: 'Press', buff: { status: 'State', duration: 25, affixes: [], stacks: 1 }, trigger: {} }], gains: [], resets: [], extends: [] },
+  });
+  const started = r.lines.find((l) => l.id === 'Cast#T');
+  ok('by hand: three of four presses find the state up and start one, at a quarter of its damage', started?.hits === 3 && Math.abs(started.total.damage - 75) < 1e-9 && [...seen].join() === '-0.75', JSON.stringify({ hits: started?.hits, d: started?.total, seen: [...seen] }));
+} catch (e) { crashed(e); } })();
+
+// Castigate adds up what its four bolts dealt and, as the last one ends, deals
+// a share of it to the enemies within 12 units of the one they hit. Refused
+// ("a share this reader does not compute"), it was missing from every fight
+// of two enemies and more. On 41 finishers of the level-35 Priest's session
+// of 2026-12-19 it is 0.35 of the bolts' sum as dealt, rolls its own critical,
+// and sets off what a finisher's hit does on the enemy it lands on.
+group('a finisher\'s share of what its bolts dealt is paid on the enemies around the one they hit, and not on that one: Castigate\'s Splash');
+if (on) await (async () => { try {
+  const COMBO = 'Staff_Censer_Combo', SUN = 'Priest_Talent_Sunlight_Status#Damage', AREA = 'Priest_Talent_Sunlight_Status#AreaDamage';
+  const engs = new Map([1, 2, 3].map((n) => [n, createEngine({ quiet: true, fight: { targets: n } })]));
+  const eng = engs.get(1);
+  const row = eng.cdb.byId('skill').get(COMBO);
+  const at = (r) => (r > 1 ? (row.props?.rankOverride ?? []).filter((o) => o.minRank <= r).at(-1)?.vars?.var1 : null) ?? row.vars.var1;
+  ok('read: the share is the row\'s var at its rank, of the Hit step, for the Splash step\'s area', [1, 2, 3].every((r) => { const c = eng.plan.castShareOf(COMBO, r); return c?.share === at(r) && c.of === 'Hit' && c.step === 'Splash' && c.effect.area.ignoreMainTarget === true; }),
+    JSON.stringify([1, 2, 3].map((r) => eng.plan.castShareOf(COMBO, r)?.share)));
+  const readAs = (edit) => { const e2 = createEngine({ quiet: true }); const x = e2.cdb.byId('skill').get(COMBO); x.script = edit(String(x.script)); return e2.plan.castShareOf(COMBO, 3); };
+  ok('...and not where it is played for every bolt that ends, or sums another step', readAs((s) => s.replace(/length <= 1/, 'length <= 9')) === null && readAs((s) => s.replace(/totalDmg \* vars/, 'other * vars')) === null);
+  const P = (n, talents) => {
+    const e = engs.get(n), l = emptyLoadout(e.cat, 'Priest', 35);
+    l.gear.Slot_Weapon1 = { item: 'Staff_Censer', rarity: 'Rare', stars: 3, level: 35 };
+    l.talents = talents;
+    // (Without Crusader, which raises the crit chance for a while, so one
+    // chance holds the whole fight.)
+    const sel = e.plan.defaultSelection(l);
+    l.skills = { ...sel, 'class/ClassSkill': sel['class/ClassSkill'].filter((x) => x !== 'Priest_Crusader') };
+    return e.evaluate(l, { target: e.combat.foe('none', 35), rank: 3 });
+  };
+  const line = (e, id) => e.throughput.lines.find((l) => l.id === id);
+  const p = (e) => e.sheet.get('CritChance') / 100, cd = (e) => e.sheet.get('CritDamage') / 100;
+  const held = { Priest_Talent_Sunlight: 1, Priest_Talent_SolarDevotion: 1 };
+  const one = P(1, held), two = P(2, held), three = P(3, held);
+  for (const [n, e] of [[2, two], [3, three]]) {
+    const s = e.throughput.castShares[0], l = line(e, COMBO);
+    near(`at ${n} enemies it deals 35% of the bolts' damage to each other one, at its own chance to crit`, s.damage / (l.total.damage - s.damage), (n - 1) * at(3) * (1 + p(e) * (cd(e) - 1)), 1e-6);
+    ok(`...${n - 1} hit${n > 2 ? 's' : ''} a cast beside the four, each setting off Sunlight as a bolt does`, s.hits === (n - 1) * s.casts && l.hits === (3 + n) * s.casts && line(e, SUN).hits % (3 + n) === 0 && line(e, SUN).hits > 0,
+      JSON.stringify({ s, bolts: l.hits, sun: line(e, SUN).hits }));
+  }
+  ok('at one it deals nothing, and says so', one.throughput.castShares[0].damage === 0 && one.throughput.unmodelled.some((u) => u.id === `${COMBO}#Splash` && u.kind === 'off at this target count' && /--targets 2/.test(u.why))
+    && !two.throughput.unmodelled.some((u) => u.id === `${COMBO}#Splash`), JSON.stringify(one.throughput.unmodelled.filter((u) => u.id.startsWith(COMBO))));
+  // Sunlight's own area is another talent's (Sun Halo), asked with `hasSkill`.
+  ok('Sunlight\'s area hit is played with Sun Halo held, and not without', !line(two, AREA) && line(P(2, { ...held, Priest_Talent_SunHalo: 1 }), AREA)?.hits > 0);
 } catch (e) { crashed(e); } })();
 
 // Piercing Light writes `dmg.magicArmorIgnore += vars.damage` behind
@@ -10423,9 +10671,9 @@ if (on) await (async () => { try {
   const splash = (cev.throughput.unmodelled ?? []).filter((u) => u.id === 'Staff_Censer_Combo#Splash');
   ok('the Splash is not refused as an event the fight does not produce',
     splash.length === 1 && !/does not produce/.test(splash[0].why), splash.map((u) => u.why).join(' | '));
-  ok('...it is refused for its amount, with the expression and who it lands on',
-    splash.length === 1 && /totalDmg \* vars\.var1/.test(splash[0].why)
-      && splashRow.props?.area?.ignoreMainTarget === true && /one target/.test(splash[0].why), splash.map((u) => u.why).join(' | '));
+  ok('...it is worth nothing at one target, and says what it is worth a share of and who it lands on',
+    splash.length === 1 && splash[0].kind === 'off at this target count' && /35% of what the cast's bolts dealt/.test(splash[0].why)
+      && splashRow.props?.area?.ignoreMainTarget === true && /--targets 2 prices it/.test(splash[0].why), splash.map((u) => u.why).join(' | '));
 
   // THE LAST-PROJECTILE TEST IS WHAT MAKES IT ONCE A CAST. The hook runs for
   // every projectile that ends, so a site without the test is one play per
@@ -31998,7 +32246,7 @@ if (on) await (async () => { try {
   ok('every condition condLabel prints reads back as itself', [
     { kind: 'buff', id: 'X', want: false }, { kind: 'debuff', id: 'X', want: true },
     { kind: 'remains', on: 'debuff', id: 'X', min: 1.5 }, { kind: 'stacks', on: 'buff', id: 'X', min: 3 },
-    { kind: 'cd', id: 'X', max: 2 }, { kind: 'ready', id: 'X' }, { kind: 'holding', id: 'X' }, { kind: 'charges', min: 2 },
+    { kind: 'cd', id: 'X', max: 2 }, { kind: 'ready', id: 'X' }, { kind: 'holding', id: 'X' }, { kind: 'charges', min: 2 }, { kind: 'swung' },
     { kind: 'resource', atb: 'ComboPoint', min: 4 }, { kind: 'resource', atb: 'Rage', max: 10 },
   ].every((c) => JSON.stringify(parseCond(condLabel(c))) === JSON.stringify(c)));
 
@@ -32031,6 +32279,71 @@ if (on) await (async () => { try {
     && makePolicy(parseAplText('A if buff.P.stacks>=2').apl)({ ...noView, buffs: new Map([[{ status: 'P' }, 9]]) }) === -1);
 } catch (e) { crashed(e); } })();
 
+// What the community's Priest guide asks of a list: which prayer is ready, and
+// an auto between two skills. A prayer is no press, so `ready.` found nothing
+// by its id and the line never held.
+group('a list asks whether a prayer is ready and whether the hero has swung since the last press, and the Priest guide is written with them');
+if (on) await (async () => { try {
+  const ctx = (over = {}) => ({
+    ready: [0], actives: [{ prof: { id: 'A' } }], t: 4, buffs: new Map(), debuffs: new Map(), pools: new Map(), charges: () => 1, remains: () => 0,
+    prayer: (id) => ({ Up: true, Spent: false })[id] ?? null, ...over,
+  });
+  const holds = (line, over) => makePolicy(parseAplText(`A if ${line}`).apl)(ctx(over)) === 0;
+  ok('ready. holds on a prayer that is, holding. on one that is not, and neither on an id that is no prayer',
+    holds('ready.Up') && !holds('holding.Up') && holds('holding.Spent') && !holds('ready.Spent') && !holds('ready.Other') && !holds('holding.Other'));
+  ok('...a press of that name asked first', holds('ready.A', { prayer: () => false }) && !holds('holding.A', { prayer: () => false }));
+  ok('swung holds after a swing and not after a press; a fight that does not say holds it', holds('swung', { swung: true }) && !holds('swung', { swung: false }) && holds('swung'));
+
+  // In the fight, by hand: Release plays three prayers, banked by A (a skill
+  // of the first weapon), by B (of the second) and by the finisher.
+  const Pr = (id, type, extra = {}) => ({ id, name: id, cooldown: 0, occupancy: 0.5, charges: 1, isCombo: false, type, ...extra });
+  const none = { self: [], target: [] };
+  const rotation = {
+    active: [{ prof: Pr('Release', 'SignatureSkill', { cooldown: 4 }), source: 'class', applies: none, releases: true },
+      { prof: Pr('A', 'WeaponSkill', { cooldown: 3 }), source: 'Slot_Weapon1', applies: none }, { prof: Pr('B', 'WeaponSkill', { cooldown: 3 }), source: 'Slot_Weapon2', applies: none }],
+    filler: [['S1', 'Attack'], ['S2', 'Attack2'], ['F', 'AttackCombo']].map(([id, type]) => ({ prof: Pr(id, type, { isFiller: true, isCombo: type === 'AttackCombo' }), applies: none })),
+    triggered: [['Life', { weaponSkill: true, sources: ['Slot_Weapon1'] }], ['Virtue', { sources: ['Slot_Weapon2'] }], ['Smite', { combo: true }]].map(([id, opensOn]) => ({
+      prof: Pr(`${id}#Area`, 'PriestPrayer', { occupancy: 0 }), source: 'prayer', rule: { kind: 'per-parent-cast', parent: 'Release', chance: 1, divisor: 1, window: { opensOn, duration: Infinity, charges: 1 } } })),
+    passive: [], dots: [], unmodelled: [], runes: [], rank: 3,
+  };
+  const { prayersOf } = await import('../src/rotation.mjs');
+  ok('the prayers a release plays are the rows a list names them with', prayersOf(rotation).join() === 'Life,Virtue,Smite', prayersOf(rotation).join());
+  const play = (list) => {
+    const inner = makePolicy(parseAplText(list).apl), seen = [];
+    simulate({ rotation, cast: () => ({ damage: 1, heal: 0, shield: 0, hits: 1 }), dotOutput: () => ({ damage: 0, heal: 0 }), fight: 60, comboWindow: 0.6, timedBuffs: [],
+      policy: (c) => { const i = inner(c); seen.push({ id: i < 0 ? '-' : c.actives[i].prof.id, swung: c.swung, up: ['Life', 'Virtue', 'Smite'].filter((x) => c.prayer(x)).length }); return i; } });
+    return seen;
+  };
+  const three = play('Release if ready.Life & ready.Virtue & ready.Smite\nA if swung\nB if swung');
+  const rel = three.filter((x) => x.id === 'Release');
+  ok('a release held for three prayers is pressed with three, every time, and none is ready after it',
+    rel.length > 3 && rel.every((x) => x.up === 3) && three.every((x, k) => k === 0 || three[k - 1].id !== 'Release' || x.up === 0), JSON.stringify(rel.length));
+  ok('...and no skill under `swung` follows another press', three.every((x, k) => !['A', 'B'].includes(x.id) || k === 0 || three[k - 1].id === '-') && three.some((x) => x.id === 'A'));
+  const loose = play('A\nB\nRelease');
+  ok('...where a bare list presses two running, and releases fewer than three', loose.some((x, k) => k && x.id === 'B' && loose[k - 1].id === 'A') && loose.some((x) => x.id === 'Release' && x.up < 3));
+
+  // The guide itself, on the Censer staff with each arsenal weapon it writes in.
+  const eng = createEngine({ quiet: true });
+  const got = parseAplText(readFileSync(new URL('../rotations/priest-guide-censer.txt', import.meta.url), 'utf8'));
+  const skills = eng.cdb.byId('skill');
+  ok('rotations/priest-guide-censer.txt reads, every line and condition a skill in the data', got.problems.length === 0
+    && got.apl.entries.every((e) => skills.get(e.skill) && (e.cond.kind === 'and' ? e.cond.all : [e.cond]).every((c) => !c.id || skills.get(c.id))), JSON.stringify(got.problems));
+  // (An arsenal weapon grants two picks, its passive one of them: Storm's
+  // Lightning Strike deals on the marks its passive lays.)
+  for (const [arsenal, picks] of [['Thrown_Thunderlink', ['Skill1', 'Skill2']], ['Scepter_Storm', ['Skill1', 'Passive']]]) {
+    const l = emptyLoadout(eng.cat, 'Priest', 35);
+    l.gear.Slot_Weapon1 = { item: 'Staff_Censer', rarity: 'Rare', stars: 3, level: 35 };
+    l.gear.Slot_Weapon2 = { item: arsenal, rarity: 'Rare', stars: 3, level: 35 };
+    l.talents = { Priest_Talent_Ascendancy: 1 };
+    l.skills = { ...eng.plan.defaultSelection(l), Slot_Weapon2: picks.map((x) => `${arsenal}_${x}`) };
+    const e = eng.evaluate(l, { target: eng.combat.foe('none', 35), rank: 3, policy: makePolicy(got.apl) });
+    const casts = (id) => e.throughput.lines.find((x) => x.id === id)?.casts ?? 0;
+    const n = casts('Priest_Sig_DivineIntervention'), up = e.throughput.selfBuffs.find((s) => s.status === 'Priest_Talent_Ascendancy_Status')?.casts ?? 0;
+    ok(`...and with ${skills.get(`${arsenal}_Skill1`).texts.name} in the arsenal every second Judgment enters Ascendancy, each a release of three`,
+      n > 5 && up === Math.floor(n / 2) && casts(`${arsenal}_Skill1`) > 0 && casts('Staff_Censer_Ultimate') >= 0, JSON.stringify({ n, up }));
+  }
+} catch (e) { crashed(e); } })();
+
 group('a hand-written list is priced as written; --write-rotation writes the order the fight derived as one');
 if (on) await (async () => { try {
   const dir = mkdtempSync(join(tmpdir(), 'bench-text-rotation-'));
@@ -32058,6 +32371,9 @@ if (on) await (async () => { try {
     writeFileSync(nostatus, `${read.apl.entries[0].skill} if buff.Not_A_Status_Anywhere.up\n`);
     const r2 = bench('sheet', ...kit, '--rotation-file', nostatus);
     ok('a condition on a status the data does not have: not played, said', r2.status !== 0 && /Not_A_Status_Anywhere is not a status in the data/.test(r2.stderr), r2.stderr.trim());
+    writeFileSync(nostatus, `${read.apl.entries[0].skill} if ready.Not_A_Skill_Anywhere\n`);
+    const r3 = bench('sheet', ...kit, '--rotation-file', nostatus);
+    ok('...and one on a skill it does not have', r3.status !== 0 && /Not_A_Skill_Anywhere is not a skill in the data/.test(r3.stderr), r3.stderr.trim());
 
     // The statuses the fight keeps apart, read by a line (sim.mjs statusSeen):
     // Ice Lance gated on Hand of Frost or 10 Freezing Cold stacks finds one
@@ -48700,8 +49016,8 @@ if (on) await (async () => { try {
 
 // Two numbers of one instant can each be given the other's name: the game
 // writes a frame's hit rows and its numbers in orders that do not always
-// agree. The reader trades them back only where the log's own sizes say so on
-// all four counts (capture.mjs nameSwapper).
+// agree. The reader trades them back where the log's own sizes make the trade
+// thirty times the likelier reading (capture.mjs nameSwapper).
 group('capture: two numbers of one instant named for each other trade names, where the log\'s own sizes say so on both');
 if (on) await (async () => { try {
   const { nameSwapper } = await import('../src/capture.mjs');
@@ -48726,7 +49042,12 @@ if (on) await (async () => { try {
   ok('...a critical compared as the ordinary hit it was', crit.swaps === 1, crit.said);
   const kept = (what, pair, opts) => { const r = play(pair, opts); ok(what, r.swaps === 0, r.said); };
   kept('one foreign number alone moves nothing: a Smite of 38 beside a tick of 40 keeps its name', [[50_000, 'Tick', 40, { by: 'tick' }], [50_001, 'Smite', 38]]);
-  kept('...nor two foreign ones where a name does not fit the other line either', [[50_000, 'Tick', 200, { by: 'tick' }], [50_001, 'Smite', 38]]);
+  kept('...nor two foreign to both lines', [[50_000, 'Tick', 200, { by: 'tick' }], [50_001, 'Smite', 110]]);
+  const half = play([[50_000, 'Tick', 200, { by: 'tick' }], [50_001, 'Smite', 38]]);
+  ok('where one of two is at home in the other\'s line and the second in neither, the trade is the likelier reading', half.swaps === 1 && half.said === '200:Smite:hit 38:Tick:tick', half.said);
+  // (A line that has taken strays of that size before is still not their home.)
+  const strays = play([...[0, 1].map((i) => [50_000 + i * 1000, 'Tick', 420, { by: 'tick', target: 'Dummy#2' }]), [53_000, 'Tick', 420, { by: 'tick' }], [53_001, 'Smite', 38]]);
+  ok('...and a line that holds strays of a size already does not keep the next one', strays.swaps === 1 && /420:Smite:hit 38:Tick:tick$/.test(strays.said), strays.said);
   kept('a name the probe wrote itself is the game\'s, and stays', [[50_000, 'Tick', 420, { by: undefined }], [50_001, 'Smite', 38]]);
   kept('two numbers further apart than a number and its hit row ever are stay as named', [[50_000, 'Tick', 420, { by: 'tick' }], [50_150, 'Smite', 38]]);
   kept('...and two on different targets', [[50_000, 'Tick', 420, { by: 'tick', target: 'Dummy#2' }], [50_001, 'Smite', 38]]);

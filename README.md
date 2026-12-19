@@ -1152,7 +1152,10 @@ The conditions are the ones `bench rotation` prints, plus stacks:
 - `buff.<status>` tests a status on you, `debuff.<status>` one on the
   target: `.up`, `.down`, `.remains>=<s>`, `.stacks>=<n>` or `<=<n>`;
 - `ready.<skill>`, `holding.<skill>` and `cd.<skill><=<s>` test another
-  skill's cooldown;
+  skill's cooldown; with a Priest prayer's id, `ready.` and `holding.` say
+  whether that prayer is ready to be released;
+- `swung` holds once you have swung since your last press (one auto between
+  two skills, which keeps the combo going);
 - `charges>=<n>` tests the line's own charges;
 - `spark>=<n>`, `rage<=<n>` and the like test a resource.
 
@@ -1167,7 +1170,12 @@ writes the order the fight derived for a build, as a list to start from.
 The lists live in `rotations/`, the first of them
 [`mage-winterwaker-ripper.txt`](rotations/mage-winterwaker-ripper.txt).
 The in-game driver (farever-hlx) plays the same file with perfect input,
-so a list can be checked in game as written.
+so a list can be checked in game as written. (It does not know `swung` or a
+prayer's id yet.)
+
+[`priest-guide-censer.txt`](rotations/priest-guide-censer.txt) is the
+community's Priest guide for this build, written as a list: a main-weapon
+skill, an arsenal skill, an auto between each, and Judgment on three prayers.
 
 ### `bench talents`
 

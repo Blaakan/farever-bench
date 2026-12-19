@@ -41,6 +41,36 @@ them together and refuses to run when they disagree.
     Nothing granted either, so no price moves.
 
 ### Added
+- **Priest talents the bench had named and left out.** Each is read from its
+  own script:
+  - Miraculous Surge: your next swing is your combo finisher each time you
+    enter Ascendancy. On the level-35 Priest's session of 2026-12-19 the
+    swing after one was the finisher 85 times of 85. It is worth 208 dps
+    (9.2%) added to the saved top Priest build.
+  - Ascendant Verdict: a Judgment pressed under Ascendancy also casts
+    Radiant Verdict, at 25% of its damage (50% at two points). Read, not
+    measured: no capture holds the talent.
+  - Oppressive Rays: 10% critical chance a point on Sunlight's hits alone.
+- **The Storm scepter's Lightning Speed.** Five stacks turn the next swing
+  into the finisher, at rank 3. Measured on the same session: 75 times of 77.
+- **Thunderlink's passive.** A weapon skill's hit links you to the enemy, and
+  stepping away breaks the link: a hit of twice your weapon power and, from
+  rank 3, your next swing as your combo finisher. The bench priced it at
+  nothing, so no search could pick it. On the saved top Priest build, taking
+  it instead of the weapon's second skill prices 3,031.6 dps where the two
+  skills price 2,258.6. That assumes you break every link, 0.7 s after it is
+  laid, as the median player in the log does; the players logged broke 78% of
+  theirs. The damage of the break is read from the data, not measured.
+- **The splash of the Censer staff's finisher**, at two targets and more. It
+  deals 35% of what the cast's bolts dealt to each enemy around the one they
+  hit. It rolls its own critical, and sets off on them what a finisher's hit
+  sets off. `--targets 2` prices it. A Storm Mark it would lay on
+  another enemy is not priced.
+- A hand-written priority list can ask two more things: `ready.` and
+  `holding.` take a Priest prayer's id, and `swung` holds once you have
+  swung since your last press. The order search tries them too.
+  [`rotations/priest-guide-censer.txt`](rotations/priest-guide-censer.txt)
+  writes the community's Priest guide with them.
 - `bench verify` reads the weapon-skill ranks that bench-probe v21 records,
   and prices each weapon skill at its recorded rank, or at 1 where none is
   recorded, as the game does. A typed `--rank` replaces them, and a typed
@@ -48,6 +78,17 @@ them together and refuses to run when they disagree.
   weapon's kill count.
 
 ### Fixed
+- **The Storm scepter's passive is paid at the rank you hold.** The bench paid
+  its Blast at the rank-1 entry whatever the rank, on a measurement of an
+  older build. Over 282 Blasts of three Nepsilon pulls (2026-12-19, build
+  27509207) that read 23% to 32% low; at rank 3 it reads within 3%.
+- **Two hits of one instant, each logged under the other's name, are told
+  apart more often.** Checked against two logs of 2026-11-29 whose every
+  number carries the name the game gave it: the new rule puts 215 names right
+  and 4 wrong, where the old one put 37 right and none wrong. With the Storm passive it
+  brings the three Nepsilon pulls from 1.9% low to even.
+- Sunlight's area hit needs the Sun Halo talent, and was priced without it at
+  two targets and more.
 - **The Priest with the Censer of Wool Hollow.** On a level-35 Priest's two
   Yet'Ina pulls of 2026-12-19, the staff read about half of what she
   dealt. Four things were wrong, and a replay now reads 3.6% above her log:
@@ -330,7 +371,8 @@ Rogue number has been checked on it.
   hits on another skill's standing mark played a Blast, 18.1% of 487 on
   their own and 0.2% of 438 on none. The Blast also pays its rank-1 entry
   (1 x Weapon Power) where the data gives 1.25 from rank 2: 1,131 Blasts
-  that Lightning Strike played sat at 227-246 where 1.25 prices 296.
+  that Lightning Strike played sat at 227-246 where 1.25 prices 296. (No
+  longer so on build 27509207: see the Storm scepter's passive above.)
 - **A Spark Golem's casts at adds, or at nothing, deal the boss nothing.**
   A replayed golem played every cast of its rows on the boss. The reader
   now ties each cast to where its number landed: on Emsay's two

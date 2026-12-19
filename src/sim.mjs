@@ -639,7 +639,7 @@ export const FIGHT_STORES = {
   ccWins: 'foe', ccLog: 'report', ccEdge: 'foe', ccStale: 'foe', ccHits: 'report', ccIfTally: 'report',
   chargeExtends: 'report', stateResets: 'report', stateExtends: 'report', pressGiven: 'report',
   readyGifts: 'fixed', releaseGifts: 'fixed', ultIdx: 'fixed', ultSt: 'hero',
-  t: 'hero', chainIndex: 'hero', useRegs: 'hero', incomeMemory: 'hero', incomeTally: 'report',
+  t: 'hero', chainIndex: 'hero', swRepl: 'hero', comboLink: 'fixed', useRegs: 'hero', incomeMemory: 'hero', incomeTally: 'report',
   lastSwingEnd: 'hero', voidedTime: 'report',
   gates: { side: 'split', foe: ['held'] },
   comboBank: 'hero', stackOn: 'foe', NO_LIVE: 'fixed', foeIds: 'scratch', ccMiss: 'scratch',
@@ -651,6 +651,7 @@ export const FIGHT_STORES = {
   comboMark: { side: 'split', foe: ['until'] },
   detoState: { side: 'split', foe: ['value', 'stacks', 'last'], line: ['fires', 'damage'] },
   burnSt: { side: 'split', foe: ['lives'], line: ['laid', 'hits', 'damage'] },
+  castShareBy: 'fixed', shareOut: 'report',
   blkSt: { side: 'hero', line: ['fires', 'damage', 'heal', 'shield', 'hits', 'split'] },
   mkSt: { side: 'split', foe: ['until'], line: ['fires', 'laid', 'byCombo', 'damage', 'heal', 'shield', 'hits', 'split'] },
   mcState: { side: 'split', foe: ['count'], line: ['fed', 'fires', 'damage', 'hits'] },
@@ -694,7 +695,7 @@ export const FIGHT_FIELDS = {
   triggers: {
     fires: 'line', damage: 'line', heal: 'line', shield: 'line', hits: 'line', split: 'line',
     nextReady: 'hero', spentAt: 'hero', openUntil: 'hero', openSeconds: 'hero', refreshCredit: 'hero', reappliedAt: 'hero', lastKind: 'hero',
-    markKind: 'foe', markAt: 'foe',
+    markKind: 'foe', markAt: 'foe', linkUntil: 'foe',
   },
   // (`bank` and `markUntil` are a mark's on the target, `mu.mark`.)
   cdMutations: { credit: 'hero', bank: 'foe', markUntil: 'foe', instantUntil: 'hero' },
@@ -1346,8 +1347,9 @@ function runFight(spec) {
     // every other cast worth nothing to the goal is left out.) `releasesSome`
     // says there IS something to release: its press is refused whenever none
     // of it is ready - `releases` below.
+    // (A cast the press starts besides, `whileUp`, is not one it releases.)
     const releasesSome = releases === true && (rotation.triggered ?? [])
-      .some((tr) => tr.rule?.kind === 'per-parent-cast' && tr.rule.parent === prof.id);
+      .some((tr) => tr.rule?.kind === 'per-parent-cast' && tr.rule.parent === prof.id && !tr.rule.whileUp);
     // ...and a cast whose whole worth is that it LANDS ON ITS CASTER, for a
     // build whose rider waits for exactly that (`window.opensOn.allyHit`).
     const landsForRider = !!landsOnCaster
@@ -1918,6 +1920,9 @@ function runFight(spec) {
       // `markAt`), every landing lays it again in its skill's name, and it
       // stands its life.
       markKind: null, markAt: -Infinity,
+      // ...and until when the link a weapon skill laid stands (`rule.link`:
+      // Thunderlink, skills.mjs `linkBreakOf`).
+      linkUntil: -Infinity,
       parent: tr.rule.parent ?? null,
       // A crit gate is a rate, not a mystery: the fight already computes a crit
       // expectation for every hit it prices, so a rider that only plays on a
@@ -1962,6 +1967,11 @@ function runFight(spec) {
       // is both. The fight knows whether S is ticking, so this is a gate it
       // answers per event rather than a rate anyone has to assume.
       whileDot: tr.rule.whileStatus ?? null, refreshes: tr.rule.refreshes ?? null, refreshCredit: 0,
+      // A cast its parent's press starts besides its own (skills.mjs
+      // `pressStartOf`: Ascendant Verdict), where a state of yours stood as
+      // the press was made - before anything the press puts up (`pressHeld`,
+      // set at the press) - with its share written on the cast's own context.
+      whileUp: tr.rule.whileUp ?? null, pressHeld: false, ctxAdd: tr.rule.ctxAdd ?? 0,
       // A rider that rolls only while a status of its owner is AT ITS CAP
       // (`status.stacks >= status.getMaxStacks()`: Cascade's Axe on
       // Cascade) - asked of the fight's own count where it keeps one
@@ -2082,6 +2092,7 @@ function runFight(spec) {
   // counter laid or the state entered on each). (A replay presses it where
   // the rows did, held or not: see the ready test, `scheduled`.)
   const holdReady = new Map();
+  const releasers = new Set(actives.filter((a) => a.releases).map((a) => a.prof.id));
   for (const r of stateBuffs?.routes ?? []) {
     const k = r.trigger?.every ? r.trigger?.readyPrayers?.n : null;
     const i = actives.findIndex((a) => a.prof.id === r.cast && a.releases);
@@ -2204,7 +2215,7 @@ function runFight(spec) {
   // The links of each chain of sub-skills by its root's index (`chainLinks`
   // in runOne, which sets this when the order is final), for the rollout.
   let rollChainLinks = new Map();
-  function rollout(pick, t0, state0, self0, foe0, live0, chainIdx0 = 0, timeCursors = null, memory0 = null) {
+  function rollout(pick, t0, state0, self0, foe0, live0, chainIdx0 = 0, timeCursors = null, memory0 = null, swingNow = -1) {
     const horizon = Math.min(t0 + lookahead, fight);
     // Cheap copies: the horizon is short and these are all small.
     const cd = state0.map((s) => ({ charges: s.charges, nextCharge: s.nextCharge, cdScale: s.cdScale ?? 1, useAt: s.useAt, owed: s.owed ?? 0 }));
@@ -2401,7 +2412,8 @@ function runFight(spec) {
         tick(end); advanceClock(end);
         t = end;
       } else if (chain.length) {
-        if (chainResets && t - lastSwingEnd > comboWindow) idx = 0;
+        // (The finisher a status made the next swing, `swRepl`: that one first.)
+        if (swingNow >= 0) { idx = swingNow; swingNow = -1; } else if (chainResets && t - lastSwingEnd > comboWindow) idx = 0;
         const link = chain[idx++ % chain.length];
         const hitAt = t + Math.min(link.prof.execOffset ?? 0, link.occupancy);
         const out = cast(link.prof, ccw ? ccState(st, ccOver(ccw, hitAt)) : st);
@@ -2625,7 +2637,7 @@ function runFight(spec) {
     for (const g of triggers) {
       g.fires = 0; g.damage = 0; g.heal = 0; g.shield = 0; g.nextReady = 0; g.spentAt = -Infinity; g.split = null;
       g.openUntil = -Infinity; g.openSeconds = 0; g.refreshCredit = 0; g.reappliedAt = -Infinity;
-      g.lastKind = null; g.markKind = null; g.markAt = -Infinity;
+      g.lastKind = null; g.markKind = null; g.markAt = -Infinity; g.linkUntil = -Infinity;
     }
     for (const mu of cdMutations) { mu.credit = 0; mu.bank = 0; mu.markUntil = -Infinity; mu.instantUntil = -Infinity; }
     for (const cw of cdWindows) { cw.openAt = -Infinity; cw.closeAt = -Infinity; cw.stacks = 0; cw.opens = 0; cw.seconds = 0; cw.paid = 0; cw.presses = 0; }
@@ -2816,6 +2828,30 @@ function runFight(spec) {
     };
     let t = 0;
     let chainIndex = 0;
+    // A NEXT SWING THAT IS THE FINISHER (skills.mjs `swingReplaceOf`): a
+    // status that stands, at its cap of stacks, until a finisher starts - laid
+    // by a state's entry (`stateBuffs.swings`: Miraculous Surge) or by a
+    // rider's mark (`rule.mark.swing`: Lightning Speed, a stack for each Storm
+    // Mark laid where none stood and each spent). While one stands full the
+    // chain's next link is its finisher wherever the chain was, and however
+    // long ago the last swing ended; the finisher ends every one that stands,
+    // and the chain goes on from its first link, as after any finisher.
+    const swRepl = [
+      ...(stateBuffs?.swings ?? []),
+      ...triggers.filter((g) => g.rule?.mark?.swing ?? g.rule?.link?.free).map((g) => ({ ...(g.rule.mark?.swing ?? g.rule.link.free), rider: g, from: g.prof.id })),
+    ].map((r) => ({ r, stacks: 0, since: 0, until: -Infinity, armed: 0, spent: 0, due: [] }));
+    const comboLink = swRepl.length ? chain.findIndex((l) => l.prof.isCombo === true) : -1;
+    const swArm = (x, at) => {
+      if (!(x.until > at)) x.stacks = 0;
+      if (x.stacks < x.r.cap && ++x.stacks === x.r.cap) { x.since = at; x.armed++; }
+      x.until = x.r.life != null ? at + x.r.life : Infinity;
+    };
+    const swFull = (x, at) => x.stacks >= x.r.cap && x.until > at && x.since <= at + 1e-9;
+    // (One armed later than the event that arms it waits its time: `due`.)
+    const finisherNow = (at) => {
+      for (const x of swRepl) while (x.due.length && x.due[0] <= at + 1e-9) swArm(x, x.due.shift());
+      return comboLink >= 0 && swRepl.some((x) => swFull(x, at));
+    };
     // A USE RIDER (rotation.useRiders, skills.mjs `useRiderOf`): a passive
     // that runs its own cooldown as a clock. The next press of a row that can
     // spend it takes the amount in its damage-ratio bracket and starts the
@@ -3498,6 +3534,8 @@ function runFight(spec) {
     // that stands keeps its clock and the hero's bracket it went up in. (`at`
     // is the swing's hit, ahead of the fight's clock: what stands then is
     // looked up, and nothing is moved on to it.)
+    const castShareBy = new Map((rotation.castShares ?? []).map((x) => [x.id, x]));
+    const shareOut = { damage: 0, hits: 0, casts: 0 };
     const burnSt = (rotation.critBurns ?? []).map((b) => ({ b, prof: b.prof, lives: [], laid: 0, hits: 0, damage: 0 }));
     function burnLit(s, out, share, at) {
       const cr = out.critRoll;
@@ -4292,6 +4330,7 @@ function runFight(spec) {
     // charges at the press - which a reset of its own on a build that spends
     // regardless (engine.mjs, `ownEntrySpent`) leaves as it is: nothing back.
     const stEntered = (status, at, by = null) => {
+      for (const x of swRepl) if (x.r.of === status) swArm(x, at);
       for (const g of stateBuffs?.gains ?? []) {
         if (g.of !== status) continue;
         upSelf.set(g.buff, at + lifeOf(g.buff));
@@ -6722,6 +6761,7 @@ function runFight(spec) {
         // ...and a rider gated on a status of the build's being ON THE
         // TARGET does not play while it is not.
         if (g.whileDot && !statusUp(g.whileDot, at)) continue;
+        if (g.whileUp && !g.pressHeld) continue;
         // ...and one that rolls only while a stack of the owner's the fight
         // counts is at its cap plays on that share of its events: the count's
         // mass at the cap (deterministic), or the count itself (rolled). The
@@ -6743,13 +6783,24 @@ function runFight(spec) {
         // it once (`lastSkillProc = s.kind` is written where the step plays).
         // ...and one behind a mark on the foe plays where the mark stands in
         // another skill's name, and the landing lays it again in its own.
+        // A link a weapon skill's hit lays: one stands at a time, and it deals,
+        // and hands its finisher, as it breaks (`rule.link.after` later). Its
+        // damage is booked at the hit that laid it.
+        if (g.rule.link) {
+          if (ev.statusHit != null || at < g.linkUntil - 1e-9) continue;
+          g.linkUntil = at + g.rule.link.after;
+          if (g.linkUntil > fight) continue;
+          for (const x of swRepl) if (x.r.rider === g) x.due.push(g.linkUntil);
+        }
         if (g.distinct && g.rule.mark) {
           // (...and for a hit of a status a weapon skill laid - `statusSkillHit` -
           // any mark standing is another's, and the one it lays its skill's.)
           const k = ev.statusHit ?? kindOf(skillId);
           const life = g.rule.mark.life;
           const other = g.markKind != null && (ev.statusHit != null || g.markKind !== k) && !(life > 0 && at - g.markAt > life);
+          const stood = g.markKind != null && !(life > 0 && at - g.markAt > life);
           g.markKind = k; g.markAt = at;
+          if (other || !stood) for (const x of swRepl) if (x.r.rider === g) swArm(x, at);
           if (!other) continue;
         } else if (g.distinct) {
           const k = kindOf(skillId);
@@ -6826,9 +6877,9 @@ function runFight(spec) {
         // (The finisher's own step is priced at `now`; any other hit at
         // `stateFor`, which holds an infusion's part at every counted stack's
         // cap. The chain's bracket and the register's context ride either.)
-        const xr = { add: (ownStep ? ev.ctxAdd : 0) + subAdd, ...(subBracket ? { bracket: subBracket } : {}), ...(subCrit ? { crit: true } : {}) };
+        const xr = { add: (ownStep ? ev.ctxAdd : 0) + subAdd + (g.ctxAdd ?? 0), ...(subBracket ? { bracket: subBracket } : {}), ...(subCrit ? { crit: true } : {}) };
         let out = ownStep ? hit(g.prof, now, xr)
-          : subBracket || subAdd || subCrit ? hit(g.prof, stateFor(g), xr) : hit(g.prof, stateFor(g));
+          : subBracket || subAdd || subCrit || g.ctxAdd ? hit(g.prof, stateFor(g), xr) : hit(g.prof, stateFor(g));
         // The chain's own hit: per unit of the hit, at the fight's rest state
         // with what stands on the target (see `chain` above and skills.mjs
         // `swingChainOf` for the measurement), scaled to its share of the hit.
@@ -7239,13 +7290,13 @@ function runFight(spec) {
         groundsUp: groundsUp.map((x) => ({ ...x })),
         throwsOut: throwsOut.slice(),
         cdMutations: cdMutations.map((mu) => (mu.mark ? foeFields('cdMutations').map((f) => mu[f]) : null)),
-        triggers: triggers.map((g) => (g.rule.mark ? foeFields('triggers').map((f) => g[f]) : null)),
+        triggers: triggers.map((g) => (g.rule.mark || g.rule.link ? foeFields('triggers').map((f) => g[f]) : null)),
         poolDots: poolDots.map((x) => (wornByFoe(x) ? foeFields('poolDots').map((f) => x[f]) : null)),
       };
     }
     // (A foe the fight has not fought: every one of these as the fight starts.)
     const FRESH_MARK = { bank: 0, markUntil: -Infinity };
-    const FRESH_RIDER_MARK = { markKind: null, markAt: -Infinity };
+    const FRESH_RIDER_MARK = { markKind: null, markAt: -Infinity, linkUntil: -Infinity };
     const FRESH_POOL = { expires: -1, nextTick: 0, owed: 0, perTick: 0, ctx: 1, ctxB: 1 };
     function foeLoad(b, at) {
       for (const d of [...live.keys()]) if (wornByFoe(d)) live.delete(d);
@@ -7271,7 +7322,7 @@ function runFight(spec) {
       groundsUp.push(...(b?.groundsUp ?? []));
       throwsOut = b ? b.throwsOut.slice() : [];
       cdMutations.forEach((mu, i) => { if (mu.mark) foeFields('cdMutations').forEach((f, k) => { mu[f] = b ? b.cdMutations[i][k] : FRESH_MARK[f]; }); });
-      triggers.forEach((g, i) => { if (g.rule.mark) foeFields('triggers').forEach((f, k) => { g[f] = b ? b.triggers[i][k] : FRESH_RIDER_MARK[f]; }); });
+      triggers.forEach((g, i) => { if (g.rule.mark || g.rule.link) foeFields('triggers').forEach((f, k) => { g[f] = b ? b.triggers[i][k] : FRESH_RIDER_MARK[f]; }); });
       poolDots.forEach((x, i) => { if (wornByFoe(x)) foeFields('poolDots').forEach((f, k) => { x[f] = b ? b.poolDots[i][k] : FRESH_POOL[f]; }); });
       stateDirty = true;
       refresh(at);
@@ -7720,6 +7771,17 @@ function runFight(spec) {
         }
         return { up, stacks, until };
       };
+      // Whether a prayer a release plays is ready, by the row a list names it
+      // with; null for an id that is no such prayer here.
+      const prayerReady = (id) => {
+        let known = null;
+        for (const g of triggers) {
+          if (g.on !== 'parent' || !g.window?.charges || g.row !== id || !releasers.has(g.parent)) continue;
+          if (t < g.openUntil) return true;
+          known = false;
+        }
+        return known;
+      };
       const ready = [];
       for (let i = 0; i < actives.length; i++) {
         // A recast is there only inside the window its first press opened.
@@ -7749,7 +7811,7 @@ function runFight(spec) {
         // root that laid it is the one now asking, played late.)
         if ((chainLinks.get(i) ?? []).some((j) => state[j].charges > 0 && t < state[j].openUntil && !state[j].fedOpen)) continue;
         // Nothing ready to release: the press is refused.
-        if (actives[i].releases && !triggers.some((g) => g.on === 'parent' && g.parent === actives[i].prof.id
+        if (actives[i].releases && !triggers.some((g) => g.on === 'parent' && g.parent === actives[i].prof.id && !g.whileUp
           && (!g.window || t < g.openUntil))) continue;
         // ...and one held for the count a state rides waits for it (`holdReady`)
         // - in a fight that chooses its presses. A recorded press of it
@@ -7808,6 +7870,10 @@ function runFight(spec) {
           charges: (i) => state[i].charges,
           remains: (i) => Math.max(0, state[i].nextCharge - t),
           status: statusSeen,
+          prayer: prayerReady,
+          // (A press ends the swing before it: the clock has moved past the
+          // last swing's end, or it has not.)
+          swung: lastSwingEnd === -Infinity ? busy <= 0 : t - lastSwingEnd <= 1e-6,
         });
         if (pressed >= 0 && !ready.includes(pressed)) pressed = -1;
         // A recorded press the schedule refused as not ready was a use in
@@ -7859,14 +7925,15 @@ function runFight(spec) {
         pressed = ready[0];
       } else if (ready.length) {
         let best = -Infinity;
+        const swingNow = finisherNow(t) ? comboLink : -1;
         for (const i of ready) {
-          const v = rollout(i, t, state, upSelf, upFoe, live, chainIndex, timeIncome, incomeMemory);
+          const v = rollout(i, t, state, upSelf, upFoe, live, chainIndex, timeIncome, incomeMemory, swingNow);
           if (v > best + 1e-9) { best = v; pressed = i; }
         }
         // Waiting is a move. If every ready cast is worth less over the horizon
         // than swinging and saving them, swing - that is what "do not spend both
         // weapon skills inside one window" looks like from the inside.
-        if (chain.length && rollout(-1, t, state, upSelf, upFoe, live, chainIndex, timeIncome, incomeMemory) > best + 1e-9) pressed = -1;
+        if (chain.length && rollout(-1, t, state, upSelf, upFoe, live, chainIndex, timeIncome, incomeMemory, swingNow) > best + 1e-9) pressed = -1;
       }
 
       // HOLD THE ARM. An armed chain register is spent by the NEXT weapon-skill
@@ -8456,6 +8523,7 @@ function runFight(spec) {
             && g.window?.charges && t < g.openUntil).map((g) => g.row))
           : null;
         const readyNow = readyRows ? readyRows.size : null;
+        for (const g of triggers) if (g.whileUp && g.parent === a.prof.id) g.pressHeld = upUntil(g.whileUp) > t;
         if (readyNow > 0 && releaseGifts.length) prayersReleased(readyNow);
         // (...and the banks it lays, asked of the state as the release found it: before
         // `stateUp`.)
@@ -8721,6 +8789,7 @@ function runFight(spec) {
       // since the last BASIC's end. Measured bracket [597, 854)ms contains the
       // authored 600.
       if (chainResets && t - lastSwingEnd > comboWindow) chainIndex = 0;
+      if (finisherNow(t)) chainIndex = comboLink;
 
       // Nothing to press: swing. One step of the chain at a time, so the combo
       // finisher only ever lands after the swings that lead to it.
@@ -8867,7 +8936,10 @@ function runFight(spec) {
       // (A swing made at another unit: the hero's side alone, `awayBag`.)
       const awaySwing = policy?.swingAway?.(t) ? awayBag(policy.swingAwayUnit?.(t) ?? null, t) : null;
       chainIndex++;
-      if (link.prof.isCombo) combos++; else swings++;
+      if (link.prof.isCombo) {
+        combos++;
+        for (const x of swRepl) if (swFull(x, t)) { x.stacks = 0; x.until = -Infinity; x.spent++; }
+      } else swings++;
       // The object bank hears the link's use first: the finisher's throw
       // lands before its own hit (`bkLink`), and what orbits rides it.
       const bkAdd = bk ? bkLink(t, link.prof.isCombo === true) : 0;
@@ -9049,18 +9121,43 @@ function runFight(spec) {
       link.heal = (link.heal ?? 0) + swingOut.heal * roll;
       link.shield = (link.shield ?? 0) + swingOut.shield * roll;
       feedPools(swingOut, t, link.prof.id, roll);
+      // THE SHARE OF ITS BOLTS' DAMAGE the finisher deals the enemies around
+      // (`castShares`, skills.mjs castShareOf: Castigate's Splash): hits of
+      // the same cast, so what its context took rides them again, on the
+      // finisher's own line - and each sets off what a finisher's hit does,
+      // so the event below counts them and what they dealt.
+      let splash = null;
+      const share = castShareBy.get(link.prof.id);
+      if (share && swingOut.damage > 0) {
+        const o = hit(share.prof, linkState, swingAdd || swingCrit ? { add: swingAdd, critAdd: swingCrit } : undefined);
+        if (o.damage > 0) {
+          const k = share.share * swingOut.damage * roll;
+          splash = {
+            ...o, damage: o.damage * k, singleTargetDamage: (o.singleTargetDamage ?? 0) * k,
+            ...(o.critRoll ? { critRoll: { ...o.critRoll, fixed: (o.critRoll.fixed ?? 0) * k, base: (o.critRoll.base ?? 0) * k } } : {}),
+          };
+          link.hits += splash.hits ?? 0;
+          link.damage += splash.damage;
+          damageEvents += splash.hits ?? 0;
+          landed(splash.hits ?? 0);
+          mcFeed(splash, 1, t, link.prof.id);
+          critEarn(splash);
+          splitAdd(link, splash);
+          shareOut.damage += splash.damage; shareOut.hits += splash.hits ?? 0; shareOut.casts++;
+        }
+      }
       if (boltSt.length) { boltKnock(link.prof, linkHitAt); if (link.prof.isCombo) boltCombo(link.prof.id, linkHitAt); }
       setUp(link.applies, t, null, swingOut.hits ?? 1);
       ccLand(link.prof.id, linkHitAt, 1, t);
       applyDots(link.prof.id, t, {
-        attack: !link.prof.isCombo, combo: link.prof.isCombo, hits: swingOut.hits ?? 1,
+        attack: !link.prof.isCombo, combo: link.prof.isCombo, hits: (swingOut.hits ?? 1) + (splash?.hits ?? 0),
         strikesAt: linkHitAt,
-        landings: swingOut.landings ?? null,
+        landings: swingOut.landings != null ? swingOut.landings + (splash?.hits ?? 0) : null,
         ctxAdd: gateAdd,
         landed: (swingOut.hits ?? 0) > 0,
         magicCrits: swingOut.magicCrits ?? 0, magicCritHits: swingOut.magicCritHits ?? 0,
         // What the swing dealt, for a chain its hits set off (`g.chain`).
-        swingDamage: swingOut.damage * roll,
+        swingDamage: swingOut.damage * roll + (splash?.damage ?? 0),
       });
       if (shardSt.length && link.prof.isCombo && (swingOut.hits ?? 0) > 0) shardFire(link.prof.id, linkState, struck ? cs.amount : 0);
       // ...and each of its damage instances spends a charge an attack spends.
@@ -9274,6 +9371,9 @@ function runFight(spec) {
       // What entering a state handed back, and how often a finisher
       // lengthened one (`stateUp`), by the node.
       stateResets, stateExtends,
+      // Each status that made a swing the finisher: how often it stood full,
+      // and how many finishers ended it.
+      swingRepls: swRepl.map((x) => ({ status: x.r.status, from: x.r.from, armed: x.armed, spent: x.spent })),
       // What each press handed the other cooldowns (`pressGiven`).
       pressGiven,
       // Each control a press lands only on a controlled target: its presses,
@@ -9407,6 +9507,7 @@ function runFight(spec) {
       comboMarkFires: comboMark ? comboMark.fires : 0,
       detonations: detoState.map((s) => ({ status: s.d.status, fires: s.fires, stacks: s.stacks, damage: s.damage })),
       blockStrikes: blkSt.map((s) => ({ status: s.b.status, fires: s.fires, damage: s.damage, heal: s.heal, shield: s.shield, hits: s.hits, split: s.split })),
+      castShares: [...castShareBy.keys()].map((id) => ({ from: id, ...shareOut })),
       critBurns: burnSt.map((s) => ({ status: s.b.status, laid: s.laid, hits: s.hits, damage: s.damage })),
       markProcs: mkSt.map((s) => ({ status: s.mp.status, fires: s.fires, laid: s.laid, byCombo: s.byCombo, damage: s.damage, heal: s.heal, shield: s.shield, hits: s.hits, split: s.split })),
       attackCharges: acSt.map((s) => ({ status: s.b.status, fires: s.fires, laid: s.laid, lost: s.lost, crits: s.crits, damage: s.damage, split: s.ss.split ?? null })),
@@ -9681,7 +9782,7 @@ function runFight(spec) {
       }
       for (const g of s.gainPaid) e.gainPaid.set(g.from, (e.gainPaid.get(g.from) ?? 0) + g.paid);
     }
-    for (const [k, list] of [['fb', last.finisherBanks], ['sb', last.spendBanks], ['pb', last.prayerBanks]]) {
+    for (const [k, list] of [['fb', last.finisherBanks], ['sb', last.spendBanks], ['pb', last.prayerBanks], ['sr', last.swingRepls], ['cs', last.castShares]]) {
       const m = (acc[k] ??= new Map());
       for (const x of list ?? []) {
         const key = x.status ?? x.from;
@@ -11112,6 +11213,11 @@ function runFight(spec) {
     })() : null,
     finisherBanks: [...(acc.fb?.values() ?? [])].map((x) => ({ ...x, arms: x.arms / rolls, spent: x.spent / rolls, combos: x.combos / rolls })),
     prayerBanks: [...(acc.pb?.values() ?? [])].map((x) => ({ ...x, ...Object.fromEntries(['arms', 'spent', 'uses', 'free', 'lost'].map((k) => [k, x[k] / rolls])) })),
+    // Per fight: each status that makes a swing the finisher (`swRepl`), how
+    // often it stood full and how many finishers ended it; and the share of
+    // its bolts' damage a finisher dealt the enemies around (`castShares`).
+    swingRepls: [...(acc.sr?.values() ?? [])].map((x) => ({ ...x, armed: x.armed / rolls, spent: x.spent / rolls })),
+    castShares: [...(acc.cs?.values() ?? [])].map((x) => ({ ...x, damage: x.damage / rolls, hits: x.hits / rolls, casts: x.casts / rolls })),
     spendBanks: [...(acc.sb?.values() ?? [])].map((x) => ({ ...x, fires: x.fires / rolls, given: x.given / rolls })),
     // The use riders: presses that spent each one's cooldown, and the
     // critical hits landed while it ran.

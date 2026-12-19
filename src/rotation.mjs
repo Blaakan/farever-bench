@@ -79,6 +79,7 @@ export function condLabel(c, nameOf = (x) => x) {
     case 'ready': return `ready.${nameOf(c.id)}`;
     case 'holding': return `holding.${nameOf(c.id)}`;
     case 'charges': return `charges>=${c.min}`;
+    case 'swung': return 'swung';
     case 'stacks': return `${c.on}.${nameOf(c.id)}.stacks${c.max != null ? `<=${c.max}` : `>=${c.min}`}`;
     case 'and': return c.all.map((x) => condLabel(x, nameOf)).join(' & ');
     default: return '?';
@@ -142,6 +143,17 @@ export function contradictory(c) {
     }
   }
   return false;
+}
+
+/**
+ * The prayers a release of this rotation plays, by the row a list names them
+ * with: each a rider on a press that releases, banked by an event of its own.
+ */
+export function prayersOf(rot) {
+  const releasers = new Set((rot.active ?? []).filter((a) => a.releases).map((a) => a.prof.id));
+  return [...new Set((rot.triggered ?? [])
+    .filter((g) => g.rule?.kind === 'per-parent-cast' && releasers.has(g.rule.parent) && g.rule.window?.charges)
+    .map((g) => g.via ?? String(g.prof.id).split('#')[0]))];
 }
 
 /**
@@ -222,6 +234,12 @@ export function vocabularyFor(rot) {
     // can be said. Same discrete set as the windows above, for the same reason.
     for (const n of thresholds) push({ kind: 'cd', id: e.prof.id, max: n });
   }
+  // A prayer a release of this rotation plays is ready or it is not, like a
+  // cooldown, and which of them is missing is what says which weapon to press.
+  for (const id of prayersOf(rot)) { push({ kind: 'ready', id }); push({ kind: 'holding', id }); }
+  // One press, then a swing: the chain forgets its place ComboWindow (0.6 s)
+  // after a swing's end, which one short cast fits in and two do not.
+  if (rot.filler?.length) push({ kind: 'swung' });
 
   // "Do not spend the last charge." A banked charge is the one resource the
   // fight already tracks per skill, and it is the entry's OWN charges that
@@ -249,6 +267,7 @@ export function parseCond(text) {
   if ((m = new RegExp(`^cd\\.(\\w+)<=${NUM}$`).exec(s))) return { kind: 'cd', id: m[1], max: Number(m[2]) };
   if ((m = /^(ready|holding)\.(\w+)$/.exec(s))) return { kind: m[1], id: m[2] };
   if ((m = /^charges>=(\d+)$/.exec(s))) return { kind: 'charges', min: Number(m[1]) };
+  if (s === 'swung') return { kind: 'swung' };
   if ((m = new RegExp(`^([A-Za-z]+)(>=|<=)${NUM}$`).exec(s))) {
     const atb = POOLS.find((p) => p.toLowerCase() === m[1].toLowerCase());
     if (!atb) return null;
@@ -258,7 +277,7 @@ export function parseCond(text) {
 }
 
 const COND_FORMS = 'buff.<status>.up|down, debuff.<status>.up|down, buff|debuff.<status>.remains>=<s>, '
-  + 'buff|debuff.<status>.stacks>=<n> or <=<n>, cd.<skill><=<s>, ready.<skill>, holding.<skill>, charges>=<n>, '
+  + 'buff|debuff.<status>.stacks>=<n> or <=<n>, cd.<skill><=<s>, ready.<skill or prayer>, holding.<skill or prayer>, charges>=<n>, swung, '
   + `${POOLS.map((p) => p.toLowerCase()).join('|')}>=<n> or <=<n>`;
 
 /**
@@ -382,13 +401,19 @@ export function makePolicy(apl, { appendUnlisted = false } = {}) {
         }
         case 'ready': {
           const i = index.get(c.id);
-          return i !== undefined && ctx.charges(i) > 0;
+          if (i !== undefined) return ctx.charges(i) > 0;
+          // (A prayer is no press: it is ready when the event that banks it
+          // has come since the last release - sim.mjs `prayerReady`.)
+          return ctx.prayer?.(c.id) === true;
         }
         case 'holding': {
           const i = index.get(c.id);
-          return i !== undefined && ctx.charges(i) <= 0;
+          if (i !== undefined) return ctx.charges(i) <= 0;
+          return ctx.prayer?.(c.id) === false;
         }
         case 'charges': return ctx.charges(self) >= c.min;
+        // The last thing done was a swing, or nothing has been done yet.
+        case 'swung': return ctx.swung !== false;
         default: return false;
       }
     };
