@@ -5,12 +5,13 @@
 # short cast fits in and two do not.
 # A priority list, highest first: a line a press, <skill id> [if <condition> & <condition>]; a skill on no line is
 # never pressed. Two arsenal weapons are written in, Thunderlink and the Storm scepter: the lines of the one a build
-# does not hold are passed over. With a third, add its two skills where theirs stand.
+# does not hold are passed over. With a third, add its two skills where theirs stand. Faithful Winds, which the guide
+# does not name, is on no line: it speeds your step, and pressing it on cooldown costs 5% to 7%.
 
 Staff_Censer_Ultimate                                                   # Hidden Power: charged, it takes Judgment's key until it is cast
 Priest_Sig_DivineIntervention if ready.Priest_Prayer_Life & ready.Priest_Prayer_Smite & ready.Priest_Prayer_Shield   # Judgment, on three prayers only
 Priest_Crusader                                                         # class buffs
-Priest_FaithfulWinds
+Priest_BlessingOfFervor
 Staff_Censer_Skill2 if swung & holding.Priest_Prayer_Life               # Blinding Light, where Life is the prayer missing
 Staff_Censer_Skill1 if swung & holding.Priest_Prayer_Life               # Luon Shackles
 Thrown_Thunderlink_Skill2 if swung & holding.Priest_Prayer_Shield       # Blades Maelstrom, where Virtue is

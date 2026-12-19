@@ -70,7 +70,9 @@ them together and refuses to run when they disagree.
   `holding.` take a Priest prayer's id, and `swung` holds once you have
   swung since your last press. The order search tries them too.
   [`rotations/priest-guide-censer.txt`](rotations/priest-guide-censer.txt)
-  writes the community's Priest guide with them.
+  writes the community's Priest guide with them. Two more lists hold the best
+  orders found for the Flying Blades with the Censer staff and for the Censer
+  staff with the Storm scepter.
 - `bench verify` reads the weapon-skill ranks that bench-probe v21 records,
   and prices each weapon skill at its recorded rank, or at 1 where none is
   recorded, as the game does. A typed `--rank` replaces them, and a typed

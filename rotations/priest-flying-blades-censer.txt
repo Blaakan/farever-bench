@@ -1,0 +1,16 @@
+# Priest, level 35: Flying Blades of the Tormented Bird in the main hand (Thunderlink), the Censer staff in the arsenal.
+# The best order found on the top build of the 2026-12-19 search (build 27509207): 3,812 dps over 200 s on one boss
+# target, where the order the bench derives prices 3,568 and the community guide's weave 3,345.
+# It leans on Thunderlink: step 2 units away after each weapon skill, so that the link breaks and the next swing is the
+# finisher. Break one link in five too few and it prices about 2,700; break every one 1 s after it is laid and not 0.7 s,
+# 3,089. The Censer staff with Eye of the Storm (priest-censer-storm.txt) prices 3,402 with no link to break.
+# A priority list, highest first: a line a press, <skill id> [if <condition> & <condition>]; a skill on no line is
+# never pressed (Faithful Winds and Beacon of Hope here).
+
+Priest_Crusader
+Staff_Censer_Skill2 if ready.Priest_Prayer_Smite                        # Blinding Light, once a finisher has readied Smite
+Thrown_Thunderlink_Skill1                                               # Storm Flip
+Priest_BlessingOfFervor if cd.Priest_Sig_DivineIntervention<=1          # just before a Judgment
+Thrown_Thunderlink_Skill2                                               # Blades Maelstrom
+Priest_Sig_DivineIntervention if ready.Priest_Prayer_Life & ready.Priest_Prayer_Smite & ready.Priest_Prayer_Shield   # Judgment, on three prayers only
+Staff_Censer_Skill1                                                     # Luon Shackles

@@ -32328,6 +32328,15 @@ if (on) await (async () => { try {
   const skills = eng.cdb.byId('skill');
   ok('rotations/priest-guide-censer.txt reads, every line and condition a skill in the data', got.problems.length === 0
     && got.apl.entries.every((e) => skills.get(e.skill) && (e.cond.kind === 'and' ? e.cond.all : [e.cond]).every((c) => !c.id || skills.get(c.id))), JSON.stringify(got.problems));
+  // ...and so does every other list the folder holds; a Priest's presses
+  // Judgment on three prayers alone.
+  const folder = new URL('../rotations/', import.meta.url);
+  const lists = readdirSync(folder).filter((f) => f.endsWith('.txt')).map((f) => ({ f, r: parseAplText(readFileSync(new URL(f, folder), 'utf8')) }));
+  const conds = (e) => (e.cond.kind === 'and' ? e.cond.all : [e.cond]);
+  const unread = lists.filter(({ r }) => r.problems.length || !r.apl.entries.every((e) => skills.get(e.skill) && conds(e).every((c) => !c.id || skills.get(c.id))));
+  ok('every list in rotations/ reads, every line and condition a skill in the data', lists.length >= 6 && unread.length === 0, unread.map((x) => x.f).join(', '));
+  const judged = lists.flatMap(({ f, r }) => (r.apl?.entries ?? []).filter((e) => e.skill === 'Priest_Sig_DivineIntervention').map((e) => ({ f, n: new Set(conds(e).filter((c) => /^Priest_Prayer_/.test(c.id ?? '')).map((c) => c.id)).size })));
+  ok('...and each Priest list presses Judgment on three prayers only', judged.length >= 3 && judged.every((x) => x.n === 3), JSON.stringify(judged));
   // (An arsenal weapon grants two picks, its passive one of them: Storm's
   // Lightning Strike deals on the marks its passive lays.)
   for (const [arsenal, picks] of [['Thrown_Thunderlink', ['Skill1', 'Skill2']], ['Scepter_Storm', ['Skill1', 'Passive']]]) {

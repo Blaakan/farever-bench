@@ -1176,6 +1176,9 @@ prayer's id yet.)
 [`priest-guide-censer.txt`](rotations/priest-guide-censer.txt) is the
 community's Priest guide for this build, written as a list: a main-weapon
 skill, an arsenal skill, an auto between each, and Judgment on three prayers.
+[`priest-flying-blades-censer.txt`](rotations/priest-flying-blades-censer.txt)
+and [`priest-censer-storm.txt`](rotations/priest-censer-storm.txt) are the best
+orders found for two pairs of weapons.
 
 ### `bench talents`
 

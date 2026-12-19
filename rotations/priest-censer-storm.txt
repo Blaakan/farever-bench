@@ -1,0 +1,16 @@
+# Priest, level 35: the Censer staff in the main hand, Eye of the Storm (the Storm scepter) in the arsenal with Lightning
+# Strike and its passive. The best order found on the best build of this pair (2026-12-19, build 27509207): 3,402 dps over
+# 200 s on one boss target, where the order the bench derives prices 3,026 and priest-guide-censer.txt 2,899. On a
+# level-35 Priest's own gear it prices 1,718, where those two price 1,467 and 1,483.
+# A priority list, highest first: a line a press, <skill id> [if <condition> & <condition>]; a skill on no line is
+# never pressed (Faithful Winds here).
+
+Staff_Censer_Ultimate if buff.Priest_Crusader_Status.up                 # Hidden Power: charged, it takes Judgment's key until it is cast
+Priest_Crusader
+Staff_Censer_Skill2 if holding.Priest_Sig_DivineIntervention            # Blinding Light, while Judgment is on cooldown
+Priest_Sig_DivineIntervention if ready.Priest_Prayer_Life & ready.Priest_Prayer_Smite & ready.Priest_Prayer_Shield   # Judgment, on three prayers only
+Staff_Censer_Skill1                                                     # Luon Shackles
+Staff_Censer_Ultimate if ready.Priest_Prayer_Smite                      # Hidden Power, once a finisher has readied Smite
+Priest_RadiantVerdict if ready.Priest_Prayer_Shield
+Scepter_Storm_Skill1                                                    # Lightning Strike
+Priest_BlessingOfFervor
