@@ -6,7 +6,33 @@ Every release of farever-bench, newest first:
 `ui/package.json` always carry the same version - `tools/release.mjs` moves
 them together and refuses to run when they disagree.
 
-## [Unreleased]
+## [0.9.0] - 2026-12-19
+
+The model is accepted on build 27509207, the live build since 2026-12-18.
+This version went out before the full test suite had ended on it. The last
+whole run passed 10,538 checks and failed 3, none of them a price. Those three
+are fixed and pass, and no price has changed since.
+
+**Best build of each class**, as the bench prices it: level 35, full
+upgrades, weapon mastery rank 3, 200 seconds on one boss.
+
+| Class | DPS | Main hand | Arsenal | Infusions |
+|---|---|---|---|---|
+| Mage | ~4,210 | Winterwaker | Stalagmite Ripper | Balance of Justice x4, Hive Venom x2, Overwhelming Tides x2 |
+| Priest | ~3,570 | Flying Blades of the Tormented Bird | Censer of Wool Hollow | Balance of Justice x2, Hive Venom x2, Overwhelming Tides x2, Seals of Atonement x2 |
+| Priest, no links to break | ~3,030 | Censer of Wool Hollow | Eye of the Storm | Balance of Justice x4, Hive Venom x2, Overwhelming Tides x2 |
+| Rogue | ~3,120 | Twin Pillars of Justice | Blade of the Four Winds | Fermentation x6, Overwhelming Tides x2 |
+| Warrior | ~2,930 | Blade of the Four Winds | Twin Pillars of Justice | Fermentation x6, Overwhelming Tides x2 |
+
+The Priest's builds come from new searches. The other three are the best
+builds of the 2026-12-08 searches at today's prices, so a new search could
+find better ones. The Priest's first build needs you to step away after every
+weapon skill, to break Thunderlink's link. Break about four links in five, as
+the players in our logs did, and it prices about 2,470.
+
+The UI shows about 3,280 and 3,000 for the two Priest builds. It plays the
+plain priority order, where the command line also tries one that looks 8
+seconds ahead and keeps the better. The other classes read the same in both.
 
 ### Changed
 - **The model follows build 27509207 (2026-12-18).** No price moves.
@@ -69,7 +95,7 @@ them together and refuses to run when they disagree.
 - A hand-written priority list can ask two more things: `ready.` and
   `holding.` take a Priest prayer's id, and `swung` holds once you have
   swung since your last press. The order search tries them too.
-  [`rotations/priest-guide-censer.txt`](rotations/priest-guide-censer.txt)
+  [`rotations/priest-guide-censer.txt`](https://github.com/Blaakan/farever-bench/blob/v0.9.0/rotations/priest-guide-censer.txt)
   writes the community's Priest guide with them. Two more lists hold the best
   orders found for the Flying Blades with the Censer staff and for the Censer
   staff with the Storm scepter.
