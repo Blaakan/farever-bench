@@ -749,6 +749,12 @@ const IDLE_N_SPAN = 8;
 const TRAIL_MS = 20;
 const SAME_INSTANT_MS = 3;
 const HIT_LEAD_MS = 100;
+// A hit row a little older than that names a number nothing else names. The
+// client writes Prayer: Smite's row as its area lands on its own copy, and on
+// the level-35 Priest's Yet'Ina pull of 2026-12-19 its number came 102 to
+// 111 ms later ten times in seventeen: nine were left unnamed and one went to
+// the cast under way (a Blinding Light, half its size).
+const LATE_LEAD_MS = 150;
 const CAST_TAIL_MS = 150;
 const SWING_END_MS = 600;
 const ATTRIBUTION_HORIZON_MS = SWING_END_MS + 100;
@@ -762,9 +768,74 @@ const MAX_CAST_MS = 8000;
 // How far ahead of a summon's cast end its number may land (`summonEnd`).
 const SUMMON_EARLY_MS = 40;
 
+// TWO HITS OF ONE INSTANT, EACH NAMED FOR THE OTHER. The game writes a frame's
+// hit rows and its numbers in orders that do not always agree, and a tick
+// named by its clock takes whichever number comes first. So two numbers of one
+// source on one target within HIT_LEAD_MS, the reach the reader pairs a number
+// and a hit row over, trade names where the log's own sizes say so on all four
+// counts: each is foreign to the line it was given - at most SWAP_FOREIGN of
+// that line's last SWAP_KEEP numbers lie within SWAP_NEAR of it - and at home
+// in the other's, SWAP_HOME of them or more.
+// Never against a size the model gives. MEASURED on the level-35 Priest's log
+// of 2026-12-18: 59 such pairs in 23,193 numbers, 1 ms apart at the median;
+// one of them, a Smite of 526 filed as a Swarm Poison tick (32 to 47) with
+// the tick filed as the Smite, put the poison's mean over a whole pull 25% up.
+const SWAP_KEEP = 60, SWAP_LEAST = 12, SWAP_NEAR = Math.log(1.2), SWAP_FOREIGN = 0.02, SWAP_HOME = 0.1;
+// (A critical is compared as the ordinary hit it was, at about the game's own
+// critical multiplier: SWAP_NEAR is wider than any gear's difference in it.)
+const SWAP_CRIT = 1.55;
+export function nameSwapper(onRow) {
+  const held = [];              // rows not yet handed on, of the last HIT_LEAD_MS
+  const sizes = new Map();      // "<source>\t<skill>" -> its last SWAP_KEEP sizes, as logarithms
+  const lineOf = (r) => `${r.source}\t${r.skill}`;
+  const sizeOf = (r) => Math.log(r.amount / (Number(r.crit) ? SWAP_CRIT : 1));
+  const nearIn = (x, line) => {
+    const list = sizes.get(line);
+    if (!list || list.length < SWAP_LEAST) return null;
+    let n = 0;
+    for (const y of list) if (Math.abs(x - y) <= SWAP_NEAR) n++;
+    return n / list.length;
+  };
+  const counted = (r) => r.event === 'inflict' && r.skill && r.amount > 0 && r.source && r.target && r.ts != null;
+  let swaps = 0;
+  const hand = (r) => {
+    if (counted(r)) {
+      const line = lineOf(r);
+      const list = sizes.get(line) ?? sizes.set(line, []).get(line);
+      list.push(sizeOf(r));
+      if (list.length > SWAP_KEEP) list.shift();
+    }
+    onRow(r);
+  };
+  return {
+    push(r) {
+      if (r.ts != null) while (held.length && (held[0].ts == null || r.ts - held[0].ts > HIT_LEAD_MS)) hand(held.shift());
+      // (Names this reader gave, `by`: one the probe wrote is the game's.)
+      if (counted(r) && r.by) {
+        const x = sizeOf(r);
+        for (const q of held) {
+          if (!counted(q) || !q.by || q.source !== r.source || q.target !== r.target || q.skill === r.skill) continue;
+          const y = sizeOf(q);
+          if (Math.abs(x - y) <= SWAP_NEAR) continue;
+          const a = lineOf(r), b = lineOf(q);
+          const xa = nearIn(x, a), yb = nearIn(y, b);
+          if (xa == null || yb == null || xa > SWAP_FOREIGN || yb > SWAP_FOREIGN) continue;
+          if (nearIn(x, b) < SWAP_HOME || nearIn(y, a) < SWAP_HOME) continue;
+          [r.skill, q.skill] = [q.skill, r.skill];
+          [r.by, q.by] = [q.by, r.by];
+          swaps++;
+          break;
+        }
+      }
+      held.push(r);
+    },
+    end() { while (held.length) hand(held.shift()); return swaps; },
+  };
+}
 export function hitAttributor(onRow, { marks = null, affinities = null, bounces = null } = {}) {
   const buf = [];               // rows not yet handed on, in file order
   const recent = [];            // hit, step and proj_hit rows handed on in the last HIT_LEAD_MS
+  const late = [];              // ...and the unused hit rows it let go of, to LATE_LEAD_MS
   const casts = new Map();      // source -> Map(skill -> { start, end })
   const pressed = new Map();    // source -> Set(skill)
   // (The summon's three signals are counted where marks were handed in, and
@@ -813,7 +884,14 @@ export function hitAttributor(onRow, { marks = null, affinities = null, bounces 
   }
   // (The data's own hook marks first, the summon's after them: where both
   // name a status, the summon's reading stands.)
-  const skillMark = new Map([...(affinities?.marks ?? []), ...(marks?.skill ?? [])].map((m) => [m.status, m.skill]));
+  // (...and those the hook lays on the owner apart: their rows name the hero.)
+  const skillMark = new Map([...(affinities?.marks ?? []).filter((m) => m.on !== 'owner'), ...(marks?.skill ?? [])].map((m) => [m.status, m.skill]));
+  const ownerMark = new Map((affinities?.marks ?? []).filter((m) => m.on === 'owner').map((m) => [m.status, m.skill]));
+  // The statuses that deal as they are consumed (`affinities.consumes`), each
+  // as it came off a target before its time: { ts, status, target, source }.
+  const consumes = affinities?.consumes?.size ? affinities.consumes : null;
+  const eaten = [];
+  const eatable = new Map();    // "<target>\t<status>" -> { source, at }
   const summonMark = new Set(marks?.summon ?? []);
   const dotOf = new Map((marks?.dots ?? []).map((d) => [d.status, d]));
   const clocks = new Map();     // "<status>\t<target>" -> next tick's ms
@@ -982,6 +1060,13 @@ export function hitAttributor(onRow, { marks = null, affinities = null, bounces 
   const atOnce = affinities?.atOnce ?? null;
   const projectileOnly = affinities?.projectile ?? null;
   const landing = new Set();    // "<source>\t<skill>" whose proj_hit rows this capture writes
+  const stepped = new Map();    // "<source>\t<skill>" -> when the last step row of a dealing step of it was written
+  const stepless = (x) => {
+    const reach = affinities?.scripted?.get(x.skill);
+    const at = reach == null ? undefined : stepped.get(`${x.source}\t${x.skill}`);
+    if (at === undefined || (at <= x.ts + SAME_INSTANT_MS && x.ts - at <= reach + HIT_LEAD_MS)) return false;
+    return !buf.some((q) => q.event === 'step' && q.source === x.source && q.skill === x.skill && q.ts <= x.ts + SAME_INSTANT_MS);
+  };
   // An earlier row of the same chain at the same instant, on another unit:
   // this row is one of the chain's later links, which land a frame later.
   const chainLink = (q, pool) => {
@@ -1013,6 +1098,7 @@ export function hitAttributor(onRow, { marks = null, affinities = null, bounces 
   // The last number of each source on each target handed on, for a number
   // that opens a group at one instant.
   const lastNumber = new Map();
+  const lastAttack = new Map();
   function place(r) {
     const extra = parseExtra(r.extra);
     const root = affinities && extra.affinity ? affinities.root(extra.affinity) : null;
@@ -1026,6 +1112,7 @@ export function hitAttributor(onRow, { marks = null, affinities = null, bounces 
     // number went to its step; one of Hemorrhage's or the passive's took a
     // base attack's (83 among swings of 128-308).
     const isAttack = extra.attack === '1';
+    if (isAttack) lastAttack.set(`${r.source}\t${r.target}`, r.ts);
     const kindFits = (skill) => !affinities?.attacks || !affinities.of.has(skill)
       || (isAttack ? affinities.attacks.has(skill) : !affinities.attackOnly.has(skill));
     // (Whether this number opens a group of its type at its instant: see
@@ -1045,8 +1132,9 @@ export function hitAttributor(onRow, { marks = null, affinities = null, bounces 
     // ...and a hit, step or projectile row of a row that deals nothing is
     // never a number's (`affinities.none`).
     const deals = (skill) => fits(skill) && !affinities?.none?.has(skill);
-    if (r.lead?.length) {
-      const sk = r.lead.map((s) => skillMark.get(s)).find((x) => x && fits(x));
+    if (r.lead?.length || r.leadOwn?.length) {
+      const sk = (r.lead ?? []).map((s) => skillMark.get(s)).find((x) => x && fits(x))
+        ?? (r.leadOwn ?? []).map((s) => ownerMark.get(s)).find((x) => x && fits(x));
       if (sk) {
         if (landsOf.has(sk)) summonEnd(r, root, sk);
         // A number its mark names is that row's, and the row's own step at
@@ -1068,11 +1156,11 @@ export function hitAttributor(onRow, { marks = null, affinities = null, bounces 
         if (hit) spend(hit, root);
         return ['mark', sk];
       }
-      if (r.lead.some((s) => summonMark.has(s))) return summonHit(r);
+      if (r.lead?.some((s) => summonMark.has(s))) return summonHit(r);
       // A status laid as a summon's hit spends a mark (`marks.spent`) proves
       // the number after it the summon's: its tick on its clock, else the
       // cast that lands there, else its attack.
-      if (owner && r.source === owner && r.lead.some((s) => spentMark.has(s))) {
+      if (owner && r.source === owner && r.lead?.some((s) => spentMark.has(s))) {
         const st = root && tickOf && dotClocks.size ? dotDue(r, root) : null;
         if (st) return ['dot', st];
         const sk = summonEnd(r, root);
@@ -1116,7 +1204,7 @@ export function hitAttributor(onRow, { marks = null, affinities = null, bounces 
         const cause = pool.filter((x) => x.event === 'hit' && x.skill !== q.skill && free(x, root)
           && x.source === q.source && x.target === q.target && x.ts <= q.ts + SAME_INSTANT_MS && q.ts - x.ts <= HIT_LEAD_MS
           && deals(x.skill) && kindFits(x.skill)
-          && (!projectileOnly?.has(x.skill) || !landing.has(`${x.source}\t${x.skill}`))).pop();
+          && (!projectileOnly?.has(x.skill) || !landing.has(`${x.source}\t${x.skill}`)) && !stepless(x)).pop();
         if (cause) { spend(cause, root); return ['hit', cause.skill]; }
       }
       if (q) {
@@ -1127,9 +1215,34 @@ export function hitAttributor(onRow, { marks = null, affinities = null, bounces 
         return ['step', q.skill];
       }
     }
+    // A STATUS CONSUMED ON THE TARGET DEALS AT THAT INSTANT, and has no row
+    // but its own coming off (`affinities.consumes`). The hit that consumes
+    // it is on the server first, and what that hit's hooks play (above) goes
+    // before it too: so a number that is no attack's, and no at-once step's,
+    // at the instant such a status came off that target is the status's.
+    // MEASURED on the level-35 Priest's second Yet'Ina pull of 2026-12-19 (build
+    // 27509207): of the 19 ends of Luon's Mark, 16 fall on a staff
+    // finisher's first bolts, each with one such number, the last at the
+    // instant; they had gone to Sunlight's hit row (4 x this) and to the
+    // Storm scepter's mark, which deals nothing.
+    if (consumes && extra.attack !== '1') {
+      // (It is the last number of the instant: another of its type behind it
+      // there is the one. And a status that came off with no attack's number
+      // of that source there was not consumed - its script asks for a final
+      // combo's - but went with its target: on the Mage's logs of 2026-11 the
+      // ultimate that killed was named the mark's 29 times.)
+      const e = eaten.find((x) => !x.used && x.target === r.target && (!x.source || x.source === r.source) && Math.abs(x.ts - r.ts) <= SAME_INSTANT_MS && fits(x.status)
+        && (x.relaid || r.ts - (lastAttack.get(`${r.source}\t${r.target}`) ?? -Infinity) <= SAME_INSTANT_MS));
+      const behind = e && buf.some((q) => q.event === 'inflict' && q.skill === '' && q.source === r.source && q.target === r.target && q.ts != null && q.ts - e.ts <= SAME_INSTANT_MS
+        && ((x) => x.attack !== '1' && affinities.root(x.affinity ?? '') === root)(parseExtra(q.extra)));
+      if (e && !behind) { e.used = true; return ['consume', e.status]; }
+    }
     // A hit row of a row whose damage only a projectile lands names no number:
     // the projectile's own row does (above).
-    const landsOwn = (x) => !projectileOnly?.has(x.skill) || !landing.has(`${x.source}\t${x.skill}`);
+    // ...and a hit row of a row that deals only where its script plays a
+    // step (`affinities.scripted`) is that step's where its step row is there,
+    // and no number's where it is not - in a capture that writes them.
+    const landsOwn = (x) => (!projectileOnly?.has(x.skill) || !landing.has(`${x.source}\t${x.skill}`)) && !stepless(x);
     if (extra.attack === '1') {
       const own = pool.find((x) => x.event === 'hit' && leading(x, r, root) && deals(x.skill) && landsOwn(x) && kindFits(x.skill));
       if (own) { spend(own, root); return ['attack', own.skill]; }
@@ -1188,6 +1301,10 @@ export function hitAttributor(onRow, { marks = null, affinities = null, bounces 
       const sk = summonEnd(r, root);
       if (sk) return ['summon', sk];
     }
+    // (...an unused hit row just past HIT_LEAD_MS: LATE_LEAD_MS.)
+    const old = [...late, ...recent].findLast((x) => x.event === 'hit' && x.ts < r.ts - HIT_LEAD_MS && x.source === r.source && x.target === r.target && r.ts - x.ts <= LATE_LEAD_MS && free(x, root)
+      && deals(x.skill) && landsOwn(x) && kindFits(x.skill));
+    if (old) { spend(old, root); return ['hit', old.skill]; }
     // (A skill that deals nothing - a dodge, a block, a shield - owns no
     // number its window holds: `deals`, as the row signals above.)
     let best = null;
@@ -1200,7 +1317,7 @@ export function hitAttributor(onRow, { marks = null, affinities = null, bounces 
       let tick = null;
       for (const [key, s] of standing) {
         const [target, status] = key.split('\t');
-        if (target !== r.target || s.source !== r.source || !affinities.of.get(status)?.has(root)) continue;
+        if (target !== r.target || s.source !== r.source || !affinities.of.get(status)?.has(root) || consumes?.has(status)) continue;
         if (!tick || s.at > tick.at) tick = { status, at: s.at };
       }
       if (tick) return ['status', tick.status];
@@ -1208,6 +1325,27 @@ export function hitAttributor(onRow, { marks = null, affinities = null, bounces 
     return [null, null];
   }
   function handOn(r) {
+    if (consumes?.has(r.skill) && r.ts != null) {
+      const key = `${r.target}\t${r.skill}`;
+      const up = eatable.get(key);
+      if (r.event === 'status_on') eatable.set(key, { source: r.source || up?.source || null, at: r.ts });
+      else if (r.event === 'status_refresh' && up) up.at = r.ts;
+      // (Laid again while it stands it consumes itself and stays, one stack
+      // deep: Luon's Mark under Censer Strike, 15 times on that pull. The
+      // rows hold its count going to 2 and back to 1, and no off.)
+      else if (r.event === 'status_stacks' && up && r.stacks > 0) {
+        if (up.stacks > r.stacks) eaten.push({ ts: r.ts, status: r.skill, target: r.target, source: up.source, relaid: true });
+        up.stacks = r.stacks;
+      }
+      else if (r.event === 'status_off') {
+        eatable.delete(key);
+        // (One that stood its whole life out ran out, and deals nothing.)
+        const life = consumes.get(r.skill).duration;
+        if (!(up && life && r.ts - up.at >= life - DOT_JITTER_MS)) eaten.push({ ts: r.ts, status: r.skill, target: r.target, source: up?.source ?? null });
+      }
+    }
+    while (eaten.length && r.ts != null && r.ts - eaten[0].ts > HIT_LEAD_MS) eaten.shift();
+    if (r.event === 'step' && r.ts != null && affinities?.scripted?.has(r.skill) && affinities.steps.get(stepKey(r))?.size) stepped.set(`${r.source}\t${r.skill}`, r.ts);
     if (affinities && r.ts != null && (r.event === 'status_on' || r.event === 'status_off')) {
       const key = `${r.target}\t${r.skill}`;
       if (r.event === 'status_off') standing.delete(key);
@@ -1247,7 +1385,11 @@ export function hitAttributor(onRow, { marks = null, affinities = null, bounces 
     }
     if (bounces?.length && r.event === 'hit' && r.ts != null && bounces.some((b) => b.skill === r.skill)) bounceRow(r);
     if ((r.event === 'step' || r.event === 'proj_hit' || r.event === 'hit') && r.ts != null) recent.push(r);
-    while (recent.length && r.ts != null && r.ts - recent[0].ts > HIT_LEAD_MS) recent.shift();
+    while (recent.length && r.ts != null && r.ts - recent[0].ts > HIT_LEAD_MS) {
+      const x = recent.shift();
+      if (affinities && x.event === 'hit' && !x.used) late.push(x);
+    }
+    while (late.length && r.ts != null && r.ts - late[0].ts > LATE_LEAD_MS) late.shift();
     while (summonEnds.length && r.ts != null && r.ts - summonEnds[0].ts > 1000) summonEnds.shift();
     onRow(r);
   }
@@ -1256,14 +1398,16 @@ export function hitAttributor(onRow, { marks = null, affinities = null, bounces 
       // The statuses written just before an unnamed hit, within
       // SAME_INSTANT_MS and on its target, back to the previous hit: its own
       // hooks' (above).
-      if ((marks || skillMark.size) && r.event === 'inflict' && r.skill === '' && r.ts != null) {
-        const lead = [];
+      if ((marks || skillMark.size || ownerMark.size) && r.event === 'inflict' && r.skill === '' && r.ts != null) {
+        const lead = [], leadOwn = [];
         for (let j = buf.length - 1; j >= 0; j--) {
           const q = buf[j];
           if (q.ts == null || r.ts - q.ts > SAME_INSTANT_MS || q.event === 'inflict') break;
           if (MARKED.has(q.event) && q.target === r.target) lead.push(q.skill);
+          if (MARKED.has(q.event) && q.target === r.source && ownerMark.has(q.skill)) leadOwn.push(q.skill);
         }
         if (lead.length) r.lead = lead;
+        if (leadOwn.length) r.leadOwn = leadOwn;
       }
       if (r.event === 'proj_hit') landing.add(`${r.source}\t${r.skill}`);
       if (idleOf?.size && r.event === 'hit' && r.ts != null && idleOf.has(r.skill) && idleTick(r)) { r.used = true; r.idle = true; }
@@ -1355,7 +1499,8 @@ export async function streamCapture(path, onRow, { marks = null, affinities = nu
   let rows = 0;
   let malformed = 0;
   const sessionRows = [];
-  const attributor = hitAttributor(onRow, { marks, affinities, bounces });
+  const swapper = affinities ? nameSwapper(onRow) : null;
+  const attributor = hitAttributor(swapper ? (r) => swapper.push(r) : onRow, { marks, affinities, bounces });
 
   for await (const line of rl) {
     lineNo++;
@@ -1399,6 +1544,7 @@ export async function streamCapture(path, onRow, { marks = null, affinities = nu
     attributor.push(row);
   }
   const attributed = attributor.end();
+  if (swapper) { const n = swapper.end(); if (n) attributed.swapped = n; }
 
   return { header, lines: lineNo, rows, malformed, sessionRows, attributed };
 }

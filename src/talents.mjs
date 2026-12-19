@@ -675,6 +675,8 @@ export function buildTalentPlan(cdb, ctx, cat, combat, plan) {
       const free = /startSkill(?:AtPosition)?\s*\(\s*Skill\.(\w+)/.exec(bb)?.[1] ?? null;
       const per = combat.profile(buff, rank)?.vars?.damage;
       const cap = plan.maxStacksOf(buff, rank);
+      // (The fight plays the two a press spends: skills.mjs `prayerBankOf`.)
+      if (plan.prayerBankOf(skillId, rank)) return null;
       if (spender && per > 0) {
         const taken = spender[1] === 'onReceiveDamageEval';
         const what = taken ? 'the next damage you take' : spender[3] === 'isWeaponSkill' ? 'your next weapon skill' : 'your next combo finisher';
@@ -744,6 +746,8 @@ export function buildTalentPlan(cdb, ctx, cat, combat, plan) {
           : debuff ? `${sn(debuff)} (${gives(skills.get(debuff)?.affixes)}, ${skills.get(debuff)?.duration}s) on the enemy ${sn(on)} hits`
             : cdr ? `${vars[cdr[1]]}s off your weapon skills each time ${sn(on)} deals damage`
               : null;
+      // (The fight plays the burn: skills.mjs `critBurnOf`, sim.mjs `burnLit`.)
+      if (burn && plan.critBurnOf(skillId, rank)) return null;
       if (what) {
         return { kind: notPlayed, why: `${what} - the fight prices ${sn(on)}'s hit on your swings, and carries no rider of this kind onto it` };
       }
@@ -1066,6 +1070,11 @@ export function buildTalentPlan(cdb, ctx, cat, combat, plan) {
       ...gain.statuses.filter((g) => g.via === 'step' && skills.get(g.status)?.duration > 0)
         .map((g) => `${skillName(cdb, g.status)} for ${skills.get(g.status).duration}s on entering ${stateName(g.on)}`),
       ...lengthens.map((x) => `+${x.amount}s to ${stateName(x.status)} per combo finisher while it stands`),
+      // (A bank each released prayer adds to, and the press that spends it.)
+      ...((b) => (b ? [`+${pct(b.per)} on the next ${b.spentBy === 'combo' ? 'finisher' : 'weapon skill'} per prayer released while ${stateName(b.while)} stands, `
+        + `${b.cap} stacks${b.life ? `, ${b.life}s` : ''}${b.free ? `; at ${b.cap} it casts ${b.freeName} as well` : ''}`] : []))(plan.prayerBankOf(skillId, rank)),
+      // (A burn a critical of another line of yours leaves on the target.)
+      ...((b) => (b ? [`a critical ${b.onName} leaves a burn (${b.name}) of ${pct(b.share)} of it over ${b.life}s, a new one replacing what is left`] : []))(plan.critBurnOf(skillId, rank)),
     ];
     // A CHAIN A SWING'S HIT SETS OFF, which the fight plays (skills.mjs
     // `swingChainOf`: Luminescent Cleave), and the node with no script whose

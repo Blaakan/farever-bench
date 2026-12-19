@@ -8866,7 +8866,9 @@ if (on) await (async () => { try {
   };
   const once = [{ t: 0, id: 'Lay' }, { t: 1, id: 'Bless' }, { t: 3, id: 'Lay' }, { t: 6, id: 'Lay' }, { t: 9, id: 'Lay' }];
   near('a life laid before the blessing keeps its first bracket through every refresh under it', run(3, once), 10, 1e-9);
-  ok('...where a status that is no such area takes each refresh\'s', run(0, once) > 10.5, String(run(0, once)));
+  // (Every status does since 2026-12-19: a refresh does not start its skill
+  // again. MEASURED on 1,165 numbers of Purging Strikes: damage.mjs contextOfStep.)
+  near('...and so does a status that is no such area', run(0, once), 10, 1e-9);
   near('a life begun under the blessing takes it', run(3, [{ t: 0, id: 'Bless' }, { t: 1, id: 'Lay' }, { t: 4, id: 'Lay' }, { t: 7, id: 'Lay' }]), 11, 1e-9);
 } catch (e) { crashed(e); } })();
 
@@ -8915,7 +8917,7 @@ if (on) await (async () => { try {
   // The bench hands the read to both replays, and says it.
   const src = readFileSync(fileURLToPath(new URL('../bin/bench.mjs', import.meta.url)), 'utf8');
   ok('both replays read it and hand it to the fight, and verify prints what it was read from and how it agrees',
-    src.includes('rowSteps: wfSteps, reach: wfReach,') && /statusFeeds, (?:foeWears, )?reach: replayReach,/.test(src) && src.includes('console.log(f.dim(`reach: ${r.name}'));
+    src.includes('rowSteps: wfSteps, reach: wfReach,') && /statusFeeds, (?:foeWears, )?(?:rowSteps: blockSteps, )?reach: replayReach,/.test(src) && src.includes('console.log(f.dim(`reach: ${r.name}'));
 } catch (e) { crashed(e); } })();
 
 // --- a status that lengthens itself on its owner's critical hits -------------------
@@ -11635,7 +11637,7 @@ if (on) await (async () => { try {
     // hit's copy, and x1.2 on the context's under the instigator rule for a
     // tick that is not Raw. Whichever cast costs Rage waits three seconds for it.
     {
-      const P = (id, costs) => ({ id, name: id, cooldown: 100, occupancy: 0.5, charges: 1, isCombo: false, type: 'ClassSkill', costs });
+      const P = (id, costs, cooldown = 100) => ({ id, name: id, cooldown, occupancy: 0.5, charges: 1, isCombo: false, type: 'ClassSkill', costs });
       const pool = {
         from: 'Hit', fromName: 'Hit', status: 'Hit_Pool', name: 'Hit pool', to: 'Target', types: ['Bleed'],
         tick: 2, duration: 8, stacks: -1, stacking: 'DurationBased',
@@ -11644,13 +11646,13 @@ if (on) await (async () => { try {
       };
       const handCast = (p) => (p.id === 'Hit'
         ? { damage: 100, heal: 0, shield: 0, totalPhysical: 100, critPhysical: 0, hits: 1 } : { damage: 0, heal: 0, shield: 0 });
-      const run = (late, status, duration, raw, fight) => {
+      const run = (late, status, duration, raw, fight, every = 100) => {
         const rage = [{ atb: 'Rage', amount: 1 }];
         const r = simulate({
           rotation: {
             filler: [], triggered: [], passive: [], unmodelled: [], runes: [], rank: 3, dots: [pool],
             active: [
-              { prof: P('Hit', late === 'Hit' ? rage : []), source: 't', applies: { self: [], target: [] } },
+              { prof: P('Hit', late === 'Hit' ? rage : [], every), source: 't', applies: { self: [], target: [] } },
               { prof: P('Roar', late === 'Roar' ? rage : []), source: 't',
                 applies: { self: [{ status, duration, stacks: 1, affixes: [] }], target: [] } },
             ],
@@ -11672,6 +11674,11 @@ if (on) await (async () => { try {
         run('Hit', 'Berserk', 4, true, 12), 50, 1e-9);
       near('...and on a tick that is not Raw, only the context it seeded at the feed (the instigator rule)',
         run('Hit', 'Berserk', 4, false, 12), 50 * 1.2, 1e-9);
+      // Fed at 0 and every 4 s after, the buff up from 3 on: the pool never
+      // ends, so it keeps the context of the first feed (damage.mjs contextOfStep).
+      const kept = run('Roar', 'Berserk', 30, false, 18, 4);
+      near('a pool fed again while it stands keeps the context it went up in, as a Raw one that has none', kept, run('Roar', 'Berserk', 30, true, 18, 4), 1e-9);
+      ok('...where it was fed again under the buff, and the ticks took the banked hit\'s copy of it', kept > run('Roar', 'Calm', 30, false, 18, 4) * 1.05 && kept > run('Roar', 'Berserk', 30, false, 18) * 1.5, String(kept));
     }
     near('...so the two rules differ by bracket x DamageModifier, not by the bracket alone',
       i120.bleed / c120.bleed, i120.own * 1.2, 1e-6);
@@ -15054,12 +15061,12 @@ if (on) await (async () => { try {
   // budget no tree's walk does any more: the Mage tree held the last nodes
   // such a walk reached (Life Current, two points of it) until its six
   // unread talents were priced. So it is asked of the search at MORE POINTS
-  // than that budget - four, six or eight, the first at which some search
-  // hands a point back: an input of this test, not a fact of the game, and one
-  // every price moves (with Void Fangs' throws billed the Mage spends all four
-  // extra points on what reads, and the Priest hands two back at six) - on
-  // every tree whose walk buys blind there, its first two main hands. (The
-  // count is the one below, asked here to pick the budget.)
+  // than that budget, the first of `EXTRA` at which some search hands a point
+  // back: an input of this test, not a fact of the game, and one every price
+  // moves (with Void Fangs' throws billed the Mage spends all four extra
+  // points on what reads, and the Priest hands two back at six) - on every
+  // tree whose walk buys blind there, its first two main hands. (The count is
+  // the one below, asked here to pick the budget.)
   const handedBackOf = ({ unit, walk, res }) => {
     const a = res.talentAlloc, ranks = res.loadout.talents ?? {};
     const granted = new Set(a.granted ?? []);
@@ -15100,15 +15107,23 @@ if (on) await (async () => { try {
     }
     return { runs: out, blind };
   };
-  // (Every budget of the list is asked: once Swift Justice was played on
-  // Sunlight's line the Priest no longer handed two points back at six, and
-  // no search did at four, six or eight.)
-  const EXTRA = [4, 6, 8, 10, 12];
-  let more = 0, moreRuns = [];
+  // (Any budget of the list may be the one, and each is asked until one is:
+  // once Swift Justice was played on Sunlight's line no search handed a point
+  // back at four, six or eight and the Priest's sword did at ten; at the
+  // Priest's prices of 2026-12-19 none does up to twelve, and at fourteen her
+  // mace hands back two. The one that answered last is asked first. Every
+  // search asked is held to the checks below, not the last budget's alone.)
+  const EXTRA = [14, 16, 4, 6, 8, 10, 12];
+  const asked = new Set();
+  let more = 0;
+  const moreRuns = [];
   for (const extra of EXTRA) {
     more = T.pointsAt(25, null) + extra;
-    ({ runs: moreRuns, blind: walkedBlind } = searchAt(more));
-    if (moreRuns.some((r) => handedBackOf(r) > 0)) break;
+    asked.add(more);
+    const got = searchAt(more);
+    walkedBlind = got.blind;
+    moreRuns.push(...got.runs);
+    if (got.runs.some((r) => handedBackOf(r) > 0)) break;
   }
   ok(`premise: at ${more} points, on some tree the walk alone buys a point in a node that reads as nothing`, walkedBlind > 0, String(walkedBlind));
   // THE GATE is asked the same way, at a budget of its own: a search that
@@ -15122,7 +15137,7 @@ if (on) await (async () => { try {
   if (![...runs, ...moreRuns].some(hasGate)) {
     for (const extra of EXTRA) {
       const points = T.pointsAt(25, null) + extra;
-      if (points <= more) continue;
+      if (asked.has(points)) continue;
       gateRuns = searchAt(points).runs;
       if (gateRuns.some(hasGate)) { gateAt = points; break; }
     }
@@ -17158,7 +17173,7 @@ if (on) await (async () => { try {
   eng.plan.pruneSelection(cl);
   const ct = eng.evaluate(cl, { target: eng.combat.foe('boss', 25), rank: 3 }).throughput;
   const mark = ct.lines.find((x) => x.id === 'Staff_Censer_Mark');
-  const laid = Number(/\((\d+) in this fight\)/.exec(mark?.why ?? '')?.[1]);
+  const laid = Number(/laid ([\d.]+) times in this fight/.exec(mark?.why ?? '')?.[1]);
   // (A press's casts; the finisher's fires, its total over its one fire.)
   const byAppliers = ct.lines.filter((x) => String(mark?.source ?? '').split('+').includes(x.id))
     .reduce((s, x) => s + (x.casts ?? (x.perCast?.damage > 0 ? x.total.damage / x.perCast.damage : 0)), 0);
@@ -48403,8 +48418,8 @@ if (on) await (async () => { try {
     got.filter((g) => !g.startsWith('5300:')).join(' ') === want.map((w) => w.join(':')).join(' '), got.join(' '));
   // (The golem's clock named the burn's tick at 5260; the burn's own clock,
   // set from its status row at 300, was due at 5300 until that tick moved it.)
-  ok('a tick the golem\'s clock names moves the status\'s own clock too, so a late hit 40 ms after it falls to its cast, not to the burn',
-    got.includes(`5300:${SD3}:cast`), got.join(' '));
+  ok('a tick the golem\'s clock names moves the status\'s own clock too, so a late hit 40 ms after it falls to its skill, not to the burn',
+    got.includes(`5300:${SD3}:hit`), got.join(' '));
   rmSync(dir, { recursive: true, force: true });
 } catch (e) { crashed(e); } })();
 
@@ -48681,6 +48696,302 @@ if (on) await (async () => { try {
   await streamCapture(path, (r) => { if (r.event === 'inflict') got.push(`${r.skill || '-'}:${r.by ?? '-'}`); }, { affinities });
   ok('a number with Supremacy\'s status laid just before it is Luminescent Cleave\'s', got[0] === `${LC}:mark`, got.join(' '));
   rmSync(dir, { recursive: true, force: true });
+} catch (e) { crashed(e); } })();
+
+// Two numbers of one instant can each be given the other's name: the game
+// writes a frame's hit rows and its numbers in orders that do not always
+// agree. The reader trades them back only where the log's own sizes say so on
+// all four counts (capture.mjs nameSwapper).
+group('capture: two numbers of one instant named for each other trade names, where the log\'s own sizes say so on both');
+if (on) await (async () => { try {
+  const { nameSwapper } = await import('../src/capture.mjs');
+  // Thirteen Smites of 400 to 440 and thirteen ticks of 36 to 42, then the pair.
+  const play = (pair, { seen = 13, after = [] } = {}) => {
+    const out = [];
+    const sw = nameSwapper((r) => out.push(r));
+    const row = (ts, skill, amount, more = {}) => ({ event: 'inflict', ts, source: 'Tester', target: 'Dummy#1', skill, amount, crit: false, by: 'hit', ...more });
+    for (let i = 0; i < seen; i++) {
+      sw.push(row(1000 + i * 1000, 'Smite', 400 + (i % 5) * 10));
+      sw.push(row(1400 + i * 1000, 'Tick', 36 + (i % 4) * 2, { by: 'tick' }));
+    }
+    for (const p of [...pair, ...after]) sw.push(row(...p));
+    const swaps = sw.end();
+    return { swaps, said: out.filter((r) => r.ts >= 50_000).map((r) => `${r.amount}:${r.skill}:${r.by}`).join(' '), order: out.map((r) => r.ts) };
+  };
+  const t = play([[50_000, 'Tick', 420, { by: 'tick' }], [50_001, 'Smite', 38]]);
+  ok('a tick of 420 and a Smite of 38 a millisecond apart are each the other\'s, names and how they were named',
+    t.swaps === 1 && t.said === '420:Smite:hit 38:Tick:tick', t.said);
+  ok('...and every row is handed on once, in the order it came', t.order.length === 28 && t.order.every((x, i) => i === 0 || x >= t.order[i - 1]));
+  const crit = play([[50_000, 'Tick', 650, { by: 'tick', crit: true }], [50_001, 'Smite', 38]]);
+  ok('...a critical compared as the ordinary hit it was', crit.swaps === 1, crit.said);
+  const kept = (what, pair, opts) => { const r = play(pair, opts); ok(what, r.swaps === 0, r.said); };
+  kept('one foreign number alone moves nothing: a Smite of 38 beside a tick of 40 keeps its name', [[50_000, 'Tick', 40, { by: 'tick' }], [50_001, 'Smite', 38]]);
+  kept('...nor two foreign ones where a name does not fit the other line either', [[50_000, 'Tick', 200, { by: 'tick' }], [50_001, 'Smite', 38]]);
+  kept('a name the probe wrote itself is the game\'s, and stays', [[50_000, 'Tick', 420, { by: undefined }], [50_001, 'Smite', 38]]);
+  kept('two numbers further apart than a number and its hit row ever are stay as named', [[50_000, 'Tick', 420, { by: 'tick' }], [50_150, 'Smite', 38]]);
+  kept('...and two on different targets', [[50_000, 'Tick', 420, { by: 'tick', target: 'Dummy#2' }], [50_001, 'Smite', 38]]);
+  kept('a line the log has shown too few of has no size of its own to go by', [[50_000, 'Tick', 420, { by: 'tick' }], [50_001, 'Smite', 38]], { seen: 8 });
+  const cap = readFileSync(new URL('../src/capture.mjs', import.meta.url), 'utf8');
+  ok('it reads behind the names this reader gives, and not a log read without the data that gives them', /const swapper = affinities \? nameSwapper\(onRow\) : null;/.test(cap));
+} catch (e) { crashed(e); } })();
+
+// What names a Priest staff's procs on one finisher's instant (capture.mjs
+// hitAttributor, damage.mjs hitAffinities `marks` on the owner, `consumes`,
+// `scripted`), each read off the data's own scripts.
+group('capture: a status laid on the hero, one consumed on the target, a hit row a little old and one its step never came for');
+if (on) await (async () => { try {
+  const { streamCapture } = await import('../src/capture.mjs');
+  const eng = createEngine({ quiet: true });
+  const affinities = eng.combat.hitAffinities();
+  const PS = 'Priest_Talent_PurgingStrikes_Status', SUN = 'Priest_Talent_Sunlight_Status', MARK = 'Staff_Censer_Mark', SMITE = 'Priest_Prayer_Smite', SK2 = 'Staff_Censer_Skill2';
+  ok('read: Purging Strikes is laid on the owner by what Sunlight deals', affinities.marks.some((m) => m.status === PS && m.skill === SUN && m.on === 'owner'));
+  ok('read: Luon\'s Mark deals as it is consumed, for the life its row gives it',
+    affinities.consumes.get(MARK)?.duration === eng.cdb.byId('skill').get(MARK).duration * 1000, JSON.stringify([...affinities.consumes]));
+  ok('read: Blinding Light deals only where its script plays a step, beside an area that deals nothing', affinities.scripted.has(SK2) && !affinities.scripted.has(SMITE));
+  const dir = mkdtempSync(join(tmpdir(), 'bench-staff-procs-'));
+  const path = join(dir, 'v21.csv');
+  const read = async (rows) => {
+    writeFileSync(path, ['ts_ms,event,source,target,skill_id,amount,crit,stacks,max_stacks,extra', ...rows, ''].join('\n'));
+    const got = [];
+    await streamCapture(path, (r) => { if (r.event === 'inflict') got.push(`${r.amount}:${r.skill || '-'}`); }, { affinities });
+    return got.join(' ');
+  };
+  const num = (ts, amount, attack = 0) => `${ts},inflict,Tester,Dummy#1,,${amount},0,,,affinity=Magic;attack=${attack}`;
+  const own = await read([`5000,status_on,Tester,Tester,${PS},,,1,,ok=1`, num(5000, 60)]);
+  ok('a number right behind Purging Strikes going up on the hero is Sunlight\'s', own === `60:${SUN}`, own);
+  const other = await read([`5000,status_on,Tester,Ally,${PS},,,1,,ok=1`, num(5000, 60)]);
+  ok('...and not where it went up on someone else', other !== `60:${SUN}`, other);
+  const eat = (attack) => [`4000,status_on,Tester,Dummy#1,${MARK},,,1,,ok=1;dur=10`, ...(attack ? [num(6000, 100, 1)] : []),
+    `6000,status_off,,Dummy#1,${MARK},,,1,,reason=?`, num(6000, 77)];
+  const eaten = await read(eat(true));
+  ok('the last number of the instant a finisher takes the mark off is the mark\'s', eaten.endsWith(`77:${MARK}`), eaten);
+  const gone = await read(eat(false));
+  ok('...and none is where it went with no attack\'s number beside it', !gone.includes(MARK), gone);
+  const late = async (ms) => read([`7000,hit,Tester,Dummy#1,${SMITE},,,,,n=1`, num(7000 + ms, 400)]);
+  ok('a number 108 ms behind Smite\'s hit row is Smite\'s, where nothing else names it', await late(108) === `400:${SMITE}`, await late(108));
+  ok('...and one 170 ms behind is not', await late(170) !== `400:${SMITE}`, await late(170));
+  const step = `8000,step,Tester,Dummy#1,${SK2},,,,,k=Explosion`;
+  const two = await read([step, `8000,hit,Tester,Dummy#1,${SK2},,,,,n=1`, num(8001, 300), `14000,hit,Tester,Dummy#1,${SK2},,,,,n=1`, num(14001, 50)]);
+  ok('Blinding Light\'s hit row names a number behind its step row, and none where no step of it was written',
+    two.startsWith(`300:${SK2}`) && !two.endsWith(`50:${SK2}`), two);
+  rmSync(dir, { recursive: true, force: true });
+} catch (e) { crashed(e); } })();
+
+// WHOSE BRACKET A HIT TAKES (damage.mjs contextOfStep, MEASURED on the probe's
+// log of 2026-12-18): crit, crit damage and the damage bracket are the skill
+// context's, filled as it is made - as a status went up, as the hero started
+// for a passive that starts by itself, as its release started it for a prayer.
+group('a hit takes the bracket its skill\'s context was made in: a status\'s as it went up, a passive\'s at rest, a prayer\'s before its release raises anything');
+if (on) await (async () => { try {
+  const eng = createEngine({ quiet: true });
+  const { replaySchedule } = await import('../src/verify.mjs');
+  const ctxOf = (id) => { const p = eng.combat.profile(id, 3); return [...p.effects, ...(p.scripted ?? []).flatMap((x) => x.effects)].filter((e) => e.kind === 'Damage').map((e) => e.ctx ?? 'hit'); };
+  const all = (id, k) => { const c = ctxOf(id); return c.length > 0 && c.every((x) => x === k); };
+  ok('read: Purging Strikes, Hive Swarm and Burning Rays run in their status\'s context', ['Priest_Talent_PurgingStrikes_Status', 'Sword_Swarm_Passive_Swarm', 'Priest_Talent_BurningRays_Status'].every((id) => all(id, 'life')));
+  ok('...the Storm scepter\'s Blast in a passive\'s, made with the hero', all('Scepter_Storm_Passive', 'rest'));
+  ok('...a conduit, a finisher and an area a status lays later at the hit', ['Mage_Conduit_Projectile', 'Staff_Censer_Combo', 'Shield_OrbitWater_S1_OrbStatus'].every((id) => all(id, 'hit')));
+  ok('...and Prayer: Smite in its release\'s', all('Priest_Prayer_Smite', 'life'));
+  // In the fight: one release of one prayer, Ascendancy coming with it, standing before it, or absent.
+  const T = (n) => `Priest_Talent_${n}`, ASC = T('Ascendancy_Status');
+  const l = emptyLoadout(eng.cat, 'Priest', 35);
+  l.gear.Slot_Weapon1 = { item: 'Staff_Censer', rarity: 'Legendary', stars: 5 };
+  l.talents = { ...l.talents, [T('Ascendancy')]: 1, [T('HystericalPrayer')]: 1 };
+  eng.plan.pruneSelection(l);
+  const boss = eng.combat.foe('boss', 35);
+  const play = (feeds) => {
+    const sc = replaySchedule([{ t: 6, id: 'Priest_Sig_DivineIntervention' }], { fight: 20 });
+    const r = eng.evaluate(l, { target: boss, rank: 3, fight: 20, policy: sc.policy, statusFeeds: feeds }).throughput;
+    const s = r.lines.find((x) => x.id === 'Priest_Prayer_Smite');
+    return { hit: s?.hits > 0 ? s.total.damage / s.hits : 0, hits: s?.hits ?? 0, bank: (r.prayerBanks ?? []).find((b) => b.status === T('HystericalPrayer_Status')), up: (r.selfBuffs ?? []).find((b) => b.status === ASC)?.seconds ?? 0 };
+  };
+  const none = play([{ t: 1, status: 'Priest_Crusader', ev: 'off' }]);
+  const same = play([{ t: 6.05, status: ASC, ev: 'on' }]);
+  // (Up at 4.5: after the first finisher readied the prayer, before the release.)
+  const stood = play([{ t: 4.5, status: ASC, ev: 'on' }]);
+  const by = eng.cdb.byId('skill').get(ASC).affixes.find((a) => a.target?.attribute === 'DamageModifier');
+  ok('premise: the state raises the damage bracket, and each of the three releases one Smite', by?.val > 0 && [none, same, stood].every((x) => x.hits === 1), JSON.stringify([by, none, same, stood]));
+  near('a Smite whose own release brings Ascendancy is dealt as with none', same.hit, none.hit, 1e-9);
+  ok('...though it stands from that release on', same.up > 5 && none.up === 0, `${same.up} ${none.up}`);
+  ok('...and one that finds it standing takes its share', stood.hit > none.hit * 1.05, `${stood.hit} against ${none.hit}`);
+  ok('a release lays Hysterical Prayer a stack a prayer where Ascendancy stood before it, none where the release brought it',
+    stood.bank?.arms === 1 && same.bank?.arms === 0 && none.bank?.arms === 0, JSON.stringify([stood.bank, same.bank, none.bank]));
+  // A full bank (the rows' three stacks at 5.1) spent by the next finisher casts a Smite of its own, with no press.
+  const free = (feeds) => {
+    const sc = replaySchedule([], { fight: 14 });
+    const r = eng.evaluate(l, { target: boss, rank: 3, fight: 14, policy: sc.policy, statusFeeds: [...feeds, { t: 5.1, status: T('HystericalPrayer_Status'), ev: 'on', stacks: 3 }] }).throughput;
+    const x = r.lines.find((y) => y.id === 'Priest_Prayer_Smite');
+    return { hits: x?.hits ?? 0, hit: x?.hits > 0 ? x.total.damage / x.hits : 0, free: (r.prayerBanks ?? []).find((y) => y.status === T('HystericalPrayer_Status'))?.free ?? 0 };
+  };
+  const calm = free([]), high = free([{ t: 5, status: ASC, ev: 'on' }]);
+  ok('premise: a finisher that finds three stacks casts one Smite, with Ascendancy up or not', [calm, high].every((x) => x.free === 1 && x.hits === 1), JSON.stringify([calm, high]));
+  near('that Smite is a release of its own: it takes the Ascendancy standing as it starts, though the prayer was readied before it', high.hit / calm.hit, stood.hit / none.hit, 1e-6);
+  const b = eng.plan.prayerBankOf(T('HystericalPrayer'), 1);
+  const bankRow = eng.cdb.byId('skill').get(b?.status);
+  ok('read: the bank is the finisher\'s, capped by its row, and full it starts a Smite', b?.spentBy === 'combo' && b.while === ASC && b.free === 'Priest_Prayer_Smite' && b.life === bankRow.duration
+    && eng.plan.prayerBankOf(T('Sunlight'), 1) === null, JSON.stringify(b));
+} catch (e) { crashed(e); } })();
+
+// BURNING RAYS: a critical Sunlight SETS a burn to half of itself over six
+// ticks; a new one replaces what was left and keeps the clock (skills.mjs
+// critBurnOf, sim.mjs burnLit; measured 2026-12-18, 178 rows).
+group('a burn a line\'s critical leaves: a share of that critical over its ticks, a new one replacing what was left on the same clock');
+if (on) await (async () => { try {
+  const eng = createEngine({ quiet: true });
+  const { simulate } = await import('../src/sim.mjs');
+  const { replaySchedule } = await import('../src/verify.mjs');
+  const T = (n) => `Priest_Talent_${n}`;
+  const b = eng.plan.critBurnOf(T('BurningRays'), 1);
+  const rows = eng.cdb.byId('skill');
+  ok('read: Burning Rays burns for its var\'s share of a critical Sunlight, over its status\'s life', b?.on === T('Sunlight_Status') && b.status === T('BurningRays_Status')
+    && Object.values(rows.get(T('BurningRays')).vars).includes(b.share) && b.life === rows.get(b.status).duration && b.ticks === Math.floor(b.life / b.tick + 1e-9), JSON.stringify({ ...b, prof: undefined }));
+  ok('...and no other talent of the Priest\'s is read as one', eng.cdb.lines('skill').filter((r) => r.id.startsWith('Priest_Talent_') && eng.plan.critBurnOf(r.id, 1)).length === 1);
+  // By hand: a finisher every 4 s from the first, its rider "Sun" a critical each time for 10 x 2.
+  const P = (id, more = {}) => ({ id, name: id, cooldown: 0, occupancy: 1, charges: 1, isCombo: false, isFiller: false, type: 'Talent', costs: [], effects: [], ...more });
+  const bases = new Set();
+  const play = (p, fight, { every = 4, base = () => 10 } = {}, burns = [{ from: 'Rays', fromName: 'Rays', on: 'Sun', onName: 'Sun', status: 'Burn', name: 'Burn', share: 0.5, tick: 1, life: 6, ticks: 6, first: 0.95, prof: P('Burn') }]) => {
+    const sc = replaySchedule([], { fight });
+    const r = simulate({
+      rotation: { active: [], passive: [], dots: [], unmodelled: [], runes: [], rank: 3, critBurns: burns,
+        filler: [{ prof: P('Fin', { isCombo: true, isFiller: true, type: 'Attack', occupancy: every }), applies: { self: [], target: [] } }],
+        triggered: [{ prof: P('Sun'), source: 't', rule: { kind: 'per-combo', chance: 1, divisor: 1 } }] },
+      cast: (prof) => (prof.id === 'Sun' ? ((x) => { bases.add(x); return { damage: x * (1 + p), heal: 0, shield: 0, hits: 1, critRoll: { p, cd: 2, hits: 1, base: x, fixed: 0 } }; })(base())
+        : prof.id === 'Burn' ? { damage: 1, heal: 0, shield: 0, hits: 1 } : { damage: 0, heal: 0, shield: 0, hits: 1 }),
+      dotOutput: () => ({ damage: 0, heal: 0 }), fight, policy: sc.policy,
+    });
+    const line = (id) => r.lines.find((x) => x.id === id);
+    return { sun: line('Sun')?.hits ?? 0, hits: line('Burn')?.hits ?? 0, damage: line('Burn')?.total.damage ?? 0, why: line('Burn')?.why ?? '', dps: r.dps, lines: r.lines };
+  };
+  const sure = play(1, 21);
+  ok('premise: the rider lands more than once in the fight, closer together than the burn lasts', sure.sun >= 4, String(sure.sun));
+  near('each tick is the share over the ticks of the critical that stands', sure.damage / sure.hits, 10 * 2 * 0.5 / 6, 1e-9);
+  // (A finisher every 1.5 s: a clock begun again at each would tick once a finisher.)
+  const quick = play(1, 21, { every: 1.5 });
+  ok('a burn laid again keeps its clock: one tick a second from the first, however often it is laid', quick.hits <= 21 && quick.hits >= 17, String(quick.hits));
+  bases.clear();
+  let k = 0;
+  const grown = play(1, 21, { base: () => 10 * 1.5 ** k++ });
+  const paid = grown.damage / grown.hits / (2 * 0.5 / 6);
+  ok('...and takes the new critical\'s share in place of the old one\'s: its ticks are not all of one critical', bases.size > 3
+    && ![...bases].some((x) => Math.abs(x - paid) < 1e-6 * x) && paid > Math.min(...bases) && paid < Math.max(...bases), `${paid} of ${[...bases].join(' ')}`);
+  const half = play(0.5, 21);
+  ok('a critical half the time burns less, and more than half as much (a miss leaves the burn that stands)', half.damage < sure.damage && half.damage > sure.damage * 0.5, `${half.damage} of ${sure.damage}`);
+  ok('one that never crits burns nothing, and no line is printed', play(0, 21).hits === 0 && !play(0, 21).lines.some((x) => x.id === 'Burn'));
+  // The swing's hit is 1 s behind its start, and a buff ends between the two: the burn is laid at the hit,
+  // and the rider behind it, priced at the start, still has the buff.
+  const behind = (lit, lasts) => {
+    const sc = replaySchedule([{ t: 0, id: 'Roar' }], { fight: 12 });
+    const r = simulate({
+      rotation: { passive: [], dots: [], unmodelled: [], runes: [], rank: 3,
+        critBurns: lit ? [{ from: 'Rays', fromName: 'Rays', on: 'Sun', onName: 'Sun', status: 'Burn', name: 'Burn', share: 0.5, tick: 1, life: 6, ticks: 6, first: 0.95, prof: P('Burn') }] : [],
+        active: [{ prof: P('Roar', { cooldown: 100, occupancy: 0.5, type: 'ClassSkill' }), source: 't', applies: { self: [{ status: 'Roar', duration: lasts, stacks: 1, affixes: [] }], target: [] } }],
+        filler: [{ prof: P('Fin', { isCombo: true, isFiller: true, type: 'Attack', occupancy: 4, execOffset: 1 }), applies: { self: [], target: [] } }],
+        triggered: ['Sun', 'Late'].map((id) => ({ prof: P(id), source: 't', rule: { kind: 'per-combo', chance: 1, divisor: 1 } })) },
+      cast: (prof, st) => (prof.id === 'Sun' ? { damage: 20, heal: 0, shield: 0, hits: 1, critRoll: { p: 1, cd: 2, hits: 1, base: 10, fixed: 0 } }
+        : prof.id === 'Late' ? { damage: (st?.self ?? []).some((x) => x.status === 'Roar') ? 2 : 1, heal: 0, shield: 0, hits: 1 }
+          : { damage: prof.id === 'Burn' ? 1 : 0, heal: 0, shield: 0, hits: 1 }),
+      dotOutput: () => ({ damage: 0, heal: 0 }), fight: 12, policy: sc.policy, timedBuffs: [{ status: 'Roar' }],
+    });
+    return { late: r.lines.find((x) => x.id === 'Late')?.total.damage ?? 0, burnt: r.lines.some((x) => x.id === 'Burn') };
+  };
+  const ends = [4.75, 5, 5.25], bare = ends.map((x) => behind(false, x)), under = ends.map((x) => behind(true, x));
+  ok('premise: the buff reaches the rider where it stands, and the burn is lit', bare.every((x) => x.late > behind(false, 0.1).late) && under.every((x) => x.burnt), JSON.stringify([bare, under]));
+  ok('a burn laid at a swing\'s hit ends no buff early for the rider behind it', under.every((x, i) => x.late === bare[i].late), JSON.stringify([bare, under]));
+  near('its damage is in the fight\'s total', sure.dps * 21, sure.lines.reduce((s, x) => s + x.total.damage, 0), 1e-6);
+} catch (e) { crashed(e); } })();
+
+// THE SHIELD'S EMPOWERED BLOCK: worth nothing where the foe never attacks, and
+// struck in a replay where the hero's own rows played it (skills.mjs
+// blockStrikesOf, sim.mjs blockStruck).
+group('a step a block plays is worth nothing in a fight the foe never attacks in, and strikes where a replay\'s rows played it');
+if (on) await (async () => { try {
+  const eng = createEngine({ quiet: true });
+  const { replaySchedule } = await import('../src/verify.mjs');
+  const BB = 'Shield_OrbitWater_P_StatusBlockBuffed', DS = 'Shield_OrbitWater_S1';
+  const rows = eng.cdb.byId('skill');
+  const [b] = eng.plan.blockStrikesOf(['Shield_OrbitWater_P'], 3);
+  const area = rows.get(BB).steps.find((s) => s.id === b?.step);
+  ok('read: Shell of the Devourer\'s full stack plays its step on a block, and its hit takes seconds off Depth Shield', b?.status === BB
+    && JSON.stringify(b.prof.effects.map((e) => e.scaling.map((s) => s.ratio))) === JSON.stringify(area.effects.map((e) => e.scaling.map((s) => s.ratio)))
+    && b.cut?.skill === DS && b.cut.seconds === rows.get('Shield_OrbitWater_P').vars.dur1, JSON.stringify({ ...b, prof: undefined }));
+  ok('...and it is a hit of a status the hero wears, which its row does not say', rows.get(BB).props?.status == null && b.prof.tickCarrierSelf === true && b.prof.tickCanCrit === true);
+  ok('...a shield whose block only lays a buff has none', eng.plan.blockStrikesOf(['Shield_Avalanche_Passive'], 3).length === 0);
+  const l = emptyLoadout(eng.cat, 'Priest', 35);
+  l.gear.Slot_Weapon1 = { item: 'Sword_Swarm', rarity: 'Legendary', stars: 5 };
+  l.gear.Slot_OffhandWeapon = { item: 'Shield_OrbitWater', rarity: 'Legendary', stars: 5 };
+  eng.plan.pruneSelection(l);
+  const boss = eng.combat.foe('boss', 35);
+  const play = (lo, presses, strikes) => {
+    const sc = replaySchedule(presses, { fight: 20 });
+    const r = eng.evaluate(lo, { target: boss, rank: 3, fight: 20, policy: sc.policy, ...(strikes ? { rowSteps: strikes.map((t) => ({ t, statuses: [], strikes: BB })) } : {}) }).throughput;
+    return { line: r.lines.find((x) => x.id === BB), refused: sc.tally.notReady, dps: r.dps };
+  };
+  const bare = play(l, []), two = play(l, [], [2, 9]);
+  ok('no block, no line; two blocks in the rows, two hits on one line, in the total', !bare.line && two.line?.hits === 2
+    && Math.abs((two.dps - bare.dps) * 20 - two.line.total.damage) < two.line.total.damage * 0.05, JSON.stringify([bare.line, two.line?.total, two.dps - bare.dps]));
+  const rad = { ...l, talents: { ...l.talents, Priest_Talent_Radiance: 1 } };
+  ok('a rider on your own statuses\' hits (Radiance) pays on it', play(rad, [], [2]).line.total.damage > play(l, [], [2]).line.total.damage * 1.01);
+  const cd = eng.combat.profile(DS, 3).cooldown, again = [{ t: 0.1, id: DS }, { t: cd - 2, id: DS }];
+  ok('a block takes its seconds off Depth Shield\'s cooldown: a press it had refused is ready', play(l, again).refused === 1 && play(l, again, [6]).refused === 0,
+    `${play(l, again).refused} ${play(l, again, [6]).refused}`);
+  const src = readFileSync(fileURLToPath(new URL('../bin/bench.mjs', import.meta.url)), 'utf8');
+  ok('both replays read the block\'s step rows and hand them to the fight', (src.match(/engine\.plan\.blockStepOf\(r\.skill\)/g) ?? []).length === 2
+    && (src.match(/rowSteps: blockSteps,/g) ?? []).length === 3 && src.includes('rowSteps: wfSteps,'));
+} catch (e) { crashed(e); } })();
+
+// What a replay's rows hold of the Priest's fight, where the fight's own
+// counts had drifted (sim.mjs fedUlts, fedEntries, feedOffs; level-35 Priest,
+// Yet'Ina, 2026-12-19).
+group('a replay follows the hero\'s rows for an ultimate\'s status, a counted state and a window a landing on her opens');
+if (on) await (async () => { try {
+  const eng = createEngine({ quiet: true });
+  const { replaySchedule } = await import('../src/verify.mjs');
+  const T = (n) => `Priest_Talent_${n}`, ASC = T('Ascendancy_Status'), SUN = T('Sunlight_Status'), ULT = 'Staff_Censer_Ultimate';
+  const build = (talents) => {
+    const l = emptyLoadout(eng.cat, 'Priest', 35);
+    l.gear.Slot_Weapon1 = { item: 'Staff_Censer', rarity: 'Legendary', stars: 5 };
+    l.talents = { ...l.talents, ...Object.fromEntries(talents.map((t) => [T(t), 1])) };
+    eng.plan.pruneSelection(l);
+    return l;
+  };
+  const boss = eng.combat.foe('boss', 35);
+  const play = (l, presses, feeds) => {
+    const sc = replaySchedule(presses, { fight: 20 });
+    const r = eng.evaluate(l, { target: boss, rank: 3, fight: 20, policy: sc.policy, ...(feeds ? { statusFeeds: feeds } : {}) }).throughput;
+    const hits = (id) => r.lines.filter((x) => x.id.split('#')[0] === id).reduce((s, x) => s + (x.hits ?? 0), 0);
+    return { hits, refused: sc.tally.notReady, why: (id) => r.lines.find((x) => x.id === id)?.why ?? '', up: (id) => (r.selfBuffs ?? []).find((x) => x.status === id)?.seconds ?? 0 };
+  };
+  const on_ = (t, status, ev = 'on') => ({ t, status, ev });
+  const PROC = eng.plan.stackProcsOf(['Staff_Censer_Passive'], { rank: 3, runes: new Set() })[0].proc;
+  const plain = build([]);
+  const press = [{ t: 8, id: ULT }];
+  ok('the ultimate is ready where its status\'s rows have it up, and the press lands', play(plain, press, [on_(2, PROC), on_(8, PROC, 'off')]).hits(ULT) > 0);
+  ok('...and refused where they have it up only later, or gone before', play(plain, press, [on_(9, PROC)]).refused === 1 && play(plain, press, [on_(2, PROC), on_(5, PROC, 'off')]).refused === 1);
+  // (Seven clouds at one every three seconds: 21 s, past this fight's bell.)
+  ok('...and with no row of it the fight\'s own count holds', play(plain, press).refused === 1);
+  const asc = build(['Ascendancy']);
+  const fed = play(asc, [], [on_(5, ASC), on_(12, ASC, 'off')]);
+  ok('Ascendancy stands where its rows have it, with no release of the fight\'s own', fed.up(ASC) > 5 && fed.up(ASC) <= 7.2 && play(asc, []).up(ASC) === 0, `${fed.up(ASC)} s of 7`);
+  const sun = build(['Sunlight', 'SolarDevotion']);
+  const FW = [{ t: 2, id: 'Priest_FaithfulWinds' }];
+  ok('Sunlight rides no finisher with nothing landing on her and no row of it', play(sun, []).hits(SUN) === 0);
+  const eight = play(sun, [], [on_(2, SUN), on_(8, SUN, 'off')]).hits(SUN);
+  ok('...rides them while its rows have it up', eight > 0 && play(sun, [], [on_(2, SUN), on_(3, SUN, 'off')]).hits(SUN) < eight, String(eight));
+  // (Off and on again 0.3 s later, at ten instants: wherever the fight's own steps fall between the two.)
+  const back = Array.from({ length: 10 }, (_, i) => 2.6 + i * 0.4).map((x) => play(sun, [], [on_(2, SUN), on_(x, SUN, 'off'), on_(x + 0.3, SUN), on_(8, SUN, 'off')]).hits(SUN));
+  ok('...and on where they put it back by the time its end is read: no finisher but one in between goes without', back.filter((x) => x === eight).length >= 7 && back.every((x) => x >= eight - 4),
+    `${back.join(' ')} of ${eight}`);
+  ok('...and stops where they have it gone, though the fight\'s own lane would hold it up', play(sun, FW).hits(SUN) > 0
+    && play(sun, FW, [on_(2.5, SUN), on_(4, SUN, 'off')]).hits(SUN) < play(sun, FW).hits(SUN));
+  // Luon's Mark: the first finisher lays it; each one after spends it and lays the next.
+  const combos = play(plain, []);
+  const said = /laid ([\d.]+) times in this fight, set off ([\d.]+) times by a finisher and ([\d.]+) by a new one/.exec(combos.why('Staff_Censer_Mark'));
+  const n = Number(said?.[1]);
+  ok('a finisher spends the mark that stands and lays the next: one fewer set off than laid, none by a new one', n > 3 && Number(said[2]) === n - 1 && Number(said[3]) === 0, combos.why('Staff_Censer_Mark'));
+  const sk = play(plain, [{ t: 8, id: 'Staff_Censer_Skill1' }]);
+  const s2 = /laid ([\d.]+) times in this fight, set off ([\d.]+) times by a finisher and ([\d.]+) by a new one/.exec(sk.why('Staff_Censer_Mark'));
+  const fins = sk.hits('Staff_Censer_Combo') / eng.combat.profile('Staff_Censer_Combo', 3).effects.find((e) => e.stepId === 'Hit').hits;
+  ok('...and a weapon skill on a mark that stands sets it off and leaves it standing: every finisher after the first still finds one',
+    Number(s2?.[3]) === 1 && Number(s2[2]) === fins - 1 && Number(s2[1]) === fins + 1, `${fins} finishers: ${sk.why('Staff_Censer_Mark')}`);
 } catch (e) { crashed(e); } })();
 
 // A number its mark names takes its row's step and hit row with it. On the
@@ -49954,7 +50265,7 @@ if (on) await (async () => { try {
     Object.keys(bare).every((id) => Math.abs((frenzy[id] ?? 0) - bare[id]) < 1e-9), JSON.stringify({ bare: tot(bare), frenzy: tot(frenzy) }));
   const src = readFileSync(fileURLToPath(new URL('../bin/bench.mjs', import.meta.url)), 'utf8');
   ok('both replays hand the fight the statuses the target laid on itself',
-    /statusFeeds, foeWears, reach: replayReach/.test(src) && /statusFeeds: wfFeeds, foeWears: wfWears/.test(src) && (src.match(/foeWearsOf\(/g) ?? []).length === 2);
+    /statusFeeds, foeWears, rowSteps: blockSteps, reach: replayReach/.test(src) && /statusFeeds: wfFeeds, foeWears: wfWears/.test(src) && (src.match(/foeWearsOf\(/g) ?? []).length === 2);
 } catch (e) { crashed(e); } })();
 
 // A press or a swing made at an add played on the fought foe's side, so a
@@ -59706,7 +60017,11 @@ if (on) await (async () => { try {
       && !(SEEN.lifestealingOnFourBolts.rows[0] > 0),
     `${meanRows(SEEN.lifestealingOnFourBolts).toFixed(2)} rows for four bolts; ${meanRows(SEEN.lifestealingOnOneHitFinisher).toFixed(2)} a one-hit finisher`);
   // ...and the one thing the script does not say: where another rider's
-  // fire re-applies the status in the same press, it mostly plays once.
+  // fire lays the status in the same press, it mostly plays once. (The rows
+  // counted here do not say whether it stood before that press: the rule the
+  // fight keeps - once where it was down, every hit where it stood - is from
+  // the level-35 Priest's two pulls of 2026-12-19, four rows in 4 presses of 4
+  // and one in 15 of 16.)
   ok('a status another rider re-applies mid-press mostly plays once, whatever the hit count',
     mode(SEEN.purgingOnFourBoltsWithSunlight) === 1 && share(SEEN.purgingOnFourBoltsWithSunlight, 1) > 0.5
       && share(SEEN.purgingOnFourBoltsWithSunlight, 4) < 0.35);
@@ -59715,27 +60030,48 @@ if (on) await (async () => { try {
   // played on it while a cast's window is open, and a rider B whose status
   // A's fire puts up.
   const P = (id, cooldown, extra = {}) => ({ id, name: id, cooldown, occupancy: 1, charges: 1, isCombo: false, type: 'ClassSkill', ...extra });
-  const rot = (openEvery, openFor) => ({
+  const rot = (openEvery, openFor, wornFor = 1000) => ({
     active: [{ prof: P('Open', openEvery), source: 'class', applies: { self: [], target: [] } }],
     filler: [{ prof: { ...P('Finish', 0), type: 'AttackCombo', isFiller: true, isCombo: true }, applies: { self: [], target: [] } }],
     triggered: [
       // B is listed first on purpose: the order riders are taken in must not
       // depend on the order they were found in.
       { prof: P('Worn#Hit', 0), source: 't', rule: { kind: 'per-combo', chance: 1, divisor: 1, perHit: true,
-        window: { from: 'Worn', opensOn: { firesOf: 'Host' }, duration: 1000 } } },
+        window: { from: 'Worn', opensOn: { firesOf: 'Host' }, duration: wornFor } } },
       { prof: P('Host#Hit', 0), source: 't', rule: { kind: 'per-combo', chance: 1, divisor: 1, perHit: true,
         window: { from: 'Open', duration: openFor } } },
     ],
     passive: [], dots: [], unmodelled: [], runes: [], rank: 3,
   });
   const cast = (prof) => ({ damage: 1, heal: 0, shield: 0, hits: prof.id === 'Finish' ? 4 : 1 });
-  const run = (openEvery, openFor) => simulate({ rotation: rot(openEvery, openFor), cast, dotOutput: () => ({ damage: 0, heal: 0 }), fight: 60 });
+  const run = (openEvery, openFor, wornFor) => simulate({ rotation: rot(openEvery, openFor, wornFor), cast, dotOutput: () => ({ damage: 0, heal: 0 }), fight: 60 });
   const hitsOf = (r, id) => r.lines.find((x) => x.id === id)?.hits ?? 0;
   const pressesOf = (r) => { const x = r.lines.find((y) => y.id === 'Finish'); return r.elapsed / x.interval; };
-  // A fires on every finisher: B's status is re-applied on every press.
+  // A fires on every finisher, and B's status outlives the fight: raised by
+  // the first, it stands before every other.
   const always = run(5, 1000);
   near('a rider nothing disturbs lands on every hit of the finisher', hitsOf(always, 'Host#Hit'), 4 * pressesOf(always), 4);
-  near('one whose status that fire re-applies each press lands once a press', hitsOf(always, 'Worn#Hit'), pressesOf(always), 1);
+  near('one whose status that fire raises lands once on that press, and on every hit of the presses it stood before', hitsOf(always, 'Worn#Hit'), 1 + 4 * (pressesOf(always) - 1), 4);
+  // ...and where it runs out between two finishers, each raises it afresh.
+  const brief = run(5, 1000, 0.5);
+  near('...so one that runs out between finishers lands once a press', hitsOf(brief, 'Worn#Hit'), pressesOf(brief), 1);
+  // WHEN A WINDOW STANDS. One cast at 0 s, then a finisher a second, each
+  // hitting half a second after it starts (1.5, 2.5, 3.5 s...).
+  const timed = (lands, openFor, wornFor = 1000) => {
+    const r = rot(1000, openFor, wornFor);
+    r.active[0].prof.execOffset = lands;
+    r.filler[0].prof.execOffset = 0.5;
+    return simulate({ rotation: r, cast, dotOutput: () => ({ damage: 0, heal: 0 }), fight: 20 });
+  };
+  const early = timed(0, 3.2), late = timed(0.4, 3.2);
+  ok('premise: the timed fight swings once a second behind its one cast', early.lines.find((x) => x.id === 'Open')?.casts === 1
+    && Math.abs(pressesOf(early) - 19) <= 1, `${early.lines.find((x) => x.id === 'Open')?.casts} / ${pressesOf(early)}`);
+  ok('a finisher that starts inside the window and hits after it plays nothing', hitsOf(early, 'Host#Hit') === 2 * 4, String(hitsOf(early, 'Host#Hit')));
+  ok('...and a window a cast opens stands from where the cast lands it, not from the press', hitsOf(late, 'Host#Hit') === 3 * 4, String(hitsOf(late, 'Host#Hit')));
+  // Three finishers play A; what A raises stands from the swing's own hit.
+  const bridged = timed(0.4, 3.2, 1.2), lapsed = timed(0.4, 3.2, 0.7);
+  ok('a status a finisher\'s hit raises for 1.2 s still stands at the next one\'s hit, a second on', hitsOf(bridged, 'Worn#Hit') === 1 + 4 * 3, String(hitsOf(bridged, 'Worn#Hit')));
+  ok('...one it raises for 0.7 s has run out by then, though it stood as that swing began', hitsOf(lapsed, 'Worn#Hit') === 3, String(hitsOf(lapsed, 'Worn#Hit')));
   // A fires on the first finisher only: after that nothing disturbs B.
   const once = run(1000, 1.5);
   ok('...and on every hit of the presses where nothing re-applies it',

@@ -4149,6 +4149,60 @@ export function buildSkillPlan(cdb, ctx, cat, combat, { classSkillSlots = CLASS_
     return { ws, combo };
   }
   /**
+   * A STACK FOR EACH PRAYER RELEASED WHILE A STATE STANDS, spent whole by a
+   * later press. Hysterical Prayer and Skillful Prayer are the shape (build
+   * 27509207):
+   *
+   *   function onPrayerTrigger(prayer) {
+   *     if (!hasStatus(owner, <State>)) return;
+   *     addStatus(owner, <Bank>);
+   *   }
+   *   <Bank>.onSkillProc(ctx) {
+   *     if (ctx.isFinalCombo) {            // Skillful Prayer: ctx.isWeaponSkill
+   *       ctx.dmgMult += vars.damage * stacks;
+   *       if (hasStatusMaxStacked(owner, kind)) startSkill(Skill.<Prayer>);
+   *       stop();
+   *     }
+   *   }
+   *
+   * The hook is raised once a prayer released (`releaseCounterOf`), so a
+   * release of three lays three. MEASURED on the level-35 Priest's Yet'Ina
+   * pulls of 2026-12-19: of 22 releases, the 11 that found Ascendancy standing laid a
+   * stack of each bank per prayer - 3, or 2 on the one release of two - and
+   * the 10 that entered it from nothing laid none, so the state is asked as it
+   * stood BEFORE the release. Nine Hysterical banks were spent by a finisher
+   * at 3 and each started Prayer: Smite in that same 10 ms; the one spent at 2
+   * started none; two ran out at 10 s. The started prayer stays ready for the
+   * next Judgment: in both gaps where nothing else readied Smite, the release
+   * after it held Smite again.
+   * Returns { status, name, from, fromName, while, spentBy: 'combo' |
+   * 'weapon-skill', per, cap, life, free } or null for any other spelling
+   * (Protective Prayer, spent by a hit you take, is not this).
+   */
+  function prayerBankOf(skillId, rank = 1) {
+    const body = liveScript(skills.get(skillId)?.script ?? '');
+    const fn = stateHook(body, 'onPrayerTrigger');
+    if (!fn) return null;
+    const alias = stateAlias(body);
+    const m = /^if\(!hasStatus\(owner,((?:Skill\.)?\w+)\)\)(?:return;|\{return;\})addStatus\(owner,((?:Skill\.)?\w+)\);$/.exec(fn.text.replace(/\s+/g, ''));
+    const state = m ? stateNamed(alias, m[1]) : null, bank = m ? stateNamed(alias, m[2]) : null;
+    if (!state || !bank) return null;
+    const bf = compactFn(compactScript(bank), 'onSkillProc');
+    const u = bf ? new RegExp(`^if\\(${bf.param}\\.(isWeaponSkill|isFinalCombo)\\)\\{${bf.param}\\.dmgMult\\+=vars\\.(\\w+)\\*stacks;`
+      + '(?:if\\(hasStatusMaxStacked\\(owner,kind\\)\\)\\{startSkill(?:\\(Skill\\.(\\w+)\\)|AtPosition\\(Skill\\.(\\w+),owner\\.position\\));\\})?stop\\(\\);\\}$').exec(bf.body) : null;
+    const per = u ? varsOf(bank, rank)?.[u[2]] : null;
+    const cap = maxStacksOf(bank, rank);
+    if (!u || !(per > 0) || !Number.isFinite(cap)) return null;
+    const free = u[3] ?? u[4] ?? null;
+    return {
+      status: bank, name: nameOfRow(bank), from: skillId, fromName: nameOfRow(skillId), while: state, whileName: nameOfRow(state),
+      spentBy: u[1] === 'isWeaponSkill' ? 'weapon-skill' : 'combo', per, cap, life: lifeOf(bank),
+      ...(free && skills.has(free) ? { free, freeName: nameOfRow(free) } : {}),
+    };
+  }
+  const prayerBanksOf = (loadout) => Object.entries(loadout?.talents ?? {})
+    .map(([tid, pts]) => (pts > 0 ? prayerBankOf(tid, pts) : null)).filter(Boolean);
+  /**
    * COOLDOWN HANDED BACK EVERY SO MANY POINTS SPENT. Combat Focus
    * (Warrior_Talent_Combat_Focus.onOwnerConsumeResource@40239, build 26954612):
    *
@@ -10714,6 +10768,20 @@ export function buildSkillPlan(cdb, ctx, cat, combat, { classSkillSlots = CLASS_
     }
     const finisherBanks = filler.some((x) => x.prof.isCombo) ? talentRegs.combo : [];
     for (const b of finisherBanks) accountedLate.add(b.from);
+    // ...and the banks a release of prayers lays (`prayerBanksOf`), each where
+    // the build presses what spends it.
+    const prayerBanks = prayerBanksOf(loadout).filter((b) => (b.spentBy === 'combo'
+      ? filler.some((x) => x.prof.isCombo) : active.some((a) => a.prof.type === 'WeaponSkill')));
+    for (const b of prayerBanks) accountedLate.add(b.from);
+    // ...and the burns a line's critical hits leave (`critBurnOf`), each where
+    // the build plays the line.
+    const critBurns = Object.entries(loadout?.talents ?? {}).map(([tid, pts]) => (pts > 0 ? critBurnOf(tid, pts) : null))
+      .filter((b) => b && triggered.some((g) => String(g.prof?.id ?? '').split('#')[0] === b.on));
+    for (const b of critBurns) { accountedLate.add(b.from); accountedLate.add(b.status); }
+    // ...and the steps a block plays (`blockStrikesOf`): nothing of them is in
+    // a fight the foe never attacks in, so the report still says so; a
+    // replay's rows strike them (sim.mjs `blockStruck`).
+    const blockStrikes = blockStrikesOf([...seen].filter((id) => typeOf(id) === 'WeaponPassive'), rank);
     for (const b of spendBanks) accountedLate.add(b.from);
 
     // The Spark Golem, where the build holds its root (`sparkGolemOf`). Its
@@ -10765,7 +10833,7 @@ export function buildSkillPlan(cdb, ctx, cat, combat, { classSkillSlots = CLASS_
       // A status on you its talents put up and stretch, which the fight holds
       // as a window (sim.mjs `selfWin`); the finisher's banks armed off a
       // named cast; cooldown handed back every so many points spent.
-      selfWindow, finisherBanks, spendBanks,
+      selfWindow, finisherBanks, spendBanks, prayerBanks, critBurns, blockStrikes,
       golem,
       stackBolts,
       // `accountedLate` is filled by passes that run after `accounted` is
@@ -18071,13 +18139,19 @@ export function buildSkillPlan(cdb, ctx, cat, combat, { classSkillSlots = CLASS_
 
   /**
    * A MARK: a payload-less target debuff whose damage is a scripted step its
-   * own consume() plays - fired when the SECOND stack arrives, so it pays one
-   * lump per maxStacks applications. The Censer's mark is the shape: applied
-   * by three step refs and one rank-gated script addStatus, consumed on
-   * pairing (the instigator's-finisher consume path only accelerates the same
-   * alternation - either way one fire spends the whole mark), Trigger step
-   * 0.25 x (Int + Faith) at the weapon mix = the capture's constant 59, 51
-   * rows without a single deviation or crit.
+   * own consume() plays, in the two ways its script does (the Censer's mark:
+   * applied by three step refs and one rank-gated script addStatus, Trigger
+   * step 0.25 x (Int + Faith)):
+   *   - laid again while it stands (`onReceiveStatus ... s.stacks > 1`): the
+   *     step plays and ONE stack goes, so the mark still stands;
+   *   - hit by its instigator's finisher (`dmg.isFinalCombo`, `byCombo`): the
+   *     step plays and the mark is gone.
+   * MEASURED on the level-35 Priest's two Yet'Ina pulls of 2026-12-19
+   * (Castigate, whose last bolt lays it at rank 3): 24 of 26 finishers spent
+   * a standing mark and each laid a new one; each of the 24 presses of her
+   * other staff skills that found one standing played it and left it at 1
+   * (status_stacks 2, then 1, no status_off) - 48 in all, where one a second
+   * application gives 28.
    */
   function markProcsOf(applierIds, { rank = 1, runes = null } = {}) {
     const byStatus = new Map();
@@ -18090,7 +18164,11 @@ export function buildSkillPlan(cdb, ctx, cat, combat, { classSkillSlots = CLASS_
       if (!/onReceiveStatus[\s\S]{0,200}?stacks\s*>\s*1[\s\S]{0,120}?consume\s*\(\s*\)/.test(body)) return;
       const cap = maxStacksOf(statusId, rank);
       if (!Number.isFinite(cap) || cap < 2) return;
-      const e = byStatus.get(statusId) ?? { status: statusId, step, per: cap, appliers: [] };
+      const spentBy = hookBody(body, 'onReceiveDamage') ?? '';
+      const e = byStatus.get(statusId) ?? {
+        status: statusId, step, per: cap, appliers: [], life: Number(row.vars?.[row.duration] ?? row.duration) || Infinity,
+        byCombo: /isFinalCombo/.test(spentBy) && /consume\s*\(\s*\)/.test(spentBy),
+      };
       if (!e.appliers.includes(applier)) e.appliers.push(applier);
       byStatus.set(statusId, e);
     };
@@ -19484,6 +19562,117 @@ export function buildSkillPlan(cdb, ctx, cat, combat, { classSkillSlots = CLASS_
     return { rune: m[1], target: m[5], secondsVar: m[6] };
   }
 
+  /**
+   * A STATUS WHOSE STEP A BLOCK PLAYS (Shell of the Devourer's empowered
+   * block; build 27509207):
+   *
+   *   function onGameBeat(b, hit) {
+   *     if (b == GameBeat.AttackBlock) { playStep(Steps.X); skill.stop(); } }
+   *
+   * Returns that step's id, or null for any other spelling. The simulated foe
+   * never attacks, so nothing here happens in a fight the bench plays by
+   * itself; a replay strikes it where the hero's own rows play it.
+   */
+  function blockStepOf(statusId) {
+    const fn = stateHook(liveScript(skills.get(statusId)?.script ?? ''), 'onGameBeat');
+    if (!fn?.params[0]) return null;
+    return new RegExp(`^if\\(${fn.params[0]}==GameBeat\\.AttackBlock\\)\\{playStep\\(Steps\\.(\\w+)\\);skill\\.stop\\(\\);\\}$`)
+      .exec(fn.text.replace(/\s+/g, ''))?.[1] ?? null;
+  }
+  /**
+   * ...the ones the held skills put up on the hero, through the statuses
+   * those lay (`addStatus(owner, Skill.S)`, three deep: the shield's passive
+   * stacks Water Infusion, whose full stack lays the empowered block), each
+   * with the one hit it deals and what that hit takes off a cooldown where
+   * the passive's own onInflictDamage says so:
+   *
+   *   if (dmg.hitCount == 1 && dmg.skillId == Skill.S) { reduceCooldown(Skill.X, vars.v); }
+   */
+  function blockStrikesOf(heldIds, rank = 1) {
+    const out = [];
+    for (const from of heldIds) {
+      const seenHere = new Set([from]);
+      let front = [from];
+      for (let depth = 0; depth < 3 && front.length; depth++) {
+        const next = [];
+        for (const id of front) {
+          for (const m of liveScript(skills.get(id)?.script ?? '').matchAll(/\baddStatus\s*\(\s*owner\s*,\s*Skill\.(\w+)/g)) {
+            if (!seenHere.has(m[1]) && skills.has(m[1])) { seenHere.add(m[1]); next.push(m[1]); }
+          }
+        }
+        for (const id of next) {
+          const step = blockStepOf(id);
+          if (!step || out.some((x) => x.status === id)) continue;
+          const r = rk(from, rank);
+          const sp = combat.profile(id, r);
+          const effects = (sp?.scripted ?? []).find((x) => x.stepId === step)?.effects ?? [];
+          if (!effects.length || effects.some((e) => !['Damage', 'Heal', 'Shield'].includes(e.kind) || e.hasDynVal)) continue;
+          const hook = stateHook(liveScript(skills.get(from)?.script ?? ''), 'onInflictDamage');
+          const p = hook?.params[0];
+          const c = p ? new RegExp(`^if\\(${p}\\.hitCount==1&&${p}\\.skillId==Skill\\.${id}\\)\\{reduceCooldown\\(Skill\\.(\\w+),vars\\.(\\w+)\\);\\}$`).exec(hook.text.replace(/\s+/g, '')) : null;
+          const seconds = c ? (varsOf(from, r) ?? {})[c[2]] : null;
+          out.push({
+            from, fromName: skillName(cdb, from), status: id, name: skillName(cdb, id), step,
+            // (A status on the hero by this very call, which its row does not
+            // say: it has no `props.status`, where the profile reads that. So
+            // its hit can crit, and is one of "your own statuses'" to a rider
+            // on those, Radiance's +12%. MEASURED on the same log: against
+            // the shield's orb, a status the row does name, on the same foe
+            // under the same buffs, 3.55 to 3.65 where the data's ratios give
+            // 3.57, and 21.6% over the price without it.)
+            prof: { ...sp, effects, isStatusTick: true, tickCanCrit: true, tickCarrierSelf: true },
+            cut: seconds > 0 ? { skill: c[1], name: skillName(cdb, c[1]), seconds } : null,
+          });
+        }
+        front = next;
+      }
+    }
+    return out;
+  }
+
+  /**
+   * A BURN A LINE'S CRITICAL HIT LEAVES, worth a share of that hit (Burning
+   * Rays, off Sunlight; build 27509207):
+   *
+   *   function onInflictDamage(dmg) {
+   *     if (dmg.skillId == Skill.X) { if (dmg.critical) {
+   *       var s = addStatus(dmg.target, Skill.S);
+   *       s?.setDynVal(n, dmg.amount * vars.v); } } }
+   *
+   * and S is a status whose one looping Damage effect is that dynVal and
+   * nothing else. setDynVal SETS it: a new critical replaces what was still
+   * to come, it does not add to it (a bleed's `addStatus(_, S, amount)` is
+   * the other kind: `poolFraction`). The loop spreads the value over the
+   * ticks its life holds. MEASURED on the level-35 Priest's log of 2026-12-18
+   * (26 burns, 178 rows): six ticks, 0.97 s after the critical and then every
+   * 1.00 s, each the same; each tick is share / 6 of the critical's amount,
+   * times the hero's own bracket AS THE BURN WENT UP and the target's
+   * reduction at the tick - laid under Crusader it read x1.079 of one laid
+   * with nothing up, and kept it once Crusader had gone; a burn laid again
+   * 5.2 s in ticked on its own clock at the new critical's amount.
+   * Returns null for any other spelling.
+   */
+  function critBurnOf(skillId, rank = 1) {
+    const r = rk(skillId, rank);
+    const fn = stateHook(liveScript(skills.get(skillId)?.script ?? ''), 'onInflictDamage');
+    if (!fn?.params[0]) return null;
+    const p = fn.params[0];
+    const m = new RegExp(`^if\\(${p}\\.skillId==Skill\\.(\\w+)\\)\\{if\\(${p}\\.critical\\)\\{var(\\w+)=addStatus\\(${p}\\.target,Skill\\.(\\w+)\\);`
+      + `\\2\\??\\.setDynVal\\((\\d+),${p}\\.amount\\*vars\\.(\\w+)\\);\\}\\}$`).exec(fn.text.replace(/\s+/g, ''));
+    if (!m || !skills.has(m[1]) || !skills.has(m[3])) return null;
+    const share = (varsOf(skillId, r) ?? {})[m[5]];
+    const sp = combat.profile(m[3], r);
+    const eff = (sp?.effects ?? []).filter((e) => ['Damage', 'Heal', 'Shield'].includes(e.kind));
+    if (!(share > 0) || eff.length !== 1 || !(sp.periodic?.tick > 0) || !(sp.periodic.duration > 0)) return null;
+    const [e] = eff;
+    if (e.kind !== 'Damage' || e.dynVal !== Number(m[4]) || e.baseVal || e.scaling.length || !e.spread || !(e.ticks > 0)) return null;
+    return {
+      from: skillId, fromName: skillName(cdb, skillId), on: m[1], onName: skillName(cdb, m[1]), status: m[3], name: skillName(cdb, m[3]),
+      share, tick: sp.periodic.tick, life: sp.periodic.duration, ticks: e.ticks, first: sp.hitTimes?.[0]?.at ?? sp.periodic.tick,
+      // One tick at a value of 1: the fight pays it the tick's share.
+      prof: { ...sp, effects: [{ ...e, baseVal: 1, hasDynVal: false, dynVal: undefined, spread: false, ticks: 1, hits: 1 }] },
+    };
+  }
   function swingChainOf(skillId, rank = 1, held = {}) {
     rank = rk(skillId, rank);
     const s = skills.get(skillId);
@@ -19840,7 +20029,7 @@ export function buildSkillPlan(cdb, ctx, cat, combat, { classSkillSlots = CLASS_
     ccStepOf, triggerRule, sparkGolemOf, golemNodeOf,
     releaseCounterOf: memoState('release', releaseCounterOf), companionsOf: memoState('companions', companionsOf), hitStatusOf,
     gainRidersOf: memoState('gain', gainRidersOf), stateExtendsOf: memoState('extends', stateExtendsOf),
-    swingChainOf, hitRidersOf, prayerReadyGiftOf, prayerReleaseGiftOf, nearReachOf,
+    swingChainOf, critBurnOf: memoState('burn', critBurnOf), blockStepOf, blockStrikesOf, hitRidersOf, prayerReadyGiftOf, prayerReleaseGiftOf, prayerBankOf, nearReachOf,
     comboPointCapOf: (runes) => comboPointCap(cdb, runes),
     // (A rule with a condition over the play this does not read is not one the
     // audit can call read: null, as for a row without the shape.)

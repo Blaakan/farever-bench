@@ -7679,6 +7679,8 @@ const commands = {
     let swungAt = null;
     // ...and the hero's own status rows it read (sim.mjs `statusFeeds`).
     let statusFeeds = null;
+    // ...and the steps a block of hers played on the target (sim.mjs `rowSteps`).
+    let blockSteps = [];
     // ...and the statuses the target laid on itself, where its rows stand them (sim.mjs `foeWears`),
     // and the ones of them the fight stands, for the line that says so.
     let foeWears = null, wearsSaid = null;
@@ -7732,6 +7734,10 @@ const commands = {
       // before it and stands into it), for the fight to stand the ones that
       // change what it takes (sim.mjs, A STATUS THE FOE WEARS OF ITS OWN).
       const foeRows = [];
+      // THE STEPS A BLOCK OF HERS PLAYED on the target (skills.mjs
+      // blockStepOf, sim.mjs `rowSteps`): each step row whose own hit row
+      // struck it within ROW_STEP_MS.
+      const blockPlays = [];
       if (combatLog) { try { watch = logOpeningWatch(character, new Set((engine.plan.resolve(built.loadout, rank).filler ?? []).map((x) => x.prof.id))); } catch { watch = null; } }
       await streamCapture(capturePath, (r) => {
         if (wantArchetype && r.skill && (r.event === 'status_on' || r.event === 'status_off' || r.event === 'status_stacks')
@@ -7748,6 +7754,7 @@ const commands = {
         if (wantArchetype && r.source === character && r.event === 'hit' && r.skill && r.target?.split('#')[0] === wantArchetype) {
           (replayHits.get(r.skill) ?? replayHits.set(r.skill, []).get(r.skill)).push((r.ts - since) / 1000);
         }
+        if (r.source === character && r.event === 'step' && r.skill && parseExtra(r.extra).k === engine.plan.blockStepOf(r.skill)) blockPlays.push({ t: (r.ts - since) / 1000, skill: r.skill });
         // (Her own skill_end rows, for where a cast she moved out of ended: below.)
         if (r.event === 'skill_end' && r.target === character && r.skill) (ownEnds.get(r.skill) ?? ownEnds.set(r.skill, []).get(r.skill)).push((r.ts - since) / 1000);
         if (r.source !== character || r.event !== 'press') return;
@@ -7767,6 +7774,8 @@ const commands = {
           }
         }
       }
+      blockSteps = blockPlays.filter((p) => (replayHits.get(p.skill) ?? []).some((t) => t >= p.t - 1e-9 && t <= p.t + ROW_STEP_MS / 1000))
+        .map((p) => ({ t: p.t, statuses: [], strikes: p.skill }));
       replayOpensFrom = opensTs !== null ? 'state' : watch?.ts != null ? watch.from : null;
       if (opensTs === null && watch?.ts != null) opensTs = watch.ts;
       // The schedule itself - the cut at a two-minute silence, the fight's
@@ -7913,7 +7922,7 @@ const commands = {
     }
     // Where a combat log leaves the fight to the model: no press recorded, no gauge carried (logPlayNotes).
     const logPlay = logPlayNotes(engine, combatLog, built, { rank, poolStart, replay: !!args.flags.replay });
-    let ev = engine.evaluate(built.loadout, { rank, mix, target: verifyTarget, policy: authoredPolicy ?? policy, fight: fightLen, chainFeeds, useFeeds, statusFeeds, foeWears, reach: replayReach, holdChain: holdChain || nothingToPlay, poolStart, catchVolley });
+    let ev = engine.evaluate(built.loadout, { rank, mix, target: verifyTarget, policy: authoredPolicy ?? policy, fight: fightLen, chainFeeds, useFeeds, statusFeeds, foeWears, rowSteps: blockSteps, reach: replayReach, holdChain: holdChain || nothingToPlay, poolStart, catchVolley });
     // THE SIDE THE WINDOW'S OWN SWINGS LANDED ON, where the build holds a perk
     // that pays from behind and the window holds the swings to read it from
     // (verify.mjs `sideShare`): the model is priced at that share, and
@@ -7940,7 +7949,7 @@ const commands = {
         if (sideRead) {
           sideRead.was = ev.sidePerks.fraction;
           sideRead.wasFrom = ev.sidePerks.from;
-          ev = engine.evaluate(built.loadout, { rank, mix, target: verifyTarget, policy: authoredPolicy ?? policy, fight: fightLen, chainFeeds, useFeeds, statusFeeds, foeWears, reach: replayReach, holdChain: holdChain || nothingToPlay, poolStart, catchVolley, behindFraction: sideRead.share });
+          ev = engine.evaluate(built.loadout, { rank, mix, target: verifyTarget, policy: authoredPolicy ?? policy, fight: fightLen, chainFeeds, useFeeds, statusFeeds, foeWears, rowSteps: blockSteps, reach: replayReach, holdChain: holdChain || nothingToPlay, poolStart, catchVolley, behindFraction: sideRead.share });
         }
       } catch { sideRead = null; }
     }
@@ -7958,7 +7967,7 @@ const commands = {
     const SEARCH_TIMELINES = 8;
     // (Every fight played again from here is the one above, on the share the
     // window's swings were read at.)
-    const fightOpts = { rank, mix, target: verifyTarget, fight: fightLen, chainFeeds, useFeeds, statusFeeds, foeWears, reach: replayReach, holdChain: holdChain || nothingToPlay, poolStart, catchVolley,
+    const fightOpts = { rank, mix, target: verifyTarget, fight: fightLen, chainFeeds, useFeeds, statusFeeds, foeWears, rowSteps: blockSteps, reach: replayReach, holdChain: holdChain || nothingToPlay, poolStart, catchVolley,
       ...(sideRead ? { behindFraction: sideRead.share } : {}) };
     // THE INSTANCES AS ONE FIGHT, THEIR OWN PRESSES REPLAYED. A window of many
     // instances is the hero walking from one to the next, and the window's
@@ -8103,6 +8112,7 @@ const commands = {
             const k = /(?:^|;)k=([^;]*)/.exec(r.extra ?? '')?.[1];
             const statuses = k ? killStatuses(r.skill, k) : null;
             if (statuses) played.push({ ts: r.ts, skill: r.skill, statuses });
+            else if (k && k === engine.plan.blockStepOf(r.skill)) played.push({ ts: r.ts, skill: r.skill, statuses: [], strikes: r.skill });
           } else if (r.event === 'hit' && r.target && r.target.split('#')[0] === wantArchetype) {
             (struck.get(r.skill) ?? struck.set(r.skill, []).get(r.skill)).push([r.ts, r.target]);
             if (awayPressAt.size && hitStepOf(r.skill)) talentHits.push({ ts: r.ts, skill: r.skill, target: r.target });
@@ -8112,7 +8122,7 @@ const commands = {
         for (const p of played) {
           const t = (p.ts - wf.from) / 1000;
           const foe = keyAt(t);
-          if ((struck.get(p.skill) ?? []).some(([ts, inst]) => ts >= p.ts && ts <= p.ts + ROW_STEP_MS && inst === foe)) (wfSteps ??= []).push({ t, statuses: p.statuses });
+          if ((struck.get(p.skill) ?? []).some(([ts, inst]) => ts >= p.ts && ts <= p.ts + ROW_STEP_MS && inst === foe)) (wfSteps ??= []).push({ t, statuses: p.statuses, ...(p.strikes ? { strikes: p.strikes } : {}) });
         }
         // (The press a talent's hit is off: the latest of its skill before
         // the hit, within AWAY_STRUCK_MS; the step is laid only where that
@@ -8185,7 +8195,7 @@ const commands = {
         // ...and what of the hero's she made at the window's other units,
         // played for her side alone (verify.mjs windowFight's `away`).
         awayPresses: wf ? wf.presses.filter((p) => p.away).length : 0, awaySwings: wf ? wf.away.length : 0,
-        hookSteps: wfSteps?.length ?? 0,
+        hookSteps: (wfSteps ?? []).filter((x) => !x.strikes).length, blocks: (wfSteps ?? []).filter((x) => x.strikes).length,
         health: healthCuts.length ? { cuts: healthCuts, below: seconds > 0 ? bandTime.slice(1).reduce((n, v) => n + v, 0) / seconds : 0 } : null,
       };
       // A spender's points a press, over every fight's presses of it.
@@ -9134,6 +9144,7 @@ const commands = {
         + `; the chain is swung where the window's ${perInstance.swings.toLocaleString()} link hits on its instances say it was`
         + (perInstance.awayPresses || perInstance.awaySwings ? `; ${perInstance.awayPresses.toLocaleString()} presses and ${perInstance.awaySwings.toLocaleString()} link hits she made at its other units are played for her side alone, their damage and their statuses kept off the target` : '')
         + (perInstance.hookSteps ? `; ${perInstance.hookSteps.toLocaleString()} plays of a step from a hook the fight never raises (a kill) lay their statuses on the target where its rows say they struck it` : '')
+        + (perInstance.blocks ? `; ${perInstance.blocks.toLocaleString()} steps a block of hers played strike it where the rows say they did` : '')
         + (perInstance.health ? `, and ${(perInstance.health.below * 100).toFixed(0)}% of the time the target stood under `
           + `${[...new Set(perInstance.health.cuts.map((c) => `${+(c.threshold * 100).toFixed(2)}%`))].join(', ')} health (${[...new Set(perInstance.health.cuts.map((c) => ruleName(engine.cdb, c.row)))].join(', ')}), `
           + 'read off the damage every source dealt it, the instance taken to die at its last row' : '')

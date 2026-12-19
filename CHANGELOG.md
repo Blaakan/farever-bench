@@ -48,6 +48,51 @@ them together and refuses to run when they disagree.
   weapon's kill count.
 
 ### Fixed
+- **The Priest with the Censer of Wool Hollow.** On a level-35 Priest's two
+  Yet'Ina pulls of 2026-12-19, the staff read about half of what she
+  dealt. Four things were wrong, and a replay now reads 3.6% above her log:
+  - A replay armed Hidden Power by its own count of clouds. The count ran
+    ahead of the game's, so the ultimate took Judgment's slot and the replay
+    refused her presses. Where the capture records the ultimate's status,
+    the replay follows it. The same goes for Ascendancy and for Sunlight's
+    window.
+  - Luon Mark never went off on a finisher. A finisher now spends the mark
+    that stands and lays a new one, and another staff skill sets it off and
+    leaves it standing.
+  - Hysterical and Skillful Prayer were listed as not played. Each prayer
+    released under Ascendancy now adds its stack, the next finisher or
+    weapon skill spends them, and a full bank casts its free prayer.
+  - Burning Rays was not priced. A critical Sunlight now leaves its burn,
+    and a new one replaces what was left of the old.
+- **Buffs reach a status's hits by when the status went up.** A hit takes
+  its crit chance, crit damage, Fervor, mastery and damage bonus from the
+  moment its skill started. For a status that is when it went up, and a
+  refresh does not renew it. For a passive that starts by itself it is
+  before any buff. For a prayer it is just before its release raises
+  anything. The bench read them at the hit, so Crusader or Ascendancy
+  raised hits they do not raise in game. Measured on 3,189 hits of four
+  statuses, and the rule holds for every class. Four statuses the fight
+  keeps only as a count still read them at the hit: Snowballs, Ice-infused
+  Blades, Energy Accumulation and Bladeleaf.
+- **A buff that adds a hit to your swings is asked for when the swing hits.**
+  The bench asked when the swing started, so a buff that ran out in between
+  still paid. A buff a cast puts up now also counts from the moment the cast
+  lands it, not from the press. And where one such hit raises another buff,
+  as Sunlight raises Purging Strikes, a swing that hits several times gets
+  one hit of it if the buff was down before, and all of them if it was
+  already up. On a Yet'Ina pull of 2026-12-19, Purging Strikes lands 24
+  times, as it did in the log. The rule holds for every class.
+- A replay plays the empowered block of the Shell of the Devourer where the
+  capture shows one, and takes its 5 s off Depth Shield. On seven boss
+  fights it was 3.0% of the damage, with no model line. A search still
+  prices none, because the simulated foe never attacks.
+- `bench verify` trades back the names of two hits that landed together and
+  were filed under each other's skill. It does so only when the log's own
+  sizes say so for both. Over six Phrixes pulls, Swarm (the poison of
+  Beefury, Blessed Blade of the Farseeker) read 22.6% below its logged
+  ticks, and now reads 2.6% below.
+- `bench verify` names Sunlight's hit by the Purging Strikes it lays, and
+  Luon Mark by the moment it is spent.
 - `bench verify` keeps the Priest's procs apart when they land on one
   swing. Luminescent Cleave's hit is named by the debuff Supremacy lays
   just before it, but its step and hit rows stayed unused and took the

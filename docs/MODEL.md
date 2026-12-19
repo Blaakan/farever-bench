@@ -1678,17 +1678,21 @@ times, so this costs about 13% and not 13×.
 **A DoT snapshots its applier's side, and reads its target's as it lands.** The
 applier's part of its per-tick value is fixed when it is applied and does not
 follow the applier's buffs that come and go while it ticks; a re-application
-re-snapshots. The target's part is read at each tick: MEASURED 2026-10-13,
+re-snapshots all of it but the bracket below. The target's part is read at each tick: MEASURED 2026-10-13,
 Lethal Poison's tick logged both 69 and 71 inside one application (68.95 and
 70.01 priced) as Chaos Scorch's armour break came and went on the dummy.
 When this was written nothing stated it either way and it was SimulationCraft's
 convention. Half of it is READ now: a status's hits run in the status's own
 `SkillContext`, built once when the status starts (`Status.postInit@15818` →
 `BaseSkill.start@6145`), so the crit chance and the `(1 + fervor + mastery) ×
-DamageModifier` bracket are the applier's at that moment. What stays ASSUMED:
-the model prices that snapshot at the averaged sheet rather than at the state
-of the moment, and whether a refresh re-seeds the context cannot be read
-(`Status.refresh` is a server-only stub on this client). What does move a
+DamageModifier` bracket are the applier's at that moment. Whether a refresh
+re-seeds the context cannot be read (`Status.refresh` is a server-only stub on
+this client), and is MEASURED on 2026-12-18: it does not. On a level-35
+Priest, 3,189 numbers of four statuses follow the DamageModifier that stood as
+the status went up, not the one at the hit nor at the last refresh. A passive
+that starts by itself has its context from before any buff, and a prayer from
+just before its release raises anything (`contextOfStep`, `src/damage.mjs`).
+What does move a
 running tick is the attacker's script hooks - Berserk is
 `hit.dmgMult += vars.damage` in `onInflictDamageEval`, which is the mechanism
 behind the measured tick jump in [§12](#12-checked-against-the-game).
@@ -3943,9 +3947,12 @@ unmeasured on this build unless it says otherwise, and each has an entry in
   that landing alone is played with and without it ([Choosing the
   order](#choosing-the-order)). With Solar Devotion nothing spends Sunlight:
   65 of 65 finishers fell inside one, 18 statuses all ended by expiry.
-  Purging Strikes plays ONCE in a press where Sunlight re-applies its status
-  (MEASURED before the patch: one row in 194 of 317 four-bolt presses, four
-  in 90). Spirited Disciple hands out its status only on a Judgment press
+  Purging Strikes plays ONCE in a press where Sunlight's own hit is what puts
+  its status up, and on every hit where it stood before (MEASURED on the
+  level-35 Priest's two Yet'Ina pulls of 2026-12-19: four rows in the 4
+  four-bolt presses it stood before, one in 15 of the 16 it went up on). A
+  swing asks whether such a status stands at its hit, not at its start, and
+  one a cast puts up stands from where the cast plays its step. Spirited Disciple hands out its status only on a Judgment press
   that finds three prayers ready; a build that cannot ready three (fewer
   slotted, or one whose readying event the fight never plays) is told the
   status is never up, and Judgment is not pressed for it alone. Soothing

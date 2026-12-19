@@ -332,6 +332,33 @@ export function buildCombat(cdb, ctx, assume = {}) {
   // own - on Emsey's rows of 2026-11-28 the blasts went under the Acidic
   // Splatter area, the Finisher's, Shadowstep's and Knives Tempest's presses,
   // 607 numbers at a mean of about 466.
+  // The same hook may lay <Y> on the OWNER (`addStatus(owner, Skill.<Y>)`,
+  // `on: 'owner'` here), and its row then names the hero, not the target:
+  // Purging Strikes, whose buff every number of Sunlight's puts up or
+  // refreshes, right ahead of it. On the level-35 Priest's Yet'Ina pulls of
+  // 2026-12-19 (build 27509207) the staff finisher's four bolts play both, and the
+  // fourth bolt's Purging Strikes step took the third's Sunlight number
+  // (4 x its own), Sunlight's hit row the number after it.
+  // And the statuses on a target that deal as they are CONSUMED (`consumes`,
+  // <status> -> { step, duration in ms }): a script that plays its own
+  // dealing step and consumes itself in one function
+  //   function consume() { playStep(Steps.<X>); consumeStatus(owner, kind); }
+  // Its step is played by the foe's own copy of the status, and the client
+  // writes no step row for it: Luon's Mark (Staff_Censer_Mark), 912
+  // status_off rows on that log and not one step row. What it writes is the
+  // status coming off, at the number's instant (capture.mjs hitAttributor).
+  // And the rows that deal ONLY where a script plays a named step, beside an
+  // area, projectile or target step of theirs that deals nothing (`scripted`,
+  // <row> -> how long after the step row its hits may land, in ms): the client
+  // writes a step row for each, so a hit row of one with no such step row
+  // behind it is that other step's. (A row with no other step that hits is
+  // not in it: the odd step row is missing from the log - 65 of Regenerating
+  // Miasmas' own numbers on the logs of 2026-11 - and its hit row can only be
+  // the dealing one's.) Blinding Light
+  // (Staff_Censer_Skill2) is the shape: an area that only slows, whose end
+  // plays the Explosion. The slow area's hit rows as it opened took the
+  // Storm scepter's Blast the same cast set off (its step row between them,
+  // its number 34 ms on): 14 of its 18 numbers on that pull.
   // And per STEP (`steps`, "<row>\t<step id>"): the roots that step's own
   // Damage effects deal, none for a step that deals nothing (Sunlight's
   // Trigger, Eruption's ApplyStun) - and which steps a script plays AT ONCE
@@ -385,6 +412,8 @@ export function buildCombat(cdb, ctx, assume = {}) {
     const stepTypes = cdb.enumValues('skill@steps', 'type');
     const elsewhere = /\bapplyDamage\s*\(|\bplayStep\w*OnSkill\s*\(/;
     const marks = [];
+    const consumes = new Map();
+    const scripted = new Map();
     const laid = new Map();
     const bare = (s) => String(s ?? '').replace(/\/\*[\s\S]*?\*\//g, ' ').replace(/\/\/[^\n]*/g, ' ');
     // A row is named by its id, or by a name its script gives it - `var
@@ -403,10 +432,13 @@ export function buildCombat(cdb, ctx, assume = {}) {
         if (ref) laid.set(ref, (laid.get(ref) ?? 0) + 1);
         for (const e of st.effects ?? []) if (e.status) laid.set(e.status, (laid.get(e.status) ?? 0) + 1);
       }
-      const hook = /function\s+onInflictDamage\s*\(\s*(\w+)\s*\)\s*\{\s*if\s*\(([^{}]*)\)\s*\{\s*addStatus\s*\(\s*\1\.target\s*,\s*(?:Skill\.)?(\w+)\s*\)\s*;\s*\}\s*\}/.exec(body);
+      const hook = /function\s+onInflictDamage\s*\(\s*(\w+)\s*\)\s*\{\s*if\s*\(([^{}]*)\)\s*\{\s*addStatus\s*\(\s*(\1\.target|owner)\s*,\s*(?:Skill\.)?(\w+)\s*\)\s*;\s*\}\s*\}/.exec(body);
       const by = hook && hook[2].split('&&').map((t) => t.trim())
         .map((t) => new RegExp(`^${hook[1]}\\.skillId\\s*==\\s*(?:Skill\\.)?(\\w+)$`).exec(t)?.[1]).find(Boolean);
-      if (by && rowIds.has(idOf(by)) && rowIds.has(idOf(hook[3]))) marks.push({ status: idOf(hook[3]), skill: idOf(by), from: row.id });
+      if (by && rowIds.has(idOf(by)) && rowIds.has(idOf(hook[4]))) marks.push({ status: idOf(hook[4]), skill: idOf(by), from: row.id, ...(hook[3] === 'owner' ? { on: 'owner' } : {}) });
+      const eaten = row.props?.status && /\{\s*playStep\s*\(\s*Steps\.(\w+)\s*\)\s*;\s*consumeStatus\s*\(\s*owner\s*,\s*kind\s*\)\s*;\s*\}/.exec(body);
+      const eats = eaten && (row.steps ?? []).find((st) => st.id === eaten[1] && (st.effects ?? []).some((e) => effectNames[e.effect ?? -1] === 'Damage'));
+      if (eats) consumes.set(row.id, { step: eats.id, duration: Number(row.duration) > 0 ? Number(row.duration) * 1000 : null });
     }
     const steps = new Map();
     const atOnce = new Map();
@@ -435,7 +467,12 @@ export function buildCombat(cdb, ctx, assume = {}) {
       for (const st of row.steps ?? []) {
         let deals = false;
         const own = new Set();
-        for (const e of st.effects ?? []) {
+        // (A step only a script can play, and that has no name for a script
+        // to play it by, never deals: the Storm scepter's mark,
+        // Scepter_Storm_Passive_Mark, whose one effect sits on such a step -
+        // the passive's own named Blast is what its mark's end plays.)
+        const unplayed = stepOnNames[st.on ?? 0] === 'Code' && !st.id;
+        for (const e of unplayed ? [] : st.effects ?? []) {
           if (effectNames[e.effect ?? -1] === 'Damage') {
             deals = true;
             own.add(e.affinity ? affinityOf(e.affinity).root : 'Physical');
@@ -468,6 +505,14 @@ export function buildCombat(cdb, ctx, assume = {}) {
       else if ((row.steps ?? []).length && !other
         && !elsewhere.test(String(row.script ?? '').replace(/\/\*[\s\S]*?\*\//g, ' ').replace(/\/\/[^\n]*/g, ' '))) none.add(row.id);
       if (landed && !unlanded && !other && !elsewhere.test(bare(row.script))) projectile.add(row.id);
+      {
+        const dealing = (row.steps ?? []).filter((st) => st.id ? steps.get(`${row.id}\t${st.id}`)?.size > 0
+          : (st.effects ?? []).some((e) => effectNames[e.effect ?? -1] === 'Damage') && stepOnNames[st.on ?? 0] !== 'Code');
+        if (dealing.length && !other && dealing.every((st) => st.id && stepOnNames[st.on ?? 0] === 'Code')
+          && (row.steps ?? []).some((st) => !dealing.includes(st) && ['Area', 'Projectile', 'EffectTarget'].includes(stepTypes[st.type] ?? ''))) {
+          scripted.set(row.id, Math.max(...dealing.map((st) => ((skillVal(st.delay, row, 0) || 0) + (st.duration == null ? 0 : skillVal(st.duration, row, 0) || 0)) * 1000)));
+        }
+      }
       const body = liveScript(row.script ?? '');
       if (!/\b(?:playStep|chainStep)\s*\(/.test(body)) continue;
       const refused = new Set();
@@ -501,7 +546,7 @@ export function buildCombat(cdb, ctx, assume = {}) {
     for (const k of afterHit) if (!atOnce.has(k)) afterHit.delete(k);
     hitAffinitiesMemo = {
       of, tick, restarts, none, multi, steps, atOnce, afterHit, projectile, idle, attacks, attackOnly, root: (id) => affinityOf(id).root,
-      marks: marks.filter((m) => laid.get(m.status) === 1),
+      marks: marks.filter((m) => laid.get(m.status) === 1), consumes, scripted,
     };
     return hitAffinitiesMemo;
   }
@@ -1354,6 +1399,52 @@ export function buildCombat(cdb, ctx, assume = {}) {
       throw new Error(`skill@steps@props@area.follow has no ${need} case (${followNames.join(', ')}) - `
         + 'which looping areas are instantiated cannot be read without it');
     }
+  }
+  // WHOSE BRACKET AND DIE A STEP'S HIT TAKES. A hit reads crit chance, crit
+  // damage and (1 + Fervor + mastery) x DamageModifier off its skill CONTEXT,
+  // which fills them once, when it is made (SkillContext.initVars@48791 ops
+  // 36-51, getDamageScale@48788). What differs is when that is:
+  //   - a step played with no context of its own runs in the skill's
+  //     `runningCtx` (BaseSkill.getCtx@12077 ops 4-11), made as the skill
+  //     STARTED (BaseSkill.start@12129 ops 18-25) - for a status, as it went
+  //     up: `life`. A refresh does not start it again;
+  //   - a passive that starts by itself (Skill.isAutoPassive@16928: a Passive
+  //     row with no cooldown, or flagged) started with the hero, before
+  //     anything was up: `rest`;
+  //   - an AREA makes its own as it goes down (SkillArea.initData@48689 op 41,
+  //     no context handed to it): what stands then, which is null here - but a
+  //     status's own area, laid as it goes up, is `life` too, and so is a
+  //     PRAYER's, laid in the frame its release starts it: what that release
+  //     puts up on you (Ascendancy, at the third prayer) is not in it;
+  //   - a projectile carries the context of the step that threw it
+  //     (SkillStep.requestProjectile@48945 ops 4-28).
+  // Everything else of a hit - the attributes it scales on, penetration, what
+  // the foe wears, a script's own dmgMult - is read at the hit.
+  // A CONDUIT is left out: its row is an auto passive, but a trigger starts it
+  // again (MageComponent.triggerConduits, a server-only stub), and it reads live.
+  // MEASURED, the share of a DamageModifier buff (+10% Crusader, +15%
+  // Ascendancy) each number follows, as it stood at the hit / as the status
+  // went up, over the probe's log of 2026-12-18: Purging Strikes -0.23 / 1.22
+  // (1,165 hits; -0.04 for the last refresh), Hive Swarm -0.11 / 0.97 (1,105),
+  // the Eruption spear's aura -0.07 / 1.12 (552), Hive Venom 0.04 / 1.15 (367),
+  // where a swing or a finisher follows the hit. Power-driven Current's blast
+  // read 5.26 base attacks with Crusader and Blessing of Fervor up and 5.26
+  // without; on a level-35 Mage the Storm combo's +5 MagicMastery raised her
+  // conduits 3.4% (479 hits) and the blast by nothing (479 hits).
+  // ...and Smite's area, whose row follows Ascendancy's by 6 to 9 ms: 0.99 of
+  // its size with none up on the 51 hits whose own release brought Ascendancy
+  // (Phrixes, build 27509207), 1.22 on the 44 that found it standing.
+  // NOT FOLLOWED where the fight keeps a status as a count and not as a life
+  // of its own (Crescent_Dance_Skill2_Buff and Crescent_Dance_Passive_Buff,
+  // Katana_Hasaki_EnergyAccumulation, DS_Bladeleaf_Combo_Status): those hits
+  // take what stands as they land.
+  const STARTED_PASSIVES = new Set(['RoguePoison', 'PriestPrayer', 'MageConduit']);
+  function contextOfStep(skill, stepTypeName, stepOnName) {
+    if (skill.props?.status) return stepTypeName !== 'Area' || stepOnName === 'Start' ? 'life' : null;
+    if (skillTypeNames[skill.type ?? -1] === 'PriestPrayer') return 'life';
+    if ((skillNatureNames[skill.nature ?? -1] ?? '') !== 'Passive' || stepTypeName === 'Area') return null;
+    if (cdb.flagNames('skill', 'flags', skill.flags ?? 0).includes('AutoPassive')) return 'rest';
+    return skill.cooldown || STARTED_PASSIVES.has(skillTypeNames[skill.type ?? -1] ?? '') ? null : 'rest';
   }
   function areaInstantiated(skill, step, stepTypeName) {
     if (stepTypeName !== 'Area') return false;
@@ -2561,6 +2652,7 @@ export function buildCombat(cdb, ctx, assume = {}) {
       }
 
       const into = playedByScript ? [] : effects;
+      const stepCtx = contextOfStep(s, stepType, stepOnName);
       for (const e of st.effects ?? []) {
         const kind = effectNames[e.effect ?? -1] ?? null;
         if (!kind) continue;
@@ -2592,6 +2684,8 @@ export function buildCombat(cdb, ctx, assume = {}) {
           // ...and by its place in the row: two effects of ONE step are one
           // hit that deals two damage instances (see `landings` in castOutput).
           stepAt: s.steps.indexOf(st),
+          // ...and whose bracket and die it takes, where not the hit's own moment.
+          ...(stepCtx ? { ctx: stepCtx } : {}),
           // WHICH attribute a GainAtb feeds. This was dropped, so the eight
           // GainAtb rows in the database read as effects with no subject and
           // the resource layer had nothing to build on: `Warrior_InfiniteRage`
@@ -4288,6 +4382,17 @@ export function buildCombat(cdb, ctx, assume = {}) {
     return Math.max(0, 1 - red) * foe.taken * resil;
   }
 
+  // What a skill context holds of the sheet it was made on (SkillContext.initVars).
+  function hitContext(sheet) {
+    const critChance = Math.min(1, Math.max(0, (sheet.get('CritChance') ?? 0) / 100));
+    const critDamage = (sheet.get('CritDamage') ?? 100) / 100;
+    return {
+      critChance, critDamage, critMult: 1 + critChance * (critDamage - 1),
+      dmgMod: (sheet.get('DamageModifier') ?? 100) / 100, fervor: (sheet.get('Fervor') ?? 0) / 100,
+      physMastery: (sheet.get('PhysicalMastery') ?? 0) / 100, magicMastery: (sheet.get('MagicMastery') ?? 0) / 100,
+    };
+  }
+
   /**
    * Expected output of one cast, split by effect kind.
    *
@@ -4299,15 +4404,13 @@ export function buildCombat(cdb, ctx, assume = {}) {
    * empty because placement lives in level data. So a single-target figure is
    * the default and everything else is asked for.
    */
-  function castOutput(prof, sheet, target, opts, foe = NO_DEBUFF, mods = NO_MODS, extraRider = 0) {
-    const critChance = Math.min(1, Math.max(0, (sheet.get('CritChance') ?? 0) / 100));
-    const critMult = 1 + critChance * ((sheet.get('CritDamage') ?? 100) / 100 - 1);
-    const dmgMod = (sheet.get('DamageModifier') ?? 100) / 100;
+  function castOutput(prof, sheet, target, opts, foe = NO_DEBUFF, mods = NO_MODS, extraRider = 0, ctxs = null) {
+    // The context a hit is dealt in, as it stands at this hit; an effect dealt
+    // in its skill's earlier one takes that (`e.ctx`, contextOfStep; `ctxs`,
+    // throughput's `contextAt`).
+    const hereCtx = hitContext(sheet);
     const healMod = (sheet.get('HealGivenMultiplier') ?? 100) / 100;
     const shieldMod = (sheet.get('ShieldPowerMultiplier') ?? 100) / 100;
-    const fervor = (sheet.get('Fervor') ?? 0) / 100;
-    const physMastery = (sheet.get('PhysicalMastery') ?? 0) / 100;
-    const magicMastery = (sheet.get('MagicMastery') ?? 0) / 100;
 
     // Fervor's description says it increases the damage of your *Skills*, so by
     // default a base attack does not get it. That distinction decides whether a
@@ -4535,6 +4638,7 @@ export function buildCombat(cdb, ctx, assume = {}) {
       if (e.notAimTarget) targets = Math.max(0, Math.min(targets, wantTargets - 1));
       if (!targets && e.kind === 'Damage') continue;
       if (e.kind === 'Damage') {
+        const { critChance, critMult, critDamage, dmgMod, fervor, physMastery, magicMastery } = (e.ctx && ctxs?.[e.ctx]) || hereCtx;
         const aff = affinityOf(e.affinity);
         // Per-CATEGORY multipliers, which the sheet cannot express because they
         // are not stats. Most of the "increased damage" talents are one of
@@ -4713,7 +4817,7 @@ export function buildCombat(cdb, ctx, assume = {}) {
         const pLocal = forcedCrit ? 1 : Math.min(1, critChance + chanceBonus + scriptCritCh);
         const localCrit = statusTick && !tickCrits ? 1
           : (critBonus || chanceBonus || scriptCritCh || forcedCrit)
-            ? 1 + pLocal * ((sheet.get('CritDamage') ?? 100) / 100 + critBonus - 1)
+            ? 1 + pLocal * (critDamage + critBonus - 1)
             : critMult;
         // What a script takes off THIS cast's hits: by the skill's name
         // (`armourIgnoresOf`, keyed by the cast's own row), and an ignore
@@ -4915,7 +5019,7 @@ export function buildCombat(cdb, ctx, assume = {}) {
           const base = localCrit > 0 ? whole / localCrit : whole;
           if (localCrit > 1) {
             critRoll.p = pLocal;
-            critRoll.cd = (sheet.get('CritDamage') ?? 100) / 100 + critBonus;
+            critRoll.cd = critDamage + critBonus;
             critRoll.hits += e.hits ?? 1;
             critRoll.base += base;
             if (dmgMod > 0) {
@@ -4959,7 +5063,7 @@ export function buildCombat(cdb, ctx, assume = {}) {
           else if (aff.root === 'Magic') totalMagic += banked;
           if (localCrit > 0) {
             const pEff = pLocal;
-            const cdEff = (sheet.get('CritDamage') ?? 100) / 100 + critBonus;
+            const cdEff = critDamage + critBonus;
             const critShare = (raw * m * landed) * (pEff * cdEff) / localCrit / dmgMod;
             if (aff.root === 'Physical') critPhysical += critShare;
             else if (aff.root === 'Magic') critMagic += critShare;
@@ -5189,7 +5293,34 @@ export function buildCombat(cdb, ctx, assume = {}) {
       }
       return v;
     };
-    const cast = (prof, state, extraRider = 0) => {
+    // THE CONTEXT A STATUS OR A PASSIVE STARTED IN (`contextOfStep`): what
+    // `list` alone raises the sheet to, for `life` the hero's statuses as the
+    // status went up (handed in by the fight), for `rest` none. What a script
+    // adds to a hit (`fromScript`: Berserk's dmgMult) is no part of a context
+    // and is read at the hit, so it is put back from what stands now.
+    const ctxKinds = new WeakMap();
+    const ctxKindsOf = (prof) => {
+      let k = ctxKinds.get(prof);
+      if (!k) ctxKinds.set(prof, (k = { rest: false, life: false, ...Object.fromEntries((prof.effects ?? []).filter((e) => e.ctx && e.kind === 'Damage').map((e) => [e.ctx, true])) }));
+      return k;
+    };
+    const listKeys = new WeakMap();
+    const listKey = (list) => {
+      let k = listKeys.get(list);
+      if (k === undefined) listKeys.set(list, (k = list.map((b) => b.status + '#' + (b.stacks ?? 1)).sort().join('|')));
+      return k;
+    };
+    const scripted = (b) => (b.affixes ?? []).some((a) => a.fromScript);
+    const unscripted = (list) => (list.some(scripted)
+      ? list.map((b) => (scripted(b) ? { ...b, status: `${b.status}~context`, affixes: b.affixes.filter((a) => !a.fromScript) } : b)) : list);
+    const contextAt = (list, self) => {
+      const c = hitContext(restat(unscripted(list)));
+      if (!self.some(scripted)) return c;
+      const live = hitContext(restat(self)), bare = hitContext(restat(unscripted(self)));
+      const critChance = Math.min(1, c.critChance + live.critChance - bare.critChance), critDamage = c.critDamage + live.critDamage - bare.critDamage;
+      return { ...c, critChance, critDamage, critMult: 1 + critChance * (critDamage - 1), dmgMod: bare.dmgMod > 0 ? c.dmgMod * live.dmgMod / bare.dmgMod : c.dmgMod };
+    };
+    const cast = (prof, state, extraRider = 0, life = null) => {
       const xk = !extraRider ? ''
         : typeof extraRider === 'number' ? `|+${extraRider}`
           : `|+${extraRider.bank ?? 0}c${extraRider.add ?? 0}${extraRider.crit ? '!' : ''}`
@@ -5199,7 +5330,9 @@ export function buildCombat(cdb, ctx, assume = {}) {
             + (extraRider.bracket
               ? 'b' + Object.keys(extraRider.bracket).sort().map((r) => `${r}${extraRider.bracket[r]}`).join(',') : '');
       const cc = state?.cc && readsCc(prof) ? state.cc : null;
-      const key = (state ? (state.cc && !cc ? state.baseKey : state.key) : '') + xk;
+      const kinds = ctxKindsOf(prof);
+      const born = kinds.life && state && life && life !== state.self ? life : null;
+      const key = (state ? (state.cc && !cc ? state.baseKey : state.key) : '') + xk + (born ? '@' + listKey(born) : '');
       let byState = castCache.get(prof);
       if (!byState) { byState = new Map(); castCache.set(prof, byState); }
       let hit = byState.get(key);
@@ -5209,7 +5342,9 @@ export function buildCombat(cdb, ctx, assume = {}) {
         // reads that rather than the share - see `ccHere` in castOutput.
         const foe = state ? targetState(state.target) : NO_DEBUFF;
         hit = castOutput(prof, state ? restat(state.self) : sheet, target, opts,
-          cc ? { ...foe, cc } : foe, live?.mods ?? NO_MODS, extraRider);
+          cc ? { ...foe, cc } : foe, live?.mods ?? NO_MODS, extraRider,
+          state && (born || kinds.rest)
+            ? { life: born ? contextAt(born, state.self) : null, rest: kinds.rest ? contextAt([], state.self) : null } : null);
         byState.set(key, hit);
       }
       return hit;
@@ -5498,10 +5633,10 @@ export function buildCombat(cdb, ctx, assume = {}) {
     // resting sheet's penetration, so an armour shred up while a pool ticks
     // is not credited to the ticks (the under-read direction). The context -
     // bracket and DamageModifier both - is built here on the averaged sheet
-    // and the fight puts it back at the applier's state of each feed
-    // (`poolContext` below): a snapshot the status takes when it starts,
-    // taken again at every refresh, which is the reading of the two the
-    // client cannot settle (the audit entry says so).
+    // and the fight puts it back at the applier's state as the pool went up
+    // (`poolContext` below): a snapshot the status takes when it starts, kept
+    // through every refresh, as four other statuses were measured to
+    // (`contextOfStep`; no pool has been).
     //
     // The context's DamageModifier is the tempting thing to drop here, as a
     // double count against `poolMultiplier`. It is not one - the two copies
@@ -5567,7 +5702,7 @@ export function buildCombat(cdb, ctx, assume = {}) {
     //           carries as a DamageModifier; that a sheet DamageModifier
     //           behaves the same is this model's reading;
     //   `bracket` x `context`  the tick's context, (1 + Fervor + mastery) x
-    //           DamageModifier, at the state of the FEED: seeded from the
+    //           DamageModifier, at the state the pool WENT UP in: seeded from the
     //           instigator when the status starts (Status.postInit@15818 ->
     //           BaseSkill.start@6145 -> SkillContext.initVars@5241 ops 47-52
     //           store physicalDmgMult / magicDmgMult, which
@@ -5575,9 +5710,9 @@ export function buildCombat(cdb, ctx, assume = {}) {
     //           1 for Raw at ops 74-75).
     //           Whether a REFRESH seeds it again cannot be read -
     //           Status.refresh@15820 is a server-only stub - and every feed
-    //           after the first is one; the fight takes each feed's state,
-    //           which is the convention an authored dot here already follows
-    //           (a re-application re-snapshots). A Raw tick takes no context
+    //           while it stands is one. Four other statuses were measured to
+    //           keep the one they went up in (`contextOfStep`), so a pool
+    //           does here; no pool has been. A Raw tick takes no context
     //           and has only the first factor.
     // What stays at rest or averaged, and why: the reduction (the target's
     // own pass - what it wears at the tick is not replayed on a pool), the
@@ -5621,9 +5756,7 @@ export function buildCombat(cdb, ctx, assume = {}) {
       const key = d.status + '|' + (state?.key ?? '');
       let c = ctxBracketCache.get(key);
       if (c != null) return c;
-      const own = (state?.self ?? []).map((b) => ((b.affixes ?? []).some((a) => a.fromScript)
-        ? { ...b, status: `${b.status}~context`, affixes: b.affixes.filter((a) => !a.fromScript) } : b));
-      const st = restat(own);
+      const st = restat(unscripted(state?.self ?? []));
       const root = (d.prof?.effects ?? []).find((e) => e.kind === 'Damage' && e.affinity)?.affinity ?? null;
       if (root === 'Raw') c = 1;
       else {
@@ -5930,7 +6063,7 @@ export function buildCombat(cdb, ctx, assume = {}) {
     });
     for (const l of fought.lines ?? []) {
       const stages = l.pool ? poolScale.get(l.id)?.tick : null;
-      // (at what the ticks were priced at: the applier's state of each feed)
+      // (at what the ticks were priced at: the applier's state as it went up)
       const live = l.liveStages;
       if (stages && typeof l.why === 'string') {
         l.why += tickStagesWhy(live
@@ -7349,11 +7482,11 @@ export function buildCombat(cdb, ctx, assume = {}) {
            'drops both spenders when it runs out, and plays whichever spender comes first. NOT CHOSEN: which of the ' +
            'two a player lets take the stacks - the fight scores neither choice, so a weapon skill back sooner takes ' +
            'the +50% and ends the stacks a Signature press would have fired, and more Cooldown Reduction can read ' +
-           'lower: Mystic Empowerment reads under an empty slot on Wingsabers (a bare level-25 Mage at rank 3 on the ' +
-           'dummy, the suite\'s own build: 200.43 against 200.86 at 60 frames a second, the volley 10.66 a second ' +
-           'against 12.71; 191.41 against 191.94 at 30, the volley 9.57 against 12.30; over it at 0, 209.50 against ' +
-           '207.92, where it read 198.89 against 195.87 before the volley was priced), and a search on Wingsabers is ' +
-           'steered away from it by that. The ' +
+           'lower: on Wingsabers Mystic Empowerment and an empty slot read within 0.6% of each other, either way (a ' +
+           'bare level-25 Mage at rank 3 on the dummy, the suite\'s own build, 2026-12-19: 214.52 against the empty ' +
+           'slot\'s 214.22 at 60 frames a second, 31.2 projectiles a fight against 37.2; 204.87 against 205.27 at 30, ' +
+           '28.0 against 36.0; 223.59 against 222.27 at 0, 32.4 against 38.0), so a search on Wingsabers is told ' +
+           'almost nothing for it. The ' +
            'cure is the press policy\'s: weigh the volley against the +50% before pressing a weapon skill into the ' +
            'stacks. MEASURED 2026-10-13 on one ' +
            'other player (no captured character holds the weapon): 16 projectile rows of 43-49, one a ' +
@@ -8667,10 +8800,14 @@ export function buildCombat(cdb, ctx, assume = {}) {
            'server-only stub now - so the consumer is known only by what the ticks logged since (below, ' +
            'on build 25782799). The context is a SNAPSHOT of the moment the status started: ' +
            'a dot applied inside a Fervor or crit window keeps it for its whole life, which a steady ' +
-           'state cannot show; whether a refresh re-seeds it is unreadable too (Status.refresh@15820 is ' +
-           'a stub). The fight prices it at the applier\'s state when the status is applied, a refresh ' +
-           'included: an authored dot snapshots its tick at every application, and a pool\'s tick takes ' +
-           'its own context from the state of the feed before it. The DamageModifier the ledger divided ' +
+           'state cannot show. Whether a refresh re-seeds it is unreadable (Status.refresh@15820 is a stub) ' +
+           'and MEASURED on the level-35 Priest\'s fights of 2026-12-18: it does not. 1,165 numbers of Purging ' +
+           'Strikes, 1,105 of Hive Swarm, 552 of the Eruption spear\'s aura and 367 of Hive Venom follow the ' +
+           'DamageModifier that stood as the status went up, not the one at the hit nor at the last refresh. The fight prices ' +
+           'each at the bracket its status went up in; a status it keeps as a count rather than a life (the Snowballs, ' +
+           'the Crescent\'s passive, the Hasaki Katana\'s energy bolts, Bladeleaf\'s combo status) takes the one at the hit. ' +
+           'What a refresh does renew is the rest of an authored dot\'s snapshot. A pool\'s tick takes its own ' +
+           'context by the same rule, from the feed that put the pool up, though no pool has been measured. The DamageModifier the ledger divided ' +
            'out of the banked hit is not that context and is not banked: each pool tick puts it back at ' +
            'the state standing when it lands. That half is MEASURED, in play on an older build ' +
            '(docs/MODEL.md, "A pool dot banks BASE damage"): a bleed fed with nothing up ticked 21 and went ' +

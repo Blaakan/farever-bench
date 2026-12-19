@@ -3247,9 +3247,9 @@ export function createEngine({ game, assume = {}, fight = {}, quiet = false, cla
       why: 'Two halves, and only one is still an assumption. THE APPLIER\'S SIDE: a DoT ticks at the ' +
            'sheet and the buffs it was applied under and does not follow those that come and go while ' +
            'it runs. Nothing in the CDB states this either way; it is the convention SimulationCraft ' +
-           'uses, and a re-application re-snapshots. That state is the fight\'s own: the timed buffs ' +
+           'uses, and a re-application re-snapshots (all but the crit and damage bracket, which is the one the status went up in). That state is the fight\'s own: the timed buffs ' +
            'up and every counted stack at the count it stood at; for a POOL dot, the tick\'s own context ' +
-           'at each feed, and the DamageModifier the ledger divided out of the banked hit at each TICK - ' +
+           'as the pool went up, and the DamageModifier the ledger divided out of the banked hit at each TICK - ' +
            'measured in play, nothing of it is banked (it used to be the averaged sheet). The 2026-10-13 capture cannot ' +
            'say - nothing on the Rogue\'s sheet moved inside a tick\'s life. THE TARGET\'S SIDE is read when the tick ' +
            'lands, armour and the hooks of its statuses alike. MEASURED 2026-10-13 (Rogue, dummy): ' +
@@ -3620,12 +3620,12 @@ export function createEngine({ game, assume = {}, fight = {}, quiet = false, cla
            'finisher of Twin Fangs of Ratsar, 139 presses with one row and 81 with two; Flaming Weapon ' +
            '56 and 18 on that fourth swing of the fists, against 482 and 16 on Amon Ram\'s one-hit ' +
            'first swing. TWO THINGS THE CAPTURE ' +
-           'ADDS. (1) In a press where Sunlight fires, Purging Strikes mostly plays ONCE whatever the ' +
-           'hit count: of 317 such four-bolt presses 194 show one row and 90 show four (mean 2.05). ' +
-           'Sunlight\'s damage hands Purging Strikes\' status out again mid-press; why that costs the ' +
-           'other bolts their play is not read, so a rider whose status another rider\'s fire has just ' +
-           '(re)applied on the press is priced for ONE hit of it - a floor on those presses, where four ' +
-           'would be the over-read. (2) The chain is real: on the 2026-08-11 build, when Brutal Frenzy ' +
+           'ADDS. (1) In a press where Sunlight fires, Purging Strikes plays once or on every bolt: of 317 such ' +
+           'four-bolt presses 194 show one row and 90 show four (mean 2.05). Sunlight\'s damage is what puts ' +
+           'Purging Strikes\' status up, so it depends on whether it stood already: on the level-35 Priest\'s ' +
+           'Yet\'Ina pulls of 2026-12-19 it played on all four bolts in the 4 presses it stood before, and on ' +
+           'one in 15 of the 16 whose own Sunlight raised it. A rider whose status another rider\'s fire raises ' +
+           'on the press is priced for ONE hit of it, and for all of them where it stood. (2) The chain is real: on the 2026-08-11 build, when Brutal Frenzy ' +
            'rolled 15% on every attack, 54 of the 411 presses with one bonus hit show a second (13%, ' +
            'the roll\'s own share). (3) A PROJECTILE finisher raises onInflictHit more than once a bolt: ' +
            'Lifestealing on Castigate\'s four bolts shows 5.8 rows a press on the target (397 presses, ' +
@@ -3894,8 +3894,8 @@ export function createEngine({ game, assume = {}, fight = {}, quiet = false, cla
            'it. The state is on no sheet before the fight ' +
            'puts it up, so survivability does not count its -10%. NOT PLAYED, and named on each node: Luminescent ' +
            'Cleave\'s chain (an amount its script sets from the hit, which the fight does not compute) and its riders ' +
-           '(Supremacy, Ascendant Blame, Radiant Annihilation), the prayer stacks a finisher, a weapon skill or a hit ' +
-           'taken spends (Hysterical, Skillful, Protective Prayer), Ascendant Verdict\'s Radiant Verdict, Miraculous ' +
+           '(Supremacy, Ascendant Blame, Radiant Annihilation), the prayer stacks a hit taken spends (Protective ' +
+           'Prayer; the two a finisher and a weapon skill spend, Hysterical and Skillful Prayer, are played), Ascendant Verdict\'s Radiant Verdict, Miraculous ' +
            'Surge\'s swing turned finisher, Shattered Smite\'s hit when the shield ends, Ascended Fortitude\'s block. ' +
            'No capture of a character whose allocation is known holds the tree, so nothing above is measured against ' +
            'a known build.',

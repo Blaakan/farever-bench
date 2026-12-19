@@ -632,7 +632,7 @@ export function binomialTail(u, n, p, max = n) {
 // cannot be added without saying whose it is; and on a store of the foe's
 // that `foeBag` does not take or `foeLoad` does not hand back.
 export const FIGHT_STORES = {
-  hit: 'fixed', recastChild: 'fixed', recastParent: 'fixed', chainRoot: 'fixed', chainLinks: 'fixed', rollChainLinks: 'fixed',
+  priced: 'fixed', recastChild: 'fixed', recastParent: 'fixed', chainRoot: 'fixed', chainLinks: 'fixed', rollChainLinks: 'fixed',
   state: 'hero', handCount: 'hero',
   live: { side: 'split', foe: 'wornByFoe' },
   upSelf: 'hero', upFoe: 'foe',
@@ -650,6 +650,9 @@ export const FIGHT_STORES = {
   wsRegs: { side: 'hero', line: ['volleys', 'thrown', 'damage', 'hits', 'fires'] },
   comboMark: { side: 'split', foe: ['until'] },
   detoState: { side: 'split', foe: ['value', 'stacks', 'last'], line: ['fires', 'damage'] },
+  burnSt: { side: 'split', foe: ['lives'], line: ['laid', 'hits', 'damage'] },
+  blkSt: { side: 'hero', line: ['fires', 'damage', 'heal', 'shield', 'hits', 'split'] },
+  mkSt: { side: 'split', foe: ['until'], line: ['fires', 'laid', 'byCombo', 'damage', 'heal', 'shield', 'hits', 'split'] },
   mcState: { side: 'split', foe: ['count'], line: ['fed', 'fires', 'damage', 'hits'] },
   cvState: { side: 'hero', line: ['throws', 'caught', 'uses', 'volleys', 'thrown', 'damage', 'hits', 'split'] },
   statusMarks: 'fixed', statusHitCredit: 'hero',
@@ -658,8 +661,8 @@ export const FIGHT_STORES = {
   golemPause: 'fixed',
   swings: 'report', combos: 'report', busy: 'report', fillerTime: 'report', physicalHits: 'report',
   damageEvents: 'hero', now: 'scratch', stateDirty: 'scratch',
-  selfStacks: 'hero', capFor: 'scratch', capOf: 'scratch', selfSpans: 'hero', stRoutes: 'hero', stAuras: 'fixed',
-  sw: 'hero', critGains: 'hero', fbState: 'hero', sbState: 'hero',
+  selfStacks: 'hero', capFor: 'scratch', capOf: 'scratch', selfSpans: 'hero', stRoutes: 'hero', fedEntries: 'hero', ENTRY_SLACK: 'fixed', stAuras: 'fixed',
+  sw: 'hero', critGains: 'hero', fbState: 'hero', sbState: 'hero', pbState: 'hero', lifeSelf: 'hero',
   foeRolls: 'foe', foeRefuses: 'fixed', eventCount: 'report',
   foeStacks: { side: 'split', foe: ['stacks', 'obj', 'expires'] },
   applyDepth: 'scratch', applyCounters: 'hero', castEvents: 'fixed', timeIncome: 'hero',
@@ -670,7 +673,7 @@ export const FIGHT_STORES = {
   surge: 'fixed', surgeGauge: 'hero', surgeUntil: 'hero', surgeFrom: 'hero', surgeBank0: 'hero', surgeOut: 'report',
   groundHosts: 'fixed', groundsUp: 'foe', throwsOut: 'foe', FIRST_TICK: 'fixed', boltSt: 'hero',
   landingTally: 'report', swapNext: 'hero', lastReadyAt: 'hero', rowStepAt: 'hero', foeNow: 'hero', foeBags: 'hero', awayBags: 'hero', FRESH_MARK: 'fixed', FRESH_RIDER_MARK: 'fixed', FRESH_POOL: 'fixed',
-  fedStatuses: 'fixed', fedMu: 'fixed', scheduled: 'fixed', pressReads: 'fixed', pendingReset: 'hero', resetsRead: 'report', slackOn: 'fixed', rollsRead: 'report', fedRegs: 'fixed', fedRecasts: 'fixed', heldRecasts: 'fixed', statusFeedAt: 'hero', feedOffs: 'hero', fedShards: 'fixed', chargeExt: 'hero', feedLastUp: 'hero', FEED_LEAD: 'fixed', rowSpans: 'fixed', spanAt: 'hero',
+  fedStatuses: 'fixed', fedMu: 'fixed', scheduled: 'fixed', pressReads: 'fixed', pendingReset: 'hero', resetsRead: 'report', fedUlts: 'fixed', slackOn: 'fixed', rollsRead: 'report', fedRegs: 'fixed', fedRecasts: 'fixed', heldRecasts: 'fixed', statusFeedAt: 'hero', feedOffs: 'hero', fedShards: 'fixed', chargeExt: 'hero', feedLastUp: 'hero', FEED_LEAD: 'fixed', rowSpans: 'fixed', spanAt: 'hero',
   foeWearAt: 'hero', rowsAnswer: 'fixed', golemRec: 'fixed',
   dotTicks: 'scratch', meanState: 'scratch',
   shardSt: { side: 'hero', line: ['fires', 'shards', 'damage', 'pillars', 'pillarDamage', 'capped', 'ss', 'ps'] },
@@ -736,8 +739,9 @@ function runFight(spec) {
     // `foeWears` in runOne.
     foeWears = [],
     // The steps a replay's rows show played from a hook the fight never
-    // raises, where they struck its foe ({ t, statuses }, in order): `rowSteps`
-    // in runOne.
+    // raises, where they struck its foe ({ t, statuses, strikes? }, in order):
+    // `rowSteps` in runOne. `statuses` is what the step lays, `strikes` the
+    // status a block played it off, whose own hit the fight then deals.
     rowSteps = [],
     // When the foe stood within reach of each area that follows the hero, as
     // a replay's rows read it ({ <status>: [[from, to], ...] }, sorted and
@@ -2505,6 +2509,7 @@ function runFight(spec) {
   // The finisher's banks a named cast arms (Unbroken Streak), and the
   // cooldown handed back every so many points spent (Combat Focus).
   const finisherBanks = rotation.finisherBanks ?? [];
+  const prayerBanks = rotation.prayerBanks ?? [];
   const spendBanks = (rotation.spendBanks ?? []).filter((b) => pools.has(b.atb));
 
   // A CAST A RECORDED PRESS CANCELS. A use of anything but a base attack
@@ -2586,14 +2591,21 @@ function runFight(spec) {
     // timelines' die, and only where a pool a crit feeds eats it (`critFed`,
     // "THE POOLS A CRIT FEEDS" in `runFight`): the hit's damage stays at its
     // expectation, and the crit share rolled is all a pool reads of it.
-    const hit = rand && rollCrit
-      ? (prof, st, xr) => rollCrit(cast(prof, st, xr), rand)
-      : back && rollCrit && critFed.length ? (prof, st, xr) => {
-        const o = cast(prof, st, xr);
+    const priced = rand && rollCrit
+      ? (prof, st, xr, life) => rollCrit(cast(prof, st, xr, life), rand)
+      : back && rollCrit && critFed.length ? (prof, st, xr, life) => {
+        const o = cast(prof, st, xr, life);
         if (!o?.critRoll) return o;
         const r = rollCrit(o, () => back('crit-feed'));
         return { ...o, critPhysical: r.critPhysical, critMagic: r.critMagic };
       } : cast;
+    // THE CONTEXT A STATUS WENT UP IN (damage.mjs `contextOfStep`): what its
+    // own steps hit with keeps the bracket and the die that stood as it went
+    // up, through every refresh. The statuses of the hero's that stood then,
+    // by status: set where one that was down goes up (`wentUp`).
+    const lifeSelf = new Map();
+    const hit = (prof, st, xr) => priced(prof, st, xr, lifeSelf.get(prof.id) ?? null);
+    const wentUp = (id, at) => lifeSelf.set(id, refresh(at).self);
     // An authored order that keeps its own place - a recorded press sequence
     // has a cursor - starts over with every fight (`policy.reset`). One
     // evaluation plays the fight more than once: each roll here, and a whole
@@ -2719,6 +2731,7 @@ function runFight(spec) {
     const readyGifts = cdMutations.filter((m) => m.on === 'prayer-ready');
     const openNow = (g, at) => at < g.openUntil && (!g.window?.charges || g.left > 0);
     const prayerReadied = (g, at, was) => {
+      if (!was) wentUp(g.prof.id, at);
       if (was || !readyGifts.length || g.on !== 'parent' || !g.window?.charges) return;
       for (const mu of readyGifts) {
         if (mu.of !== g.parent) continue;
@@ -2755,6 +2768,8 @@ function runFight(spec) {
     // lands. A full counter arms the ultimate for the proc's life; its use
     // stops the proc (and the counting starts again), and a window that runs
     // out unpressed is lost.
+    // (In a replay whose log holds the hero's own status rows, the proc's
+    // rows arm it and end it, and neither counter does: `fedUlts`.)
     const ultIdx = ults.map((u) => actives.indexOf(u));
     const ultSt = ults.map((u) => ({ count: 0, nextDrop: u.ult.on === 'timer' ? (u.ult.drop?.every ?? Infinity) : Infinity, arms: 0, lost: 0, events: 0, taken: 0 }));
     const ultArmed = (k, at) => state[ultIdx[k]].charges > 0 && at < state[ultIdx[k]].openUntil;
@@ -2778,7 +2793,7 @@ function runFight(spec) {
     };
     const ultFeed = (n, at) => {
       for (let k = 0; k < ults.length; k++) {
-        if (ults[k].ult.on !== 'physicalHit' || !(n > 0) || ultArmed(k, at)) continue;
+        if (ults[k].ult.on !== 'physicalHit' || !(n > 0) || fedUlts.has(k) || ultArmed(k, at)) continue;
         ultSt[k].events += n;
         ultSt[k].count += n;
         ultSt[k].taken += n;
@@ -2788,7 +2803,7 @@ function runFight(spec) {
     const ultClock = (until) => {
       for (let k = 0; k < ults.length; k++) {
         const u = ults[k].ult, s = ultSt[k];
-        if (u.on !== 'timer') continue;
+        if (u.on !== 'timer' || fedUlts.has(k)) continue;
         for (; s.nextDrop <= until; s.nextDrop += u.drop.every) {
           s.events++;
           if (ultArmed(k, s.nextDrop) && u.drop.heldWhileArmed) continue;
@@ -3198,6 +3213,19 @@ function runFight(spec) {
     const slackFor = (i) => slackOn && !actives[i].recast && !actives[i].ult && scheduled.has(actives[i].prof.id)
       && state[i].charges < actives[i].maxCharges;
     const fedRegs = new Set(comboRegs.filter((r) => r.chainSpend?.status && fedStatuses.has(r.chainSpend.status)));
+    // AN ULTIMATE THE ROWS ARM. Its counter's full stack is a status on the
+    // hero (`ult.proc`: Hidden Power's Staff_Censer_Ultimate_Proc), so where
+    // the replay read the hero's rows, that status going up arms it and its
+    // coming off ends it. The fight's own counter takes every cloud the
+    // Censer drops as walked into (`pickupShare`), and an ultimate that
+    // stands armed holds the Signature key: MEASURED on the level-35 Priest's second
+    // Yet'Ina pull of 2026-12-19 (build 27509207), she took 13 of the 39
+    // clouds and it stood armed once, from 67.0 s; the fight had it armed at
+    // 24 s and refused 15 of her 18 Judgments. A recorded press of the
+    // ultimate with no row of its status says the log does not write that
+    // status, and the counter arms it as before.
+    const fedUlts = new Set(ults.map((u, k) => k).filter((k) => rowsAnswer && ults[k].ult.proc
+      && (fedStatuses.has(ults[k].ult.proc) || !scheduled?.has(ults[k].prof.id))));
     const fedRecasts = new Map();
     actives.forEach((x, i) => { if (x.recast?.status && fedStatuses.has(x.recast.status)) fedRecasts.set(x.recast.status, [...(fedRecasts.get(x.recast.status) ?? []), i]); });
     // ...and A WINDOW OF THROWS THE ROWS CLOSE: the throws stand on their
@@ -3455,6 +3483,62 @@ function runFight(spec) {
     // Magic damage spends the lot for the mark's step, once per stack.
     const detoState = (detonations ?? []).filter((d) => d.prof && d.out)
       .map((d) => ({ d, value: 0, last: -Infinity, fires: 0, stacks: 0, damage: 0 }));
+    // A MARK ITS OWN APPLICATIONS SET OFF (`markProcs`, skills.mjs
+    // markProcsOf: Luon's Mark): an applier's hit that finds it standing plays
+    // its step and leaves it standing, and a finisher's hit plays it and takes
+    // it off (`byCombo`) - before the mark that finisher lays itself.
+    const mkSt = (markProcs ?? []).filter((mp) => mp.prof && mp.out)
+      .map((mp) => ({ mp, prof: mp.prof, until: -Infinity, fires: 0, laid: 0, byCombo: 0, damage: 0, heal: 0, shield: 0, hits: 0, split: null }));
+    // A BURN A LINE'S CRITICAL HIT LEAVES (`rotation.critBurns`, skills.mjs
+    // critBurnOf: Burning Rays). Each critical SETS it to a share of itself,
+    // paid over its ticks, so what stands is the last critical's: `lives`
+    // holds the burns that can be standing, each at the chance `w` that it is
+    // the one (one at 1 in a rolled fight). A fire of `n` hits leaves a new
+    // one at 1 - (1 - p)^n and what stood at the rest. A burn laid on one
+    // that stands keeps its clock and the hero's bracket it went up in. (`at`
+    // is the swing's hit, ahead of the fight's clock: what stands then is
+    // looked up, and nothing is moved on to it.)
+    const burnSt = (rotation.critBurns ?? []).map((b) => ({ b, prof: b.prof, lives: [], laid: 0, hits: 0, damage: 0 }));
+    function burnLit(s, out, share, at) {
+      const cr = out.critRoll;
+      const n = (out.hits ?? 1) * share;
+      if (!cr || !(cr.hits > 0) || !(n > 0) || !(out.damage > 0)) return;
+      const none = rand ? (out.critMagic + out.critPhysical > 0 ? 0 : 1) : Math.max(0, 1 - cr.p) ** n;
+      const lit = 1 - none;
+      if (!(lit > 1e-9)) return;
+      const amount = cr.base * cr.cd / cr.hits * s.b.share / s.b.ticks;
+      const until = at + s.b.life;
+      const next = [];
+      let stood = 0;
+      for (const x of s.lives) {
+        if (!(x.until > at)) continue;
+        if (x.w * lit >= 1e-3) { next.push({ ...x, w: x.w * lit, amount, until }); stood += x.w; }
+        if (x.w * none >= 1e-3) next.push({ ...x, w: x.w * none });
+      }
+      next.push({ w: Math.max(0, 1 - stood) * lit, amount, until, nextTick: at + s.b.first, self: selfStateAt(at).self });
+      s.lives = next.filter((x) => x.w > 0);
+      s.laid += lit;
+      foeApplied(s.b.status, lit, at);
+    }
+    function burnTicks(until) {
+      for (const s of burnSt) {
+        for (const x of s.lives) {
+          while (x.nextTick <= Math.min(until, x.until, fight)) {
+            const on = x.nextTick;
+            if (foeWears.length) wearTo(on);
+            const foe = [...upFoe].filter(([, exp]) => exp > on).map(([d]) => d);
+            const out = priced(s.prof, stateOf(selfStateAt(on).self, foe, ccOf ? ccAt(on) : null), undefined, x.self);
+            s.damage += out.damage * x.amount * x.w;
+            s.hits += x.w;
+            landed(x.w);
+            fireDotTick(s.b.status, true, x.w, on);
+            settleInstances(on);
+            x.nextTick += s.b.tick;
+          }
+        }
+        if (s.lives.length) s.lives = s.lives.filter((x) => x.until > until && x.nextTick <= x.until);
+      }
+    }
     // PROJECTILES A FINISHER HOLDS (`shardBanks`, skills.mjs shardBanksOf:
     // Blizzard's Ice Stakes). Each critical damage instance of a weapon skill
     // lays one, to the bank's cap - the expected crits of the event
@@ -4180,6 +4264,28 @@ function runFight(spec) {
       if (!stRoutes.has(r.cast)) stRoutes.set(r.cast, []);
       stRoutes.get(r.cast).push({ r, n: 0, until: -Infinity });
     }
+    // (...and a COUNTED state a replay's rows follow is entered where they have
+    // it go up, not where a count from nought would: a window opens mid-count,
+    // and one release out shifts every entry after it. A release takes the row
+    // within ENTRY_SLACK of it (`fedEntry`); a row no release took - its press
+    // was refused here - is entered by itself once that has passed
+    // (`feedStatusesTo`). MEASURED on the level-35 Priest's Yet'Ina pulls of
+    // 2026-12-19: 28 and 42 of her Castigate bolts fell inside Ascendancy,
+    // where the count from the pull put 36 and 48 there.)
+    const ENTRY_SLACK = 0.35;
+    const fedEntries = new Map();
+    for (const list of stRoutes.values()) {
+      for (const { r } of list) {
+        const status = r.buff.status;
+        if (!r.trigger?.every || !fedStatuses.has(status) || fedEntries.has(status)) continue;
+        const own = statusFeeds.filter((f) => f.status === status);
+        const ons = own.filter((f) => f.ev === 'on').map((f) => ({ t: f.t, buff: r.buff, used: false }));
+        // (A first row that is no going up: it stood as the window opened.)
+        if (own[0].ev !== 'on') ons.unshift({ t: -ENTRY_SLACK, buff: r.buff, used: false });
+        fedEntries.set(status, ons);
+      }
+    }
+    const fedEntry = (status, at) => fedEntries.get(status)?.find((e) => !e.used && Math.abs(e.t - at) <= ENTRY_SLACK) ?? null;
     // `by`: the press whose route entered it, and `ownSpent` where that press
     // still holds the charge it is about to spend whatever lands first -
     // its release is the onStep of its spending step and it held all its
@@ -4251,21 +4357,27 @@ function runFight(spec) {
         selfSpan(a.buff, at);
       }
     };
-    const stateUp = (castId, at, ready, readyRows = null, heldAll = false) => {
+    // (`only`: a prayer started beside a release lays what it lays, and no more.)
+    const stateUp = (castId, at, ready, readyRows = null, heldAll = false, only = null) => {
       for (const x of stRoutes.get(castId) ?? []) {
         const { r } = x;
         if (!readyAllows(r, ready)) continue;
         // (A status a released PRAYER lays on you - Prayer: Virtue's shield -
         // goes up only on a release that finds that prayer ready.)
         if (r.trigger?.prayer && !readyRows?.has(r.trigger.prayer)) continue;
+        if (only && r.trigger?.prayer !== only) continue;
         const every = r.trigger?.every;
-        if (every) {
+        const row = fedEntry(r.buff.status, at);
+        if (every && fedEntries.has(r.buff.status)) {
+          if (!row) continue;
+        } else if (every) {
           if (!(x.until > at)) x.n = 0;
           x.n += 1;
           if (x.n < every.n) { x.until = every.within > 0 ? at + every.within : Infinity; continue; }
           x.n = 0;
           x.until = -Infinity;
         }
+        if (row) row.used = true;
         const fresh = r.trigger?.reapply === 'fresh';
         const standing = upSelf.get(r.buff) > at;
         if (fresh) auraEnd(r.buff, at);
@@ -4595,6 +4707,48 @@ function runFight(spec) {
       }
       return add;
     };
+    // THE BANKS A RELEASE OF PRAYERS LAYS (`prayerBanks`, skills.mjs
+    // `prayerBankOf`: Hysterical and Skillful Prayer). A stack a prayer
+    // released while the state stood before the release; the next finisher's,
+    // or weapon skill's, use writes per x stacks into its context and stops the
+    // status, and one that finds it full starts a prayer besides. In a replay
+    // whose rows hold the status, the rows hold the count.
+    const pbState = prayerBanks.map((b) => ({ b, fed: fedStatuses.has(b.status), stacks: 0, until: -Infinity, arms: 0, spent: 0, uses: 0, free: 0, lost: 0 }));
+    const pbArm = (n, at) => {
+      for (const p of pbState) {
+        if (p.fed || !(upUntil(p.b.while) > at)) continue;
+        p.stacks = Math.min(p.b.cap, (at < p.until ? p.stacks : 0) + n);
+        p.until = p.b.life > 0 ? at + p.b.life : Infinity;
+        p.arms += n;
+      }
+    };
+    const pbSpend = (by, at) => {
+      let add = 0;
+      for (const p of pbState) {
+        if (p.b.spentBy !== by || !(p.stacks > 0) || !(at < p.until)) continue;
+        add += p.b.per * p.stacks;
+        p.spent += p.stacks; p.uses++;
+        const full = p.stacks >= p.b.cap;
+        p.stacks = 0; p.until = -Infinity;
+        if (full && p.b.free && freePrayer(p.b.free, at)) p.free++;
+      }
+      return add;
+    };
+    // A PRAYER STARTED BESIDES A RELEASE: what Judgment's release of it plays -
+    // its lines, what it opens on you, the status it lays - with its charge
+    // left as it was (measured: skills.mjs `prayerBankOf`).
+    const freePrayer = (row, at) => {
+      const lines = triggers.filter((g) => g.on === 'parent' && g.row === row && g.window?.charges);
+      for (const g of lines) {
+        // (Its own release, so its own bracket: what stands as it starts.)
+        wentUp(g.prof.id, at);
+        const out = hit(g.prof, stateFor(g));
+        payLine(g, out, 1, at);
+        openedBy(g, out, 1, at);
+      }
+      for (const [castId, routes] of stRoutes) if (routes.some((x) => x.r.trigger?.prayer === row)) stateUp(castId, at, 1, new Set([row]), false, row);
+      return lines.length > 0;
+    };
     // COOLDOWN HANDED BACK EVERY SO MANY POINTS SPENT (`spendBanks`, skills.mjs
     // `spendBanksOf`: Combat Focus). The points the pool LOST climb a count;
     // at `every` the count drops by it - once a spend - and every active of
@@ -4789,21 +4943,47 @@ function runFight(spec) {
         if (g.on !== 'linked' || g.rule.key !== key) continue;
         const share = g.chance * n;
         if (!share) continue;
-        const out = hit(g.prof, stateFor(g));
-        g.fires += share;
-        damageEvents += (out.hits ?? 0) * share;
-        if (out.damage > 0) landed((out.hits ?? 0) * share);
-        mcFeed(out, share, at, g.prof.id);
-        critEarn(out, share);
-        g.damage += out.damage * share;
-        splitAdd(g, out, share);
-        g.heal += out.heal * share;
-        g.shield += out.shield * share;
-        if (out.shield > 0) shieldSet(at, share);
-        // A control the step lands is held on the foe like any rider's
-        // (`ccLand`; the four sites that fire no press used to hold none).
-        ccLand(g.prof.id, at, share, at);
+        payLine(g, hit(g.prof, stateFor(g)), share, at);
       }
+    }
+    // What a fire opens for another rider (`firesOf`, an ally's hit: see the
+    // loop of procs), from where that fire hit (`hitAt`: a swing's hit is
+    // ahead of the fight's clock).
+    function openedBy(g, out, share, at, hitAt = at) {
+      if (!(share > 0) || !windowOpeners.length) return;
+      const host = String(g.prof.id).split('#')[0];
+      for (const h of windowOpeners) {
+        const o = h.window.opensOn;
+        if (h === g) continue;
+        const lands = o.allyHit && share >= 1 ? g.landsOnCaster : null;
+        const opens = (o.firesOf && o.firesOf === host && out.damage > 0) || !!lands;
+        if (!opens) continue;
+        const until = hitAt + h.window.duration;
+        const added = Math.max(0, Math.min(until, fight) - Math.max(hitAt, h.openUntil));
+        const was = openNow(h, hitAt);
+        h.openSeconds += added;
+        h.openUntil = Math.max(h.openUntil, until);
+        if (lands) noteLanding(h, g.prof, added);
+        if (!lands && !was) h.reappliedAt = at;
+        if (h.window.charges) h.left = h.window.charges;
+        prayerReadied(h, at, was);
+      }
+    }
+    // A line played off no press and no swing: its amounts, and what they feed.
+    function payLine(g, out, share, at) {
+      g.fires += share;
+      damageEvents += (out.hits ?? 0) * share;
+      if (out.damage > 0) landed((out.hits ?? 0) * share);
+      mcFeed(out, share, at, g.prof.id);
+      critEarn(out, share);
+      g.damage += out.damage * share;
+      splitAdd(g, out, share);
+      g.heal += out.heal * share;
+      g.shield += out.shield * share;
+      if (out.shield > 0) shieldSet(at, share);
+      // A control the step lands is held on the foe like any rider's
+      // (`ccLand`; the four sites that fire no press used to hold none).
+      ccLand(g.prof.id, at, share, at);
     }
     // One or more statuses landed on the foe - or would have: one the target
     // turns away is dropped here, the one place every site goes through.
@@ -4923,16 +5103,18 @@ function runFight(spec) {
         p.fed += src;
         p.owed += src;
         p.perTick = p.owed / p.lifeTicks;
-        // The context this (re)application seeds, at the state the feeding
-        // hit was priced at, not at the fight's average (damage.mjs
-        // `poolContext` - what a refresh does to it cannot be read, and the
-        // reading taken is said there). The banked hit's own DamageModifier
+        // The context this application seeds, at the state the feeding hit was
+        // priced at, not at the fight's average (damage.mjs `poolContext`). A
+        // feed while the pool stands is a refresh and keeps the one it went
+        // up in (`contextOfStep`). The banked hit's own DamageModifier
         // is NOT taken here: the ticks put it back at whatever stands when
         // each lands (below), which is the measurement. A pool with no tick
         // has no such moment and keeps the averaged one.
-        const live = poolContext ? poolContext(p, now) : null;
-        p.ctxB = live?.bracket ?? 1;
-        p.ctx = p.ctxB * (live?.context ?? 1);
+        if (!(p.expires > at)) {
+          const live = poolContext ? poolContext(p, now) : null;
+          p.ctxB = live?.bracket ?? 1;
+          p.ctx = p.ctxB * (live?.context ?? 1);
+        }
         p.fedHit += src;
         p.fedB += src * p.ctxB;
         p.fedLive += src * p.ctx;
@@ -5072,7 +5254,7 @@ function runFight(spec) {
       };
     }
     function ctxOf(d, state) {
-      return d.follows > 0 && statusContext ? statusContext(d, state) : null;
+      return statusContext ? statusContext(d, state) : null;
     }
     // The hero's side as it stands at `at`, for a pool's tick: what is up on
     // you less what ran out since the fight last looked. (A buff a cast of
@@ -5112,7 +5294,25 @@ function runFight(spec) {
     // rows on it, 144 of its 186 hits there; with none of them the poison
     // dropped where the rows hold it and Venom Infusion ran out under it.
     let rowStepAt = 0;
+    // A STEP A BLOCK PLAYS (`rotation.blockStrikes`, skills.mjs
+    // blockStrikesOf: Shell of the Devourer's empowered block), where a
+    // replay's rows show it struck the foe (`rowSteps`, `strikes`): its own
+    // hit at what stands then, and the seconds it takes off a cooldown.
+    // MEASURED on the level-35 Priest's log of 2026-12-18 (build 27478629):
+    // 80 plays, every hit row within 4 ms of its step's row.
+    const blkSt = (rotation.blockStrikes ?? []).map((b) => ({ b, prof: b.prof, fires: 0, damage: 0, heal: 0, shield: 0, hits: 0, split: null }));
+    const blockStruck = (status, at) => {
+      const s = blkSt.find((x) => x.b.status === status);
+      if (!s) return;
+      const out = priced(s.prof, refresh(at));
+      s.hits += out.hits ?? 0;
+      payLine(s, out, 1, at);
+      // (Depth Shield is priced as the status it puts up: `via` is the skill.)
+      const i = s.b.cut ? actives.findIndex((a) => (a.via ?? a.prof.id) === s.b.cut.skill) : -1;
+      if (i >= 0 && state[i].charges < actives[i].maxCharges) state[i].nextCharge -= s.b.cut.seconds;
+    };
     const rowStep = (e) => {
+      if (e.strikes) blockStruck(e.strikes, e.t);
       for (const sid of e.statuses ?? []) {
         const g = gates.find((x) => x.d.status === sid);
         if (g) { convert(g, e.t); continue; }
@@ -5265,6 +5465,7 @@ function runFight(spec) {
           p.nextTick += p.tick;
         }
       }
+      if (burnSt.length) burnTicks(until);
     };
     // THE CONDUIT GAUGE. A conduit fires when Spark is SPENT while the pool
     // BEFORE the spend was strictly above the threshold - all three tiers of
@@ -6130,7 +6331,8 @@ function runFight(spec) {
         for (const x of stateBuffs?.extends ?? []) {
           const exp = upSelf.get(x.buff);
           if (x.on !== 'combo' || !(exp > at)) continue;
-          upSelf.set(x.buff, exp + x.amount);
+          // (Not past the end a replay's rows hold it to: `rowsHold`.)
+          if (!rowsHold(x.buff.status, at, exp)) upSelf.set(x.buff, exp + x.amount);
           stateExtends.set(x.from, (stateExtends.get(x.from) ?? 0) + 1);
           const sp = selfSpans.get(x.buff.status);
           if (sp) sp.until = upUntil(x.buff.status);
@@ -6193,6 +6395,16 @@ function runFight(spec) {
           const held = s.value + ev.crits;
           s.capped += Math.max(0, held - s.b.cap);
           s.value = Math.min(s.b.cap, held);
+        }
+      }
+      if (ev.landed !== false && (ev.hits ?? 1) > 0) {
+        for (const s of mkSt) {
+          const play = () => { const out = hit(s.prof, refresh(at)); s.hits += out.hits ?? 0; payLine(s, out, 1, at); };
+          if (combo && s.mp.byCombo && at < s.until) { play(); s.byCombo++; s.until = -Infinity; }
+          if (!s.mp.appliers.includes(skillId)) continue;
+          if (at < s.until) play(); else wentUp(s.mp.status, at);
+          s.laid++;
+          s.until = at + s.mp.life;
         }
       }
       for (const s of detoState) {
@@ -6469,12 +6681,14 @@ function runFight(spec) {
       // Procs ride the same events. Deterministic runs credit the expected
       // fraction of a fire; rolled ones roll. Priced against live state too.
       // A window the FINISHER opens (a prayer made ready by it) opens here,
-      // before anything rides this event.
+      // before anything rides this event. (`hookAt`: where a swing hits, which
+      // is when its hooks run - its start is `at`.)
+      const hookAt = ev.strikesAt ?? at;
       if (combo) {
         for (const g of triggers) {
           if (!g.window?.opensOn?.combo) continue;
-          const was = openNow(g, at);
-          g.openUntil = at + g.window.duration;
+          const was = openNow(g, hookAt);
+          g.openUntil = hookAt + g.window.duration;
           if (g.window.charges) g.left = g.window.charges;
           prayerReadied(g, at, was);
         }
@@ -6498,8 +6712,13 @@ function runFight(spec) {
                 : g.on === 'attack' ? attack : combo;
         if (!fires) continue;
         // Outside the window its host opened, the status is not worn and
-        // its script does not run.
-        if (g.window && !(at < g.openUntil)) continue;
+        // its script does not run. A swing's hook is its hit's
+        // (`hookAt`), not the swing's start: Castigate's bolts land about
+        // a second after it begins, and on the level-35 Priest's Yet'Ina pull
+        // of 2026-12-19 Sunlight ran out between the two on two finishers,
+        // which dealt none. (Where a replay's rows have it up or gone by
+        // then, that is asked before the fight has come to them: `rowsHave`.)
+        if (g.window && !(rowsHave(g, hookAt) ?? hookAt < g.openUntil)) continue;
         // ...and a rider gated on a status of the build's being ON THE
         // TARGET does not play while it is not.
         if (g.whileDot && !statusUp(g.whileDot, at)) continue;
@@ -6546,13 +6765,14 @@ function runFight(spec) {
           g.left -= 1;
           if (g.left === 0) { swingHits = 1; g.openUntil = at; }
         }
-        // ...and so does a rider whose status ANOTHER rider's fire has just
-        // (re)applied on this press: it plays for one hit of it, not for all.
-        // Purging Strikes on a four-bolt finisher is the measurement - four
-        // rows where no Sunlight fired in the press, one row in most of the
-        // presses where Sunlight did (the audit has the counts). Sunlight's
-        // damage hands the status out again mid-press; why that costs the
-        // other bolts their play is not read, so the one hit is a floor.
+        // ...and so does a rider whose status ANOTHER rider's fire put up on
+        // this very press: it was down for the hits before that, and plays
+        // for the last one. MEASURED on the level-35 Priest's two Yet'Ina
+        // pulls of 2026-12-19 (Castigate's four bolts, Sunlight on each):
+        // Purging Strikes played on all four in the 4 presses it stood
+        // before, on one in 15 of the 16 that Sunlight's own hit raised it
+        // on. (The event capture of 2026-08 had the same two counts without
+        // the reason: one row in 194 of 317 such presses, four in 90.)
         if (g.reappliedAt === at) swingHits = 1;
         // A hook raised per HIT counts the swing's hits, which are fewer
         // than its damage instances when one step carries two effects.
@@ -6638,6 +6858,7 @@ function runFight(spec) {
         mcFeed(out, share, at, g.prof.id);
         critEarn(out, share);
         g.damage += out.damage * share;
+        for (const s of burnSt) if (s.b.on === String(g.prof.id).split('#')[0]) burnLit(s, out, share, hookAt);
         // A weapon sub-skill's damage marks the target for the golem as a
         // press's does (Magic Burn Mark's `dmg.isWeaponSkill`: type 7 or 8,
         // BaseSkill.isWeaponSkill@12085 ops 0-14):
@@ -6694,25 +6915,7 @@ function runFight(spec) {
         // area admits its caster, whether or not it heals. Only a WHOLE fire
         // opens that one: a hit either landed or it did not, and a rolled
         // rider's expected share is not an application.
-        if (share > 0 && windowOpeners.length) {
-          const host = String(g.prof.id).split('#')[0];
-          for (const h of windowOpeners) {
-            const o = h.window.opensOn;
-            if (h === g) continue;
-            const lands = o.allyHit && share >= 1 ? g.landsOnCaster : null;
-            const opens = (o.firesOf && o.firesOf === host && out.damage > 0) || !!lands;
-            if (!opens) continue;
-            const until = at + h.window.duration;
-            const added = Math.max(0, Math.min(until, fight) - Math.max(at, h.openUntil));
-            const was = openNow(h, at);
-            h.openSeconds += added;
-            h.openUntil = Math.max(h.openUntil, until);
-            if (lands) noteLanding(h, g.prof, added);
-            if (!lands) h.reappliedAt = at;
-            if (h.window.charges) h.left = h.window.charges;
-            prayerReadied(h, at, was);
-          }
-        }
+        openedBy(g, out, share, at, hookAt);
         // ...and what this fire lands on the foe beyond its damage: the
         // controls and knocks of the step it played (see `foeEvent`).
         raiseCastEvents(g.prof.id, at, share);
@@ -6793,8 +6996,9 @@ function runFight(spec) {
     // What the fight has dealt so far, every line it books as it goes: the
     // sources the run's own total adds up below (`totals`) but the mark's -
     // presses, swings, ticks, pool ticks, triggers, summons, detonations,
-    // magic-counter pops (Flame Bomb) and a register's volleys (Bladeleaf).
-    // The game banks every damage instance of yours but the mark's own; the
+    // marks their own applications set off (Luon's), magic-counter pops
+    // (Flame Bomb) and a register's volleys (Bladeleaf). The game banks every
+    // damage instance of yours but Spark Surge's own mark's; the
     // closed-form lines priced after the bell are not in it (a floor).
     const dealtNow = () => {
       let d = 0;
@@ -6808,6 +7012,9 @@ function runFight(spec) {
       for (const g of triggers) d += g.damage;
       for (const s2 of summonState) d += s2.damage;
       for (const s of detoState) d += s.damage;
+      for (const s of mkSt) d += s.damage;
+      for (const s of burnSt) d += s.damage;
+      for (const s of blkSt) d += s.damage;
       for (const s of shardSt) d += s.damage + s.pillarDamage;
       for (const s of acSt) d += s.damage;
       for (const s of mcState) d += s.damage;
@@ -7023,6 +7230,8 @@ function runFight(spec) {
         tBank: tBank ? { value: tBank.value, pending: tBank.pending.map((x) => ({ ...x })) } : null,
         comboMark: comboMark ? comboMark.until : null,
         detoState: detoState.map((x) => ({ value: x.value, stacks: x.stacks, last: x.last })),
+        mkSt: mkSt.map((x) => x.until),
+        burnSt: burnSt.map((x) => x.lives),
         mcState: mcState.map((x) => x.count),
         golSt: golSt ? golSt.markUntil : null,
         foeRolls: [...foeRolls].map(([d, fr]) => [d, { ...fr, runs: fr.runs.map((x) => (x && typeof x === 'object' ? { ...x } : x)), objs: new Map(fr.objs) }]),
@@ -7051,6 +7260,8 @@ function runFight(spec) {
       if (tBank) { tBank.value = b?.tBank?.value ?? 0; tBank.pending = b?.tBank?.pending ?? []; }
       if (comboMark) comboMark.until = b ? b.comboMark : -Infinity;
       detoState.forEach((x, i) => Object.assign(x, b?.detoState[i] ?? { value: 0, stacks: 0, last: -Infinity }));
+      mkSt.forEach((x, i) => { x.until = b?.mkSt[i] ?? -Infinity; });
+      burnSt.forEach((x, i) => { x.lives = b?.burnSt[i] ?? []; });
       mcState.forEach((x, i) => { x.count = b?.mcState[i] ?? 0; });
       if (golSt) golSt.markUntil = b ? b.golSt : -Infinity;
       foeRolls.clear();
@@ -7073,7 +7284,7 @@ function runFight(spec) {
     // every line's tallies before it and hands them back after it (`awayBag`,
     // `awayLoad`), and keeps the rest. Nothing moves the clock in between.
     // (Every store that keeps a line's tallies, by its FIGHT_STORES name.)
-    const lineStores = () => ({ actives, chain, boltLines, dots, poolDots, triggers, swLines, wsRegs, summonState, cvState, detoState, mcState, shardSt, acSt, golSt });
+    const lineStores = () => ({ actives, chain, boltLines, dots, poolDots, triggers, swLines, wsRegs, summonState, cvState, detoState, mkSt, burnSt, blkSt, mcState, shardSt, acSt, golSt });
     // ...and WHAT IT FOUND THERE is that unit's own side, where the recording
     // names the unit (`unit`): what the hero's last press or swing at it left
     // there (`awayBags`, by unit; a fresh one where she made none), less what
@@ -7170,13 +7381,41 @@ function runFight(spec) {
       }
       for (const [st, from] of open) (rowSpans.get(st) ?? rowSpans.set(st, []).get(st)).push([from, Infinity]);
     }
+    // (An ultimate whose status's first row is not its going up stood armed
+    // when the window opened.)
+    for (const k of fedUlts) {
+      const first = statusFeeds.find((f) => f.status === ults[k].ult.proc);
+      if (first && first.ev !== 'on') ultArm(k, 0);
+    }
     const spanAt = new Map();
     // (A row is read as far ahead as a recorded press is played early -
     // replaySchedule takes one 50 ms before its row - and what it does is
     // done by the instant it is read: the arm Chaincast puts up as Ice
     // Lance is pressed is the one that press spends.)
     const FEED_LEAD = 0.05;
+    // Whether the rows have a window a landing on the hero opens up (true) or
+    // gone (false) at `hitAt`, by a row the fight has not acted on yet: null
+    // where there is none, and the window as it stands says.
+    const rowsHave = (g, hitAt) => {
+      if (!statusFeeds.length || g.window.charges || !g.window.opensOn?.allyHit) return null;
+      const id = g.window.from;
+      let up = null;
+      for (const o of feedOffs) if (o.status === id && !((feedLastUp.get(id) ?? -Infinity) > o.t - 0.1 + 1e-9)) up = false;
+      for (let j = statusFeedAt; j < statusFeeds.length && statusFeeds[j].t <= hitAt; j++) {
+        if (statusFeeds[j].status === id) up = statusFeeds[j].ev !== 'off';
+      }
+      return up;
+    };
     function feedStatusesTo(now) {
+      for (const list of fedEntries.values()) {
+        for (const e of list) {
+          if (e.used || now <= e.t + ENTRY_SLACK) continue;
+          e.used = true;
+          upSelf.set(e.buff, Math.max(now, e.t + lifeOf(e.buff))); stateDirty = true;
+          selfSpan(e.buff, now);
+          stEntered(e.buff.status, now);
+        }
+      }
       while (statusFeedAt < statusFeeds.length && statusFeeds[statusFeedAt].t <= now + FEED_LEAD) {
         const f0 = statusFeeds[statusFeedAt++];
         const f = f0.ev === 'off' ? f0 : { ...f0, t: Math.min(f0.t, now) };
@@ -7208,9 +7447,33 @@ function runFight(spec) {
           if (mu.kind === 'reset') resetClock(stT, actives[mu.targetIdx].maxCharges, f.t); else stT.nextCharge -= mu.seconds;
         }
         for (const r of fedRegs) if (r.chainSpend.status === f.status) { r.armed = true; r.armedAt = f.t; }
+        // (...and the ultimate its full counter hands over: `fedUlts`. Up
+        // again while it stands, it stands its window from here.)
+        for (const k of fedUlts) {
+          if (ults[k].ult.proc !== f.status) continue;
+          if (ultArmed(k, f.t)) state[ultIdx[k]].openUntil = f.t + ults[k].ult.window;
+          else if (f.ev === 'on') ultArm(k, f.t);
+        }
         // (...and a finisher's bank of projectiles, Blizzard's Ice Stakes, holds
         // what the rows count: the crits that laid them are the game's.)
         if (f.stacks > 0) for (const s of fedShards) if (s.b.bank === f.status) s.value = Math.min(s.b.cap, f.stacks);
+        // (...and the stacks a release of prayers laid: `pbState`.)
+        for (const p of pbState) {
+          if (!p.fed || p.b.status !== f.status) continue;
+          const n = Math.min(p.b.cap, f.stacks > 0 ? f.stacks : Math.max(1, p.stacks));
+          p.arms += Math.max(0, n - p.stacks);
+          p.stacks = n;
+          p.until = p.b.life > 0 ? f.t + p.b.life : Infinity;
+        }
+        // (...and a window a landing on the hero opens - Sunlight's - by a
+        // landing the fight's own presses did not make: `windowOpeners`.)
+        for (const g of windowOpeners) {
+          if (!g.window.opensOn.allyHit || g.window.charges || g.window.from !== f.status) continue;
+          const was = openNow(g, f.t), until = f.t + g.window.duration;
+          g.openSeconds += Math.max(0, Math.min(until, fight) - Math.max(f.t, g.openUntil));
+          g.openUntil = Math.max(g.openUntil, until);
+          prayerReadied(g, f.t, was);
+        }
         // (...and a register laid on a roll, its life from the row.)
         for (const w of wsRegs) {
           if (!wsFed(w) || w.r.status !== f.status) continue;
@@ -7252,6 +7515,26 @@ function runFight(spec) {
         const at = o.t - 0.1;
         for (const r of fedRegs) if (r.chainSpend.status === o.status && r.armed && r.armedAt <= at + 1e-9) r.armed = false;
         for (const w of wsRegs) if (wsFed(w) && w.r.status === o.status) w.armed = false;
+        // (...a rider's window, where the rows have its status gone: MEASURED
+        // on the level-35 Priest's Yet'Ina pull of 2026-12-19, where Sunlight
+        // ran out 0.3, 0.7 and 1.2 s before three finishers the fight's own
+        // copy still stood for, 56 hits of it against her 46.)
+        for (const g of windowOpeners) {
+          if (g.window.charges || g.window.from !== o.status || !(g.openUntil > at + 1e-9)) continue;
+          // (...and not up again since: an end is read a tenth late.)
+          if ((feedLastUp.get(o.status) ?? -Infinity) > at + 1e-9) continue;
+          g.openSeconds -= Math.max(0, Math.min(g.openUntil, fight) - at);
+          g.openUntil = at;
+        }
+        // (...a bank of prayers the game's press spent and this fight's did not,
+        // counted where it did not run out.)
+        for (const p of pbState) {
+          if (!p.fed || p.b.status !== o.status || !(p.stacks > 0)) continue;
+          if (at < p.until - 0.25) p.lost++;
+          p.stacks = 0; p.until = -Infinity;
+        }
+        // (...and an ultimate whose status is gone, unpressed here: `fedUlts`.)
+        for (const k of fedUlts) if (ults[k].ult.proc === o.status && state[ultIdx[k]].charges > 0) { state[ultIdx[k]].charges = 0; ultSt[k].lost++; }
         // (...and a window of throws its counter held: `heldRecasts`.)
         for (const ci of heldRecasts.get(o.status) ?? []) if (state[ci].openUntil > at + 1e-9) state[ci].openUntil = at;
         // (...and the register a reset's status opens - Hand of Frost's on Ice Lance - is gone with it.)
@@ -7296,11 +7579,18 @@ function runFight(spec) {
     // rows' 145.2 s, ran on to 172.2 s on the 54 charges inside it, and only
     // the cut at the rows' end brought it back - a cut that waits on the
     // charges counted, where a copy that counted fewer ran on past the rows.
+    // A finisher's half second on Ascendancy (`stateBuffs.extends`) is the
+    // same: on the level-35 Priest's Yet'Ina pull of 2026-12-19 her state went
+    // off at 82.15 s and the copy ran to 83.15 s on the two finishers inside
+    // it, past the finisher at 83.0 s that found it gone.
+    function rowsHold(status, at, exp) {
+      const held = (rowSpans.get(status) ?? []).find(([a, e]) => a <= at + 1e-9 && at <= e + 1e-9 && Number.isFinite(e));
+      return !!held && exp >= held[1] - 1e-9;
+    }
     function chargeGained(at) {
       for (const [b, exp] of upSelf) {
         if (b.extendOn?.on === 'weapon-skill-charge' && exp > at) {
-          const held = (rowSpans.get(b.status) ?? []).find(([a, e]) => a <= at + 1e-9 && at <= e + 1e-9 && Number.isFinite(e));
-          if (!(held && exp >= held[1] - 1e-9)) upSelf.set(b, exp + b.extendOn.amount);
+          if (!rowsHold(b.status, at, exp)) upSelf.set(b, exp + b.extendOn.amount);
           chargeExtends.set(b.status, (chargeExtends.get(b.status) ?? 0) + 1);
           (chargeExt.get(b.status) ?? chargeExt.set(b.status, []).get(b.status)).push([at, b.extendOn.amount]);
           // ...and the life the report holds is the one the fight now holds.
@@ -7901,7 +8191,9 @@ function runFight(spec) {
         }
         // ...and the object bank's throws' stacks, spent by a weapon skill's use.
         const stageAdd = bk && weaponSkillIds.has(a.prof.id) ? bkStage(t) : 0;
-        const ctxAdd = wsSpent.reduce((sum, w) => sum + (w.r.level === 'ctx' ? w.r.amount : 0), 0) + instantAdd + poolAdd + rampAdd + stageAdd;
+        // ...and the bank the prayers released laid for a weapon skill (`pbState`).
+        const prayAdd = pbState.length && weaponSkillIds.has(a.prof.id) ? pbSpend('weapon-skill', t) : 0;
+        const ctxAdd = wsSpent.reduce((sum, w) => sum + (w.r.level === 'ctx' ? w.r.amount : 0), 0) + instantAdd + poolAdd + rampAdd + stageAdd + prayAdd;
         const ctxCrit = wsSpent.some((w) => w.r.level === 'ctx' && w.r.forcedCrit === true) || tBankCrit;
         const tyA = typedRiders(a.prof, t);
         // What the cast's own Hit-step statuses put on the target is there
@@ -8165,6 +8457,12 @@ function runFight(spec) {
           : null;
         const readyNow = readyRows ? readyRows.size : null;
         if (readyNow > 0 && releaseGifts.length) prayersReleased(readyNow);
+        // (...and the banks it lays, asked of the state as the release found it: before
+        // `stateUp`.)
+        // (The prayers it starts take the bracket that stands before what
+        // the same release puts up: damage.mjs `contextOfStep`.)
+        if (readyNow > 0) for (const g of triggers) if (g.on === 'parent' && readyRows.has(g.row)) wentUp(g.prof.id, t);
+        if (readyNow > 0 && pbState.length) pbArm(readyNow, t);
         setUp(a.applies, t, readyNow, out.hits ?? 1);
         if (stRoutes.size) stateUp(a.prof.id, t, readyNow, readyRows, heldAll);
         // (Where its row says the step that lands it plays, else at its hit.)
@@ -8246,9 +8544,12 @@ function runFight(spec) {
           // 15.5-16.0 s a cast. What is still not credited is a status a
           // swing SPENDS being put back by the next tick: a counted window
           // (`charges`) is armed once per press, as before.
-          const until = t + g.window.duration + (lands?.lasts ?? 0);
-          const added = Math.max(0, Math.min(until, fight) - Math.max(t, g.openUntil));
-          const was = openNow(g, t);
+          // (From where the cast plays its step, not from the press: a swing
+          // asks whether the status stands at its own hit, `strikesAt`.)
+          const from = t + execOffset;
+          const until = from + g.window.duration + (lands?.lasts ?? 0);
+          const added = Math.max(0, Math.min(until, fight) - Math.max(from, g.openUntil));
+          const was = openNow(g, from);
           g.openSeconds += added;
           g.openUntil = Math.max(g.openUntil, until);
           if (lands) noteLanding(g, a.prof, added);
@@ -8631,6 +8932,7 @@ function runFight(spec) {
       if (link.prof.isCombo) {
         if (sw) swExtend(t, 'combo');
         if (fbState.length) fbAdd = fbSpend(t);
+        if (pbState.length) fbAdd += pbSpend('combo', t);
       }
       // A COMBO BANK is the same kind of write one hook earlier. Improved
       // Mixture's status reads `onSkillProc(ctx) { if
@@ -8752,6 +9054,7 @@ function runFight(spec) {
       ccLand(link.prof.id, linkHitAt, 1, t);
       applyDots(link.prof.id, t, {
         attack: !link.prof.isCombo, combo: link.prof.isCombo, hits: swingOut.hits ?? 1,
+        strikesAt: linkHitAt,
         landings: swingOut.landings ?? null,
         ctxAdd: gateAdd,
         landed: (swingOut.hits ?? 0) > 0,
@@ -8794,7 +9097,7 @@ function runFight(spec) {
     for (const p of poolDots) {
       const scale = poolScale?.get(p.status) ?? { mult: poolMultiplier, healShare: poolHealShare };
       // What it paid at the DamageModifier standing at each tick and the
-      // context of the feed before it (`paidLive`, see feedPools and the pool
+      // context it went up in (`paidLive`, see feedPools and the pool
       // ticks), which the averaged stages in `scale` are the ratio of.
       const settled = p.tick > 0 ? p.paidLive : p.fedLive;
       p.damage = settled * p.pool.fraction * scale.mult;
@@ -8979,7 +9282,7 @@ function runFight(spec) {
       // Each ultimate's counter: the events it counted, how often it armed,
       // how many windows ran out unpressed, and whether one still stood,
       // unpressed, when the fight ended (`open`).
-      ults: ultSt.map((s, k) => ({ events: s.events, taken: s.taken, arms: s.arms, lost: s.lost, open: state[ultIdx[k]].charges > 0 ? 1 : 0 })),
+      ults: ultSt.map((s, k) => ({ events: s.events, taken: s.taken, arms: s.arms, lost: s.lost, open: state[ultIdx[k]].charges > 0 ? 1 : 0, ...(fedUlts.has(k) ? { fed: true } : {}) })),
       // Each `distinct` gain: the events that asked it and what it paid.
       incomeTally: [...incomeTally].map(([g, tl]) => ({ from: g.from, atb: g.atb, critGated: g.critGated === true, asked: tl.asked, paid: tl.paid })),
       // Each window on another skill's cooldown: how often it opened, its
@@ -9042,6 +9345,7 @@ function runFight(spec) {
         pairs: [...sw.pairs].map(([status, n]) => ({ status, n })), refusedUses: sw.refusedUses,
       } : null,
       finisherBanks: fbState.map((f) => ({ status: f.b.status, arms: f.arms, spent: f.spent, combos: f.combos })),
+      prayerBanks: pbState.map((p) => ({ status: p.b.status, arms: p.arms, spent: p.spent, uses: p.uses, free: p.free, lost: p.lost })),
       spendBanks: sbState.map((s) => ({ from: s.b.from, fires: s.fires, given: s.given })),
       // Spark Surge's windows and what they paid, when the fight played it.
       sparkSurge: surge ? { ...surgeOut } : null,
@@ -9102,6 +9406,9 @@ function runFight(spec) {
       })),
       comboMarkFires: comboMark ? comboMark.fires : 0,
       detonations: detoState.map((s) => ({ status: s.d.status, fires: s.fires, stacks: s.stacks, damage: s.damage })),
+      blockStrikes: blkSt.map((s) => ({ status: s.b.status, fires: s.fires, damage: s.damage, heal: s.heal, shield: s.shield, hits: s.hits, split: s.split })),
+      critBurns: burnSt.map((s) => ({ status: s.b.status, laid: s.laid, hits: s.hits, damage: s.damage })),
+      markProcs: mkSt.map((s) => ({ status: s.mp.status, fires: s.fires, laid: s.laid, byCombo: s.byCombo, damage: s.damage, heal: s.heal, shield: s.shield, hits: s.hits, split: s.split })),
       attackCharges: acSt.map((s) => ({ status: s.b.status, fires: s.fires, laid: s.laid, lost: s.lost, crits: s.crits, damage: s.damage, split: s.ss.split ?? null })),
       shardBanks: shardSt.map((s) => ({ host: s.b.host, fires: s.fires, shards: s.shards, damage: s.damage, pillars: s.pillars, pillarDamage: s.pillarDamage, capped: s.capped, split: s.ss.split ?? null, pillarSplit: s.ps.split ?? null })),
       magicCounters: mcState.map((s) => ({ status: s.c.status, fires: s.fires, fed: s.fed, damage: s.damage, hits: s.hits })),
@@ -9286,7 +9593,7 @@ function runFight(spec) {
     }
     acc.ults = (last.ults ?? []).map((u, k) => ({
       events: (acc.ults?.[k]?.events ?? 0) + u.events, taken: (acc.ults?.[k]?.taken ?? 0) + u.taken, arms: (acc.ults?.[k]?.arms ?? 0) + u.arms, lost: (acc.ults?.[k]?.lost ?? 0) + u.lost,
-      open: (acc.ults?.[k]?.open ?? 0) + u.open,
+      open: (acc.ults?.[k]?.open ?? 0) + u.open, ...(u.fed ? { fed: true } : {}),
     }));
     for (const w of last.cdWindows ?? []) {
       const e = acc.windows.get(w.host) ?? { opens: 0, seconds: 0, paid: 0, presses: 0 };
@@ -9374,7 +9681,7 @@ function runFight(spec) {
       }
       for (const g of s.gainPaid) e.gainPaid.set(g.from, (e.gainPaid.get(g.from) ?? 0) + g.paid);
     }
-    for (const [k, list] of [['fb', last.finisherBanks], ['sb', last.spendBanks]]) {
+    for (const [k, list] of [['fb', last.finisherBanks], ['sb', last.spendBanks], ['pb', last.prayerBanks]]) {
       const m = (acc[k] ??= new Map());
       for (const x of list ?? []) {
         const key = x.status ?? x.from;
@@ -9490,6 +9797,26 @@ function runFight(spec) {
         for (const f of Object.keys(t)) t[f] += x[f] ?? 0;
       }
       acc.shard.set(sb.host, e);
+    }
+    for (const b of last.critBurns ?? []) {
+      damage += b.damage;
+      const e = (acc.burn ??= new Map()).get(b.status) ?? { laid: 0, hits: 0, damage: 0 };
+      for (const k of ['laid', 'hits', 'damage']) e[k] += b[k];
+      acc.burn.set(b.status, e);
+    }
+    for (const b of last.blockStrikes ?? []) {
+      damage += b.damage; heal += b.heal; shield += b.shield;
+      const e = (acc.block ??= new Map()).get(b.status) ?? { fires: 0, damage: 0, heal: 0, shield: 0, hits: 0, split: null };
+      for (const k of ['fires', 'damage', 'heal', 'shield', 'hits']) e[k] += b[k];
+      if (b.split) { const t = (e.split ??= { ncDamage: 0, ncHits: 0, cDamage: 0, cHits: 0 }); for (const f of Object.keys(t)) t[f] += b.split[f] ?? 0; }
+      acc.block.set(b.status, e);
+    }
+    for (const mp of last.markProcs ?? []) {
+      damage += mp.damage; heal += mp.heal; shield += mp.shield;
+      const e = (acc.mark ??= new Map()).get(mp.status) ?? { fires: 0, laid: 0, byCombo: 0, damage: 0, heal: 0, shield: 0, hits: 0, split: null };
+      for (const k of ['fires', 'laid', 'byCombo', 'damage', 'heal', 'shield', 'hits']) e[k] += mp[k];
+      if (mp.split) { const t = (e.split ??= { ncDamage: 0, ncHits: 0, cDamage: 0, cHits: 0 }); for (const f of Object.keys(t)) t[f] += mp.split[f] ?? 0; }
+      acc.mark.set(mp.status, e);
     }
     for (const dt of last.detonations ?? []) {
       damage += dt.damage;
@@ -9748,12 +10075,13 @@ function runFight(spec) {
           const host = u.fromName ?? u.from;
           return {
             ultimate: { on: u.on, cap: u.cap, counted: tl.events / rolls, taken: tl.taken / rolls, arms: tl.arms / rolls, lost: tl.lost / rolls, open: (tl.open ?? 0) / rolls, window: u.window },
-            why: (u.on === 'timer'
+            why: (tl.fed ? 'armed and ended where the log\'s own rows of its status say'
+              : u.on === 'timer'
               ? `armed by ${u.cap} pickups of what ${host} drops every ${u.drop?.every}s of combat (${n(tl.events)} dropped in this fight), `
                 + `${pickupShare === 1 ? 'every one' : `${Math.round(pickupShare * 100)}% of them`} taken as walked into (--pickups)`
                 + (u.drop?.heldWhileArmed ? ' - none while it is armed' : '')
               : `armed by ${u.cap} physical hits of your presses and swings (${Math.round(tl.events / rolls)} counted in this fight, none while it is armed)`)
-              + `, from a cold start: armed ${n(tl.arms)} times, each for ${Number.isFinite(u.window) ? `${u.window}s` : 'as long as it waits'} `
+              + `${tl.fed ? '' : ', from a cold start'}: armed ${n(tl.arms)} times, each for ${Number.isFinite(u.window) ? `${u.window}s` : 'as long as it waits'} `
               + `(${u.procName ?? u.proc})${u.slot ? ` in the ${u.slot === 'SignatureSkill' ? 'Signature' : u.slot} slot, which presses nothing else meanwhile`
                 : u.slotUnread ? ' in a slot this build\'s data does not name to the fight - priced as taking none (see what is not modelled)' : ''}; `
               + `pressed like any weapon skill - its hits, its time, what its hits lay on the target and what rides a weapon skill's use`
@@ -9911,26 +10239,54 @@ function runFight(spec) {
     });
   }
 
-  // A MARK fires its lump once per `per` applications - the second stack
-  // consumes it - so its rate is the fight's own cast counts over the skills
-  // that apply it. The finisher-consume path in the mark's script only
-  // accelerates the same alternation and is deliberately not double-counted.
+  // The projectiles a finisher holds: a line for its shards and one for its
+  // pillar, under the finisher's own row (the log names them so).
+  const avgSplit = (x) => (x ? Object.fromEntries(Object.entries(x).map(([k, v]) => [k, v / rolls])) : null);
+  // A BURN A LINE'S CRITICAL HIT LEAVES: one line, its ticks that landed.
+  for (const b of rotation.critBurns ?? []) {
+    const e = acc.burn?.get(b.status);
+    if (!e || !(e.hits > 0)) continue;
+    const hits = e.hits / rolls, damage = e.damage / rolls;
+    lines.push({
+      id: b.status, name: b.name, kind: 'over time', source: b.from,
+      perCast: { damage: damage / hits, heal: 0, shield: 0 }, total: { damage, heal: 0, shield: 0 },
+      hits, interval: elapsed / hits, share: 0, affinity: affinitiesOf(b.prof),
+      ...splitOf({ split: { ncDamage: damage, ncHits: hits, cDamage: 0, cHits: 0 } }, damage, fightsRolled),
+      why: `${Math.round(b.share * 100)}% of a critical ${b.onName} hit, over ${b.ticks} ticks ${b.tick}s apart (${b.fromName}): `
+        + `lit ${+(e.laid / rolls).toFixed(1)} times in this fight, and a new one replaces what was left of the last`,
+    });
+  }
+
+  // A STEP A BLOCK PLAYS: one line, what a replay's rows struck of it.
+  for (const b of rotation.blockStrikes ?? []) {
+    const e = acc.block?.get(b.status);
+    if (!e || !(e.fires > 0)) continue;
+    const fires = e.fires / rolls;
+    lines.push({
+      id: b.status, name: b.name, kind: 'triggered', source: b.from,
+      perCast: { damage: e.damage / e.fires, heal: e.heal / e.fires, shield: e.shield / e.fires },
+      total: { damage: e.damage / rolls, heal: e.heal / rolls, shield: e.shield / rolls },
+      hits: e.hits / rolls, interval: elapsed / fires, share: 0, affinity: affinitiesOf(b.prof),
+      ...splitOf({ split: avgSplit(e.split) }, e.damage / rolls, fightsRolled),
+      why: `a block while it stands (${b.fromName}): ${+fires.toFixed(1)} in this fight, where the capture's rows played it`
+        + (b.cut ? `, ${b.cut.seconds}s off ${b.cut.name} each` : ''),
+    });
+  }
+
+  // A MARK ITS OWN APPLICATIONS SET OFF: one line, what it dealt in the fight.
   for (const mp of markProcs ?? []) {
-    if (!mp.prof || !mp.out) continue;
-    let apps = 0;
-    for (const [a, e] of acc.active) if (mp.appliers.includes(a.prof.id)) apps += e.casts;
-    for (const link of chain) if (mp.appliers.includes(link.prof.id)) apps += link.total.fires;
-    apps /= rolls;
-    const fires = Math.floor(apps / (mp.per > 0 ? mp.per : 2));
-    if (!(fires > 0)) continue;
+    const e = acc.mark?.get(mp.status);
+    if (!mp.prof || !mp.out || !e || !(e.fires > 0)) continue;
+    const fires = e.fires / rolls, n = (x) => +(x / rolls).toFixed(1);
     lines.push({
       id: mp.prof.id, name: mp.prof.name, kind: 'triggered', source: mp.appliers.join('+'),
-      perCast: { damage: mp.out.damage, heal: mp.out.heal, shield: mp.out.shield },
-      total: { damage: mp.out.damage * fires, heal: mp.out.heal * fires, shield: mp.out.shield * fires },
-      hits: (mp.out.hits ?? 1) * fires,
-      interval: fires > 0 ? elapsed / fires : Infinity, share: 0,
-      postHoc: true,
-      why: `one per ${mp.per} applications (${Math.round(apps)} in this fight) - the second stack consumes the mark`,
+      perCast: { damage: e.damage / e.fires, heal: e.heal / e.fires, shield: e.shield / e.fires },
+      total: { damage: e.damage / rolls, heal: e.heal / rolls, shield: e.shield / rolls },
+      hits: e.hits / rolls, interval: elapsed / fires, share: 0, affinity: affinitiesOf(mp.prof),
+      ...splitOf({ split: avgSplit(e.split) }, e.damage / rolls, fightsRolled),
+      why: `set off when it is laid again while it stands${mp.byCombo ? ', which leaves it standing, and by your finisher\'s hit, which takes it off' : ''}`
+        + ` - laid ${n(e.laid)} times in this fight${mp.byCombo ? `, set off ${n(e.byCombo)} times by a finisher and ${n(e.fires - e.byCombo)} by a new one` : ''}`
+        + `${Number.isFinite(mp.life) ? `; it lives ${mp.life}s` : ''}`,
     });
   }
 
@@ -9951,9 +10307,6 @@ function runFight(spec) {
     });
   }
 
-  // The projectiles a finisher holds: a line for its shards and one for its
-  // pillar, under the finisher's own row (the log names them so).
-  const avgSplit = (x) => (x ? Object.fromEntries(Object.entries(x).map(([k, v]) => [k, v / rolls])) : null);
   for (const b of attackCharges ?? []) {
     const e = acc.ac?.get(b.status);
     if (!b.prof || !e || !(e.fires > 0)) continue;
@@ -10516,7 +10869,7 @@ function runFight(spec) {
       pool: { own: !!p.pool.own },
       // What the live stages came to, as ratios to the averaged ones the
       // settle is built on: the banked hits' DamageModifier at each tick, the
-      // tick's bracket and its context's DamageModifier at each feed.
+      // tick's bracket and its context's DamageModifier as the pool went up.
       liveStages: e.paid > 0 && e.liveHit > 0 && e.liveB > 0
         ? { hit: e.liveHit / e.paid, bracket: e.liveB / e.liveHit, context: e.live / e.liveB } : null,
       interval: (e.ticks ?? 0) > 0 ? elapsed / ((e.ticks ?? 0) / rolls) : elapsed, share: 0,
@@ -10680,7 +11033,7 @@ function runFight(spec) {
     // there whether or not it was ever pressed.
     ultimates: ults.map((a, k) => ({
       id: a.prof.id, from: a.ult.from, cap: a.ult.cap,
-      ...Object.fromEntries(Object.entries(acc.ults?.[k] ?? { events: 0, taken: 0, arms: 0, lost: 0, open: 0 }).map(([key, v]) => [key, v / rolls])),
+      ...Object.fromEntries(Object.entries(acc.ults?.[k] ?? { events: 0, taken: 0, arms: 0, lost: 0, open: 0 }).map(([key, v]) => [key, key === 'fed' ? v : v / rolls])),
     })),
     // The share of the fight spent in swings a recorded press stopped before
     // their hit (a replay only; it is part of `idle`, which is what is left
@@ -10758,6 +11111,7 @@ function runFight(spec) {
       };
     })() : null,
     finisherBanks: [...(acc.fb?.values() ?? [])].map((x) => ({ ...x, arms: x.arms / rolls, spent: x.spent / rolls, combos: x.combos / rolls })),
+    prayerBanks: [...(acc.pb?.values() ?? [])].map((x) => ({ ...x, ...Object.fromEntries(['arms', 'spent', 'uses', 'free', 'lost'].map((k) => [k, x[k] / rolls])) })),
     spendBanks: [...(acc.sb?.values() ?? [])].map((x) => ({ ...x, fires: x.fires / rolls, given: x.given / rolls })),
     // The use riders: presses that spent each one's cooldown, and the
     // critical hits landed while it ran.
