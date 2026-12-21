@@ -8698,6 +8698,51 @@ if (on) await (async () => { try {
   ok('...not off the main hand\'s Intellect alone', Math.abs(read - main) > 1e-6);
 } catch (e) { crashed(e); } })();
 
+// A STEP A WEAPON'S OWN ROW PLAYS FROM A SCRIPT is that weapon's, and so is
+// the hit a status plays that a weapon skill laid: the game hands a step the
+// item of the row that plays it, and a status the item of the skill that
+// laid it ($HSkill.getStepEffectVal). Power-driven Current's Blast is a step
+// of Eye of the Storm's own passive; it was priced off the main hand's Weapon
+// Power, and Ram Trap's root off the bare attributes. On a player's Mage fight
+// of 2026-12-21 (Horns of the Wind in hand, Eye of the Storm in the arsenal)
+// the root logged 459 where the bow's mix prices 458.5 and the bare
+// attributes 483.3, and the Blast 313 where the bow's power priced 477.6.
+group('a step a weapon\'s own row plays from a script reads that weapon, and so does the hit of a status its skill laid: Power-driven Current\'s Blast, Ram Trap\'s root');
+if (on) await (async () => { try {
+  const eng = createEngine({ quiet: true });
+  const items = eng.cat.itemById;
+  const primaries = (id) => items.get(id).aptitudes.map((a) => eng.combat.primaryAtbFor({ aptitude: a })).filter(Boolean);
+  const typeOf = (id) => eng.cdb.enumValues('skill', 'type')[eng.cdb.byId('skill').get(id)?.type ?? -1];
+  ok('premise: the bow and the scepter read other primaries; the Blast is a step of the scepter\'s WeaponPassive, the root a status of the bow\'s Ram Trap',
+    primaries('Bow_BigGame').join() !== primaries('Scepter_Storm').join() && typeOf('Scepter_Storm_Passive') === 'WeaponPassive'
+      && items.get('Scepter_Storm').skills.includes('Scepter_Storm_Passive') && items.get('Bow_BigGame').skills.includes('Bow_BigGame_Skill2'),
+    `${primaries('Bow_BigGame')} / ${primaries('Scepter_Storm')} / ${typeOf('Scepter_Storm_Passive')}`);
+  const l = emptyLoadout(eng.cat, 'Mage', 35);
+  l.gear.Slot_Weapon1 = { item: 'Bow_BigGame', rarity: 'Rare', stars: 0, level: 35 };
+  l.gear.Slot_Weapon2 = { item: 'Scepter_Storm', rarity: 'Rare', stars: 0, level: 35 };
+  l.skills = { Slot_Weapon1: ['Bow_BigGame_Skill1', 'Bow_BigGame_Skill2'], Slot_Weapon2: ['Scepter_Storm_Skill1', 'Scepter_Storm_Passive'] };
+  const ev = eng.evaluate(l, { rank: 3, fight: 60 });
+  const own = ev.itemPower?.get('Scepter_Storm_Skill1');
+  ok('the Blast reads the scepter\'s power, as its Lightning Strike does', own?.item === 'Scepter_Storm' && ev.itemPower.get('Scepter_Storm_Passive#Blast') === own,
+    [...(ev.itemPower?.keys() ?? [])].join(', '));
+  ok('...and takes the scepter\'s mix', ev.weaponMixIds?.has('Scepter_Storm_Passive#Blast') === true);
+  ok('...where every line the arsenal\'s power reaches is one of the scepter\'s own rows', [...ev.itemPower.keys()].every((id) => items.get('Scepter_Storm').skills.includes(id.split('#')[0])),
+    [...ev.itemPower.keys()].join(', '));
+  ok('Ram Trap\'s root takes the weapon mix and the main hand\'s power', ev.weaponMixIds?.has('Bow_BigGame_Skill2_Status#Damage') === true && !ev.itemPower.has('Bow_BigGame_Skill2_Status#Damage'));
+
+  // The price, by hand: R x (flat + keep x the mean of the item's primaries),
+  // on a sheet with no crit, against no armour - R cancels.
+  const blast = (ev.rotation.triggered ?? []).find((x) => x.prof.id === 'Scepter_Storm_Passive#Blast')?.prof;
+  const sheet = new Map([['WeaponPower', ev.weaponPower], ['Intellect', 250], ['Dexterity', 90], ['Faith', 40], ['CritChance', 0], ['CritDamage', 150]]);
+  const dummy = { name: 'dummy', level: 35, armor: 0, magicArmor: 0 };
+  const opts = (ip) => ({ assume: { fervorScope: 'skills', mastery: true }, targets: 1, swingAttrs: primaries('Bow_BigGame'), ...(ip ? { itemPower: ip } : {}) });
+  const keep = eng.combat.scaling.weaponPowerKeep;
+  const read = eng.combat.castOutput(blast, sheet, dummy, opts(ev.itemPower)).damage;
+  const main = eng.combat.castOutput(blast, sheet, dummy, opts(null)).damage;
+  near('the Blast priced off the scepter: its flat + keep x the mean of Intellect and Faith, over the bow\'s and Dexterity and Intellect', read / main,
+    (own.flat + keep * (250 + 40) / 2) / (ev.weaponPower + keep * (90 + 250) / 2), 1e-9);
+} catch (e) { crashed(e); } })();
+
 // --- each weapon at its own level ------------------------------------------------
 // The item half of a weapon's scaling is the piece's budget curve at the
 // PIECE's level: $HSkill.getStepEffectItemScaling's closure reads `level` off

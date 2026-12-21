@@ -6,6 +6,17 @@ Every release of farever-bench, newest first:
 `ui/package.json` always carry the same version - `tools/release.mjs` moves
 them together and refuses to run when they disagree.
 
+## [Unreleased]
+
+### Fixed
+- **Power-driven Current's Blast is priced off Eye of the Storm.** The bench
+  read it off the weapon in your main hand. With Horns of the Wind in hand, a
+  Blast priced 478 where a player's Mage fight of 2026-12-21 logged 313. It now
+  prices 368. The rest of that gap is not found yet. Beside a Censer of Wool
+  Hollow the scepter reads the same Weapon Power, so no Priest price moves.
+- **Ram Trap's root is priced like the bow's other hits**, off the weapon's
+  mix of attributes: 458.5 where the same fight logged 459 (483.3 before).
+
 ## [0.9.0] - 2026-12-19
 
 The model is accepted on build 27509207, the live build since 2026-12-18.

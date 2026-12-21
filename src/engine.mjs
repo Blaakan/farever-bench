@@ -376,6 +376,37 @@ export function createEngine({ game, assume = {}, fight = {}, quiet = false, cla
       .map((slot) => loadout.gear[slot]?.item && cat.itemById.get(loadout.gear[slot].item))
       .filter(Boolean)
       .flatMap((it) => it.skills ?? []));
+    // WHOSE WEAPON A SCRIPT-PLAYED STEP IS. A line the plan reads off a script
+    // (`source` 'scripted') names no slot, and the game hands a step the
+    // source item of the row that plays it (getStepEffectVal, read below
+    // where a weapon skill's riders join the mix): a weapon-based row's own
+    // item, and for a status the item of the skill that laid it. So a step a
+    // weapon's own weapon-based row plays is that weapon's - Power-driven
+    // Current's Blast is a step of the Storm scepter's passive, a
+    // WeaponPassive - and so is a step a status plays that a weapon skill
+    // laid (`rule.parent`: Ram Trap's Damage when its root ends). Returns
+    // the slot, or null. MEASURED on a player's Mage fight of 2026-12-21
+    // (build 27509207, Horns of the Wind in hand, Eye of the Storm in the
+    // arsenal): Ram Trap's Damage logged 459 where the weapon mix prices
+    // 458.5 and the bare attributes 483.3, and the Blast logged 313 where
+    // the main hand's Weapon Power priced 477.6. The scepter's prices 367.5:
+    // what is left of that gap is not found.
+    const weaponBasedTypes = (() => {
+      const types = cdb.enumValues('skill', 'type');
+      return new Set(['Attack', 'Attack2', 'Attack3', 'Attack4', 'AttackCombo', 'Block', 'WeaponSkill', 'WeaponSubSkill', 'WeaponPassive']
+        .map((t) => types.indexOf(t)).filter((i) => i >= 0));
+    })();
+    const slotOfScripted = (x) => {
+      if (typeof x.source === 'string' && x.source.startsWith('Slot_')) return null;
+      const id = String(x.prof?.id ?? '');
+      const host = id.includes('#') ? id.slice(0, id.indexOf('#')) : id;
+      for (const slot of ['Slot_Weapon1', 'Slot_Weapon2', 'Slot_OffhandWeapon']) {
+        const skills = (loadout.gear[slot]?.item && cat.itemById.get(loadout.gear[slot].item)?.skills) ?? [];
+        if (x.rule?.parent && skills.includes(x.rule.parent)) return slot;
+        if (skills.includes(host) && weaponBasedTypes.has(cdb.byId('skill').get(host)?.type)) return slot;
+      }
+      return null;
+    };
     // Marks the rotation's own casts apply: consumed on the second stack, one
     // scripted lump per pairing. Weapon-hosted appliers put the mark's step
     // on the weapon mix like every other weapon cast. (An ultimate the fight
@@ -578,6 +609,8 @@ export function createEngine({ game, assume = {}, fight = {}, quiet = false, cla
           const grants = new Set(item.skills ?? []);
           const ids = [
             ...[...rot.active, ...rot.filler, ...(rot.triggered ?? [])].filter((x) => x.source === slot).map((x) => x.prof.id),
+            // ...and a step its own rows play from a script (`slotOfScripted`).
+            ...(rot.triggered ?? []).filter((x) => slotOfScripted(x) === slot).map((x) => x.prof.id),
             ...(rot.dots ?? []).filter((d) => d.source === slot).map((d) => d.status),
             ...(rot.catchVolleys ?? []).filter((v) => v.source === slot).map((v) => v.prof.id),
             ...stackProcs.filter((sp) => grants.has(sp.from)).map((sp) => sp.skill),
@@ -917,6 +950,16 @@ export function createEngine({ game, assume = {}, fight = {}, quiet = false, cla
           evalOpts.weaponMix.ids.add(id);
           if (ownSlot) mixAt(id, x.source);
           else mixLike(id, host && evalOpts.weaponMix.ids.has(host) ? host : x.rule?.window?.from);
+          continue;
+        }
+        // ...or a step a weapon's row plays from a script, or a status a
+        // weapon skill laid (`slotOfScripted`), unless the install's code
+        // shares nothing with that weapon (a shield on build 26297974).
+        const slot = slotOfScripted(x);
+        const held = slot ? cat.itemById.get(loadout.gear[slot]?.item) : null;
+        if (held && combat.scaling.itemShareOf(held) === combat.scaling.itemRatio) {
+          evalOpts.weaponMix.ids.add(id);
+          mixAt(id, slot);
         }
       }
     }
