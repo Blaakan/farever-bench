@@ -22192,6 +22192,92 @@ if (on) await (async () => { try {
   ok('...and nothing of it without a chain', !vocabularyFor(rot).map((c) => condLabel(c)).some((c) => /Arm/.test(c)));
 } catch (e) { crashed(e); } })();
 
+// --- the order the fight derives keeps a weapon skill for Chaincast ----------
+// The press that spends Chaincast gets its own cooldown back, so a player
+// keeps one weapon skill for it - the one the chain is worth most to - and
+// that skill comes back for every chain. Pressed in the order's ranks, the
+// chain went to whatever weapon skill was ready next: the top Mage build read
+// 4,208.2 where the same order with Spinning Crescent kept for the chain reads
+// 4,861.3. The fight now plays each weapon skill kept for the chain beside
+// the order that keeps none, and keeps the best (sim.mjs `keepChoice`).
+group('the order the fight derives keeps a weapon skill for Chaincast where that pays, played against keeping none');
+if (on) await (async () => { try {
+  const P = (id, cooldown, type, extra = {}) => ({ id, name: id, cooldown, occupancy: 1, charges: 1, isCombo: false, type, ...extra });
+  const act = (prof) => ({ prof, source: 't', applies: { self: [], target: [] } });
+  const swing = { prof: { ...P('Swing', 0, 'Attack'), isFiller: true }, applies: { self: [], target: [] } };
+  const reg = { status: 'Arm', skill: null, from: 'C', chainFrom: 'C', chance: 0, on: 'combo', consume: 'combo',
+    armEveryActiveCasts: 3, armWindow: 15, firesConduits: false, conduitVolleys: 0,
+    chainSpend: { on: 'weapon-skill', freeSpark: true, resetsCooldown: true, status: 'Arm', counter: 'Count' } };
+  const fight = (actives, worth, extra = {}) => simulate({
+    rotation: { active: actives.map(act), filler: [swing], triggered: [], passive: [], dots: [], unmodelled: [], runes: [], rank: 3 },
+    cast: (prof) => ({ damage: worth[prof.id] ?? 0, heal: 0, shield: 0, hits: 1 }),
+    dotOutput: () => ({ damage: 0, heal: 0 }), fight: 30, ...extra,
+  });
+  const casts = (r, id) => r.lines.find((x) => x.id === id)?.casts ?? 0;
+
+  // Big (100 s) and Small (1 s), both weapon skills, every third use arms.
+  const two = [P('Big', 100, 'WeaponSkill'), P('Small', 1, 'WeaponSkill')];
+  const worth = { Big: 100, Small: 1 };
+  const kept = fight(two, worth, { empowerments: [reg] });
+  ok('Big is kept for the chain', kept.chainKept?.kept === 'Big', JSON.stringify(kept.chainKept));
+  ok('...and comes back every chain', casts(kept, 'Big') >= 8, String(casts(kept, 'Big')));
+  const none = kept.chainKept?.plays?.find((p) => p.id == null);
+  ok('...against the order that keeps none, played beside it and worth less', !!none && none.total < kept.dps - 1e-9,
+    JSON.stringify(kept.chainKept?.plays));
+  ok('...every weapon skill that can take the chain played kept for it', ['Big', 'Small'].every((id) => kept.chainKept.plays.some((p) => p.id === id)));
+  ok('...and the line says so', /kept for Chaincast/.test(kept.lines.find((l) => l.id === 'Big')?.why ?? ''),
+    kept.lines.find((l) => l.id === 'Big')?.why);
+  const list = simulate({
+    rotation: { active: two.map(act), filler: [swing], triggered: [], passive: [], dots: [], unmodelled: [], runes: [], rank: 3 },
+    cast: (prof) => ({ damage: worth[prof.id] ?? 0, heal: 0, shield: 0, hits: 1 }),
+    dotOutput: () => ({ damage: 0, heal: 0 }), fight: 30, empowerments: [reg],
+    policy: makePolicy(parseAplText('Big if buff.Arm.up\nSmall').apl),
+  });
+  near('...and it prices what the list that keeps Big for the arm prices', kept.dps, list.dps, 1e-9);
+
+  // A class skill is no candidate (it cannot spend the chain), nor a press
+  // with no cooldown to hand back.
+  const mixed = fight([P('Big', 100, 'WeaponSkill'), P('Class', 100, 'ClassSkill'), P('Free', 0, 'WeaponSkill')],
+    { Big: 100, Class: 100, Free: 1 }, { empowerments: [reg] });
+  ok('the candidates are the weapon skills with a cooldown', JSON.stringify(mixed.chainKept?.plays.map((p) => p.id)) === '[null,"Big"]',
+    JSON.stringify(mixed.chainKept?.plays));
+
+  // Where keeping costs - two equal skills whose own cooldowns bring them
+  // back before the chain does - the order that keeps none is kept.
+  const even = fight([P('A', 2, 'WeaponSkill'), P('B', 2, 'WeaponSkill')], { A: 10, B: 10 }, { empowerments: [reg] });
+  const evenNone = even.chainKept?.plays.find((p) => p.id == null)?.total;
+  ok('where no skill kept beats keeping none, none is kept', even.chainKept?.kept === null
+    && even.chainKept.plays.every((p) => p.total <= evenNone + 1e-9), JSON.stringify(even.chainKept));
+
+  // A build with no chain plays one way, as before.
+  const plain = fight(two, worth);
+  ok('no chain, no plays', plain.chainKept === undefined && casts(plain, 'Big') === 1, JSON.stringify(plain.chainKept));
+
+  // On the bench: a Mage with Chaincast and nothing else, Winterwaker and
+  // Stalagmite Ripper. --write-rotation writes the skill kept for the chain
+  // as the list's first line, pressed on the chain alone, and that list
+  // prices what the derived order priced.
+  const dir = mkdtempSync(join(tmpdir(), 'bench-chain-keep-'));
+  try {
+    const build = join(dir, 'b.json');
+    writeFileSync(build, JSON.stringify({ build: { class: 'Mage', level: 35, augments: {}, runes: {},
+      gear: { Slot_Weapon1: { item: 'Staff_Magefrost', rarity: 'Legendary', stars: 5 }, Slot_Weapon2: { item: 'Crescent_Dance', rarity: 'Legendary', stars: 5 } },
+      skills: { Slot_Weapon1: ['Staff_Magefrost_Skill1', 'Staff_Magefrost_Skill2'], Slot_Weapon2: ['Crescent_Dance_Skill1', 'Crescent_Dance_Skill2'] },
+      talents: { Mage_Talent_Chaincast: 1 } } }));
+    const bench = (...args) => spawnSync(process.execPath, [fileURLToPath(new URL('../bin/bench.mjs', import.meta.url)), ...args],
+      { encoding: 'utf8', env: { ...process.env, NO_COLOR: '1', FAREVER_BENCH_UPLOAD_LINK: 'none' }, timeout: 300_000 });
+    const dpsOf = (text) => Number((/^damage \/ s\s+([\d,.]+)/m.exec(text)?.[1] ?? 'NaN').replace(/,/g, ''));
+    const file = join(dir, 'derived.txt');
+    const kit = ['--build', build, '--lookahead', '0', '--give-back-fights', '1'];
+    const derived = bench('sheet', ...kit, '--write-rotation', file);
+    const kept = derived.stdout.split('\n').find((l) => /kept for Chaincast/.test(l)) ?? '';
+    ok('the sheet names the skill kept for Chaincast, with what each choice came to', /with none kept/.test(kept), kept.slice(0, 300) || derived.stderr.trim());
+    const first = readFileSync(file, 'utf8').split('\n').find((l) => l && !l.startsWith('#')) ?? '';
+    ok('--write-rotation writes it first, pressed on the chain alone', /^\w+ if buff\.Mage_Talent_Chaincast_Status\.up$/.test(first), first);
+    near('...and the list prices what the derived order priced', dpsOf(bench('sheet', ...kit, '--rotation-file', file).stdout), dpsOf(derived.stdout), 0.051);
+  } finally { rmSync(dir, { recursive: true, force: true }); }
+} catch (e) { crashed(e); } })();
+
 // --- a cooldown your Magic crits hand back ------------------------------------
 // Pyroclasm's rank-3 reset waits on "all your Magic critical strikes"
 // (Staff_Craft_S1.onInflictDamage: `dmg.isMagic && dmg.critical`), a hook

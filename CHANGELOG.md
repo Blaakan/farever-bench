@@ -37,6 +37,24 @@ them together and refuses to run when they disagree.
 - **`bench rotation` tries Chaincast** (up or down) as a condition when it
   searches for an order.
 
+### Changed
+- **The bench's own play keeps a weapon skill for Chaincast.** With no list
+  given, the fight now tries each weapon skill kept for Chaincast: pressed
+  first while Chaincast is up, and held otherwise unless it would be back in
+  time for the next one. It plays each of these next to the old order and
+  keeps the best. The sheet names the skill it kept and what each choice came
+  to, and `--write-rotation` writes it as the list's first line. The top Mage
+  build (Winterwaker and Stalagmite Ripper) goes from 4,208.2 to 4,861.3 with
+  Spinning Crescent kept, above its hand-written list (4,760.3). With
+  Radiance in the arsenal instead, Frozen Orb is kept, and Flame Bomb is now
+  ahead of Blazing Beam: 2,244.1 to 2,718.0 with Flame Bomb, 2,245.9 to
+  2,557.2 with Blazing Beam. Only builds with Chaincast play the extra
+  fights, so no other class moves. A Mage price takes about a quarter longer.
+- **Priority lists are played as written around Chaincast.** The fight used
+  to swap the press a list chose on Chaincast for a weapon skill that hit
+  harder. Now it only does that in its own order. The two in-game Mage lists
+  move by 0.1% at most.
+
 ## [0.9.0] - 2026-12-19
 
 The model is accepted on build 27509207, the live build since 2026-12-18.

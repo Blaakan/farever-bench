@@ -356,10 +356,51 @@ export function simulate(spec) {
     return best;
   };
   if (spec.policy) return spec.policy.pressSet ? spendChoice({ ...spec, lookahead: 0 }) : runFight({ ...spec, lookahead: 0 });
+  // WHICH WEAPON SKILL TO KEEP FOR CHAINCAST. Chaincast goes up on every
+  // `armEveryActiveCasts` uses (4, its talent's var1) and the next weapon
+  // skill spends it: that press pays no Spark, fires every conduit whatever
+  // the gauge, gets its own cooldown straight back, and takes what rides
+  // the chain (Kinetic Surge's bracket, High Voltage's status)
+  // (Mage_SparkMaster.onPreSkillProc, Mage_Talent_Chaincast.onMageChainCast).
+  // Pressed in the order's ranks, the chain falls on whatever weapon skill
+  // is ready next; a player keeps one for it, and the skill pressed only on
+  // the chain is ready for every chain. Which one is not a rule of the game:
+  // it is what the skill hits for, the cooldown and the Spark the chain hands
+  // it, and what the uses between two chains are - all of them in the fight.
+  // So each weapon skill that can take the chain is PLAYED kept for it
+  // (`keepForChain`, in the order's ranks, no lookahead) beside the order
+  // that keeps none, and the best is kept and said on its line. A recast
+  // is not a candidate: it rides its parent's press, and has no cooldown
+  // of its own to hand back.
+  const chainBuild = (spec.empowerments ?? []).some((e) => e.chainSpend && (e.armEveryActiveCasts ?? 0) > 0);
+  const keepCandidates = chainBuild
+    ? (spec.rotation.active ?? []).filter((e) => WEAPON_SKILL_TYPES.has(e.prof.type) && !e.recast && (e.prof.cooldown ?? 0) > 0)
+    : [];
+  const keepChoice = (s) => {
+    const base = spendChoice(s);
+    if (!keepCandidates.length) return base;
+    const plays = [{ id: null, r: base }];
+    for (const e of keepCandidates) plays.push({ id: e.prof.id, name: e.prof.name ?? e.prof.id, r: spendChoice({ ...s, keepForChain: e.prof.id }) });
+    let kept = plays[0];
+    for (const p of plays) if (total(p.r) > total(kept.r) + 1e-9) kept = p;
+    const best = kept.r;
+    best.chainKept = {
+      kept: kept.id,
+      plays: plays.map((p) => ({ id: p.id, name: p.name ?? null, total: total(p.r) })),
+    };
+    const line = kept.id ? (best.lines ?? []).find((l) => l.id === kept.id) : null;
+    if (line) {
+      const said = plays.filter((p) => p !== kept).map((p) => `${+total(p.r).toFixed(1)} ${p.id ? `with ${p.name} kept` : 'with none kept'}`);
+      line.why = `${line.why ? `${line.why}; ` : ''}kept for Chaincast: pressed while Chaincast stands, which hands its cooldown back, `
+        + `and otherwise only where it is back before the next one (each weapon skill that can take Chaincast was played kept for it: `
+        + `${+total(kept.r).toFixed(1)} with this one, ${said.join(', ')})`;
+    }
+    return best;
+  };
   const play = (placing) => {
     const s = placing ? { ...spec, placing } : spec;
-    if (!(spec.lookahead > 0)) return spendChoice(s);
-    const greedy = spendChoice({ ...s, lookahead: 0 });
+    if (!(spec.lookahead > 0)) return keepChoice(s);
+    const greedy = keepChoice({ ...s, lookahead: 0 });
     const ahead = spendChoice(s);
     const best = total(ahead) > total(greedy) + 1e-9 ? ahead : greedy;
     best.rotationSearched = {
@@ -764,6 +805,8 @@ function runFight(spec) {
     ccOnFoe = null,
     ccIfOnFoe = null,
     holdSpender = 0,
+    // The weapon skill kept for Chaincast, by id, or null (`keepIdx`).
+    keepForChain = null,
     stackBuffs = [],
     // A state the hero enters and what rides it (engine.mjs, "A STATE THE
     // HERO ENTERS"): { routes, gains, resets, extends, auras }, or null.
@@ -1651,6 +1694,15 @@ function runFight(spec) {
     }
   }
   if (orderOnly) return { order: actives.map((a) => a.prof.id), landers: landerFacts };
+  // A WEAPON SKILL KEPT FOR CHAINCAST (`keepForChain`, one of the ways
+  // `simulate` plays): the press that spends the chain gets its own cooldown
+  // back (`chainSpend.resetsCooldown`), so a skill pressed only on the chain
+  // is ready for every one. -1 where nothing is kept. `keepUses` are the
+  // other presses the chain's counter hears (an active skill's own press;
+  // a recast and an ultimate ride another's).
+  const keepIdx = keepForChain ? actives.findIndex((a) => a.prof.id === keepForChain && !a.recast) : -1;
+  const keepUses = keepIdx < 0 ? [] : actives.map((a, i) => i)
+    .filter((i) => i !== keepIdx && ACTIVE_SKILL_TYPES.has(actives[i].prof.type) && !actives[i].recast && !actives[i].ult);
 
   // --- statuses that tick ---------------------------------------------------
   // Every damage-over-time this rotation can apply, with what applies it. A DoT
@@ -7903,6 +7955,47 @@ function runFight(spec) {
         if (sphereSt && actives[i].prof.id === sphereSt.parent && sphereSt.charges < 1 && lyingAt(t) < 1) continue;
         ready.push(i);
       }
+      // THE SKILL KEPT FOR CHAINCAST (`keepIdx`). While Chaincast stands it
+      // is the press, ahead of everything the order ranks: another weapon
+      // skill would spend the chain, and a class skill pressed meanwhile is a
+      // use the counter does not hear (Mage_Talent_Chaincast.onSkillProc
+      // counts only while the status is down). While it does not stand, the
+      // kept skill waits for it - unless it would be back before the next
+      // one goes up.
+      //
+      // When that is (`armAt`): the kept skill's press is one use, and the
+      // `owed` after it are the other presses the counter hears, each made
+      // as soon as it is ready (its charge back, or now), back to back, each
+      // holding the hero its occupancy and coming back a cooldown after it
+      // starts - the soonest the order could make them, which is how it
+      // presses. (A cooldown a press or a spend cuts comes back sooner than
+      // that, so the kept skill is held a little more than it need be; the
+      // play that keeps none is beside it.)
+      if (keepIdx >= 0 && !policy) {
+        const r = comboRegs.find((x) => x.chainSpend && x.every > 0 && !fedRegs.has(x));
+        const at = ready.indexOf(keepIdx);
+        if (r && at >= 0) {
+          if (chainUp(r, t)) {
+            ready.splice(at, 1);
+            ready.unshift(keepIdx);
+          } else {
+            const k = actives[keepIdx];
+            const owed = r.every - (r.count % r.every) - 1;
+            let armAt = t + k.occupancy;
+            const back = keepUses.map((i) => (state[i].charges > 0 ? t : state[i].nextCharge));
+            for (let n = 0; n < owed && Number.isFinite(armAt); n++) {
+              let j = -1;
+              for (let q = 0; q < back.length; q++) if (j < 0 || back[q] < back[j]) j = q;
+              if (j < 0 || !Number.isFinite(back[j])) { armAt = Infinity; break; }
+              const u = actives[keepUses[j]];
+              const start = Math.max(armAt, back[j]);
+              armAt = start + u.occupancy;
+              back[j] = start + u.execOffset + u.cooldown;
+            }
+            if (t + k.execOffset + k.cooldown > armAt + 1e-9) ready.splice(at, 1);
+          }
+        }
+      }
 
       // Pick one. Without a lookahead this is the priority order, which is what
       // a first-available list does. With one, each candidate is scored by what
@@ -8007,7 +8100,10 @@ function runFight(spec) {
       // whole rest of the upgrade was worth - a strictly better item scoring
       // strictly lower. The rollout could not catch it: it never models the
       // register at all, so it prices every arm at zero.
-      if (pressed >= 0 && anyArmRival && chain.length && armWorth[pressed] >= 0
+      // (Not under a list, which is played as written - a line that keeps a
+      // skill for Chaincast is the list's own hold - nor on the skill the
+      // fight keeps for it.)
+      if (pressed >= 0 && !policy && pressed !== keepIdx && anyArmRival && chain.length && armWorth[pressed] >= 0
         && comboRegs.some((r) => chainUp(r, t))) {
         const occ = actives[pressed].occupancy, w0 = armWorth[pressed];
         for (let j = 0; j < actives.length; j++) {

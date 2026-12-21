@@ -3377,7 +3377,21 @@ export function createEngine({ game, assume = {}, fight = {}, quiet = false, cla
            'Pyroclasm ranked above the beam; with six pieces of Overwhelming Tides it reads 214.9 as played ' +
            '(218.8 while the Blast was priced without its slow) and 222.8 in that order. The lookahead does not ' +
            'find it either. WHAT WOULD SETTLE IT is an order that weighs what a press delays; it would move ' +
-           'numbers of every class, and was not taken here.',
+           'numbers of every class, and was not taken here. ' +
+           'ONE CHOICE OF A MAGE\'S IS PLAYED BESIDE THE ORDER: which weapon skill to keep for Chaincast. The ' +
+           'press that spends it pays no Spark, fires every conduit and gets its own cooldown back ' +
+           '(Mage_SparkMaster.onPreSkillProc, Mage_Talent_Chaincast.onMageChainCast), so a skill pressed on ' +
+           'the chain is ready for the next one. Each weapon skill that can take it is played kept for it - ' +
+           'first while Chaincast stands, held otherwise unless it is back before the next one can go up - ' +
+           'in the order\'s ranks with no lookahead, beside the order that keeps none, and the best is kept ' +
+           'and named on its line. FOUND ON, 2026-12-21, level 35, named boss: the top Mage build ' +
+           '(Winterwaker with Stalagmite Ripper) read 4,208.2 in the order\'s ranks and reads 4,861.3 with ' +
+           'Spinning Crescent kept, above the 4,760.3 of the hand-written list that keeps Frozen Orb. Spark ' +
+           'is not held for anything: Spark Beam refills most of the pool and about half of what the fight ' +
+           'earns is lost at the cap, so a paid press nearly always finds the pool above the conduit gauge; ' +
+           'holding weapon skills below the gauge, or Spark Beam until its Spark fits, was played and lost ' +
+           '(0.0-0.2% and 12-15%). The kept skill\'s hold counts the cooldowns as written, so where a press or ' +
+           'a Spark spend cuts them it waits a little more than it need be.',
     },
     {
       severity: 'assumption',

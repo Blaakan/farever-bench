@@ -2786,7 +2786,14 @@ const commands = {
           policy: (ctx) => { order ??= ctx.actives.map((a) => a.via ?? a.prof.id); return ctx.ready.length ? ctx.ready[0] : -1; },
         });
       }
-      const apl = playedApl ?? derivedApl([...new Set(order ?? [])]);
+      let apl = playedApl ?? derivedApl([...new Set(order ?? [])]);
+      // ...with the weapon skill the fight kept for Chaincast (sim.mjs
+      // `keepChoice`) pressed on Chaincast alone, at the top.
+      const kept = playedApl ? null : ev.throughput.chainKept?.kept;
+      const chainStatus = (ev.empowerments ?? []).find((e) => e.chainSpend?.status)?.chainSpend.status;
+      if (kept && chainStatus) {
+        apl = { ...apl, entries: [{ skill: kept, cond: { kind: 'buff', id: chainStatus, want: true } }, ...apl.entries.filter((e) => e.skill !== kept)] };
+      }
       const nameOf = (id) => ruleName(s.engine.cdb, id);
       const header = [
         `farever-bench ${VERSION}, cdb ${String(s.engine.meta.cdbSha).slice(0, 8)}: ${playedApl ? 'the list played' : 'the order the fight derived'} for ${loadout.class ?? 'this build'}, ${ev.throughput.dps.toFixed(1)} dps`,

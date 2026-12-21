@@ -1170,6 +1170,10 @@ toward the next one.
 read, or a condition on something that is not a status in the data,
 stops the run and names the line. `bench sheet --write-rotation <file>`
 writes the order the fight derived for a build, as a list to start from.
+For a Mage with Chaincast, that order keeps one weapon skill for Chaincast.
+The fight plays each weapon skill kept that way, plus the order that keeps
+none, and uses whichever does best. The sheet names the skill on its line,
+and the written list puts it first, pressed only while Chaincast is up.
 The lists live in `rotations/`, the first of them
 [`mage-winterwaker-ripper.txt`](rotations/mage-winterwaker-ripper.txt).
 It and [`mage-winterwaker-radiance.txt`](rotations/mage-winterwaker-radiance.txt)
