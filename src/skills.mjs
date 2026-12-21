@@ -19100,6 +19100,10 @@ export function buildSkillPlan(cdb, ctx, cat, combat, { classSkillSlots = CLASS_
       if (!armId || !skills.has(armId)
         || !new RegExp(`(?:set|add)Status\\s*\\(\\s*owner\\s*,\\s*(?:Skill\\.)?${armId}\\s*\\)`).test(body)) continue;
       const armWindow = combat.profile(armId, rank, runes)?.duration ?? 0;
+      // ...and the COUNTER: the status the uses are kept on until the arm
+      // (`getStatusCount(owner, <it>)`, Mage_Talent_Chaincast_Accum_Status),
+      // so a list can read how many are counted.
+      const counterId = /getStatusCount\s*\(\s*owner\s*,\s*(?:Skill\.)?([A-Za-z0-9_]+)\s*\)/.exec(body)?.[1] ?? null;
       // Chaincast's payoff also resets the consuming cast's cooldown a frame
       // later - wait(0, () -> ctx.activeSkill?.resetCooldown()) - which live
       // play respends within ~0.5s, the whole reason Censer skills beat
@@ -19183,7 +19187,8 @@ export function buildSkillPlan(cdb, ctx, cat, combat, { classSkillSlots = CLASS_
         // same shape `resolve` reads it in.
         strikeFrom: ownedIds.filter((rid) => new RegExp('hasStatus\\s*\\(\\s*owner\\s*,\\s*(?:Skill\\.)?' + armId
           + '\\s*\\)\\s*\\)\\s*\\{\\s*\\w+\\.dmgMult\\s*\\+=').test(liveScript(skills.get(rid)?.script ?? ''))),
-        chainSpend: { on: 'weapon-skill', freeSpark: true, resetsCooldown, status: armId },
+        chainSpend: { on: 'weapon-skill', freeSpark: true, resetsCooldown, status: armId,
+          counter: counterId && counterId !== armId && skills.has(counterId) ? counterId : null },
       });
     }
     return out;

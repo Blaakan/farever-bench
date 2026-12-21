@@ -160,8 +160,9 @@ export function prayersOf(rot) {
  * Every condition worth trying, built from what THIS build can actually
  * produce. A vocabulary taken from the whole game would be mostly conditions
  * that are never true, and every one of them costs a fight to find that out.
+ * (`empowerments`: the evaluation's, for the chain's arm.)
  */
-export function vocabularyFor(rot) {
+export function vocabularyFor(rot, { empowerments = [] } = {}) {
   const out = [ALWAYS];
   const seen = new Set([condKey(ALWAYS)]);
   const push = (c) => { const k = condKey(c); if (!seen.has(k)) { seen.add(k); out.push(c); } };
@@ -172,6 +173,15 @@ export function vocabularyFor(rot) {
   for (const e of entries) {
     for (const b of e.applies?.self ?? []) selfBuffs.add(b.status);
     for (const d of e.applies?.target ?? []) targetDebuffs.add(d.status);
+  }
+  // The Mage chain's arm (the evaluation's `empowerments`, Chaincast's
+  // status): the weapon skill pressed while it stands comes straight back, so
+  // which skill to keep for it is a press the list decides. Up or down only:
+  // the next weapon skill spends it, so how long it has left decides nothing.
+  for (const e of empowerments ?? []) {
+    if (!e.chainSpend?.status) continue;
+    push({ kind: 'buff', id: e.chainSpend.status, want: true });
+    push({ kind: 'buff', id: e.chainSpend.status, want: false });
   }
   // A dot on the target is a window too - refreshing one early is the classic
   // thing a priority list gets wrong.

@@ -18,9 +18,24 @@ them together and refuses to run when they disagree.
   main hand): Pyroclasm and Flame Bomb 2,073.4 to 2,244.1, Pyroclasm and
   Blazing Beam 2,139.8 to 2,245.9. No saved build moves: none of them has
   Pyroclasm.
+- **A priority list sees Chaincast.** `buff.Mage_Talent_Chaincast_Status.up`
+  was never true, because the fight kept Chaincast apart from the statuses a
+  list reads. It reads it now, and
+  `buff.Mage_Talent_Chaincast_Accum_Status.stacks` counts the skills used
+  toward the next one.
 - **Tooltips give a status's cap at your rank.** Blizzard says Ice Stake
   stacks up to 10 from rank 2, and Freezing Cold says 15, as the fight
   already counted them. They said 5 and 10 at every rank.
+
+### Added
+- **Frozen Orb kept for Chaincast.** The weapon skill you press on Chaincast
+  comes straight back, so Frozen Orb, pressed only then, is ready for every
+  Chaincast. `rotations/mage-winterwaker-ripper.txt` now does this: 4,497.5
+  to 4,760.3 on the top Mage build (Winterwaker and Stalagmite Ripper).
+  `rotations/mage-winterwaker-radiance.txt` is new, for Winterwaker with
+  Radiance: 2,771.0 with Flame Bomb, 2,703.8 with Blazing Beam.
+- **`bench rotation` tries Chaincast** (up or down) as a condition when it
+  searches for an order.
 
 ## [0.9.0] - 2026-12-19
 

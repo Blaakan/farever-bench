@@ -7814,6 +7814,15 @@ function runFight(spec) {
             see(n, Infinity);
           }
           for (const w of wsRegs) if (w.armed && w.r.status === id) see(w.stacks > 0 ? w.stacks : 1, w.until ?? Infinity);
+          // ...and the Mage chain (`comboRegs` with `chainSpend`): its arm
+          // (Chaincast's status, up until a weapon skill spends it or its
+          // life runs out) and its counter (the uses counted toward the next
+          // arm, frozen while one stands), so a list can hold a press for it.
+          for (const r of comboRegs) {
+            if (!r.chainSpend) continue;
+            if (r.chainSpend.status === id && chainUp(r, t)) see(1, r.armedAt + r.armWindow);
+            if (r.chainSpend.counter === id && !chainUp(r, t) && r.every > 0) see(r.count % r.every, Infinity);
+          }
         }
         return { up, stacks, until };
       };

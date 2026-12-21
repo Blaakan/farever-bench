@@ -22131,6 +22131,67 @@ if (on) await (async () => { try {
   }
 } catch (e) { crashed(e); } })();
 
+// --- a list sees the Mage chain -----------------------------------------------
+// The weapon skill pressed while Chaincast's arm stands comes straight back
+// off cooldown, so which skill to keep for the arm is a press a list decides:
+// Frozen Orb, pressed only on the arm, came back every chain. A list asking
+// `buff.Mage_Talent_Chaincast_Status.up` read nothing - the fight keeps the
+// arm on its register, not as a status in its maps - so the line was never
+// true. It now reads the arm, and the counter Chaincast keeps the uses on
+// (Mage_Talent_Chaincast_Accum_Status), and an order search tries the arm.
+group('a list sees the Mage chain: its arm while it stands, and the uses counted toward the next');
+if (on) await (async () => { try {
+  const eng = createEngine({ quiet: true });
+  const row = (id) => eng.cdb.byId('skill').get(id);
+  // The counter is read off the talent's own script, where it keeps the count.
+  const counter = /getStatusCount\s*\(\s*owner\s*,\s*(?:Skill\.)?(\w+)\s*\)/.exec(row('Mage_Talent_Chaincast').script ?? '')?.[1];
+  ok('(Chaincast keeps its count on a status of yours)', !!counter && !!row(counter), String(counter));
+  const chain = eng.plan.empowermentsOf(['Mage_Talent_Chaincast', 'Mage_SparkMaster'], { rank: 3 })[0]?.chainSpend;
+  ok('the chain names its arm and that counter', chain?.status === 'Mage_Talent_Chaincast_Status' && chain.counter === counter,
+    JSON.stringify(chain));
+
+  // The fight, on a schedule this test controls: Big (100 s) and Small (1 s),
+  // both weapon skills; every third use arms the chain.
+  const P = (id, cooldown, type, extra = {}) => ({ id, name: id, cooldown, occupancy: 1, charges: 1, isCombo: false, type, ...extra });
+  const act = (prof) => ({ prof, source: 't', applies: { self: [], target: [] } });
+  const swing = { prof: { ...P('Swing', 0, 'Attack'), isFiller: true }, applies: { self: [], target: [] } };
+  const reg = { status: 'Arm', skill: null, from: 'C', chainFrom: 'C', chance: 0, on: 'combo', consume: 'combo',
+    armEveryActiveCasts: 3, armWindow: 15, firesConduits: false, conduitVolleys: 0,
+    chainSpend: { on: 'weapon-skill', freeSpark: true, resetsCooldown: true, status: 'Arm', counter: 'Count' } };
+  const rot = { active: [act(P('Big', 100, 'WeaponSkill')), act(P('Small', 1, 'WeaponSkill'))], filler: [swing],
+    triggered: [], passive: [], dots: [], unmodelled: [], runes: [], rank: 3 };
+  const run = (text, log = null) => {
+    const pick = makePolicy(parseAplText(text).apl);
+    return simulate({
+      rotation: rot, cast: (prof) => ({ damage: prof.id === 'Big' ? 100 : 1, heal: 0, shield: 0, hits: 1 }),
+      dotOutput: () => ({ damage: 0, heal: 0 }), fight: 30, empowerments: [reg],
+      policy: (ctx) => {
+        const i = pick(ctx);
+        if (log && i >= 0) log.push({ id: ctx.actives[i].prof.id, count: ctx.status('Count', 'buff').stacks, arm: ctx.status('Arm', 'buff').up });
+        return i;
+      },
+    });
+  };
+  const casts = (r, id) => r.lines.find((x) => x.id === id)?.casts ?? 0;
+  const log = [];
+  const kept = run('Big if buff.Arm.up\nSmall', log);
+  ok('Big kept for the arm comes back every chain', casts(kept, 'Big') >= 8, String(casts(kept, 'Big')));
+  ok('...where pressed whenever ready it is pressed once, and the arm goes to Small',
+    casts(run('Big\nSmall'), 'Big') === 1, String(casts(run('Big\nSmall'), 'Big')));
+  ok('...every press of it saw the arm up', log.filter((x) => x.id === 'Big').every((x) => x.arm), JSON.stringify(log.slice(0, 8)));
+  const smalls = log.filter((x) => x.id === 'Small').map((x) => x.count);
+  ok('the counter reads 0, 1, 2 before the first arm, and never the third use: that one arms',
+    smalls[0] === 0 && smalls[1] === 1 && smalls[2] === 2 && smalls.every((n) => n <= 2), smalls.join(','));
+  ok('...and the press that spends the arm is the first use of the next',
+    smalls[3] === 1 && log.filter((x) => x.id === 'Big').every((x) => x.count === 0), smalls.join(','));
+
+  // The order search tries the arm, up and down, where the build has a chain.
+  const vocab = vocabularyFor(rot, { empowerments: [reg] }).map((c) => condLabel(c));
+  ok('an order search offers the arm, up and down', vocab.includes('buff.Arm.up') && vocab.includes('buff.Arm.down'), vocab.join(' '));
+  ok('...and no time left on it: the next weapon skill spends it', !vocab.some((c) => /Arm\.remains/.test(c)));
+  ok('...and nothing of it without a chain', !vocabularyFor(rot).map((c) => condLabel(c)).some((c) => /Arm/.test(c)));
+} catch (e) { crashed(e); } })();
+
 // --- a cooldown your Magic crits hand back ------------------------------------
 // Pyroclasm's rank-3 reset waits on "all your Magic critical strikes"
 // (Staff_Craft_S1.onInflictDamage: `dmg.isMagic && dmg.critical`), a hook

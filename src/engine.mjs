@@ -3036,6 +3036,10 @@ export function createEngine({ game, assume = {}, fight = {}, quiet = false, cla
     return {
       ...r, target: tgt, weaponPower, profile, rotation: rot, buffs,
       throughput: tp, survivability: sv, ccPending,
+      // The next-cast registers the fight played (`empowerments` above): an
+      // order search reads the Mage chain's arm off them (rotation.mjs
+      // `vocabularyFor`).
+      empowerments: evalOpts.empowerments ?? [],
       // What the arsenal weapon's own casts read in place of the sheet's
       // WeaponPower (`itemPower` above), by profile id, or null.
       itemPower: evalOpts.itemPower ?? null,
