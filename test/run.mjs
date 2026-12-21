@@ -4021,6 +4021,73 @@ if (on) await (async () => { try {
     && none.throughput.unmodelled.some((u) => u.id === SURGE && u.kind === 'off in this build' && /nothing in this build puts that up/.test(u.why)), JSON.stringify(none.throughput.unmodelled.filter((u) => u.id === SURGE)));
 } catch (e) { crashed(e); } })();
 
+// A CAST CAN LAY THAT STATUS TOO. Horns of the Wind's Hunter Net lays
+// Bow_BigGame_Status on its caster by a Status step, and Ram Trap on its
+// trap's first hit; the next swing is the finisher, Spark Shot. On a player's
+// Mage fight of 2026-12-21 the log held 95 Spark Shots for 49 Hunter Nets,
+// 42 Ram Traps and 70 other swings, where the bench's replay of it had 65:
+// nothing laid the status.
+group('a cast that lays the status turning your next swing into your finisher arms it at its hit: Hunter Net and Ram Trap');
+if (on) await (async () => { try {
+  const ST = 'Bow_BigGame_Status', NET = 'Bow_BigGame_Skill1', TRAP = 'Bow_BigGame_Skill2';
+  const eng = createEngine({ quiet: true });
+  const net = eng.plan.castSwingOf(NET, 3), trap = eng.plan.castSwingOf(TRAP, 3);
+  ok('read: Hunter Net lays it by a Status step on Self, Ram Trap on its trap\'s first hit; it stands until a finisher spends it',
+    net?.status === ST && net.via === 'step' && trap?.status === ST && trap.via === 'onHit' && net.cap === 1 && net.life === null && eng.plan.swingReplaceOf(ST)?.cap === 1,
+    JSON.stringify({ net, trap }));
+  ok('...and a skill that lays none is not read as one', eng.plan.castSwingOf('Scepter_Storm_Skill1', 3) === null && eng.plan.castSwingOf('Bow_BigGame_Combo', 3) === null);
+
+  // By hand, every press and swing one second long, the chain S1 S2 S3 F, a
+  // two-second combo window, fight 12: A on a 4 s cooldown lays it at its hit.
+  //   none:  A S1 S2 S3 | A F  S1 S2 | A S3 F  S1  - 2 finishers
+  //   laid:  A F  S1 S2 | A F  S1 S2 | A F  S1 S2  - 3, one each A
+  const Pr = (id, type, extra = {}) => ({ id, name: id, cooldown: 0, occupancy: 1, charges: 1, isCombo: false, type, ...extra });
+  const link = (id, type = 'Attack') => ({ prof: Pr(id, type, { isFiller: true, isCombo: type === 'AttackCombo' }), applies: { self: [], target: [] } });
+  const chain = [link('S1'), link('S2', 'Attack2'), link('S3', 'Attack3'), link('F', 'AttackCombo')];
+  const press = (id, extra = {}) => ({ prof: Pr(id, 'WeaponSkill', { cooldown: 4, ...extra }), source: 'Slot_Weapon1', applies: { self: [], target: [] } });
+  const sim = (swings, active = [press('A')]) => {
+    const r = simulate({
+      rotation: { active, filler: chain, triggered: [], passive: [], dots: [], unmodelled: [], runes: [], rank: 3 },
+      cast: () => ({ damage: 1, heal: 0, shield: 0, hits: 1 }), dotOutput: () => ({ damage: 0, heal: 0 }), fight: 12, comboWindow: 2, timedBuffs: [],
+      stateBuffs: { routes: [], gains: [], resets: [], extends: [], auras: [], swings },
+    });
+    const n = (id) => r.lines.find((l) => l.id === id)?.hits ?? 0;
+    return { f: n('F'), s: ['S1', 'S2', 'S3'].map(n).join(), of: r.swingRepls };
+  };
+  const X = (casts) => ({ casts, status: 'X', cap: 1, life: null, from: casts[0] });
+  const without = sim([]), laid = sim([X(['A'])]);
+  ok('by hand: 12 s hold two finishers, and three where each press makes the next swing one',
+    without.f === 2 && without.s === '3,2,2' && laid.f === 3 && laid.s === '3,3,0' && laid.of?.[0]?.armed === 3 && laid.of[0].spent === 3, JSON.stringify({ without, laid }));
+  const late = sim([X(['A'])], [press('A', { execOffset: 0.5 })]);
+  ok('...one whose hit lands after the press arms it there, before the next swing', late.f === 3 && late.of[0].armed === 3, JSON.stringify(late));
+  // Two casts that lay the one status before a swing: one finisher.
+  //   A B F S1 | A B F S1 | A B F S1
+  const two = sim([X(['A', 'B'])], [press('A'), press('B')]);
+  ok('...two that lay the one status before a swing hand one finisher between them', two.f === 3 && two.of.length === 1 && two.of[0].armed === 3 && two.of[0].spent === 3, JSON.stringify(two));
+  ok('...and a status none of the fight\'s casts lays makes none', sim([X(['Other'])]).s === without.s);
+
+  // The bench's own fight: one entry for the status, armed by both casts.
+  const l = emptyLoadout(eng.cat, 'Mage', 35);
+  l.gear.Slot_Weapon1 = { item: 'Bow_BigGame', rarity: 'Rare', stars: 0, level: 35 };
+  l.skills = { Slot_Weapon1: [NET, TRAP] };
+  const ev = eng.evaluate(l, { rank: 3, fight: 60 });
+  const r = ev.throughput.swingRepls.filter((x) => x.status === ST);
+  const spark = ev.throughput.lines.find((x) => x.id === 'Bow_BigGame_Combo')?.hits ?? 0;
+  ok('a Mage with Horns of the Wind swings a Spark Shot for the status as it stands', r.length === 1 && r[0].armed > 0 && r[0].armed - r[0].spent <= 1 && spark >= r[0].spent,
+    `${spark} Spark Shots; ${JSON.stringify(ev.throughput.swingRepls)}`);
+
+  // (Last: these edit the rows of engines of their own.)
+  const readAs = (edit) => { const e2 = createEngine({ quiet: true }); const row = e2.cdb.byId('skill').get(TRAP); row.script = edit(String(row.script)); return e2.plan.castSwingOf(TRAP, 3); };
+  ok('...a hit that asks anything else first is not read as one', readAs((x) => x.replace(/hit\.isFirstHit\)/, 'hit.isFirstHit && hit.isCritical)')) === null);
+  const stepAs = (name) => {
+    const e2 = createEngine({ quiet: true });
+    const st = e2.cdb.byId('skill').get(NET).steps.find((s) => s.props?.status?.ref === ST);
+    st.props.status.target = e2.cdb.enumValues('skill@steps@props@status', 'target').indexOf(name);
+    return e2.plan.castSwingOf(NET, 3);
+  };
+  ok('...nor a Status step that lays it on the target', stepAs('Target') === null);
+} catch (e) { crashed(e); } })();
+
 // Thunderlink's passive lays a link on what a weapon skill hits; stepping two
 // units further from it than where it was laid breaks it: a hit of twice weapon
 // power and, from rank 3, a status that makes the next swing the finisher. It was

@@ -1247,6 +1247,17 @@ export function createEngine({ game, assume = {}, fight = {}, quiet = false, cla
     const pressedIds = new Set((rot.active ?? []).map((a) => a.prof.id));
     const stateHeld = new Map();
     const stateBuffs = { routes: [], gains: [], resets: [], extends: [], auras: [], swings: [] };
+    // A cast that turns your next swing into your combo finisher (skills.mjs
+    // `castSwingOf`: Horns of the Wind's Hunter Net and Ram Trap), armed by
+    // the fight at the cast's hit (sim.mjs `swRepl`). One entry a status,
+    // whichever of its casts lays it: the status is one.
+    for (const a of rot.active ?? []) {
+      const swing = plan.castSwingOf(a.prof.id, rank);
+      if (!swing) continue;
+      const same = stateBuffs.swings.find((x) => x.casts && x.status === swing.status);
+      if (same) same.casts.push(a.prof.id);
+      else stateBuffs.swings.push({ casts: [a.prof.id], ...swing, from: a.prof.id });
+    }
     const stateGaps = [];
     // Whether a reset that lands between a press and its charge spend keeps
     // the charge, as this install's Skill.doConsumeCharge decides
@@ -2294,7 +2305,7 @@ export function createEngine({ game, assume = {}, fight = {}, quiet = false, cla
     })();
     const tp = combat.throughput(fightView, combatBase.sheet, tgt, evalOpts,
       { restat, timedBuffs: timed, stackBuffs: tracked, averagedSheet: averaged.sheet, mods, policy, goal ,
-        stateBuffs: stateBuffs.routes.length ? stateBuffs : null });
+        stateBuffs: stateBuffs.routes.length || stateBuffs.swings.length ? stateBuffs : null });
     // ...and the averaged sheet takes a counted stack at the mean the fight
     // held it at, not at the cap it was folded in at: it is what the fight
     // saw, on average. The fight priced every cast, tick and feed against the

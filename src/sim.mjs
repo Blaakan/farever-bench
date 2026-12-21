@@ -1584,6 +1584,10 @@ function runFight(spec) {
     prof, applies, occupancy: Math.max(prof.occupancy, holdFloor),
   }));
   const chainTime = chain.reduce((s, x) => s + x.occupancy, 0);
+  // The casts that make your next swing the finisher (`swRepl` below), for
+  // the rollout: its next swing after one is the finisher.
+  const castSwingIds = new Set((stateBuffs?.swings ?? []).flatMap((r) => r.casts ?? []));
+  const castSwingLink = castSwingIds.size ? chain.findIndex((l) => l.prof.isCombo === true) : -1;
   // A window-opener's place in the priority order. Its own cast is worth
   // nothing, so the base density above files it last, behind every filler-
   // grade cooldown; what it buys is the rider on every swing event of its
@@ -2408,6 +2412,7 @@ function runFight(spec) {
         }
         putUp(a.applies);
         startDots(a.prof.id);
+        if (castSwingLink >= 0 && castSwingIds.has(a.prof.id)) swingNow = castSwingLink;
         const end = Math.min(t + held, horizon);
         tick(end); advanceClock(end);
         t = end;
@@ -2832,7 +2837,8 @@ function runFight(spec) {
     // status that stands, at its cap of stacks, until a finisher starts - laid
     // by a state's entry (`stateBuffs.swings`: Miraculous Surge) or by a
     // rider's mark (`rule.mark.swing`: Lightning Speed, a stack for each Storm
-    // Mark laid where none stood and each spent). While one stands full the
+    // Mark laid where none stood and each spent), or by a cast at its hit
+    // (`stateBuffs.swings` with `casts`: Hunter Net). While one stands full the
     // chain's next link is its finisher wherever the chain was, and however
     // long ago the last swing ended; the finisher ends every one that stands,
     // and the chain goes on from its first link, as after any finisher.
@@ -8532,6 +8538,12 @@ function runFight(spec) {
         if (readyNow > 0) for (const g of triggers) if (g.on === 'parent' && readyRows.has(g.row)) wentUp(g.prof.id, t);
         if (readyNow > 0 && pbState.length) pbArm(readyNow, t);
         setUp(a.applies, t, readyNow, out.hits ?? 1);
+        // (A cast that lays the status making your next swing the finisher,
+        // skills.mjs `castSwingOf`, lays it at its hit: `due` until then.)
+        for (const x of swRepl) {
+          if (!x.r.casts?.includes(a.prof.id) || cancelAt != null && cancelAt < execOffset) continue;
+          if (hitAt > t + 1e-9) x.due.push(hitAt); else swArm(x, t);
+        }
         if (stRoutes.size) stateUp(a.prof.id, t, readyNow, readyRows, heldAll);
         // (Where its row says the step that lands it plays, else at its hit.)
         ccLand(a.prof.id, hitAt, 1, t, isInstant);

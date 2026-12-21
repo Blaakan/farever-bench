@@ -16,6 +16,14 @@ them together and refuses to run when they disagree.
   Hollow the scepter reads the same Weapon Power, so no Priest price moves.
 - **Ram Trap's root is priced like the bow's other hits**, off the weapon's
   mix of attributes: 458.5 where the same fight logged 459 (483.3 before).
+- **Hunter Net and Ram Trap make your next swing a Spark Shot.** Both of
+  Horns of the Wind's weapon skills put a status on you that turns your next
+  basic attack into the finisher. The bench did not read it. The same fight
+  held 95 Spark Shots for 91 of those casts; the bench's replay of it had 65
+  and now has 107. With the two fixes above, the replay reads 5.1% below the
+  log's damage, where it read 15.2% below. That build (Horns of the Wind with
+  Eye of the Storm) prices 1,763 on a boss, up from 1,677. No saved build
+  holds the bow, and none moves.
 
 ## [0.9.0] - 2026-12-19
 
