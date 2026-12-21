@@ -5752,6 +5752,40 @@ if (on) await (async () => { try {
     `${vals.out} | ${JSON.stringify(vals.notes)}`);
 } catch (e) { crashed(e); } })();
 
+// A status's cap is restated by its rank: Ice Stake stacks to 5, and to 10
+// from rank 2 (`props.rankOverride`). Blizzard's "stacking up to
+// ::ref_stacks:: times" printed the row's 5 at every rank, while the fight
+// stacks it to 10.
+group('a ::stacks:: token reads the cap the rank restates');
+if (on) await (async () => { try {
+  const text = await import('../src/text.mjs');
+  const sheet = (name, lines) => ({ name, columns: [], lines });
+  const rows = [
+    { id: 'Host', texts: { name: 'Host', desc: 'up to ::ref_stacks:: times', refs: { ref: 'Stake' } } },
+    { id: 'Stake', texts: { name: 'Stake' }, props: { status: { maxStacks: 5 },
+      rankOverride: [{ minRank: 2, props: { maxStacks: 10 } }] } },
+    { id: 'Host2', texts: { name: 'Host2', desc: 'up to ::ref_stacks:: times', refs: { ref: 'Open' } } },
+    { id: 'Open', texts: { name: 'Open' }, props: { status: { maxStacks: 3 }, rankOverride: [{ minRank: 3, props: { maxStacks: -1 } }] } },
+  ];
+  const c = new Cdb({ sheets: [sheet('skill', rows), ...['gameTerm', 'attribute', 'affinity', 'unit', 'faction', 'icon', 'item', 'rarity', 'itemType', 'statusType', 'gameBeat', 'aptitude'].map((n) => sheet(n, []))] }, { game: null });
+  const fill = (id, rank) => text.fillDesc(c, c.byId('skill').get(id).texts.desc, { skillRow: c.byId('skill').get(id), rank });
+  ok('the row\'s cap below the override\'s rank, the override\'s from it',
+    fill('Host', 1) === 'up to 5 times' && fill('Host', 2) === 'up to 10 times' && fill('Host', 3) === 'up to 10 times',
+    [1, 2, 3].map((r) => fill('Host', r)).join(' / '));
+  ok('...and an override to no cap is a miss, as the row\'s own -1 is', fill('Host2', 2) === 'up to 3 times' && fill('Host2', 3) === `up to ${text.MISS} times`,
+    `${fill('Host2', 2)} / ${fill('Host2', 3)}`);
+  // On the install: Blizzard's sentence names the cap the fight reads, at each rank.
+  const eng = createEngine({ quiet: true });
+  const bz = eng.cdb.byId('skill').get('Staff_Magefrost_Combo');
+  const stake = eng.cdb.byId('skill').get(bz?.texts?.refs?.ref ?? '');
+  ok('(Blizzard\'s text quotes a status\'s cap, and the cap moves with the rank)', /::ref_stacks::/.test(bz?.texts?.desc ?? '')
+    && eng.plan.maxStacksOf(stake?.id, 1) !== eng.plan.maxStacksOf(stake?.id, 3), `${stake?.id}: ${eng.plan.maxStacksOf(stake?.id, 1)} / ${eng.plan.maxStacksOf(stake?.id, 3)}`);
+  for (const r of [1, 3]) {
+    const out = text.fillDesc(eng.cdb, bz.texts.desc, { skillRow: bz, own: bz.vars ?? {}, rank: r });
+    ok(`Blizzard at rank ${r} says the fight's cap`, out.includes(`up to ${eng.plan.maxStacksOf(stake.id, r)} times`), out);
+  }
+} catch (e) { crashed(e); } })();
+
 
 // --- talent ranks ----------------------------------------------------------
 // 48 of the 88 nodes hold TWO points (`props.talent.maxPoints`), and their

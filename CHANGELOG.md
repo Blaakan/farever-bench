@@ -6,6 +6,13 @@ Every release of farever-bench, newest first:
 `ui/package.json` always carry the same version - `tools/release.mjs` moves
 them together and refuses to run when they disagree.
 
+## [Unreleased]
+
+### Fixed
+- **Tooltips give a status's cap at your rank.** Blizzard says Ice Stake
+  stacks up to 10 from rank 2, and Freezing Cold says 15, as the fight
+  already counted them. They said 5 and 10 at every rank.
+
 ## [0.9.0] - 2026-12-19
 
 The model is accepted on build 27509207, the live build since 2026-12-18.

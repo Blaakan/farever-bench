@@ -344,7 +344,14 @@ export function fillDesc(cdb, desc, {
         } else if (full === 'stacks') {
           // `props.status.maxStacks ?? 1`. A -1 means "no cap", which is not a
           // count a sentence can carry, so it falls through to a miss.
-          const v = row?.props?.status?.maxStacks;
+          // ...as the rank restates it: a `props.rankOverride` entry the rank
+          // clears sets maxStacks over the row's, the last one authored
+          // winning (Ice Stake, Blizzard's `::ref_stacks::`: 5, and 10 from
+          // rank 2).
+          let v = row?.props?.status?.maxStacks;
+          for (const ov of row?.props?.rankOverride ?? []) {
+            if ((ov.minRank ?? 0) <= rank && ov.props?.maxStacks != null) v = ov.props.maxStacks;
+          }
           if (typeof v === 'number' && v > 0) special = String(v);
           else if (v == null) special = '1';
         } else if (full === 'dmgs' && price) {
