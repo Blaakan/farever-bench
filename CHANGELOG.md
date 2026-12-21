@@ -25,9 +25,11 @@ them together and refuses to run when they disagree.
   Eye of the Storm) prices 1,763 on a boss, up from 1,677. No saved build
   holds the bow, and none moves.
 - **verify no longer calls the hits a combat log names no skill for MISSING.**
-  Wink's DPS Meter files a hit it cannot tie to one skill as "Unknown damage":
-  34.7% of the damage in that fight. Those hits belong to lines the bench has,
-  so the row now reads UNNAMED and coverage is measured without it.
+  Since a recent game update, the combat data no longer ties some hits to the
+  skill that dealt them, and Wink's DPS Meter files them as "Unknown damage":
+  34.7% of the damage in that fight. That damage is lost to attribution, not
+  unknown to the bench: those hits belong to lines the bench has, so the row
+  now reads UNNAMED and coverage is measured without it.
 
 ## [0.9.0] - 2026-12-19
 

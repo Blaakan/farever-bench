@@ -66,10 +66,12 @@
 //             window's edge, not a hole in the model, so the row is kept out
 //             of MISSING and out of what coverage is measured against.
 //
-// And one for the meter's own blind spot:
+// And one for what the combat log no longer names:
 //
 //   UNNAMED - hits the game dealt that the meter could not tie to one skill
-//             (`UNNAMED_SKILL`). They belong to lines the model has, so they
+//             (`UNNAMED_SKILL`): since a recent game update the combat data
+//             no longer names the skill of some hits (the owner, 2026-12-21).
+//             They belong to lines the model has, so they
 //             are no hole in it, and they are kept out of MISSING and out of
 //             what coverage is measured against; SHARE and the rate keep
 //             them, since the model's lines price those hits too.

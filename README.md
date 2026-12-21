@@ -1703,7 +1703,8 @@ line), `PHANTOM` (the model claims it and the game never logged it),
 a skill pressed or a status applied before it opened, which is left out of
 the coverage and named with what the log shows standing at the opening, or
 `UNNAMED`: hits the combat log holds under no skill's name (Wink's "Unknown
-damage"), left out of the coverage and kept in the shares. The
+damage"; since a recent game update the combat data no longer names the
+skill of some hits), left out of the coverage and kept in the shares. The
 `RATE` column and the line above the table compare how often things land,
 model against the capture's time in play; that is like for like only on a
 window that is one fight on one target. A pool other hits pay into prints

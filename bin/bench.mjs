@@ -9748,9 +9748,11 @@ f.dim('SKILL'.padEnd(38) + 'STATUS'.padEnd(9) + 'MODEL'.padStart(8) + 'LIVE'.pad
           + 'about it either, and coverage and SHARE are measured without it.'
         : '')
       + (cmp.rows.some((r) => r.status === 'UNNAMED')
-        ? '\nUNNAMED is damage the combat log holds without a skill\'s name: the meter could not\n'
-          + 'tell which skill dealt it. It belongs to lines above, so coverage is measured\n'
-          + 'without it, and those lines\' SHARE and RATE read low by the hits it took from them.'
+        ? '\nUNNAMED is damage the combat log holds without a skill\'s name. Since a recent game\n'
+          + 'update the combat data no longer ties some hits to the skill that dealt them, so\n'
+          + 'the meter cannot name them: their skill is lost to the log, not unknown to the\n'
+          + 'bench. They belong to lines above, so coverage is measured without them, and\n'
+          + 'those lines\' SHARE and RATE read low by the hits taken from them.'
         : '')
       + (cmp.rows.some((r) => r.affinity)
         ? '\nA row named <skill> (<Affinity>) is one affinity of a skill the capture logs under\n'
