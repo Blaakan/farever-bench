@@ -52,6 +52,7 @@ import { defaultPoolSize } from '../src/evalpool.mjs';
 import {
   makePolicy, derivedApl, repairApl, searchApl, vocabularyFor, condLabel, parseAplText, aplText,
 } from '../src/rotation.mjs';
+import { playedOf, playedLines } from '../src/played.mjs';
 import { slugOf, endpoints, normalize, translate } from '../src/questlog.mjs';
 import {
   aggregate, sessions, snapshots, streamCapture, resolveCapture, captureEra, bootFacts,
@@ -2749,7 +2750,9 @@ const commands = {
     const pins = applyProfile(s, loadout,
       applyPins(s.engine, loadout, args, { stars: s.stars, rarityRoll: s.rarityRoll, saved: s.saved }));
     const target = s.engine.combat.foe(s.targetName, s.level, s.targetLevel);
-    let ev = s.engine.evaluate(loadout, { target, rank: s.rank, mix: s.mix, goal: simGoalOf(s), policy: s.policy ?? null });
+    // (`trace`: the fight writes down the list it walked and its first
+    // timeline, press by press - src/played.mjs. A sheet always asks.)
+    let ev = s.engine.evaluate(loadout, { target, rank: s.rank, mix: s.mix, goal: simGoalOf(s), policy: s.policy ?? null, trace: true });
     // A build saved with its rotation is priced under that rotation
     // (commonSetup, `savedRotation`) - while the kit is still the one it was
     // written for. A --pin or a --skills that takes a listed skill off the
@@ -2765,7 +2768,7 @@ const commands = {
           + `which this build does not hold (a --pin or a --skills changed the kit it was written for). The derived order is played instead; `
           + `--rotation-file ${s.savedRotation.path} plays the saved list as it is, skipping those lines.`;
       } else {
-        ev = s.engine.evaluate(loadout, { target, rank: s.rank, mix: s.mix, goal: simGoalOf(s), policy: makePolicy(s.savedRotation.apl) });
+        ev = s.engine.evaluate(loadout, { target, rank: s.rank, mix: s.mix, goal: simGoalOf(s), policy: makePolicy(s.savedRotation.apl), trace: true });
         authored = `saved: the rotation ${s.savedRotation.path} was written with - ${s.savedRotation.said} (--rotation-file <json> plays another)`;
       }
     }
@@ -2774,6 +2777,9 @@ const commands = {
     // --build <file>` prices the same build the same way. A bare --json
     // prints it instead of the sheet.
     const playedApl = s.policyApl ?? (s.savedRotation && !rotationGone ? s.savedRotation.apl : null);
+    // The list the fight walked and its first timeline (src/played.mjs), in
+    // the --json and printed under the rotation.
+    const played = playedOf(s.engine, ev, { apl: playedApl, file: s.policyApl ? args.flags['rotation-file'] : playedApl ? s.savedRotation.path : null });
     // --write-rotation <file>: the order this build played, as a hand-written
     // list (rotation.mjs aplText) to start one from - the authored list when
     // one was played, else the order the fight derived, read off the presses
@@ -2814,6 +2820,10 @@ const commands = {
       ...(playedApl ? { rotation: playedApl } : {}),
       infusions: ev.infusions,
       metrics: { dps: ev.throughput.dps, hps: ev.throughput.hps, sps: ev.throughput.sps, ehp: ev.survivability.ehp },
+      // The list the fight walked and its first timeline, press by press
+      // (src/played.mjs). Read by nothing that prices: --build plays a saved
+      // list only from `rotation`.
+      ...(played ? { priorityList: played.priorityList, timeline: played.timeline } : {}),
       sheet: Object.fromEntries(ev.sheet),
       unmodelled: ev.throughput.unmodelled,
       assumptions: s.engine.audit,
@@ -2840,6 +2850,7 @@ const commands = {
     console.log(f.sheetBlock(s.engine, ev, { level: s.level }));
     if (rotationGone) console.log(f.warn(rotationGone) + '\n');
     console.log(f.throughputBlock(s.engine, ev, { goal: s.goal, authored }) + '\n');
+    if (played) console.log(playedLines(played, f).join('\n') + '\n');
     console.log(f.auditBlock(s.engine));
     if (asJson) console.log(f.dim(`\nwrote ${args.flags.json}`));
   },
@@ -3037,10 +3048,13 @@ const commands = {
     console.log(f.skillsBlock(s.engine, res.loadout, res.evaluation,
       { pinnedSkills: pins.pinnedSkills, verbose }) + '\n');
     console.log(f.runeBlock(s.engine, res.loadout, res.evaluation) + '\n');
+    // The list the answer's fight walked and its first timeline (src/played.mjs).
+    const played = playedOf(s.engine, res.evaluation, { apl: s.policyApl ?? null, file: s.policyApl ? args.flags['rotation-file'] : null });
     console.log(f.sheetBlock(s.engine, res.evaluation, { level: s.level }));
     console.log(f.damageBlock(res.evaluation) + '\n');
     if (verbose) {
       console.log(f.throughputBlock(s.engine, res.evaluation, { goal: s.goal, authored: s.policyNote ?? null }) + '\n');
+      if (played) console.log(playedLines(played, f).join('\n') + '\n');
       // What the search bought over the seed, when the seed had anything in it.
       const seedScore = s.engine.makeScorer({ ...s, target, ref: res.reference }).scoreFrom(res.reference);
       if (seedScore > 0) {
@@ -3098,6 +3112,8 @@ const commands = {
           sps: res.evaluation.throughput.sps,
           ehp: res.evaluation.survivability.ehp,
         },
+        // The list the answer's fight walked and its first timeline (src/played.mjs).
+        ...(played ? { priorityList: played.priorityList, timeline: played.timeline } : {}),
         sheet: Object.fromEntries(res.evaluation.sheet),
         unmodelled: res.evaluation.throughput.unmodelled,
         assumptions: s.engine.audit,

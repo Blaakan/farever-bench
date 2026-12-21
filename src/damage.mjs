@@ -6044,6 +6044,8 @@ export function buildCombat(cdb, ctx, assume = {}) {
       seed: opts.seed ?? 0x9e3779b9,
       // An authored rotation, when one is being tested rather than derived.
       policy: live?.policy ?? null,
+      // The first timeline written down press by press, where asked (sim.mjs `trace`).
+      trace: live?.trace === true,
     });
     for (const l of fought.lines ?? []) {
       const stages = l.pool ? poolScale.get(l.id)?.tick : null;

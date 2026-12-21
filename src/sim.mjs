@@ -344,7 +344,7 @@ export function simulate(spec) {
     best.spendSearched = {
       // `kept`: the points the spender was held for inside the window, 0 for
       // whenever it is ready; `holds[n]` what holding for n came to.
-      kept: kept.hold, full: holdCap,
+      kept: kept.hold, full: holdCap, ids: [...holdTargets],
       whenReady: total(plays[0].r), fullBar: total(plays[holdCap].r),
       holds: plays.map((p) => total(p.r)),
     };
@@ -782,7 +782,13 @@ function runFight(spec) {
     // ROLL" below). 1 hands them out whole on a running credit, which reads
     // high; the engine passes GIVE_BACK_FIGHTS.
     giveBackFights = 1,
+    // Write down the first timeline press by press (`trace` in the result).
+    // Off unless asked: a search never asks.
+    trace = false,
   } = spec;
+  // THE FIGHT AS IT WAS PLAYED: every press and every swing of the first
+  // timeline, while it is played (`trace` above, and in the result).
+  let traceLog = null;
   // A COOLDOWN RESET, on a skill's clock: the next charge is due now, and -
   // where a reset keeps the partial recharge and the skill is still short of
   // its bank after it - the one after comes when the one now handed over
@@ -8468,6 +8474,10 @@ function runFight(spec) {
           const at = (a.prof.hitTimes ?? []).length ? a.prof.hitTimes.map((h) => h.at) : [a.prof.execOffset ?? 0];
           for (const x of at) if (t + x <= fight) golemOwnerEvent({ t: t + x, kind: 'mark' });
         }
+        // (The press, written down where the fight is traced: what it dealt
+        // itself; how long it held the hero is set where the clock moves.)
+        const traced = traceLog ? { t, id: a.via ?? a.prof.id, damage: out.damage, dur: 0 } : null;
+        if (traced) traceLog.push(traced);
         a.casts++;
         a.hits = (a.hits ?? 0) + (out.hits ?? 0);
         physicalHits += out.hitsPhysical ?? 0;
@@ -8763,6 +8773,7 @@ function runFight(spec) {
             }
           }
         }
+        if (traced) traced.dur = end - t;
         tickTo(end); advanceIncome(end);
         busy += end - t;
         t = end;
@@ -9176,6 +9187,7 @@ function runFight(spec) {
       // (A swing a recorded press cut short after its hit ends at the press.)
       if (awaySwing) awayLoad(awaySwing, t);
       const end = cutAt ?? t + link.occupancy;
+      if (traceLog) traceLog.push({ t, id: link.prof.id, damage: swingOut.damage * roll + (splash?.damage ?? 0), dur: end - t });
       tickTo(end); advanceIncome(end);
       fillerTime += end - t;
       t = end;
@@ -9668,9 +9680,13 @@ function runFight(spec) {
   const acc = { active: new Map(), filler: new Map(), dot: new Map(), trig: new Map(), pool: new Map(), pet: new Map(), extended: new Map(), windows: new Map() };
   for (const link of chain) link.total = { damage: 0, heal: 0, shield: 0, hits: 0, fires: 0 };
   const backShared = backs > 1 ? new Map() : null;
+  // The first timeline's presses and swings, where they were asked for.
+  let firstTimeline = null;
   for (let i = 0; i < rolls; i++) {
     for (const link of chain) { link.damage = 0; link.heal = 0; link.shield = 0; link.hits = 0; link.fires = 0; link.split = null; }
+    traceLog = trace && i === 0 ? [] : null;
     last = runOne(rand, backs > 1 ? giveBackDie(seed, i, backs, backShared) : null);
+    if (traceLog) { firstTimeline = traceLog; traceLog = null; }
     if (splitSum) {
       for (const s of [...actives, ...dots, ...triggers, ...swLines, ...chain, ...boltLines]) {
         if (s.split) {
@@ -11260,5 +11276,20 @@ function runFight(spec) {
     })),
     // ...and the statuses a press of this fight can never put up (`neverLands`).
     unmodelled: neverLands.length ? [...(rotation.unmodelled ?? []), ...neverLands] : rotation.unmodelled,
+    // THE FIGHT AS IT WAS PLAYED, where it was asked for (`trace`): the first
+    // timeline's presses and swings in order (`events`: `t` the second each
+    // started, `id` the skill - a press by the key's id, `via` - `damage`
+    // what it dealt itself and `dur` the seconds it held the hero), the
+    // order the presses were ranked in, and what each skill is.
+    ...(trace ? {
+      trace: {
+        events: firstTimeline ?? [], timeline: 0, timelines: rolls, rolled: !!rand, authored: !!policy,
+        order: [...new Set(actives.map((a) => a.via ?? a.prof.id))],
+        skills: [
+          ...actives.map((a) => ({ id: a.via ?? a.prof.id, type: a.prof.type ?? null, source: a.source ?? null })),
+          ...chain.map((l) => ({ id: l.prof.id, swing: true, combo: l.prof.isCombo === true })),
+        ],
+      },
+    } : {}),
   };
 }

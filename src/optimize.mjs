@@ -1942,7 +1942,9 @@ function search(engine, spec, poolHolder) {
     };
   }
 
-  const finalEval = engine.evaluate(winner.loadout, { target, rank, mix, policy, goal: simGoal });
+  // (The answer's own fight writes down the list it walked and its first
+  // timeline - `trace`, src/played.mjs - as no fight of the search does.)
+  const finalEval = engine.evaluate(winner.loadout, { target, rank, mix, policy, goal: simGoal, trace: true });
   const indifferent = indifferentSlots(winner.loadout, winner.score);
   prog.phase = 'done';
   tick(true);

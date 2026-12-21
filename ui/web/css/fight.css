@@ -1,0 +1,224 @@
+/* ---------------------------------------------------------------------------
+   fight.css - the fight behind a price (components/fight.js): the switch
+   between the damage meter and the timeline, the timeline itself, and the
+   priority list. The palette is style.css's; the kinds of skill each take one
+   colour, the same on the timeline's marks and the list's edge.
+--------------------------------------------------------------------------- */
+
+:root {
+  --k-weapon:    #c96a4b;
+  --k-arsenal:   #b0843a;
+  --k-class:     #3f8a72;
+  --k-signature: #8b5fb0;
+  --k-finisher:  #d9a441;
+  --k-swing:     #9a8a78;
+  --k-skill:     #7a6650;
+}
+
+/* ------------------------------------------------------- the two-way switch */
+
+.fight-switch {
+  display: inline-flex;
+  margin-top: 10px;
+  border: 1px solid #c9b493;
+  border-radius: 999px;
+  overflow: hidden;
+  background: #e8dac6;
+}
+.fight-switch .fs-btn {
+  padding: 4px 14px;
+  font-family: Georgia, serif;
+  font-size: 13px;
+  color: var(--ink-soft);
+  background: transparent;
+  border: 0;
+  cursor: pointer;
+}
+.fight-switch .fs-btn + .fs-btn { border-left: 1px solid #c9b493; }
+.fight-switch .fs-btn:hover { color: var(--ink); background: #e2cba9; }
+.fight-switch .fs-btn.on { color: #fff; background: linear-gradient(180deg, #d98b62, var(--red-dark)); }
+
+/* ----------------------------------------------------------------- timeline */
+
+.ftl { margin-top: 10px; }
+.ftl-bar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 4px 10px;
+  font-family: Georgia, serif;
+  font-size: 15px;
+  margin-bottom: 6px;
+}
+.ftl-of { min-width: 0; }
+.ftl-zoom { display: inline-flex; align-items: center; gap: 4px; font-family: 'Noto Sans', 'Segoe UI', sans-serif; }
+.ftl-scale { min-width: 52px; text-align: center; font-size: 11px; color: var(--ink-soft); font-variant-numeric: tabular-nums; }
+.ftl-btn {
+  min-width: 26px;
+  padding: 2px 8px;
+  font-size: 13px;
+  color: var(--ink);
+  background: #e8dac6;
+  border: 1px solid #c9b493;
+  border-radius: 6px;
+  cursor: pointer;
+}
+.ftl-btn:hover:not(:disabled) { background: #e2cba9; }
+.ftl-btn:disabled { opacity: .45; cursor: default; }
+
+.ftl-body {
+  display: flex;
+  border: 1px solid #d8c4a8;
+  border-radius: 8px;
+  overflow: hidden;
+  background: var(--parchment);
+}
+.ftl-names {
+  flex: none;
+  width: 172px;
+  border-right: 1px solid #d8c4a8;
+  background: var(--parchment-2);
+}
+.ftl-corner, .ftl-axis { height: 24px; }
+.ftl-corner {
+  padding: 4px 8px 0;
+  font-size: 11px;
+  color: var(--ink-soft);
+  border-bottom: 1px solid #d8c4a8;
+}
+.ftl-name {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 0 6px;
+  font-size: 12px;
+  border-bottom: 1px solid #e6d7c6;
+  border-left: 3px solid var(--k-skill);
+  cursor: default;
+}
+.ftl-name .ico { flex: none; border-radius: 4px; border: 1px solid #00000030; }
+.ftl-label {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-weight: 600;
+  color: #3a2b1c;
+}
+.ftl-uses { flex: none; font-size: 11px; color: var(--ink-soft); font-variant-numeric: tabular-nums; }
+
+.ftl-scroll { flex: 1; min-width: 0; overflow-x: auto; overflow-y: hidden; }
+.ftl-canvas { position: relative; }
+.ftl-axis {
+  position: relative;
+  border-bottom: 1px solid #d8c4a8;
+  background: var(--parchment-2);
+}
+.ftl-tick {
+  position: absolute;
+  bottom: 0;
+  width: 1px;
+  height: 4px;
+  background: #b59f84;
+}
+.ftl-tick.major { height: 8px; background: var(--ink-soft); }
+.ftl-tlabel {
+  position: absolute;
+  bottom: 9px;
+  left: 2px;
+  font-size: 10px;
+  color: var(--ink);
+  white-space: nowrap;
+  font-variant-numeric: tabular-nums;
+}
+.ftl-lane {
+  position: relative;
+  border-bottom: 1px solid #e6d7c6;
+}
+.ftl-lane:nth-child(odd) { background: #00000008; }
+.ftl-mark {
+  position: absolute;
+  top: 4px;
+  bottom: 4px;
+  min-width: 3px;
+  border-radius: 4px;
+  background: var(--k-skill);
+  box-shadow: inset 0 0 0 1px #00000030;
+  overflow: hidden;
+  cursor: default;
+}
+.ftl-mark:hover { box-shadow: inset 0 0 0 2px #fff, 0 0 0 1px #3a2b1c; z-index: 2; }
+.ftl-mark .ico { border-radius: 3px; }
+.ftl-says { margin-top: 6px; font-size: 12px; font-style: italic; color: var(--ink-soft); }
+
+/* one colour a kind of skill */
+.ftl-mark.k-weapon    { background: var(--k-weapon); }
+.ftl-mark.k-arsenal   { background: var(--k-arsenal); }
+.ftl-mark.k-class     { background: var(--k-class); }
+.ftl-mark.k-signature { background: var(--k-signature); }
+.ftl-mark.k-finisher  { background: var(--k-finisher); }
+.ftl-mark.k-swing     { background: var(--k-swing); }
+.ftl-name.k-weapon,    .fl-row.k-weapon    { border-left-color: var(--k-weapon); }
+.ftl-name.k-arsenal,   .fl-row.k-arsenal   { border-left-color: var(--k-arsenal); }
+.ftl-name.k-class,     .fl-row.k-class     { border-left-color: var(--k-class); }
+.ftl-name.k-signature, .fl-row.k-signature { border-left-color: var(--k-signature); }
+.ftl-name.k-finisher,  .fl-row.k-finisher  { border-left-color: var(--k-finisher); }
+.ftl-name.k-swing,     .fl-row.k-swing     { border-left-color: var(--k-swing); }
+
+/* ------------------------------------------------------------ priority list */
+
+.fight-list { margin-top: 14px; }
+.fight-list .dmg-head { flex-wrap: wrap; gap: 0 10px; font-size: 15px; }
+.fl-play { font-size: 12px; font-family: 'Noto Sans', 'Segoe UI', sans-serif; color: var(--ink-soft); align-self: center; }
+.fl-play.play-sequenced { color: var(--red-dark); font-weight: bold; }
+.fl-says { font-size: 12px; color: var(--ink-soft); margin-bottom: 8px; }
+.fl-says.fl-warn {
+  padding: 6px 10px;
+  color: var(--ink);
+  background: #f3dfc6;
+  border-left: 3px solid var(--red-dark);
+  border-radius: 4px;
+}
+.fl-rows { list-style: none; }
+.fl-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 4px 8px;
+  margin-bottom: 4px;
+  border-radius: 6px;
+  border-left: 3px solid var(--k-skill);
+  background: var(--parchment-3);
+  font-size: 13px;
+}
+.fl-row .ico { flex: none; border-radius: 5px; border: 1px solid #00000030; }
+.fl-n { flex: none; width: 18px; text-align: right; font-weight: bold; color: var(--ink-soft); font-variant-numeric: tabular-nums; }
+.fl-mid { flex: 1; min-width: 0; }
+.fl-name { font-family: Georgia, serif; font-size: 14px; color: var(--ink); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.fl-when { font-size: 11px; color: var(--ink-soft); }
+.fl-kind { flex: none; font-size: 11px; color: var(--ink-soft); }
+.fl-none { font-size: 12px; font-style: italic; color: var(--ink-soft); }
+.fl-not {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin: 4px 0;
+  font-size: 12px;
+  color: var(--ink-soft);
+}
+.fl-not .ico { flex: none; opacity: .6; border-radius: 4px; }
+.fl-text { margin-top: 8px; font-size: 12px; color: var(--ink-soft); }
+.fl-text summary { cursor: pointer; }
+.fl-text pre {
+  margin-top: 6px;
+  padding: 8px 10px;
+  font-family: Consolas, monospace;
+  font-size: 12px;
+  color: var(--ink);
+  background: var(--parchment-2);
+  border: 1px solid #e0d0ba;
+  border-radius: 6px;
+  overflow-x: auto;
+}

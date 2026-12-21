@@ -487,6 +487,10 @@ Response:
         "kind": "active", "dps": 24.7, "damage": 4931,
         "share": 0.111,            // damage share, computed server-side
         "hits": 11 } ] },
+  // the fight behind the number: the list it walked and its first timeline
+  // (below); null where the fight was not asked to write them down
+  "priorityList": { "source": "derived", "play": "priority", "lookahead": 0, … },
+  "timeline": { "fight": 200, "timeline": 1, "timelines": 512, "rows": […], "events": […] },
   // null on a build of the game with no Infusion system
   "infusions": {
       "caps": [2, 4, 6],
@@ -513,6 +517,60 @@ Response:
                     "why": "…", "source": null | "class" | "Slot_Weapon1" | … } ]
 }
 ```
+
+### `priorityList` and `timeline`: the fight behind the number
+
+The sheet route asks the fight to write down what it was played with
+(`src/played.mjs`), and so does a search for its answer alone: the view and
+the envelope of `/api/optimize/events`' `done` carry the same two fields.
+Writing them down moves no number, and a search's other evaluations never ask.
+
+```jsonc
+"priorityList": {
+  "source": "derived" | "authored",   // the order the fight derived, or a list handed in
+  "play": "priority" | "sequenced" | "authored",
+  "lookahead": 8,                     // seconds; 0 where none was played
+  "totals": { "priority": 3274.8, "sequenced": 3567.5 } | null,  // both ways, where both were played
+  "says": "the look-ahead sequence won (…): … so no single list describes this fight. …",
+  "entries": [ { "skill": "Staff_Censer_Skill2", "name": "Blinding Light",
+                 "kind": "arsenal skill",
+                 "cond": "" | "holding.Priest_Sig_DivineIntervention",   // as a list file writes it
+                 "when": "" | "while Judgment is not ready",             // the same in words
+                 "icon": {…} } ],    // the view only
+  "notPressed": [ { "skill": "Priest_FaithfulWinds", "name": "Faithful Winds", "why": "…", "icon": {…} } ],
+  "text": "Staff_Censer_Skill2\n…"   // the list as `--rotation-file` reads it
+},
+"timeline": {
+  "fight": 200, "play": "sequenced", "timeline": 1, "timelines": 1,
+  "of": "the one fight played, as the look-ahead's sequence played it",
+  "says": "…",
+  "rows": [ { "skill": "Staff_Censer_Skill2", "name": "Blinding Light", "kind": "arsenal skill",
+              "uses": 29, "damage": 43613.1, "icon": {…} } ],   // icon: the view only
+  "events": [ { "t": 1300, "skill": "Staff_Censer_Skill2", "name": "Blinding Light",
+                "kind": "arsenal skill", "damage": 1181.5, "dur": 375 } ]
+}
+```
+
+- `play` says how the fight was played. `priority`: the list, top to bottom,
+  the first press that is ready. `sequenced`: with a look-ahead the fight is
+  played both ways and the better kept, and the look-ahead's sequence won; it
+  chose each press by what the next seconds were worth, so NO list describes
+  the fight - `entries` is the order it started from, and `says` says so.
+  `authored`: a list handed in, played as written.
+- `kind` is one of `weapon skill`, `arsenal skill` (the second weapon's),
+  `class skill`, `signature skill`, `finisher` (a combo's last swing),
+  `swing` and `skill`.
+- The timeline is ONE fight, not a mean: the first of the `timelines` the price
+  is the mean of, and where the sequence won, the sequence's. `t` and `dur`
+  are milliseconds: when the press or swing started, and how long it held the
+  hero. `damage` is what it dealt itself; what it set off (a proc, a status's
+  ticks) is not in it, so the events do not add up to the sheet's damage.
+- `rows` is the list's order (a listed skill this fight never pressed keeps
+  an empty row), then anything else pressed, then the swings swung; `uses` and
+  `damage` count the events.
+
+The result pane draws both (`components/fight.js`): a Damage | Timeline switch
+over the damage meter, and the list under it.
 
 ### `unmodelled`: what the number leaves out
 

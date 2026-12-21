@@ -20,7 +20,9 @@
 //
 // The damage meter sits under the Profile tab only: it is about the build as a
 // whole and belongs with the sheet, and the headline number stays on the
-// ribbon on every tab, so nothing becomes unreachable.
+// ribbon on every tab, so nothing becomes unreachable. A two-way switch above
+// it shows the fight's timeline in its place (components/fight.js), and the
+// priority list the fight walked sits under both.
 //
 // Read-only-ness comes from the renderers binding no mutation handlers; a
 // capture-phase click swallow on the tab body backs that up. Hovers are
@@ -32,6 +34,7 @@
 // ---------------------------------------------------------------------------
 
 import { withheldSummary } from './withheld.mjs';
+import { renderPriorityList, renderTimeline } from './fight.js';
 
 const App = window.App;
 
@@ -96,6 +99,8 @@ const ui = {
   tabBtns: null,      // id -> button, for the active-class sync
   body: null,         // .opt-tabbody, refilled on every tab switch
   below: null,        // .opt-below (meter + unmodelled), Profile only
+  chart: 'damage',    // what the switch shows there: 'damage' | 'timeline'
+  pps: null,          // the timeline's zoom, kept across re-renders
 };
 
 // `pins.infusions` is sent ALWAYS, empty included: it is how the server tells
@@ -367,7 +372,9 @@ function renderTabBody() {
   if (ui.tab === 'runes') { renderRunesTab(ui.body, loadout, view); return; }
 
   renderProfileTab(ui.body, loadout, view, search);
-  ui.below.appendChild(renderMeter(view, envelope, false));
+  ui.below.appendChild(renderChart(view, envelope));
+  const list = renderPriorityList(view?.priorityList);
+  if (list) ui.below.appendChild(list);
   const un = renderUnmodelled(view);
   if (un) ui.below.appendChild(un);
   const held = renderWithheld(search);
@@ -615,6 +622,33 @@ function fallbackRunes(host, loadout, view, note) {
     box.appendChild(row);
   }
   host.appendChild(box);
+}
+
+// ------------------------------------------- damage meter | timeline switch
+
+// The meter as it always was, or the fight's timeline in its place. A result
+// whose view carries no timeline (an older server's) shows the meter alone.
+function renderChart(view, envelope) {
+  const box = el('div', 'fight-chart');
+  const timeline = view?.timeline ?? null;
+  if (!timeline) { box.appendChild(renderMeter(view, envelope, false)); return box; }
+  const sw = el('div', 'fight-switch');
+  const body = el('div', 'fight-chart-body');
+  const show = (which) => {
+    ui.chart = which;
+    for (const b of sw.children) b.classList.toggle('on', b.dataset.chart === which);
+    body.replaceChildren(which === 'timeline'
+      ? renderTimeline(timeline, { pps: ui.pps ?? undefined, onZoom: (pps) => { ui.pps = pps; } })
+      : renderMeter(view, envelope, false));
+  };
+  for (const [id, label] of [['damage', 'Damage'], ['timeline', 'Timeline']]) {
+    const b = button('fs-btn', label, () => show(id));
+    b.dataset.chart = id;
+    sw.appendChild(b);
+  }
+  box.append(sw, body);
+  show(ui.chart === 'timeline' ? 'timeline' : 'damage');
+  return box;
 }
 
 // ----------------------------------------------------------- damage meter

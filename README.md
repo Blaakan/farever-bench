@@ -373,6 +373,18 @@ the same thing an in-game meter counts. `not modelled: 2 abilities` at the
 bottom expands into what the model could not score and why, which is the part
 of the answer worth reading before you trust the rest of it.
 
+The **Damage | Timeline** switch above the meter shows the fight in its place:
+one row per ability, with its icon and name, and one mark per use along a time
+axis in seconds, as long as the use held you. Hover a mark for when it was
+pressed and what it dealt. **+** and **−** zoom, **Whole fight** fits all 200
+seconds in the pane, and the timeline scrolls sideways. It is one fight: the
+first of the fights the price is the mean of.
+
+Under both, the **Priority list** the fight was played with, top to bottom, in
+the game's names, each line's condition in words. Where the look-ahead won (see
+[The fight](#the-fight)), the list says so: no single list describes that
+fight, and the one shown is the order it started from.
+
 ---
 
 ## The command line
@@ -778,6 +790,29 @@ gaps at all: `off against this target`, `off at this target health` and
 for the fight you described — with what would switch each on printed under
 it. Here Domination's rank-3 bonus needs the target to be crowd-controlled
 and the default boss cannot be; `--target dummy` moves it.
+
+After the rotation, two more blocks: the **priority list** the fight was played
+with, each line's condition in words, and the **timeline**, the first 10 seconds
+of the fight press by press: when each press and swing started, what it dealt
+itself and how long it held you. `--json` carries both whole, as
+`priorityList` and `timeline` (the list also as text `--rotation-file` reads),
+and so does the file `bench optimize --json` saves. Where the look-ahead's
+sequence won, the list block says no single list describes the fight.
+
+```
+PRIORITY LIST   the look-ahead sequence won (3,567.5 against 3,274.8 in priority order): ...
+  #  SKILL               KIND             WHEN
+  1  Blinding Light      arsenal skill    whenever it is ready  Staff_Censer_Skill2
+  2  Storm Flip          weapon skill     whenever it is ready  Thrown_Thunderlink_Skill1
+  ...
+
+TIMELINE   the first 10s of the one fight played, as the look-ahead's sequence played it; --json holds the whole fight
+     AT  SKILL                KIND              DAMAGE  HOLDS YOU
+  0.00s  Crusader             class skill          0.0      0.82s
+  0.82s  Blessing of Fervor   class skill          0.0      0.47s
+  1.30s  Blinding Light       arsenal skill    1,181.5      0.38s
+  ...
+```
 
 Nothing is searched here: `sheet` evaluates exactly the build you describe,
 which makes it the command to reach for when you want to know what one specific

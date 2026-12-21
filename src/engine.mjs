@@ -309,7 +309,7 @@ export function createEngine({ game, assume = {}, fight = {}, quiet = false, cla
   }
 
   /** Full evaluation: stat sheet, throughput, survivability, rotation lines. */
-  function evaluateOnce(loadout, { target, rank = 1, mix = 0.5, policy = null, goal = 'dps', fight = null, chainFeeds = null, useFeeds = null, foeSwaps = null, statusFeeds = null, foeWears = null, rowSteps = null, reach = null, holdChain = false, poolStart = null, conduitStacks = null, ccIntervals = null, targetHealth = opts.targetHealth, giveBackFights = null, behindFraction = null, catchVolley = null } = {}) {
+  function evaluateOnce(loadout, { target, rank = 1, mix = 0.5, policy = null, goal = 'dps', fight = null, chainFeeds = null, useFeeds = null, foeSwaps = null, statusFeeds = null, foeWears = null, rowSteps = null, reach = null, holdChain = false, poolStart = null, conduitStacks = null, ccIntervals = null, targetHealth = opts.targetHealth, giveBackFights = null, behindFraction = null, catchVolley = null, trace = false } = {}) {
     checkTargetHealth(targetHealth);
     const cls = classOf(cat, loadout);
     const tgt = target ?? combat.foe('reference', loadout.level);
@@ -2251,7 +2251,10 @@ export function createEngine({ game, assume = {}, fight = {}, quiet = false, cla
     })();
     const tp = combat.throughput(fightView, combatBase.sheet, tgt, evalOpts,
       { restat, timedBuffs: timed, stackBuffs: tracked, averagedSheet: averaged.sheet, mods, policy, goal ,
-        stateBuffs: stateBuffs.routes.length ? stateBuffs : null });
+        stateBuffs: stateBuffs.routes.length ? stateBuffs : null,
+        // (`trace`: the fight writes its first timeline down, press by press -
+        // sim.mjs. Asked by a sheet and a search's answer, never by a search.)
+        trace });
     // ...and the averaged sheet takes a counted stack at the mean the fight
     // held it at, not at the cap it was folded in at: it is what the fight
     // saw, on average. The fight priced every cast, tick and feed against the
