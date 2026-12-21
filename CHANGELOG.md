@@ -9,6 +9,15 @@ them together and refuses to run when they disagree.
 ## [Unreleased]
 
 ### Fixed
+- **Pyroclasm comes back on any Magic crit you deal.** At rank 3 each of
+  your Magic critical strikes has a 20% chance to reset it. The bench rolled
+  that only on your presses and swings, so a conduit, a Flame Bomb, a
+  Snowball volley or another triggered hit that crit gave nothing. Blazing
+  Beam, which always crits, looked better than Flame Bomb because of it. On
+  the top Mage build with Radiance in the arsenal instead (Winterwaker in the
+  main hand): Pyroclasm and Flame Bomb 2,073.4 to 2,244.1, Pyroclasm and
+  Blazing Beam 2,139.8 to 2,245.9. No saved build moves: none of them has
+  Pyroclasm.
 - **Tooltips give a status's cap at your rank.** Blizzard says Ice Stake
   stacks up to 10 from rank 2, and Freezing Cold says 15, as the fight
   already counted them. They said 5 and 10 at every rank.

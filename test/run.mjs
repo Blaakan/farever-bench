@@ -22131,6 +22131,46 @@ if (on) await (async () => { try {
   }
 } catch (e) { crashed(e); } })();
 
+// --- a cooldown your Magic crits hand back ------------------------------------
+// Pyroclasm's rank-3 reset waits on "all your Magic critical strikes"
+// (Staff_Craft_S1.onInflictDamage: `dmg.isMagic && dmg.critical`), a hook
+// raised for every damage you deal. The fight rolled it on presses and swings
+// alone: a conduit volley, a Flame Bomb, a Snowball volley crit for nothing,
+// and Blazing Beam - every tick a forced crit, inside a press - was the one
+// Radiance skill that fed it.
+group('a cooldown your Magic crits hand back is rolled on every Magic crit of yours, a press\'s once');
+if (on) await (async () => { try {
+  const P = (id, cooldown, type, extra = {}) => ({ id, name: id, cooldown, occupancy: 1, charges: 1, isCombo: false, type, ...extra });
+  const act = (prof) => ({ prof, source: 't', applies: { self: [], target: [] } });
+  const swing = { prof: { ...P('Swing', 0, 'Attack'), isFiller: true }, applies: { self: [], target: [] } };
+  // Pyro: 30 s, its own hit never crits. S: 1 s, spends a Spark point from a
+  // pool that never comes down to the gauge, so every press fires the conduit.
+  const Pyro = act(P('Pyro', 30, 'WeaponSkill'));
+  const S = act(P('S', 1, 'ClassSkill', { costs: [{ atb: 'Spark', amount: 1, spendOnly: true }] }));
+  const conduit = { prof: P('Conduit', 0, 'MageConduit'), source: 't', rule: { kind: 'per-conduit-trigger', chance: 1 } };
+  const reset = (chance) => [{ host: 'Pyro', target: 'Pyro', on: 'magic-crit', kind: 'reset', chance, critGated: false }];
+  const play = ({ active = [Pyro, S], triggered = [conduit], cdMutations = [], crits = {} }) => simulate({
+    rotation: { active, filler: [swing], triggered, passive: [], dots: [], unmodelled: [], runes: [], rank: 3, cdMutations },
+    cast: (prof) => ({ damage: prof.id === 'Pyro' ? 100 : 1, heal: 0, shield: 0, hits: 1, magicCrits: crits[prof.id] ?? 0, magicCritHits: 1 }),
+    dotOutput: () => ({ damage: 0, heal: 0 }), fight: 60,
+    resources: { Spark: { max: 100000, start: 100000 } }, sparkGauge: { atb: 'Spark', ratio: 0.5, finisherCost: 0, residues: 0 },
+  });
+  const casts = (r, id) => r.lines.find((x) => x.id === id)?.casts ?? 0;
+  const bare = play({ cdMutations: reset(1) });
+  const fed = play({ cdMutations: reset(1), crits: { Conduit: 1 } });
+  ok('(every press of S fires the conduit)', (bare.lines.find((x) => x.id === 'Conduit')?.hits ?? 0) >= casts(bare, 'S') && casts(bare, 'S') > 20,
+    `${bare.lines.find((x) => x.id === 'Conduit')?.hits} volleys, ${casts(bare, 'S')} presses`);
+  ok('a conduit volley that crits hands the reset over: Pyro after every volley', casts(fed, 'Pyro') >= casts(fed, 'S') - 1 && casts(fed, 'Pyro') >= 5 * casts(bare, 'Pyro'),
+    `${casts(bare, 'Pyro')} with no crit, ${casts(fed, 'Pyro')} with, ${casts(fed, 'S')} presses of S`);
+  ok('...and nothing without the reset', casts(play({ crits: { Conduit: 1 } }), 'Pyro') === casts(bare, 'Pyro'));
+  // A press's own crit is rolled where the press is, once: at 50%, every
+  // second press of S hands Pyro back, not every one.
+  const S0 = act(P('S', 1, 'ClassSkill'));
+  const own = play({ active: [Pyro, S0], triggered: [], cdMutations: reset(0.5), crits: { S: 1 } });
+  ok('a press\'s own crit rolls the reset once', Math.abs(casts(own, 'Pyro') - casts(own, 'S') / 2) <= 1,
+    `${casts(own, 'Pyro')} Pyro, ${casts(own, 'S')} S`);
+} catch (e) { crashed(e); } })();
+
 // --- a node owned twice arms one chain, not two -------------------------------
 // A talent held as a point AND handed over by a sigil is in the build's skill
 // list twice, and the register reader walked the list as given: a Mage with

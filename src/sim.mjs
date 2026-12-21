@@ -3115,7 +3115,13 @@ function runFight(spec) {
     // chance (`fixed + base x (1 + p(cd - 1))`). Counted: presses, swings,
     // conduit fires and triggered steps; not a status's ticks - a floor.
     const selfProcState = (rotation.selfProcs ?? []).map((sp) => ({ sp, q: [] }));
-    const noteCrits = (at, crits, events, share = 1) => {
+    // (`rolled`: the caller rolls the cooldowns your Magic crits hand back
+    // itself - `applyDots`, a press's or a swing's - so they are not rolled
+    // twice. Every other caller is one more Magic damage instance of yours
+    // that crit: `critResets`, below.)
+    let critResets = null;
+    const noteCrits = (at, crits, events, share = 1, rolled = false) => {
+      if (!rolled && crits > 0) critResets?.(at, crits, events, share);
       if (!selfProcState.length || !(crits > 0)) return;
       const p = Math.min(1, share * anyOf(1, crits, events));
       for (const s of selfProcState) s.q.push([at, p]);
@@ -6355,10 +6361,50 @@ function runFight(spec) {
       const plays = ru.plays ?? ru.uses;
       recastUseOf.get(ru.parent).push({ ...ru, plays, time: throwSpan({ ...ru, plays }), fires: 0, chains: 0 });
     }
+    // A COOLDOWN YOUR MAGIC CRITS HAND BACK (`mu.on === 'magic-crit'`:
+    // Pyroclasm's rank-3 `if (dmg.isMagic && dmg.critical && rank >= 3)` in
+    // onInflictDamage, Staff_Craft_S1), rolled on a Magic damage instance of
+    // yours that is not a press or a swing: a conduit volley, a counter's pop
+    // (Flame Bomb), a volley caught off a throw, a triggered line's hit, a
+    // register's projectiles. onInflictDamage is raised for every damage the
+    // owner deals, not only a cast's own - Flame Bomb's counter, the same
+    // hook, climbs on the same events (`mcFeed`). A press and a swing roll it
+    // in `applyDots`, with the rest of what rides them. The events of `share`
+    // plays roll as that many: one success among them is all a reset needs.
+    critResets = (at, crits, events, share = 1) => {
+      for (const mu of cdMutations) {
+        if (mu.on !== 'magic-crit' || fedMu.has(mu)) continue;
+        const readOff = pressReads.has(mu);
+        if (mu.charge && !readOff && !acSt.some((x) => x.b.status === mu.charge && x.stacks > 0)) continue;
+        if (readOff) {
+          if (state[mu.targetIdx].charges < actives[mu.targetIdx].maxCharges) pendingReset.add(mu.targetIdx);
+          continue;
+        }
+        const n = (events > 0 ? events : crits) * share;
+        const p = mu.kind === 'reset' ? anyOf(mu.chance, crits * share, n) : mu.chance * crits * share;
+        if (!(p > 0)) continue;
+        let fire = 0;
+        if (rand) fire = rand() < p ? 1 : 0;
+        else if (back && p < 1) fire = back(mu.rollKey) < p ? 1 : 0;
+        else { mu.credit += p; if (mu.credit >= 1) { mu.credit -= 1; fire = 1; } }
+        if (!fire) continue;
+        if (mu.instant) mu.instantUntil = at + mu.instant.window;
+        if (mu.arms && tBank?.register && mu.arms === tBank.register.status) {
+          tBank.procUntil = at + tBank.register.life;
+          tBank.armed++;
+        }
+        const stT = state[mu.targetIdx];
+        const aT = actives[mu.targetIdx];
+        if (stT.charges >= aT.maxCharges) continue;   // nothing to give back
+        if (mu.atPress) noteGiven(mu);
+        if (mu.kind === 'reset') resetClock(stT, aT.maxCharges, at);
+        else stT.nextCharge -= mu.seconds;
+      }
+    };
     const applyDots = (skillId, at, ev = {}) => {
       const { weaponSkill = false, attack = false, combo = false, cast: wasCast = false } = ev;
       // (What it landed of Magic crits puts up what your crits put on you.)
-      if (ev.magicCrits > 0) noteCrits(at, ev.magicCrits, ev.magicCritHits);
+      if (ev.magicCrits > 0) noteCrits(at, ev.magicCrits, ev.magicCritHits, 1, true);
       // A cast-attached status applies once per cast; the per-hit channels
       // roll their chance on every damage instance the event landed - a
       // dual-dagger swing rolls twice.
