@@ -13504,7 +13504,7 @@ if (on) await (async () => { try {
     && /const searchAsked = args\.flags\['search-rotation'\] \?\? \(bossMode === 'search' \? true : undefined\);/.test(src));
   ok('...over the presses the window pressed, from the free fight\'s order, with the build\'s own vocabulary',
     /\.filter\(\(x\) => x\.kind === 'active' && policy\.allowed\.has\(x\.id\)\)/.test(src)
-      && /searchApl\(\{ score: \(apl\) => dpsOf\(makePolicy\(apl\)\), ids, vocabulary: vocabularyFor\(ev\.rotation\), restarts, startFrom: derivedApl\(ids\) \}\)/.test(src));
+      && /searchApl\(\{ score: \(apl\) => dpsOf\(makePolicy\(apl\)\), ids, vocabulary: vocabularyFor\(ev\.rotation, ev\), restarts, startFrom: derivedApl\(ids\) \}\)/.test(src));
   ok('...and keeps the order found only where it scores above pressing each whenever ready, both over the same timelines',
     /kept: got\.score > free \+ 1e-9/.test(src) && /const free = dpsOf\(policy\);/.test(src));
   ok('the ledger says the order played, or that none was better', /searched over the window's presses \(--search-rotation\), the fight plays/.test(src)

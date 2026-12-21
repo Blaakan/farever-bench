@@ -704,7 +704,7 @@ export const FIGHT_STORES = {
   swings: 'report', combos: 'report', busy: 'report', fillerTime: 'report', physicalHits: 'report',
   damageEvents: 'hero', now: 'scratch', stateDirty: 'scratch',
   selfStacks: 'hero', capFor: 'scratch', capOf: 'scratch', selfSpans: 'hero', stRoutes: 'hero', fedEntries: 'hero', ENTRY_SLACK: 'fixed', stAuras: 'fixed',
-  sw: 'hero', critGains: 'hero', fbState: 'hero', sbState: 'hero', pbState: 'hero', lifeSelf: 'hero',
+  sw: 'hero', critGains: 'hero', critResets: 'fixed', fbState: 'hero', sbState: 'hero', pbState: 'hero', lifeSelf: 'hero',
   foeRolls: 'foe', foeRefuses: 'fixed', eventCount: 'report',
   foeStacks: { side: 'split', foe: ['stacks', 'obj', 'expires'] },
   applyDepth: 'scratch', applyCounters: 'hero', castEvents: 'fixed', timeIncome: 'hero',
