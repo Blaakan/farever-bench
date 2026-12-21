@@ -57464,6 +57464,31 @@ if (on) await (async () => { try {
   rmSync(dir, { recursive: true, force: true });
 } catch (e) { crashed(e); } })();
 
+// --- what the meter could not name ------------------------------------------------
+// Wink's DPS Meter (1.12) files a hit it cannot tie to one skill under the
+// skill "Unknown damage", with its reason. On a player's Mage fight of
+// 2026-12-21 that was 1,293 hits, 34.7% of the damage, all read MISSING -
+// "damage the game did and the bench cannot see" - when the model's lines
+// price every one of them.
+group('verify: the hits a combat log names no skill for are UNNAMED, not MISSING');
+if (on) await (async () => { try {
+  const { compare, UNNAMED_SKILL } = await import('../src/verify.mjs');
+  const line = (id, hits, damage) => ({ id, name: id, hits, total: { damage }, kind: 'filler' });
+  const grp = (key, hits, mean) => ({ key, hits, total: hits * mean, mean, critRate: 0, integrality: 1 });
+  ok('premise: the name is the meter\'s own', UNNAMED_SKILL === 'Unknown damage');
+  const r = compare({ modelLines: [line('Swing', 10, 200)], captureGroups: [grp('Swing', 10, 20), grp(UNNAMED_SKILL, 4, 50), grp('Stranger', 2, 50)] });
+  const st = (id) => r.rows.find((x) => x.id === id)?.status;
+  ok('a row the meter could not name is UNNAMED; a skill the model has no line for stays MISSING',
+    st(UNNAMED_SKILL) === 'UNNAMED' && st('Stranger') === 'MISSING' && r.totals.missing === 1, JSON.stringify(r.rows.map((x) => [x.id, x.status])));
+  near('...coverage is of what the log names', r.totals.coverage, 200 / 300, 1e-12);
+  near('...and every share of all of it, which the model\'s lines price too', r.rows.find((x) => x.id === 'Swing').liveShare, 200 / 500, 1e-12);
+  ok('...the recorded total being everything', r.totals.liveDamage === 500 && r.totals.unnamedDamage === 200 && r.totals.missingDamage === 100);
+  const only = compare({ modelLines: [], captureGroups: [grp(UNNAMED_SKILL, 4, 50)] });
+  ok('a window the meter named nothing of has no coverage to state', only.totals.coverage === null && only.totals.missing === 0);
+  const named = compare({ modelLines: [line(UNNAMED_SKILL, 4, 200)], captureGroups: [grp(UNNAMED_SKILL, 4, 50)] });
+  ok('...and a model line of that name is compared as ever', named.rows[0]?.status === 'BOTH');
+} catch (e) { crashed(e); } })();
+
 // --- what a window that pressed nothing was handed --------------------------------
 // A window cut out of a sitting does not open on nothing. The 2026-10-13
 // Rogue's sixteen "basics" blocks each open one to seven seconds after a

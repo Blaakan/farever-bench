@@ -9470,9 +9470,12 @@ const commands = {
       ? '  every row of this window was carried into it: there is nothing here for the model to cover.'
       : t.carriedIn
         ? '  of the damage the game recorded that was not carried into the window, the model has a line for.'
-        : '  of the damage the game recorded, the model has a line for.'));
+        : t.unnamedDamage > 0
+          ? '  of the damage the game recorded under a skill\'s name, the model has a line for.'
+          : '  of the damage the game recorded, the model has a line for.'));
     console.log(`  matched ${t.matched}   MISSING ${t.missing}   PHANTOM ${t.phantom}`
       + (t.carriedIn ? `   carried-in ${t.carriedIn}` : '')
+      + (t.unnamedDamage > 0 && t.liveDamage > 0 ? `   unnamed ${pctOf(t.unnamedDamage / t.liveDamage)} of the damage` : '')
       + (t.notPressed ? `   not-pressed ${t.notPressed}` : '')
       + `   per-hit: ${t.verdicts.match} match / ${t.verdicts.close} close / ${t.verdicts.miss} miss`
       // A pool has no per-hit claim (verify.mjs `globalPool`): counted apart,
@@ -9511,7 +9514,7 @@ f.dim('SKILL'.padEnd(38) + 'STATUS'.padEnd(9) + 'MODEL'.padStart(8) + 'LIVE'.pad
         + String(Math.round(r.liveHits || r.modelHits)).padStart(8)
         + (r.liveCrit === undefined ? '-' : pctOf(r.liveCrit)).padStart(7);
       if (r.status === 'MISSING' || r.status === 'PHANTOM') console.log(f.warn(line));
-      else if (r.status === 'NOT-PRESSED' || r.status === 'CARRIED-IN') console.log(f.dim(line));
+      else if (r.status === 'NOT-PRESSED' || r.status === 'CARRIED-IN' || r.status === 'UNNAMED') console.log(f.dim(line));
       else console.log(line);
     }
     // ...and what the model says of a MISSING row it leaves out on purpose.
@@ -9743,6 +9746,11 @@ f.dim('SKILL'.padEnd(38) + 'STATUS'.padEnd(9) + 'MODEL'.padStart(8) + 'LIVE'.pad
           + 'it opened. The model has a line for it in a fight that presses it and none in\n'
           + 'this one, which pressed nothing: it is no hole in the model and no evidence\n'
           + 'about it either, and coverage and SHARE are measured without it.'
+        : '')
+      + (cmp.rows.some((r) => r.status === 'UNNAMED')
+        ? '\nUNNAMED is damage the combat log holds without a skill\'s name: the meter could not\n'
+          + 'tell which skill dealt it. It belongs to lines above, so coverage is measured\n'
+          + 'without it, and those lines\' SHARE and RATE read low by the hits it took from them.'
         : '')
       + (cmp.rows.some((r) => r.affinity)
         ? '\nA row named <skill> (<Affinity>) is one affinity of a skill the capture logs under\n'

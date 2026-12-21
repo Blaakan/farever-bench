@@ -66,6 +66,14 @@
 //             window's edge, not a hole in the model, so the row is kept out
 //             of MISSING and out of what coverage is measured against.
 //
+// And one for the meter's own blind spot:
+//
+//   UNNAMED - hits the game dealt that the meter could not tie to one skill
+//             (`UNNAMED_SKILL`). They belong to lines the model has, so they
+//             are no hole in it, and they are kept out of MISSING and out of
+//             what coverage is measured against; SHARE and the rate keep
+//             them, since the model's lines price those hits too.
+//
 // A signed delta is always model MINUS capture, so a positive number means the
 // model is claiming too much. The signs are what make the rows add up into a
 // ledger instead of a list of complaints.
@@ -79,6 +87,13 @@ import { foldSplit } from './sim.mjs';
 import { disasm } from './lib/hl.mjs';
 // A boss skill's name, for saying which cast told the difficulty.
 import { skillNameOrNull } from './cdb.mjs';
+
+// THE SKILL A METER FILES A HIT UNDER WHEN IT CANNOT NAME ONE. Wink's DPS
+// Meter (1.12) writes such a hit as `skill: "Unknown damage"` with its reason
+// (`unmatchedReason`: "overlapping skills (A, B)", "no compatible hit
+// effect", ...). On a player's Mage fight of 2026-12-21 it held 1,293 hits,
+// 34.7% of the damage, and every one was read MISSING. See `compare`.
+export const UNNAMED_SKILL = 'Unknown damage';
 
 // --- what a capture is evidence OF -------------------------------------------
 // A capture is a record of what ONE BUILD of the game did. Held against the
@@ -1376,9 +1391,16 @@ export function compare({ modelLines = [], captureGroups = [], only = null, pres
   // have. Its damage is not this fight's to explain, so the live total every
   // share and the coverage are measured against leaves it out.
   const isCarried = (id) => carried instanceof Set && !model.has(id) && carried.has(skillOf.get(id)?.skill ?? id);
+  // HITS THE METER COULD NOT NAME (`UNNAMED_SKILL`): the game dealt them and
+  // the model's lines hold them, spread over the skills the meter could not
+  // tell apart - so they are no hole in the model, and coverage is measured
+  // without them. The shares and the rate keep them: the model's lines
+  // price those hits too.
+  const isUnnamed = (id) => id === UNNAMED_SKILL && !model.has(id);
   const modelTotal = [...model.values()].reduce((s, m) => s + m.damage, 0);
   const recorded = [...live.values()].reduce((s, g) => s + g.total, 0);
   const carriedDamage = [...live].reduce((s, [id, g]) => s + (isCarried(id) ? g.total : 0), 0);
+  const unnamedDamage = [...live].reduce((s, [id, g]) => s + (isUnnamed(id) ? g.total : 0), 0);
   const liveTotal = recorded - carriedDamage;
 
   const rows = [];
@@ -1403,13 +1425,13 @@ export function compare({ modelLines = [], captureGroups = [], only = null, pres
       continue;
     }
     if (!m) {
-      const status = isCarried(id) ? 'CARRIED-IN' : 'MISSING';
+      const status = isUnnamed(id) ? 'UNNAMED' : isCarried(id) ? 'CARRIED-IN' : 'MISSING';
       rows.push({
         id, name: id, status, ...(skillOf.get(id) ?? {}),
         modelHits: 0, modelDamage: 0, modelShare: 0,
         liveHits: c.hits, liveDamage: c.total,
         // (A carried-in row is outside the total the shares are of.)
-        liveShare: status === 'MISSING' && liveTotal ? c.total / liveTotal : 0,
+        liveShare: status !== 'CARRIED-IN' && liveTotal ? c.total / liveTotal : 0,
         liveMean: c.mean, liveCrit: c.critRate,
         liveNonCrit: c.nonCrit?.mean ?? null, liveNonCritHits: c.nonCrit?.hits ?? 0,
         liveNonCritMin: c.nonCrit?.min ?? null, liveNonCritMax: c.nonCrit?.max ?? null,
@@ -1522,7 +1544,7 @@ export function compare({ modelLines = [], captureGroups = [], only = null, pres
   // rotation, not about the model - and so does one carried into the window,
   // which is a note about where the window was cut.
   const rank = (r) => (r.status === 'MISSING' ? 3 : r.status === 'PHANTOM' ? 2
-    : r.status === 'NOT-PRESSED' ? 0 : r.status === 'CARRIED-IN' ? 0.5 : 1);
+    : r.status === 'NOT-PRESSED' ? 0 : r.status === 'CARRIED-IN' || r.status === 'UNNAMED' ? 0.5 : 1);
   rows.sort((a, b) => {
     if (rank(a) !== rank(b)) return rank(b) - rank(a);
     return (b.liveDamage || b.modelDamage) - (a.liveDamage || a.modelDamage);
@@ -1569,12 +1591,14 @@ export function compare({ modelLines = [], captureGroups = [], only = null, pres
       notPressed: notPressed.length,
       carriedIn: carriedIn.length,
       carriedInDamage: carriedDamage,
+      // ...and what the meter could not name (`isUnnamed`).
+      unnamedDamage,
       // The share of what the game actually did that the model has any line
       // for. This is the number that belongs next to a dps figure: a model
       // explaining 78% of observed damage should never print three digits of
       // precision on the other 22%.
-      coverage: liveTotal
-        ? both.reduce((s, r) => s + r.liveDamage, 0) / liveTotal
+      coverage: liveTotal - unnamedDamage > 0
+        ? both.reduce((s, r) => s + r.liveDamage, 0) / (liveTotal - unnamedDamage)
         : null,
       missingDamage: missing.reduce((s, r) => s + r.liveDamage, 0),
       // The PER-HIT count: the lines that have a per-hit claim. A globally
