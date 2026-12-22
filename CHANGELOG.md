@@ -8,6 +8,29 @@ them together and refuses to run when they disagree.
 
 ## [Unreleased]
 
+### Fixed
+- **Power-driven Current's Blast is priced off Eye of the Storm.** The bench
+  read it off the weapon in your main hand. With Horns of the Wind in hand, a
+  Blast priced 478 where a player's Mage fight of 2026-12-21 logged 313. It now
+  prices 368. The rest of that gap is not found yet. Beside a Censer of Wool
+  Hollow the scepter reads the same Weapon Power, so no Priest price moves.
+- **Ram Trap's root is priced like the bow's other hits**, off the weapon's
+  mix of attributes: 458.5 where the same fight logged 459 (483.3 before).
+- **Hunter Net and Ram Trap make your next swing a Spark Shot.** Both of
+  Horns of the Wind's weapon skills put a status on you that turns your next
+  basic attack into the finisher. The bench did not read it. The same fight
+  held 95 Spark Shots for 91 of those casts; the bench's replay of it had 65
+  and now has 107. With the two fixes above, the replay reads 5.1% below the
+  log's damage, where it read 15.2% below. That build (Horns of the Wind with
+  Eye of the Storm) prices 1,763 on a boss, up from 1,677. No saved build
+  holds the bow, and none moves.
+- **verify no longer calls the hits a combat log names no skill for MISSING.**
+  Since a recent game update, the combat data no longer ties some hits to the
+  skill that dealt them, and Wink's DPS Meter files them as "Unknown damage":
+  34.7% of the damage in that fight. That damage is lost to attribution, not
+  unknown to the bench: those hits belong to lines the bench has, so the row
+  now reads UNNAMED and coverage is measured without it.
+
 ### Added
 - **The fight behind a price.** `bench sheet` now prints the priority list
   the fight was played with, each line's condition in words, and the first

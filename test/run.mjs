@@ -4021,6 +4021,73 @@ if (on) await (async () => { try {
     && none.throughput.unmodelled.some((u) => u.id === SURGE && u.kind === 'off in this build' && /nothing in this build puts that up/.test(u.why)), JSON.stringify(none.throughput.unmodelled.filter((u) => u.id === SURGE)));
 } catch (e) { crashed(e); } })();
 
+// A CAST CAN LAY THAT STATUS TOO. Horns of the Wind's Hunter Net lays
+// Bow_BigGame_Status on its caster by a Status step, and Ram Trap on its
+// trap's first hit; the next swing is the finisher, Spark Shot. On a player's
+// Mage fight of 2026-12-21 the log held 95 Spark Shots for 49 Hunter Nets,
+// 42 Ram Traps and 70 other swings, where the bench's replay of it had 65:
+// nothing laid the status.
+group('a cast that lays the status turning your next swing into your finisher arms it at its hit: Hunter Net and Ram Trap');
+if (on) await (async () => { try {
+  const ST = 'Bow_BigGame_Status', NET = 'Bow_BigGame_Skill1', TRAP = 'Bow_BigGame_Skill2';
+  const eng = createEngine({ quiet: true });
+  const net = eng.plan.castSwingOf(NET, 3), trap = eng.plan.castSwingOf(TRAP, 3);
+  ok('read: Hunter Net lays it by a Status step on Self, Ram Trap on its trap\'s first hit; it stands until a finisher spends it',
+    net?.status === ST && net.via === 'step' && trap?.status === ST && trap.via === 'onHit' && net.cap === 1 && net.life === null && eng.plan.swingReplaceOf(ST)?.cap === 1,
+    JSON.stringify({ net, trap }));
+  ok('...and a skill that lays none is not read as one', eng.plan.castSwingOf('Scepter_Storm_Skill1', 3) === null && eng.plan.castSwingOf('Bow_BigGame_Combo', 3) === null);
+
+  // By hand, every press and swing one second long, the chain S1 S2 S3 F, a
+  // two-second combo window, fight 12: A on a 4 s cooldown lays it at its hit.
+  //   none:  A S1 S2 S3 | A F  S1 S2 | A S3 F  S1  - 2 finishers
+  //   laid:  A F  S1 S2 | A F  S1 S2 | A F  S1 S2  - 3, one each A
+  const Pr = (id, type, extra = {}) => ({ id, name: id, cooldown: 0, occupancy: 1, charges: 1, isCombo: false, type, ...extra });
+  const link = (id, type = 'Attack') => ({ prof: Pr(id, type, { isFiller: true, isCombo: type === 'AttackCombo' }), applies: { self: [], target: [] } });
+  const chain = [link('S1'), link('S2', 'Attack2'), link('S3', 'Attack3'), link('F', 'AttackCombo')];
+  const press = (id, extra = {}) => ({ prof: Pr(id, 'WeaponSkill', { cooldown: 4, ...extra }), source: 'Slot_Weapon1', applies: { self: [], target: [] } });
+  const sim = (swings, active = [press('A')]) => {
+    const r = simulate({
+      rotation: { active, filler: chain, triggered: [], passive: [], dots: [], unmodelled: [], runes: [], rank: 3 },
+      cast: () => ({ damage: 1, heal: 0, shield: 0, hits: 1 }), dotOutput: () => ({ damage: 0, heal: 0 }), fight: 12, comboWindow: 2, timedBuffs: [],
+      stateBuffs: { routes: [], gains: [], resets: [], extends: [], auras: [], swings },
+    });
+    const n = (id) => r.lines.find((l) => l.id === id)?.hits ?? 0;
+    return { f: n('F'), s: ['S1', 'S2', 'S3'].map(n).join(), of: r.swingRepls };
+  };
+  const X = (casts) => ({ casts, status: 'X', cap: 1, life: null, from: casts[0] });
+  const without = sim([]), laid = sim([X(['A'])]);
+  ok('by hand: 12 s hold two finishers, and three where each press makes the next swing one',
+    without.f === 2 && without.s === '3,2,2' && laid.f === 3 && laid.s === '3,3,0' && laid.of?.[0]?.armed === 3 && laid.of[0].spent === 3, JSON.stringify({ without, laid }));
+  const late = sim([X(['A'])], [press('A', { execOffset: 0.5 })]);
+  ok('...one whose hit lands after the press arms it there, before the next swing', late.f === 3 && late.of[0].armed === 3, JSON.stringify(late));
+  // Two casts that lay the one status before a swing: one finisher.
+  //   A B F S1 | A B F S1 | A B F S1
+  const two = sim([X(['A', 'B'])], [press('A'), press('B')]);
+  ok('...two that lay the one status before a swing hand one finisher between them', two.f === 3 && two.of.length === 1 && two.of[0].armed === 3 && two.of[0].spent === 3, JSON.stringify(two));
+  ok('...and a status none of the fight\'s casts lays makes none', sim([X(['Other'])]).s === without.s);
+
+  // The bench's own fight: one entry for the status, armed by both casts.
+  const l = emptyLoadout(eng.cat, 'Mage', 35);
+  l.gear.Slot_Weapon1 = { item: 'Bow_BigGame', rarity: 'Rare', stars: 0, level: 35 };
+  l.skills = { Slot_Weapon1: [NET, TRAP] };
+  const ev = eng.evaluate(l, { rank: 3, fight: 60 });
+  const r = ev.throughput.swingRepls.filter((x) => x.status === ST);
+  const spark = ev.throughput.lines.find((x) => x.id === 'Bow_BigGame_Combo')?.hits ?? 0;
+  ok('a Mage with Horns of the Wind swings a Spark Shot for the status as it stands', r.length === 1 && r[0].armed > 0 && r[0].armed - r[0].spent <= 1 && spark >= r[0].spent,
+    `${spark} Spark Shots; ${JSON.stringify(ev.throughput.swingRepls)}`);
+
+  // (Last: these edit the rows of engines of their own.)
+  const readAs = (edit) => { const e2 = createEngine({ quiet: true }); const row = e2.cdb.byId('skill').get(TRAP); row.script = edit(String(row.script)); return e2.plan.castSwingOf(TRAP, 3); };
+  ok('...a hit that asks anything else first is not read as one', readAs((x) => x.replace(/hit\.isFirstHit\)/, 'hit.isFirstHit && hit.isCritical)')) === null);
+  const stepAs = (name) => {
+    const e2 = createEngine({ quiet: true });
+    const st = e2.cdb.byId('skill').get(NET).steps.find((s) => s.props?.status?.ref === ST);
+    st.props.status.target = e2.cdb.enumValues('skill@steps@props@status', 'target').indexOf(name);
+    return e2.plan.castSwingOf(NET, 3);
+  };
+  ok('...nor a Status step that lays it on the target', stepAs('Target') === null);
+} catch (e) { crashed(e); } })();
+
 // Thunderlink's passive lays a link on what a weapon skill hits; stepping two
 // units further from it than where it was laid breaks it: a hit of twice weapon
 // power and, from rank 3, a status that makes the next swing the finisher. It was
@@ -8696,6 +8763,51 @@ if (on) await (async () => { try {
   near('priced off its own weapon: R x (its flat + keep x the mean of Dexterity and Intellect)', read / main,
     (40 + keep * (90 + 250) / 2) / (ev.weaponPower + keep * 250), 1e-9);
   ok('...not off the main hand\'s Intellect alone', Math.abs(read - main) > 1e-6);
+} catch (e) { crashed(e); } })();
+
+// A STEP A WEAPON'S OWN ROW PLAYS FROM A SCRIPT is that weapon's, and so is
+// the hit a status plays that a weapon skill laid: the game hands a step the
+// item of the row that plays it, and a status the item of the skill that
+// laid it ($HSkill.getStepEffectVal). Power-driven Current's Blast is a step
+// of Eye of the Storm's own passive; it was priced off the main hand's Weapon
+// Power, and Ram Trap's root off the bare attributes. On a player's Mage fight
+// of 2026-12-21 (Horns of the Wind in hand, Eye of the Storm in the arsenal)
+// the root logged 459 where the bow's mix prices 458.5 and the bare
+// attributes 483.3, and the Blast 313 where the bow's power priced 477.6.
+group('a step a weapon\'s own row plays from a script reads that weapon, and so does the hit of a status its skill laid: Power-driven Current\'s Blast, Ram Trap\'s root');
+if (on) await (async () => { try {
+  const eng = createEngine({ quiet: true });
+  const items = eng.cat.itemById;
+  const primaries = (id) => items.get(id).aptitudes.map((a) => eng.combat.primaryAtbFor({ aptitude: a })).filter(Boolean);
+  const typeOf = (id) => eng.cdb.enumValues('skill', 'type')[eng.cdb.byId('skill').get(id)?.type ?? -1];
+  ok('premise: the bow and the scepter read other primaries; the Blast is a step of the scepter\'s WeaponPassive, the root a status of the bow\'s Ram Trap',
+    primaries('Bow_BigGame').join() !== primaries('Scepter_Storm').join() && typeOf('Scepter_Storm_Passive') === 'WeaponPassive'
+      && items.get('Scepter_Storm').skills.includes('Scepter_Storm_Passive') && items.get('Bow_BigGame').skills.includes('Bow_BigGame_Skill2'),
+    `${primaries('Bow_BigGame')} / ${primaries('Scepter_Storm')} / ${typeOf('Scepter_Storm_Passive')}`);
+  const l = emptyLoadout(eng.cat, 'Mage', 35);
+  l.gear.Slot_Weapon1 = { item: 'Bow_BigGame', rarity: 'Rare', stars: 0, level: 35 };
+  l.gear.Slot_Weapon2 = { item: 'Scepter_Storm', rarity: 'Rare', stars: 0, level: 35 };
+  l.skills = { Slot_Weapon1: ['Bow_BigGame_Skill1', 'Bow_BigGame_Skill2'], Slot_Weapon2: ['Scepter_Storm_Skill1', 'Scepter_Storm_Passive'] };
+  const ev = eng.evaluate(l, { rank: 3, fight: 60 });
+  const own = ev.itemPower?.get('Scepter_Storm_Skill1');
+  ok('the Blast reads the scepter\'s power, as its Lightning Strike does', own?.item === 'Scepter_Storm' && ev.itemPower.get('Scepter_Storm_Passive#Blast') === own,
+    [...(ev.itemPower?.keys() ?? [])].join(', '));
+  ok('...and takes the scepter\'s mix', ev.weaponMixIds?.has('Scepter_Storm_Passive#Blast') === true);
+  ok('...where every line the arsenal\'s power reaches is one of the scepter\'s own rows', [...ev.itemPower.keys()].every((id) => items.get('Scepter_Storm').skills.includes(id.split('#')[0])),
+    [...ev.itemPower.keys()].join(', '));
+  ok('Ram Trap\'s root takes the weapon mix and the main hand\'s power', ev.weaponMixIds?.has('Bow_BigGame_Skill2_Status#Damage') === true && !ev.itemPower.has('Bow_BigGame_Skill2_Status#Damage'));
+
+  // The price, by hand: R x (flat + keep x the mean of the item's primaries),
+  // on a sheet with no crit, against no armour - R cancels.
+  const blast = (ev.rotation.triggered ?? []).find((x) => x.prof.id === 'Scepter_Storm_Passive#Blast')?.prof;
+  const sheet = new Map([['WeaponPower', ev.weaponPower], ['Intellect', 250], ['Dexterity', 90], ['Faith', 40], ['CritChance', 0], ['CritDamage', 150]]);
+  const dummy = { name: 'dummy', level: 35, armor: 0, magicArmor: 0 };
+  const opts = (ip) => ({ assume: { fervorScope: 'skills', mastery: true }, targets: 1, swingAttrs: primaries('Bow_BigGame'), ...(ip ? { itemPower: ip } : {}) });
+  const keep = eng.combat.scaling.weaponPowerKeep;
+  const read = eng.combat.castOutput(blast, sheet, dummy, opts(ev.itemPower)).damage;
+  const main = eng.combat.castOutput(blast, sheet, dummy, opts(null)).damage;
+  near('the Blast priced off the scepter: its flat + keep x the mean of Intellect and Faith, over the bow\'s and Dexterity and Intellect', read / main,
+    (own.flat + keep * (250 + 40) / 2) / (ev.weaponPower + keep * (90 + 250) / 2), 1e-9);
 } catch (e) { crashed(e); } })();
 
 // --- each weapon at its own level ------------------------------------------------
@@ -57538,6 +57650,31 @@ if (on) await (async () => { try {
   try { jp = JSON.parse(plain.stdout); } catch { jp = null; }
   ok('with no window given the snapshot\'s own span still stands', plain.status === 0 && jp?.window?.fromSnapshot === true && jp.snapshot.how === 'most evidence', tail(plain));
   rmSync(dir, { recursive: true, force: true });
+} catch (e) { crashed(e); } })();
+
+// --- what the meter could not name ------------------------------------------------
+// Wink's DPS Meter (1.12) files a hit it cannot tie to one skill under the
+// skill "Unknown damage", with its reason. On a player's Mage fight of
+// 2026-12-21 that was 1,293 hits, 34.7% of the damage, all read MISSING -
+// "damage the game did and the bench cannot see" - when the model's lines
+// price every one of them.
+group('verify: the hits a combat log names no skill for are UNNAMED, not MISSING');
+if (on) await (async () => { try {
+  const { compare, UNNAMED_SKILL } = await import('../src/verify.mjs');
+  const line = (id, hits, damage) => ({ id, name: id, hits, total: { damage }, kind: 'filler' });
+  const grp = (key, hits, mean) => ({ key, hits, total: hits * mean, mean, critRate: 0, integrality: 1 });
+  ok('premise: the name is the meter\'s own', UNNAMED_SKILL === 'Unknown damage');
+  const r = compare({ modelLines: [line('Swing', 10, 200)], captureGroups: [grp('Swing', 10, 20), grp(UNNAMED_SKILL, 4, 50), grp('Stranger', 2, 50)] });
+  const st = (id) => r.rows.find((x) => x.id === id)?.status;
+  ok('a row the meter could not name is UNNAMED; a skill the model has no line for stays MISSING',
+    st(UNNAMED_SKILL) === 'UNNAMED' && st('Stranger') === 'MISSING' && r.totals.missing === 1, JSON.stringify(r.rows.map((x) => [x.id, x.status])));
+  near('...coverage is of what the log names', r.totals.coverage, 200 / 300, 1e-12);
+  near('...and every share of all of it, which the model\'s lines price too', r.rows.find((x) => x.id === 'Swing').liveShare, 200 / 500, 1e-12);
+  ok('...the recorded total being everything', r.totals.liveDamage === 500 && r.totals.unnamedDamage === 200 && r.totals.missingDamage === 100);
+  const only = compare({ modelLines: [], captureGroups: [grp(UNNAMED_SKILL, 4, 50)] });
+  ok('a window the meter named nothing of has no coverage to state', only.totals.coverage === null && only.totals.missing === 0);
+  const named = compare({ modelLines: [line(UNNAMED_SKILL, 4, 200)], captureGroups: [grp(UNNAMED_SKILL, 4, 50)] });
+  ok('...and a model line of that name is compared as ever', named.rows[0]?.status === 'BOTH');
 } catch (e) { crashed(e); } })();
 
 // --- what a window that pressed nothing was handed --------------------------------

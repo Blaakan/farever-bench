@@ -19487,6 +19487,43 @@ export function buildSkillPlan(cdb, ctx, cat, combat, { classSkillSlots = CLASS_
   }
 
   /**
+   * A CAST THAT TURNS YOUR NEXT SWING INTO YOUR COMBO FINISHER: a skill that
+   * lays on its caster a status `swingReplaceOf` reads, by a Status step
+   * whose target is Self, or by its own onHit on its first hit:
+   *
+   *   steps[]: { on: ProjectileHit, props: { status: { ref: X, target: Self } } }
+   *   function onHit(hit) { if ([hit.area != null &&] hit.isFirstHit) {
+   *     ...; addStatus(owner, Skill.X); ... } }
+   *
+   * Horns of the Wind's two weapon skills are the rows: Hunter Net's
+   * projectile lays Bow_BigGame_Status, and Ram Trap's trap lays it on its
+   * first hit. MEASURED on a player's Mage fight of 2026-12-21 (build
+   * 27509207): 95 Spark Shots for 49 Hunter Nets, 42 Ram Traps and 70
+   * swings, the status applied at each of those hits and consumed by the
+   * finisher that followed. Another test on the hit is null (read whole or
+   * not at all). Returns { status, cap, life, via } or null.
+   */
+  function castSwingOf(skillId, rank = 1) {
+    const s = skills.get(skillId);
+    if (!s) return null;
+    for (const st of s.steps ?? []) {
+      const ref = st.props?.status?.ref;
+      if (!ref || statusTargetNames[st.props.status.target ?? -1] !== 'Self') continue;
+      if (st.cond?.minRank != null && rank < st.cond.minRank) continue;
+      const sw = swingReplaceOf(ref, rank);
+      if (sw) return { ...sw, via: 'step' };
+    }
+    const body = liveScript(s.script ?? '');
+    const hit = body ? stateHook(body, 'onHit') : null;
+    const p = hit?.params[0];
+    if (!p) return null;
+    const m = new RegExp(`(?:^|[;{}])if\\((?:${p}\\.area!=null&&)?${p}\\.isFirstHit\\)\\{(?:[^{}]*;)?addStatus\\(owner,Skill\\.(\\w+)\\);`)
+      .exec(hit.text.replace(/\s+/g, ''));
+    const sw = m ? swingReplaceOf(m[1], rank) : null;
+    return sw ? { ...sw, via: 'onHit' } : null;
+  }
+
+  /**
    * A LINK A WEAPON SKILL'S HIT LAYS ON WHAT IT HITS, that deals once you are
    * further from it than where it was laid (Thunderlink):
    *
@@ -20254,7 +20291,7 @@ export function buildSkillPlan(cdb, ctx, cat, combat, { classSkillSlots = CLASS_
     slotOpeners, cooldownWindowOf, comboPointGainsOf, selfWindowNodeOf,
     ccStepOf, triggerRule, sparkGolemOf, golemNodeOf,
     releaseCounterOf: memoState('release', releaseCounterOf), companionsOf: memoState('companions', companionsOf), hitStatusOf,
-    gainRidersOf: memoState('gain', gainRidersOf), swingReplaceOf, linkBreakOf, stateExtendsOf: memoState('extends', stateExtendsOf),
+    gainRidersOf: memoState('gain', gainRidersOf), swingReplaceOf, castSwingOf, linkBreakOf, stateExtendsOf: memoState('extends', stateExtendsOf),
     swingChainOf, rowCritOf, pressStartOf, castShareOf, critBurnOf: memoState('burn', critBurnOf), blockStepOf, blockStrikesOf, hitRidersOf, prayerReadyGiftOf, prayerReleaseGiftOf, prayerBankOf, nearReachOf,
     comboPointCapOf: (runes) => comboPointCap(cdb, runes),
     // (A rule with a condition over the play this does not read is not one the
