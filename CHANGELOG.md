@@ -6,6 +6,26 @@ Every release of farever-bench, newest first:
 `ui/package.json` always carry the same version - `tools/release.mjs` moves
 them together and refuses to run when they disagree.
 
+## [Unreleased]
+
+### Added
+- **The fight behind a price.** `bench sheet` now prints the priority list
+  the fight was played with, each line's condition in words, and the first
+  10 seconds of the fight press by press: when each press and swing
+  started, what it dealt itself and how long it held you. Its `--json`
+  carries both whole, as `priorityList` and `timeline`, and so does the
+  file `bench optimize --json` saves. Where the look-ahead's sequence won,
+  the list says no single list describes the fight and shows the order it
+  started from. The timeline is one fight: the first of the fights the price
+  is the mean of. No price moves, and a search takes the time it took: only
+  the sheet and a search's answer write the fight down.
+- **A timeline in the UI.** A Damage | Timeline switch over the result's
+  damage meter shows the fight: one row per ability, with its icon and name,
+  and one mark per use along a time axis in seconds. Hover a mark for its
+  time, its skill and what it dealt. It zooms, fits the whole fight, and
+  scrolls sideways. The priority list the fight was played with sits under
+  both. `/api/sheet` and the optimizer's answer carry the two (ui/API.md).
+
 ## [0.9.0] - 2026-12-19
 
 The model is accepted on build 27509207, the live build since 2026-12-18.

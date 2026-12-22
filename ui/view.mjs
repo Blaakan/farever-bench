@@ -11,6 +11,7 @@
 import { socketsOf, classOf } from '../src/loadout.mjs';
 import { damageReduction } from '../src/model.mjs';
 import { skillName } from '../src/cdb.mjs';
+import { playedOf } from '../src/played.mjs';
 
 // The character-panel rows, in the game's own display order. `more` is the
 // expandable "More Stats" list, `defence` closes the panel with Armor (plus
@@ -528,6 +529,21 @@ export function buildView({ engine, icons, loadout, ev, options = {}, gameText =
     ...(l.total.shield > 0 ? { shield: l.total.shield } : {}),
   }));
 
+  // --- the list the fight walked, and what it pressed when -------------------
+  // src/played.mjs's record of an evaluation asked to write it down (the
+  // sheet route and a search's answer ask), with the icons the page draws:
+  // each line of the list, each row of the timeline. null where the fight
+  // was not asked.
+  const played = playedOf(engine, ev);
+  // (A tagged press, `<id>#recast`, wears its skill's icon.)
+  const iconOf = (id) => skillRef(engine, icons, String(id).split('#')[0]).icon;
+  const priorityList = played ? {
+    ...played.priorityList,
+    entries: played.priorityList.entries.map((e) => ({ ...e, icon: iconOf(e.skill) })),
+    notPressed: played.priorityList.notPressed.map((n) => ({ ...n, icon: iconOf(n.skill) })),
+  } : null;
+  const timeline = played ? { ...played.timeline, rows: played.timeline.rows.map((r) => ({ ...r, icon: iconOf(r.skill) })) } : null;
+
   // --- what the number leaves out, in the words the rest of the sheet uses ----
   // The engine's sentences quote the rows they are about, [links] and all: a
   // status whose row is named "Gift of [CritChance]", a quoted description
@@ -578,6 +594,8 @@ export function buildView({ engine, icons, loadout, ev, options = {}, gameText =
     dps: ev.throughput.dps,
     hps: ev.throughput.hps,
     damage: { total: totalDamage, dps: ev.throughput.dps, rows: damageRows },
+    priorityList,
+    timeline,
     infusions,
     // `source` is the engine's own tag for where a line came from, passed on
     // as it is and NOT a closed list: a gear slot (`Slot_Weapon1`), a skill
@@ -598,6 +616,9 @@ export function buildView({ engine, icons, loadout, ev, options = {}, gameText =
  * `bench sheet --build <file>` reproduces the same sheet.
  */
 export function buildEnvelope({ engine, loadout, options = {}, metrics, ev, pinned, infusion = null, withheldSigils = [], talentTreesNotEntered = [] }) {
+  // The list the answer's fight walked and its first timeline, as the CLI's
+  // envelope carries them (src/played.mjs), where the fight wrote them down.
+  const played = playedOf(engine, ev);
   return {
     version: options.version ?? '0.1.0',
     cdbSha: engine.meta.cdbSha,
@@ -661,6 +682,7 @@ export function buildEnvelope({ engine, loadout, options = {}, metrics, ev, pinn
     // attached them (infusion.mjs `attach`) - the CLI's own field.
     infusions: ev.infusions,
     metrics,
+    ...(played ? { priorityList: played.priorityList, timeline: played.timeline } : {}),
     sheet: Object.fromEntries(ev.sheet),
     unmodelled: ev.throughput.unmodelled,
     assumptions: engine.audit,

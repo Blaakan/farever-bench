@@ -32480,6 +32480,194 @@ if (on) await (async () => { try {
   }
 } catch (e) { crashed(e); } })();
 
+// --- the fight a price was played with, written down -----------------------------
+// A price is the mean of a fight, and the two things a reader asks of it next
+// are the list it walked and what it pressed when. The fight writes both down
+// only when asked (sim.mjs `trace`): a search never asks, so the record costs
+// a search nothing, and writing it down moves no number. src/played.mjs turns
+// it into the sheet's `priorityList` and `timeline`. Here on the synthetic
+// rotation the look-ahead is known to win (rotation dependency order): the
+// setup does no damage, so the order the fight derives presses it last and
+// wastes its window, and the sequence presses it first.
+group('the fight a price was played with is written down only when asked: its list, and its first timeline press by press, the price the same');
+if (on) await (async () => { try {
+  const { playedOf, playedLines, kindOf, condWords } = await import('../src/played.mjs');
+  const AMP = {
+    status: 'Amp', duration: 4, stacks: 1,
+    affixes: [{ target: { attribute: 'DamageTakenModifier' }, ref: 'TAttribute_ARatio', val: 1 }],
+  };
+  const prof = (id, cooldown, occ) => ({ id, name: id, cooldown, occupancy: occ, charges: 1, isCombo: false, type: 'ClassSkill' });
+  const cast = (p, state) => {
+    const amped = state && state.key.includes('!Amp');
+    if (p.id === 'Nuke') return { damage: amped ? 2000 : 1000, heal: 0, shield: 0 };
+    if (p.id === 'Swing') return { damage: 10, heal: 0, shield: 0 };
+    return { damage: 0, heal: 0, shield: 0 };
+  };
+  const rotation = {
+    active: [
+      { prof: prof('Setup', 12, 1), source: 'class', applies: { self: [], target: [AMP] } },
+      { prof: prof('Nuke', 12, 1), source: 'class', applies: { self: [], target: [] } },
+    ],
+    filler: [{ prof: prof('Swing', 0, 1), applies: { self: [], target: [] } }],
+    triggered: [], passive: [], dots: [], unmodelled: [], runes: [], rank: 3,
+  };
+  const run = (lookahead, trace) => simulate({ rotation, cast, dotOutput: () => ({ damage: 0, heal: 0 }), fight: 120, lookahead, ...(trace ? { trace: true } : {}) });
+  const greedy = run(0, false), greedyT = run(0, true);
+  const ahead = run(8, false), aheadT = run(8, true);
+  ok('not asked, the fight writes nothing down', greedy.trace === undefined && ahead.trace === undefined);
+  ok('asked, the price is the same to the last digit, in priority order and with the look-ahead', greedyT.dps === greedy.dps && aheadT.dps === ahead.dps
+    && JSON.stringify(greedyT.lines) === JSON.stringify(greedy.lines) && JSON.stringify(aheadT.lines) === JSON.stringify(ahead.lines),
+  `${greedy.dps} / ${greedyT.dps}, ${ahead.dps} / ${aheadT.dps}`);
+  ok('premise: the look-ahead\'s sequence wins here', ahead.rotationSearched?.won === 'sequenced' && ahead.dps > greedy.dps * 1.5, JSON.stringify(ahead.rotationSearched));
+  const ev = greedyT.trace.events;
+  ok('every press and swing of the fight, in order, from 0 to the end of the fight', ev.length > 100 && ev[0].t === 0
+    && ev.every((e, i) => i === 0 || e.t >= ev[i - 1].t) && ev.at(-1).t < 120 && ev.every((e) => e.dur > 0),
+  ev.slice(0, 4).map((e) => `${e.t}:${e.id}`).join(' '));
+  near('...what each dealt itself adds up to the fight\'s damage (no procs, no ticks here)', ev.reduce((s, e) => s + e.damage, 0), greedy.dps * 120, greedy.dps * 120 * 1e-9);
+  ok('...the order it ranked its presses in, and which are swings', JSON.stringify(greedyT.trace.order) === '["Nuke","Setup"]'
+    && greedyT.trace.skills.find((s) => s.id === 'Swing')?.swing === true && greedyT.trace.timelines === 1 && greedyT.trace.authored === false);
+  const nukes = (r) => r.trace.events.filter((e) => e.id === 'Nuke');
+  ok('in priority order every Nuke lands unamped', nukes(greedyT).length > 5 && nukes(greedyT).every((e) => e.damage === 1000));
+  const firstNuke = aheadT.trace.events.findIndex((e) => e.id === 'Nuke');
+  ok('with the look-ahead, the timeline is the sequence\'s fight: Setup first, every Nuke amped', firstNuke > 0
+    && aheadT.trace.events.slice(0, firstNuke).some((e) => e.id === 'Setup') && nukes(aheadT).length > 5 && nukes(aheadT).every((e) => e.damage === 2000),
+  aheadT.trace.events.slice(0, 4).map((e) => `${e.t}:${e.id}:${e.damage}`).join(' '));
+
+  // What played.mjs makes of it.
+  const engineLike = { cdb };
+  ok('an evaluation that was not asked has no record', playedOf(engineLike, { throughput: greedy }) === null);
+  const p0 = playedOf(engineLike, { throughput: { ...greedyT, fight: 120 } });
+  ok('in priority order: the derived list, played as it reads', p0.priorityList.source === 'derived' && p0.priorityList.play === 'priority'
+    && p0.priorityList.entries.map((e) => e.skill).join(',') === 'Nuke,Setup' && p0.priorityList.entries.every((e) => e.kind === 'class skill' && e.when === '')
+    && /pressed top to bottom/.test(p0.priorityList.says), p0.priorityList.says);
+  const back = parseAplText(p0.priorityList.text);
+  ok('...its text is a list --rotation-file reads back, the same lines', back.problems.length === 0 && back.apl.entries.map((e) => e.skill).join(',') === 'Nuke,Setup', p0.priorityList.text);
+  const p8 = playedOf(engineLike, { throughput: { ...aheadT, fight: 120 } });
+  ok('the sequence won: said plainly, with both prices, and the list it started from is still given', p8.priorityList.play === 'sequenced'
+    && /no single list describes this fight/.test(p8.priorityList.says) && p8.priorityList.totals.sequenced === ahead.rotationSearched.sequenced
+    && p8.priorityList.totals.priority === ahead.rotationSearched.greedy && p8.priorityList.entries.length === 2, p8.priorityList.says);
+  const tl = p8.timeline;
+  ok('the timeline: one fight, said which, times and lengths in whole ms', tl.play === 'sequenced' && tl.timeline === 1 && tl.timelines === 1 && tl.fight === 120
+    && /the one fight played, as the look-ahead's sequence played it/.test(tl.of) && tl.events.every((e) => Number.isInteger(e.t) && Number.isInteger(e.dur))
+    && tl.events.length === aheadT.trace.events.length, tl.of);
+  ok('...a row a skill: the list\'s, then the swings swung; their uses are the events', tl.rows.map((r) => `${r.skill}:${r.kind}`).join(',') === 'Nuke:class skill,Setup:class skill,Swing:swing'
+    && tl.rows.reduce((s, r) => s + r.uses, 0) === tl.events.length, JSON.stringify(tl.rows));
+  const f = await import('../src/format.mjs');
+  const printed = playedLines(p8, f).join('\n');
+  ok('bench sheet prints the list and the first 10 s', /^PRIORITY LIST/m.test(printed) && /^TIMELINE/m.test(printed) && /the first 10s of/.test(printed)
+    && !/undefined|NaN/.test(printed), printed.slice(0, 300));
+  ok('kinds read off what the fight knows of a skill', kindOf({ swing: true, combo: true }) === 'finisher' && kindOf({ swing: true }) === 'swing'
+    && kindOf({ type: 'SignatureSkill' }) === 'signature skill' && kindOf({ type: 'WeaponSkill', source: 'Slot_Weapon2' }) === 'arsenal skill'
+    && kindOf({ type: 'WeaponSkill', source: 'Slot_Weapon1' }) === 'weapon skill' && kindOf({ type: 'ClassSkill', source: 'class' }) === 'class skill');
+  const nameOf = (id) => ({ A: 'Alpha', B: 'Bravo' }[id] ?? id);
+  const both = parseAplText('X if ready.A & holding.B').apl.entries[0].cond;
+  const said = [condWords(parseCond('buff.A.up'), { nameOf }), condWords(parseCond('debuff.B.stacks>=3'), { nameOf }), condWords(both, { nameOf })];
+  ok('conditions read in words', said[0] === 'while Alpha is on you' && said[1] === 'while Bravo stands at 3 stacks or more on the target'
+    && said[2] === 'while Bravo is not ready and when Alpha is ready', said.join(' | '));
+} catch (e) { crashed(e); } })();
+
+// --- the same, on a real build: the sheet, its saved build, the UI ----------------
+// `bench sheet` prints the list and the first seconds and --json carries both
+// whole; the saved build carries them under keys of their own, so a sheet
+// --build of it plays what it played before (the key it plays is `rotation`).
+// A hand-written list is the list recorded, its conditions in words. The UI
+// carries the same on its sheet, its saved build and a search's answer, and
+// a search asks for the record for its answer alone.
+group('bench sheet, its saved build, the UI\'s sheet and a search\'s answer carry the list and the timeline; a search asks for them only for its answer');
+if (on) await (async () => { try {
+  const dir = mkdtempSync(join(tmpdir(), 'bench-played-'));
+  const bench = (...args) => spawnSync(process.execPath, [fileURLToPath(new URL('../bin/bench.mjs', import.meta.url)), ...args],
+    { encoding: 'utf8', env: { ...process.env, NO_COLOR: '1', FAREVER_BENCH_UPLOAD_LINK: 'none' }, timeout: 300_000 });
+  const dpsOf = (text) => Number((/^damage \/ s\s+([\d,.]+)/m.exec(text)?.[1] ?? 'NaN').replace(/,/g, ''));
+  const KINDS = new Set(['weapon skill', 'arsenal skill', 'class skill', 'signature skill', 'finisher', 'swing', 'skill']);
+  try {
+    const kit = ['--class', 'Warrior', '--profile', 'armorpen', '--pin', 'weapon1=GA_Craft', '--pin', 'weapon2=GA_Demon', '--lookahead', '0', '--give-back-fights', '1'];
+    const file = join(dir, 'sheet.json');
+    const r = bench('sheet', ...kit, '--json', file);
+    ok('bench sheet --json writes', r.status === 0 && existsSync(file), (r.stderr || '').trim().split('\n').pop());
+    const env = JSON.parse(readFileSync(file, 'utf8'));
+    const pl = env.priorityList, tl = env.timeline;
+    ok('...the list it walked: derived, in priority order, each line by its in-game name and kind', pl?.source === 'derived' && pl.play === 'priority'
+      && pl.entries.length > 2 && pl.entries.every((e) => e.name && KINDS.has(e.kind)) && pl.entries.some((e) => e.name !== e.skill)
+      && env.rotation === undefined, JSON.stringify(pl?.entries?.slice(0, 3)));
+    ok('...its text reads back as the same list', parseAplText(pl.text).problems.length === 0
+      && parseAplText(pl.text).apl.entries.map((e) => e.skill).join() === pl.entries.map((e) => e.skill).join());
+    ok('...the whole fight press by press, in order, inside the fight', tl?.fight === 200 && tl.events.length > 100
+      && tl.events.every((e, i) => (i === 0 || e.t >= tl.events[i - 1].t) && e.t < 200_000 && e.dur > 0 && KINDS.has(e.kind) && e.name)
+      && tl.rows.reduce((s, x) => s + x.uses, 0) === tl.events.length, JSON.stringify(tl?.events?.slice(0, 2)));
+    ok('...and the text prints both, the first 10 s of the timeline', /^PRIORITY LIST/m.test(r.stdout) && /^TIMELINE/m.test(r.stdout)
+      && r.stdout.includes(pl.entries[0].name) && !/undefined|NaN/.test(r.stdout.slice(r.stdout.indexOf('PRIORITY LIST'))));
+    const again = bench('sheet', '--build', file);
+    near('sheet --build of that file prices the same: the record is not a list it plays', dpsOf(again.stdout), dpsOf(r.stdout), 0.051);
+    ok('...and says it plays no saved rotation', again.status === 0 && !/^\s+saved: the rotation /m.test(again.stdout));
+
+    // A hand-written list: recorded as written, its conditions in words.
+    const [a, b] = pl.entries.map((e) => e.skill);
+    const listFile = join(dir, 'mine.txt');
+    writeFileSync(listFile, `${a} if ready.${b}\n${pl.entries.slice(1).map((e) => e.skill).join('\n')}\n`);
+    const hand = join(dir, 'hand.json');
+    const h = bench('sheet', ...kit, '--rotation-file', listFile, '--json', hand);
+    const hp = JSON.parse(readFileSync(hand, 'utf8')).priorityList;
+    ok('a list handed in is the list recorded, its file named, its condition in words', h.status === 0 && hp.source === 'authored' && hp.play === 'authored'
+      && hp.file === listFile && hp.entries.length === pl.entries.length && hp.entries[0].cond === `ready.${b}`
+      && hp.entries[0].when === `when ${pl.entries[1].name} is ready`, JSON.stringify(hp?.entries?.[0]));
+
+    // The engine: asked, the same price; not asked, nothing written down.
+    const engine = createEngine({ quiet: true, fight: { giveBackFights: 1 } });
+    const target = engine.combat.foe('boss', env.build.level, null);
+    const plain = engine.evaluate(env.build, { target, rank: env.rank, mix: env.mix, goal: 'dps' });
+    const traced = engine.evaluate(env.build, { target, rank: env.rank, mix: env.mix, goal: 'dps', trace: true });
+    ok('engine.evaluate: asked, the same price; not asked, no record', plain.throughput.dps === traced.throughput.dps
+      && plain.throughput.trace === undefined && traced.throughput.trace?.events?.length > 100, `${plain.throughput.dps} / ${traced.throughput.dps}`);
+
+    // The UI's saved build and sheet view.
+    const { buildView } = await import('../ui/view.mjs');
+    const icons = { iconRef: (g) => ({ file: g.file }) };
+    const view = buildView({ engine, icons, loadout: env.build, ev: traced, options: { rank: env.rank } });
+    ok('the UI\'s sheet view carries both, each line and row with its skill\'s icon', view.priorityList?.entries?.length === pl.entries.length
+      && view.priorityList.entries.every((e) => e.icon?.file) && view.timeline?.rows?.every((x) => 'icon' in x) && view.timeline.events.length === traced.throughput.trace.events.length);
+    ok('...and nothing where the fight was not asked', buildView({ engine, icons, loadout: env.build, ev: plain, options: { rank: env.rank } }).priorityList === null);
+    const saved = sheetEnvelope({ engine, loadout: env.build, options: { rank: env.rank }, metrics: { dps: traced.throughput.dps }, ev: traced, pinned: {} });
+    ok('the UI\'s saved build carries them as the CLI\'s does, no `rotation` key', saved.priorityList?.text === view.priorityList.text
+      && saved.timeline?.events?.length === view.timeline.events.length && saved.rotation === undefined && !('icon' in saved.priorityList.entries[0]));
+
+    // A search asks for the record for its answer, and for nothing else.
+    const asked = [];
+    const evaluate = engine.evaluate.bind(engine);
+    engine.evaluate = (l, o = {}) => { asked.push(o.trace === true); return evaluate(l, o); };
+    const all = (o) => new Set(Object.keys(o ?? {}));
+    let res;
+    try {
+      res = optimize(engine, {
+        loadout: JSON.parse(JSON.stringify(env.build)), goal: 'dps', target, rank: env.rank, restarts: 1, maxPasses: 1, infusions: [],
+        pinnedGear: all(env.build.gear), pinnedAug: all(env.build.augments), pinnedSkills: all(env.build.skills), pinnedRunes: all(env.build.runes),
+      });
+    } finally { engine.evaluate = evaluate; }
+    ok('a search: one evaluation of all it made asks, its answer\'s', asked.length > 1 && asked.filter(Boolean).length === 1,
+      `${asked.filter(Boolean).length} asked of ${asked.length}`);
+    ok('...and its answer carries the record', res.evaluation.throughput.trace?.events?.length > 100
+      && buildView({ engine, icons, loadout: res.loadout, ev: res.evaluation, options: { rank: env.rank } }).timeline?.events?.length > 100);
+
+    // The UI's /api/sheet.
+    const { createApi } = await import('../ui/api.mjs');
+    const api = await createApi({ benchRoot: fileURLToPath(new URL('..', import.meta.url)) });
+    try {
+      const call = (pathname, body) => {
+        const res = { status: 0, body: '', writeHead(s) { this.status = s; }, end(b) { this.body = b; } };
+        api.handle({ method: 'POST', headers: {} }, res, pathname, new URLSearchParams(), body);
+        return { status: res.status, data: JSON.parse(res.body) };
+      };
+      const s = call('/api/sheet', { loadout: env.build, options: { rank: env.rank, target: 'boss' } });
+      ok('/api/sheet carries the list and the timeline, with icons', s.status === 200 && s.data.priorityList?.entries?.length > 2
+        && s.data.timeline?.events?.length > 100 && s.data.priorityList.entries.every((e) => 'icon' in e), `${s.status} ${String(s.data.error ?? '').slice(0, 200)}`);
+      const fresh = createEngine({ quiet: true });
+      near('...and its price is the engine\'s, asked nothing', s.data.dps, fresh.evaluate(env.build, { target: fresh.combat.foe('boss', env.build.level, null), rank: env.rank, mix: 0.5, goal: 'dps' }).throughput.dps, 1e-9);
+    } finally { api.close(); }
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+} catch (e) { crashed(e); } })();
+
 // --- a sweep resumes only what this very run computed ---------------------------
 // `bench layouts` writes one file per weapon pair as it finishes, and resumed
 // any file it found there. A pair file written in August on another build, at
@@ -70616,6 +70804,28 @@ if (on) await (async () => { try {
   const failed = lines.filter((l) => l.startsWith('FAIL  '));
   ok(`ui/lib/check-exchange.mjs: exit 0, every check passed (${passed.length})`, r.status === 0 && passed.length >= 8 && failed.length === 0
     && lines.includes('all checks passed'), failed.join(' | ') || `${r.status}: ${String(r.stderr ?? '').slice(0, 400)}`);
+} catch (e) { crashed(e); } })();
+
+// --- the fight panels of the result pane ------------------------------------------
+// The priority list and the timeline the result pane draws are fight.js's,
+// and ui/lib/check-fight.mjs drives it under a stand-in DOM with a made-up
+// fight. Run here as it runs standalone: every check it prints passes. The
+// pane itself shows the timeline in the damage meter's place behind a
+// two-way switch, the meter untouched, and the list under both.
+group('the result pane\'s fight panels: the list in the game\'s names, the timeline a row a skill and a mark a use, its tooltip and its zoom; the switch beside the damage meter');
+if (on) await (async () => { try {
+  const r = spawnSync(process.execPath, [fileURLToPath(new URL('../ui/lib/check-fight.mjs', import.meta.url))], { encoding: 'utf8', timeout: 120_000 });
+  const lines = String(r.stdout ?? '').split(/\r?\n/);
+  const passed = lines.filter((l) => l.startsWith('PASS  '));
+  const failed = lines.filter((l) => l.startsWith('FAIL  '));
+  ok(`ui/lib/check-fight.mjs: exit 0, every check passed (${passed.length})`, r.status === 0 && passed.length >= 20 && failed.length === 0
+    && lines.includes('all checks passed'), failed.join(' | ') || `${r.status}: ${String(r.stderr ?? '').slice(0, 400)}`);
+  const web = (f) => readFileSync(new URL(`../ui/web/${f}`, import.meta.url), 'utf8');
+  const pane = web('components/optimize.js');
+  ok('the result pane draws them: the switch Damage | Timeline, the meter as it was, the list under both',
+    /import \{ renderPriorityList, renderTimeline \} from '\.\/fight\.js'/.test(pane) && /\['damage', 'Damage'\], \['timeline', 'Timeline'\]/.test(pane)
+    && /: renderMeter\(view, envelope, false\)\);/.test(pane) && /renderPriorityList\(view\?\.priorityList\)/.test(pane));
+  ok('...and the page loads their stylesheet', /<link rel="stylesheet" href="css\/fight\.css">/.test(web('index.html')));
 } catch (e) { crashed(e); } })();
 
 // --- the upload service Send was first written for --------------------------------

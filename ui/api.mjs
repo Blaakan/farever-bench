@@ -1123,6 +1123,9 @@ export async function createApi({ benchRoot, game = null, submitOff = null }) {
         // Per-evaluation, so it stays out of the engine LRU key above: one
         // engine answers every health the client asks about.
         targetHealth: options.targetHealth ?? 1,
+        // The list the fight walked and its first timeline, press by press
+        // (src/played.mjs): the sheet's `priorityList` and `timeline`.
+        trace: true,
       });
     } catch (e) { throw new ApiError(400, String(e.message ?? e)); }
 
