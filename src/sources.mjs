@@ -219,6 +219,14 @@ export function readPrefabRows(game, { named = null } = {}) {
 // proof that the thing drops; it is only enough to stop this reader calling
 // it dead.
 const codeCache = new Map();
+/** The literals read so far, for another thread to start from (codefacts.mjs `codeFactsRead`). */
+export function codeLiteralsRead() {
+  return [...codeCache];
+}
+/** Literals another thread read off the same files (`codeLiteralsRead`), taken as read here. */
+export function seedCodeLiterals(entries) {
+  for (const [key, read] of entries ?? []) if (!codeCache.has(key)) codeCache.set(key, read);
+}
 
 /**
  * @param groups {name: Set(ids)} - e.g. {lootTable: ..., item: ...}

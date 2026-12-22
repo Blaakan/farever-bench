@@ -5165,6 +5165,35 @@ export function buildCombat(cdb, ctx, assume = {}) {
       totalMagic: c.fixedMagic + c.baseMagic * mult,
     };
   }
+  // The two crit shares of that roll alone - the same draws of `rand` in the
+  // same order and the same two numbers - for a reader that keeps nothing
+  // else of it (a timeline's hit, sim.mjs `hit`: a pool a crit feeds). null
+  // where `rollCrit` hands the hit back as it came.
+  rollCrit.shares = (out, rand) => {
+    const c = out.critRoll;
+    const raised = c?.parts && c.p !== c.partsP
+      ? (c.partsP < 1 && c.p > c.partsP ? (c.p - c.partsP) / (1 - c.partsP) : null) : 0;
+    if (c?.parts && raised !== null && c.hits > 0) {
+      const sum = (f) => c.parts.reduce((s, q) => s + q[f], 0);
+      const sP = sum('basePhysical') > 0 ? c.basePhysical / sum('basePhysical') : 0;
+      const sM = sum('baseMagic') > 0 ? c.baseMagic / sum('baseMagic') : 0;
+      let critPhysical = 0, critMagic = 0;
+      for (const q of c.parts) {
+        const p = raised + (1 - raised) * q.p;
+        let k = 0;
+        for (let i = 0; i < q.hits; i++) if (rand() < p) k++;
+        const share = k / q.hits;
+        critPhysical += q.basePhysical * sP * share * q.cd;
+        critMagic += q.baseMagic * sM * share * q.cd;
+      }
+      return { critPhysical, critMagic };
+    }
+    if (!c || !(c.hits > 0) || !(c.cd > 1) || !(c.p > 0)) return null;
+    let k = 0;
+    for (let i = 0; i < c.hits; i++) if (rand() < c.p) k++;
+    const share = k / c.hits;
+    return { critPhysical: c.basePhysical * share * c.cd, critMagic: c.baseMagic * share * c.cd };
+  };
 
   // --- throughput ----------------------------------------------------------
   /**
@@ -5704,10 +5733,13 @@ export function buildCombat(cdb, ctx, assume = {}) {
     // a rider up while the pool ticks (its hook is not replayed on a pool).
     // Each factor is returned as its ratio to the averaged stage, so the
     // settle's `scale` (built on the averages) comes out at the live value.
+    // (By the status, then by the state's key: no string is built to ask.)
     const poolCtxCache = new Map();
     const poolContext = (d, state) => {
-      const key = d.status + '|' + (state?.key ?? '');
-      let c = poolCtxCache.get(key);
+      let byState = poolCtxCache.get(d.status);
+      if (!byState) poolCtxCache.set(d.status, (byState = new Map()));
+      const key = state?.key ?? '';
+      let c = byState.get(key);
       if (c) return c;
       const s = restat(state?.self ?? []);
       const dm = (s.get('DamageModifier') ?? 100) / 100;
@@ -5721,7 +5753,7 @@ export function buildCombat(cdb, ctx, assume = {}) {
         context = dm / stages.context;
       }
       c = { hit: avgDmgMod > 0 ? dm / avgDmgMod : 1, bracket, context };
-      poolCtxCache.set(key, c);
+      byState.set(key, c);
       return c;
     };
     // THE CONTEXT BRACKET OF A STATUS'S OWN AREA, at a state: (1 + Fervor +

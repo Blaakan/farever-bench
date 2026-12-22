@@ -87,6 +87,22 @@ export const SETTLE_STEP = 8;
 // of their score (see "NO SPREAD IS NO EVIDENCE" in the search): below it the
 // pairs differ by one amount on every timeline, to the rounding of a float.
 export const PAIR_SE_FLOOR = 1e-9;
+// THE LOOK-AHEAD, WHERE IT ONLY LOSES (`screenLookahead`). Every fight is
+// played twice, in plain priority order and with the rotation looking ahead,
+// and the better kept (sim.mjs, "Play it both ways"); the look-ahead is ~75%
+// of a level-35 Mage's price at 8 timelines (112 ms of a price against 27
+// without), and on that Mage and the Priest beside it priority order won by
+// 29% and 3.7%. A build's rotation is decided by its weapons, skills,
+// skill-bearing items, augments, runes and talents (engine.mjs `rotationKey`),
+// so an armour swap plays the rotation its build played. With the switch on,
+// the first price of a rotation taken at full (both ways) says by how much
+// priority order won it; where by SCREEN_LEAD or more, the search's own count
+// of timelines prices every later build of that rotation in priority order
+// alone. Every climb past that count (the settles), and a build played once
+// (no roll for its timelines to roll, so its first price is its last), is
+// still played both ways.
+export const SCREEN_LEAD = 0.01;
+const SCREENED = '~g';
 
 /**
  * Do two builds' timelines, priced at one count and dealt the same rolls,
@@ -244,6 +260,16 @@ function search(engine, spec, poolHolder) {
     goal = 'dps', weights = null, target, rank = 1, mix = 0.5,
     rarities = null, stars = 'max', allowEmpty = true,
     restarts = 3, maxPasses = 12, onProgress = null, settleSeeds = false, settleUnpaired = false, auditParted = false,
+    // Rank each seed's build as the seed ends, before the next one climbs -
+    // the order the search ran in before the ranking was put off (see the
+    // seeds below), and the same answer: kept for the test that says so.
+    rankAtOnce = false,
+    // Ask the climb after a climb ahead, on workers that would stand idle
+    // (`playStep` below): the same answer, priced sooner or in vain.
+    spareClimbs = false,
+    // Price the search's own count of timelines in priority order alone where
+    // the rotation's first full price says the look-ahead loses (SCREEN_LEAD).
+    screenLookahead = false,
     // An authored rotation to score every candidate against, instead of the
     // derived one. `bench rotation` alternates: search the kit with the best
     // rotation held fixed, then search the rotation with the best kit held
@@ -646,42 +672,103 @@ function search(engine, spec, poolHolder) {
   const priceOpts = (count) => ({
     target, rank, mix, policy, goal: simGoal, ...(count < fullFights ? { giveBackFights: count } : {}),
   });
-  const priceHere = (loadout, count) => {
+  const priceHere = (loadout, count, lookahead = null) => {
     const t = performance.now();
-    const ev = engine.evaluate(loadout, priceOpts(count));
+    const ev = engine.evaluate(loadout, { ...priceOpts(count), ...(lookahead != null ? { lookahead } : {}) });
     return priceRecord(scorer, ev, performance.now() - t);
   };
+  // THE LOOK-AHEAD SCREEN (SCREEN_LEAD). By rotation: whether the first price
+  // of it this thread took both ways said priority order wins it by enough.
+  // Set from the prices in the order this thread takes them, which is the
+  // order it always takes them in, so which key a price is taken under below
+  // is decided the same way every run. A price asked ahead before its
+  // rotation was known is asked both ways; taken once the rotation is known
+  // to screen, it is asked again in priority order alone - priced in vain,
+  // never a different number.
+  const screening = screenLookahead && searchFights < fullFights && (engine.opts.lookahead ?? 0) > 0;
+  const screenOf = new Map();
+  const screenTook = { screened: 0, redone: 0, missed: 0 };
+  /** The key a price of `loadout` over `count` is asked and kept under: its own, or marked to skip the look-ahead. */
+  const pk = (key, loadout, count) => (screening && count === searchFights && loadout
+    && screenOf.get(engine.rotationKey(loadout, rank)) === true ? key + SCREENED : key);
+  const plainKey = (k) => (k.endsWith(SCREENED) ? k.slice(0, -SCREENED.length) : k);
   // Prices handed back ahead of need, by `${key}@${count}`; each is taken
   // once, by the first comparison that asks for it.
   const ahead = new Map();
   let pricer = null;
   // How each price the search took came: already back from a worker, waited
   // for on one, or taken on this thread - and the time spent waiting.
-  const took = { ahead: 0, waited: 0, here: 0, waitMs: 0, hereBy: {} };
+  const took = { ahead: 0, waited: 0, here: 0, waitMs: 0, hereBy: {}, frontierMs: 0, playMs: 0 };
+  // WHERE THE TIME WENT, by seed and by phase of it (the profile's
+  // `phases`): the wall time each spent, the prices it took at each count of
+  // timelines and what they took to compute, how each came (back already,
+  // waited for, or priced on this thread) and the time spent waiting, and how
+  // many it found in the cache. A phase entered inside another (the infusion
+  // plan a gear step asks for, say) is booked to itself and given back.
+  const meter = { at: performance.now(), seed: 'setup', where: 'setup', book: {} };
+  const bucket = () => {
+    const s = (meter.book[meter.seed] ??= {});
+    return (s[meter.where] ??= { ms: 0, n: {}, priceMs: {}, hits: 0, ahead: 0, waited: 0, waitMs: 0, here: 0, hereMs: 0 });
+  };
+  function enter(where, seed = meter.seed) {
+    const now = performance.now();
+    bucket().ms += now - meter.at;
+    const back = meter.where;
+    meter.where = where; meter.seed = seed; meter.at = now;
+    return back;
+  }
+  const metered = (where, fn) => (...a) => {
+    const back = enter(typeof where === 'function' ? where(...a) : where);
+    try { return fn(...a); } finally { enter(back); }
+  };
   function price(key, loadout, count) {
-    const k = `${key}@${count}`;
+    const pkey = pk(key, loadout, count);
+    const screened = pkey !== key;
+    const k = `${pkey}@${count}`;
     let r = ahead.get(k);
-    if (r) took.ahead++;
+    const b = bucket();
+    if (r) { took.ahead++; b.ahead++; }
     // Waited for when a worker has it in hand or one stands idle to take it
     // now. When every worker is busy with prices asked ahead, it is taken
     // here instead of queued behind them, and not asked of the pool again.
     if (!r && pricer && !pricer.disabled) {
       const free = pricer.idle;
-      if (pricer.out(key, count) || free > 0) {
-        pricer.request(key, count, loadout, { tier: 'now' });
+      if (pricer.out(pkey, count) || free > 0) {
+        pricer.request(pkey, count, loadout, { tier: 'now' });
         const t = performance.now();
-        if (pricer.wait(key, count)) r = ahead.get(k);
-        took.waitMs += performance.now() - t;
-        if (r) took.waited++;
-      } else pricer.drop(key, count);
+        if (pricer.wait(pkey, count)) r = ahead.get(k);
+        const waited = performance.now() - t;
+        took.waitMs += waited;
+        b.waitMs += waited;
+        if (r) { took.waited++; b.waited++; }
+      } else pricer.drop(pkey, count);
     }
     if (r) ahead.delete(k);
     else {
-      r = priceHere(loadout, count);
+      r = priceHere(loadout, count, screened ? 0 : null);
       took.here++;
+      b.here++;
+      b.hereMs += r.ms;
       took.hereBy[count] = (took.hereBy[count] ?? 0) + 1;
     }
+    if (screened && !r.gb) {
+      // Played once: this price is the build's last, so it is played both ways.
+      const first = r.ms;
+      r = priceHere(loadout, count);
+      r.ms += first;
+      screenTook.redone++;
+    } else if (screened) screenTook.screened++;
+    if (screening && !screened && r.lead != null) {
+      const rk = engine.rotationKey(loadout, rank);
+      const known = screenOf.get(rk);
+      if (known === undefined) screenOf.set(rk, r.gb && r.lead >= SCREEN_LEAD);
+      // ...and a build of a screened rotation the look-ahead turned out to win
+      // when a settle played it both ways: what the screen got wrong.
+      else if (known === true && r.lead < 0) screenTook.missed++;
+    }
     account(r, count);
+    b.n[count] = (b.n[count] ?? 0) + 1;
+    b.priceMs[count] = (b.priceMs[count] ?? 0) + r.ms;
     return r;
   }
 
@@ -703,6 +790,13 @@ function search(engine, spec, poolHolder) {
   function scoreOf(loadout) {
     const key = keyOf(loadout);
     let v = evalCache.get(key);
+    if (v !== undefined) {
+      bucket().hits++;
+      // A seed's build whose ranking climb is still owed (see the seeds
+      // below) is met as the ranking would have left it: at the engine's
+      // count.
+      if (v.rankOwed) { delete v.rankOwed; atFull(v); }
+    }
     if (v === undefined) {
       // Over the search's own count of timelines (SEARCH_GIVE_BACK_FIGHTS);
       // `settle` prices it over the engine's when a comparison asks.
@@ -783,10 +877,17 @@ function search(engine, spec, poolHolder) {
   // at each of them to be paired at (PAIR_FROM).
   const atFull = (v) => {
     if (v && v.full === false) {
+      // (The prices at every count it climbs through are asked for at once:
+      // each is a fight of its own, and only the raises wait on each other.)
+      askFull(v);
       for (let k = nextCount(v.level); k < fullFights; k = nextCount(k)) raise(v, k);
       raise(v, fullFights);
     }
     return v;
+  };
+  const askFull = (v) => {
+    for (let k = nextCount(v.level); k < fullFights; k = nextCount(k)) foreRaise(v, k);
+    foreRaise(v, fullFights);
   };
 
   // Lexicographic: objective, then stat magnitude, then free talents, then
@@ -939,11 +1040,12 @@ function search(engine, spec, poolHolder) {
   function foreSettle(c, ref) {
     for (const [v, count] of climbs(c, ref) ?? []) foreRaise(v, count, 'soon');
   }
-  function onPrice(key, count, r) {
-    const k = `${key}@${count}`;
+  function onPrice(pkey, count, r) {
+    const k = `${pkey}@${count}`;
     r.gen = genOf.get(k) ?? gen;
     genOf.delete(k);
     ahead.set(k, r);
+    const key = plainKey(pkey);
     const ref = rival.get(key)?.vs;
     if (ref && r.gb && count < fullFights) {
       foreSettle({ key, at: evalCache.get(key)?.at ?? null, score: r.score, se: r.se, series: r.series, level: count, full: false }, ref);
@@ -972,11 +1074,16 @@ function search(engine, spec, poolHolder) {
   }
   function playStep() {
     if (!step || !pricer || pricer.disabled) return;
+    const t0 = performance.now();
+    try { playStepNow(); } finally { took.playMs += performance.now() - t0; }
+  }
+  function playStepNow() {
     // What the step will ask for, in the order it will ask: the pool's plan
     // (evalpool.mjs `plan`), replaced each time the step is played.
     const need = [];
     const want = (key, count, loadout) => {
-      if (loadout && !ahead.has(`${key}@${count}`)) need.push({ key, count, loadout });
+      const p = pk(key, loadout, count);
+      if (loadout && !ahead.has(`${p}@${count}`)) need.push({ key: p, count, loadout });
     };
     // Each build of the step as it would stand, by key - one build met twice
     // is one entry, as the cache makes it.
@@ -988,7 +1095,7 @@ function search(engine, spec, poolHolder) {
       if (v) {
         e = { key, score: v.score, se: v.se, series: v.series, level: v.level, full: v.full, at: v.at, tie: v.tie, grants: v.grants, sets: v.sets, byCount: v.byCount };
       } else {
-        const r = ahead.get(`${key}@${searchFights}`);
+        const r = ahead.get(`${pk(key, held(key), searchFights)}@${searchFights}`);
         if (r) {
           const full = !(searchFights < fullFights) || !r.gb;
           e = {
@@ -1001,10 +1108,27 @@ function search(engine, spec, poolHolder) {
       return e;
     };
     // `raise` on a price already back; false, and asked for, when it is not.
+    // ...and with `spareClimbs`, the climb after it asked too, as spare work
+    // (evalpool.mjs 'spare'): whether the pair is still too close to call over
+    // `count` is known only once that price is back, and the next count is
+    // eight times the work, one price after the other. Asked now, it is
+    // priced on a worker that would stand idle, and is often wasted; it
+    // decides nothing either way.
     const climb = (e, count) => {
       if (e.full !== false || count <= e.level) return true;
       const r = ahead.get(`${e.key}@${count}`);
-      if (!r) { want(e.key, count, e.at ?? held(e.key)); return false; }
+      if (!r) {
+        const at = e.at ?? held(e.key);
+        want(e.key, count, at);
+        if (spareClimbs && at && count < fullFights) {
+          const n = nextCount(count), k = `${e.key}@${n}`;
+          if (!ahead.has(k) && !pricer.pending(e.key, n)) {
+            genOf.set(k, gen);
+            pricer.request(e.key, n, at, { tier: 'spare' });
+          }
+        }
+        return false;
+      }
       if (e.series) e.byCount = { ...e.byCount, [e.level]: e.series };
       e.score = r.score; e.se = r.se; e.level = count; e.full = count >= fullFights;
       e.series = e.full ? null : r.series ?? null;
@@ -1043,11 +1167,12 @@ function search(engine, spec, poolHolder) {
     const v = evalCache.get(key);
     if (v) { if (vs && v.full === false) foreSettle(v, vs); return; }
     if (vs) rival.set(key, { vs, gen });
-    const k = `${key}@${searchFights}`;
-    if (ahead.has(k) || pricer.pending(key, searchFights)) return;
+    const p = pk(key, loadout, searchFights);
+    const k = `${p}@${searchFights}`;
+    if (ahead.has(k) || pricer.pending(p, searchFights)) return;
     hold(key, loadout);
     genOf.set(k, gen);
-    pricer.request(key, searchFights, loadout, { tier });
+    pricer.request(p, searchFights, loadout, { tier });
   }
   /**
    * Every single move from `cur` the coordinate passes will try (ascend), at
@@ -1061,6 +1186,10 @@ function search(engine, spec, poolHolder) {
   let foreseenFrom = null;
   function frontier(cur, gearOrder = null) {
     if (!pricer || pricer.disabled) return;
+    const t0 = performance.now();
+    try { frontierNow(cur, gearOrder); } finally { took.frontierMs += performance.now() - t0; }
+  }
+  function frontierNow(cur, gearOrder) {
     pricer.poll();
     const here = keyOf(cur);
     if (here === foreseenFrom) return;
@@ -1085,19 +1214,44 @@ function search(engine, spec, poolHolder) {
         if (g < old && !pricer.pending(k.slice(0, at), Number(k.slice(at + 1)))) genOf.delete(k);
       }
     }
+    // MADE ONE AT A TIME, AS A WORKER COMES FREE FOR ONE. These are the
+    // widest asks and the last taken: most are let go unpriced when the
+    // search moves, and made all at once they cost this thread a copy of the
+    // build and its key apiece - two hundred thousand of them in a
+    // level-10 search, on the thread every decision waits on. So the pool is
+    // handed where to find them (`feed`), in the order they were asked in,
+    // and takes the next when it has nothing else to hand out. What it takes
+    // is what this asked for, from the build as it stood here.
+    pricer.feed(foreseeLater(moves(clone(cur), gearOrder), gen));
+  }
+  /** `foresee(trial, null, 'later')`, for each trial as the pool takes it: the asks still worth making. */
+  function* foreseeLater(trials, from) {
+    for (const trial of trials) {
+      const key = keyOf(trial);
+      if (evalCache.has(key)) continue;
+      const p = pk(key, trial, searchFights);
+      const k = `${p}@${searchFights}`;
+      if (ahead.has(k) || pricer.pending(p, searchFights)) continue;
+      loadoutOf.set(key, { loadout: trial, gen: from });
+      genOf.set(k, from);
+      yield { key: p, count: searchFights, loadout: trial };
+    }
+  }
+  /** Every single move from `cur`, in the order `frontier` asks them. */
+  function* moves(cur, gearOrder) {
     const slots = gearOrder ? [...gearOrder, ...freeSlots.filter((id) => !gearOrder.includes(id))] : freeSlots;
-    const gear = (slotId) => {
+    const gear = function* (slotId) {
       const carried = pinnedInfusion.has(slotId) ? null : (cur.gear[slotId]?.infusion ?? null);
       for (const pick of candidates.get(slotId)) {
         const trial = clone(cur);
         if (pick) trial.gear[slotId] = dress({ item: pick.item, rarity: pick.rarity, stars: pick.stars, generic: pick.generic }, carried);
         else delete trial.gear[slotId];
         pruneAugments(trial);
-        foresee(trial, null, 'later');
+        yield trial;
       }
     };
     const head = gearOrder ? slots.slice(0, gearOrder.length) : [];
-    for (const slotId of head) gear(slotId);
+    for (const slotId of head) yield* gear(slotId);
     for (const p of engine.plan.pools(cur)) {
       if (pinnedSkills.has(p.key)) continue;
       const opts = combinations(p.options, p.slots, { repeats: p.repeats });
@@ -1105,21 +1259,23 @@ function search(engine, spec, poolHolder) {
       for (const pick of opts) {
         const trial = clone(cur);
         trial.skills[p.key] = pick;
-        foresee(trial, null, 'later');
+        yield trial;
       }
     }
     for (const p of engine.talents.runePools(cur).filter((x) => !pinnedRunes.has(x.skill))) {
       for (const pick of [...p.options.map((r) => r.id), null]) {
         const trial = clone(cur);
         if (pick) trial.runes[p.skill] = pick; else delete trial.runes[p.skill];
-        foresee(trial, null, 'later');
+        yield trial;
       }
     }
+    // (The socket types listed by now: listing one is not free of
+    // consequence - `augOptions` records the sigils it withholds - so one
+    // listed after this asked is not asked for.)
+    const listed = new Map(augCandidates);
     for (const sock of socketsOf(cat, cur)) {
       if (pinnedAug.has(sock.key)) continue;
-      // Only a socket type the search has already listed: listing one is not
-      // free of consequence (`augOptions` records the sigils it withholds).
-      const opts = augCandidates.get(sock.type);
+      const opts = listed.get(sock.type);
       if (!opts) continue;
       for (const pick of opts) {
         const trial = clone(cur);
@@ -1128,18 +1284,28 @@ function search(engine, spec, poolHolder) {
           for (const g of grantedTalents(cur)) delete trial.talents[g];
           for (const g of grantedTalents(trial)) trial.talents[g] = 1;
         }
-        foresee(trial, null, 'later');
+        yield trial;
       }
     }
-    for (const slotId of slots.slice(head.length)) gear(slotId);
+    for (const slotId of slots.slice(head.length)) yield* gear(slotId);
   }
-  if (poolSize > 0 && !policy) {
+  // (A search under a policy prices on this thread alone - a policy is a
+  // function, and no worker can be handed one - unless the caller also gives
+  // what it was made of: `policyApl`, {apl, opts} with policy =
+  // makePolicy(apl, opts) of rotation.mjs. The workers make the same policy
+  // of it, and each one's first price is held to this thread's, as ever.)
+  if (poolSize > 0 && (!policy || spec.policyApl)) {
     pricer = createEvalPool({
-      size: poolSize, engine,
-      search: { target, rank, mix, goal, weights, simGoal, refLoadout: spec.loadout, full: fullFights },
+      size: poolSize, engine, depth: Math.max(1, Math.floor(spec.poolDepth ?? 1)),
+      // (The commit left, watched on Windows: evalpool.mjs COMMIT_FLOOR.)
+      ...(spec.poolCommit !== undefined ? { commit: spec.poolCommit } : {}),
+      ...(spec.poolHeapMb ? { heapMb: spec.poolHeapMb } : {}),
+      search: { target, rank, mix, goal, weights, simGoal, refLoadout: spec.loadout, full: fullFights, ...(policy ? { policyApl: spec.policyApl } : {}) },
       onPrice,
       // A worker's first price, priced again here: it must be this engine's.
-      check: (key, count, r, loadout) => samePrice(r, priceHere(loadout, count)),
+      check: (key, count, r, loadout, lookahead) => samePrice(r, priceHere(loadout, count, lookahead)),
+      // A price asked under a screened key is played in priority order alone.
+      ...(screening ? { lookaheadOf: (key) => (key.endsWith(SCREENED) ? 0 : null) } : {}),
     });
     if (poolHolder) poolHolder.pool = pricer;
   }
@@ -1419,6 +1585,7 @@ function search(engine, spec, poolHolder) {
   }
 
   function ascend(start, rand) {
+    enter('start');
     let cur = clone(start);
     pruneAugments(cur);
     // The tree is part of the build from the first evaluation onward, so every
@@ -1433,6 +1600,7 @@ function search(engine, spec, poolHolder) {
       tick(true);
 
       // Gear first: it decides which augment sockets even exist.
+      enter('gear');
       const gearOrder = shuffled(freeSlots, rand);
       for (const [gi, slotId] of gearOrder.entries()) {
         frontier(cur, gearOrder.slice(gi));
@@ -1490,6 +1658,7 @@ function search(engine, spec, poolHolder) {
       // Then which skills to slot. This has to come after gear, because the
       // pool is whatever the equipped weapon offers, and before augments, since
       // an enchant's value depends on what it is procking off.
+      enter('skills');
       for (const pool of shuffled(engine.plan.pools(cur), rand)) {
         frontier(cur);
         if (pinnedSkills.has(pool.key)) continue;
@@ -1556,6 +1725,7 @@ function search(engine, spec, poolHolder) {
         // other rune slot in the build, which is not what a pin means anywhere
         // else in this tool: pinning a chest does not stop the boots being
         // searched.
+        enter('runes');
         const pools = engine.talents.runePools(cur).filter((p) => !pinnedRunes.has(p.skill));
         for (const pool of shuffled(pools, rand)) {
           frontier(cur);
@@ -1582,6 +1752,7 @@ function search(engine, spec, poolHolder) {
       }
 
       // Then augments, against whatever gear now exists.
+      enter('augments');
       for (const sock of shuffled(socketsOf(cat, cur), rand)) {
         frontier(cur);
         if (pinnedAug.has(sock.key)) continue;
@@ -1655,6 +1826,7 @@ function search(engine, spec, poolHolder) {
       // build and the loop would carry on from the lower one. It also meant the
       // objective-ranked allocation the search finishes with could not be
       // polished: re-entering the loop threw it away on the first pass.
+      enter('talents');
       const before = best;
       const heldRanks = { ...(cur.talents ?? {}) };
       const hadRanks = Object.keys(heldRanks).length > 0;
@@ -1750,8 +1922,20 @@ function search(engine, spec, poolHolder) {
   // from a random legal fill, which is what escapes a local optimum, and the
   // last few start from a coherent rating theme, which is what escapes the one
   // random fills cannot.
+  allocateTalents = metered((l, o) => (o?.byObjective ? 'talents-objective' : 'talents'), allocateTalents);
+  refineTalents = metered('talents-refine', refineTalents);
+  infusionPass = metered('infusions', infusionPass);
   let winner = null;
   const trace = [];
+  // The last seed's build, still to be ranked (see the seeds below).
+  let owed = null;
+  const rankSeed = ({ got, name }) => {
+    delete got.score.rankOwed;
+    atFull(got.score);
+    trace.push({ restart: name, score: got.score.score, passes: got.passes });
+    if (!winner || better(got.score, winner.score)) winner = got;
+    prog.best = winner.score.score;
+  };
   const themes = themeSeeds();
   const total = Math.max(1, restarts) + themes.length;
   prog.seeds = total;
@@ -1763,6 +1947,7 @@ function search(engine, spec, poolHolder) {
     prog.pass = 0;
     prog.current = null;
     tick(true);
+    enter('start', `seed ${r + 1}`);
     const rand = rng(0x9e3779b9 + r * 2654435761);
     let seed = clone(spec.loadout);
     engine.plan.pruneSelection(seed);
@@ -1784,19 +1969,32 @@ function search(engine, spec, poolHolder) {
     const got = ascend(seed, rand);
     settling = true;
     // (each restart's build at the engine's count: the final ranking)
-    atFull(got.score);
-    trace.push({ restart: theme ? theme.rating : r, score: got.score.score, passes: got.passes });
-    if (!winner || better(got.score, winner.score)) winner = got;
+    //
+    // RANKED ONCE THE NEXT SEED HAS CLIMBED. The climb to the engine's count
+    // is two fights over 64 and 512 timelines - the second as long as a
+    // hundred of the seed's own - and nothing the next seed decides waits on
+    // it: the ranking is read only after the last seed, and the build's own
+    // price only if a later seed meets the build, where `scoreOf` climbs it
+    // first (`rankOwed`). So both prices are asked of the pool now, the next
+    // seed climbs while they are priced, and the seeds are ranked in their
+    // own order as each next one ends - the same comparisons, on the same
+    // prices, in the same order, as ranking each at once.
+    enter('rank');
+    if (owed) rankSeed(owed);
+    owed = { got, name: theme ? theme.rating : r, r };
+    if (rankAtOnce) { rankSeed(owed); owed = null; }
+    else if (got.score.full === false) { got.score.rankOwed = true; if (pricer && !pricer.disabled) askFull(got.score); }
     prog.seedMs.push(performance.now() - prog.seedStart);
-    prog.best = winner.score.score;
     tick(true);
   }
+  if (owed) { enter('rank', `seed ${owed.r + 1}`); rankSeed(owed); owed = null; }
   prog.phase = 'polish';
   prog.pass = 0;
   prog.current = null;
   prog.rounds = 3;
   prog.polishStart = performance.now();
   tick(true);
+  enter('rank', 'polish');
 
   // One last allocation, this time ranking each point by the REAL objective
   // rather than by the size of the numbers on it. The gear has stopped moving,
@@ -1846,6 +2044,7 @@ function search(engine, spec, poolHolder) {
     prog.roundStart = performance.now();
     tick(true);
     const polished = ascend(clone(winner.loadout), rng(0x9e3779b9));
+    enter('rank');
     let cur = better(atFull(polished.score), winner.score)
       ? { ...winner, loadout: polished.loadout, score: polished.score } : null;
     const base = cur ?? winner;
@@ -1865,6 +2064,7 @@ function search(engine, spec, poolHolder) {
     prog.best = winner.score.score;
   }
   const polishMs = performance.now() - prog.polishStart;
+  enter('final', 'final');
   prog.phase = 'final';
   prog.pass = 0;
   prog.current = null;
@@ -1993,6 +2193,11 @@ function search(engine, spec, poolHolder) {
       // lower count, not priced again over more (PAIR_FROM).
       parted: pairedParted,
       ...(partedAudit ? { audit: partedAudit } : {}),
+      // ...and with `screenLookahead`, how many prices were taken in priority
+      // order alone, how many of those were played again both ways (a build
+      // played once), the rotations met and how many of them screen, and how
+      // many settles of a screened rotation the look-ahead won (SCREEN_LEAD).
+      ...(screening ? { screen: { ...screenTook, rotations: screenOf.size, screens: [...screenOf.values()].filter(Boolean).length } } : {}),
     },
     trace,
     // Where the time went: the fights priced at each count of timelines
@@ -2001,6 +2206,11 @@ function search(engine, spec, poolHolder) {
     profile: {
       priced: Object.fromEntries([...priced].map(([k, e]) => [k, { n: e.n, ms: Math.round(e.ms) }])),
       seedsMs: prog.seedMs.map(Math.round), polishMs: Math.round(polishMs), ms: Math.round(performance.now() - t0),
+      phases: (enter('done'), Object.fromEntries(Object.entries(meter.book).map(([seed, ph]) => [seed,
+        Object.fromEntries(Object.entries(ph).map(([w, b]) => [w, {
+          ...b, ms: Math.round(b.ms), waitMs: Math.round(b.waitMs), hereMs: Math.round(b.hereMs),
+          priceMs: Object.fromEntries(Object.entries(b.priceMs).map(([c, x]) => [c, Math.round(x)])),
+        }]))]))),
       // ...and, with pricing workers, how many there were, how the prices
       // came (`took`), and what the pool did (asked, priced, checked,
       // dropped unasked) - or why it stopped.

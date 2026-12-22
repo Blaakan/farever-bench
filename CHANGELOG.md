@@ -121,6 +121,37 @@ The model is accepted on build 27572020, the live build since 2026-12-22.
   to swap the press a list chose on Chaincast for a weapon skill that hit
   harder. Now it only does that in its own order. The two in-game Mage lists
   move by 0.1% at most.
+- **`bench rotation` prices on worker threads.** Both halves of the
+  search do, as `bench optimize` does: the kit search its builds - also
+  the one that answers to a searched list - and the rotation search the
+  lists of each neighbourhood it scores, at every stat corner of
+  `--across` too. `--workers <n>` says how many (`0` is one thread);
+  the answer, the count of fights and the `--json` file are the same at
+  any count. Each search of a `bench weapons` or `bench layouts` sweep
+  prices on worker threads too.
+- **A fight is priced faster, to the same number.** The search work of
+  the December speed branch is in (its phases timed, fewer prices thrown
+  away, a leaner look-ahead), and a fight keeps one object for each
+  count of stacks across its timelines, where each timeline made its
+  own and missed the fight's cache of states. A build over 512
+  timelines prices in 65% to 80% of the time it took (a Rogue's: 62 s
+  to 41 s); every price compared is the same to the bit. On top of
+  that: the key of a set of statuses is sorted and written once a set,
+  not once for each order the fight meets it in (a level-35 Rogue's
+  price took 13% less); what stood of crowd control over a timeline is
+  summed without a list built at every start and end of a window, and
+  its windows are written out for the last timeline alone (a level-10
+  Mage's gear search with no look-ahead: 169 s to 121 s on eight
+  workers, the same build); a status's pool context, a timeline's die
+  and a rolled hit's crit shares ask without building a string or a
+  second copy of the hit.
+- **The release runs the suite over several processes.**
+  `tools/release.mjs` starts `test/run.mjs --shards` over as many
+  processes as the machine has cores and memory for, eight at most
+  (`--shards N` to say, `1` for one process). The suite's longest
+  groups, whole gear searches, price on worker threads; in a
+  `--shards` run the memory the processes leave goes to the longest of
+  them.
 
 ## [0.9.0] - 2026-12-19
 

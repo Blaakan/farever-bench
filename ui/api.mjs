@@ -17,6 +17,8 @@ import { Worker } from 'node:worker_threads';
 import { randomBytes } from 'node:crypto';
 
 import { createEngine, GOALS } from '../src/engine.mjs';
+import { codeFactsRead } from '../src/codefacts.mjs';
+import { codeLiteralsRead } from '../src/sources.mjs';
 import { illegalReason, infusionIllegalReason, infusionSets, classOf } from '../src/loadout.mjs';
 import { ratingGiven, affixSummary } from '../src/format.mjs';
 import { acceptedBuild } from '../src/drift.mjs';
@@ -1994,6 +1996,10 @@ export async function createApi({ benchRoot, game = null, submitOff = null }) {
         loadout: body.loadout,
         pins: body.pins ?? {},
         options: { ...(body.options ?? {}), version },
+        // What this server's engines read off the game's compiled code, so
+        // the search's engine is built without parsing it again (evalpool.mjs
+        // says what that parse costs).
+        facts: { code: codeFactsRead(), literals: codeLiteralsRead() },
       },
       // Captured rather than printed, as the child's was: a worker that dies
       // without a message leaves its last line as the only account of why.

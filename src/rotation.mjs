@@ -488,10 +488,16 @@ export function repairApl(apl, ids) {
  *
  * @param score  (apl) -> number. One fight. The caller owns what "better"
  *               means, so this works for any goal.
+ * @param scoreMany  optional: (apls) -> the score of each, in their order, as
+ *               `score` would give it (an entry left undefined is scored by
+ *               `score`). A caller that can play several fights at once
+ *               gives it; the search then hands it each neighbourhood's
+ *               unplayed lists together. The answer, the trace and both
+ *               counts are the same with it as without.
  */
 export function searchApl({
   score, ids, vocabulary, seed = 0x9e3779b9, restarts = 12, maxSteps = 60,
-  onProgress = null, startFrom = null, maxEntries = null,
+  onProgress = null, startFrom = null, maxEntries = null, scoreMany = null,
 }) {
   // Room for roughly two lines per skill, which is what the duplicate idiom
   // needs and rather more than any readable rotation uses.
@@ -520,12 +526,35 @@ export function searchApl({
   const memo = new Map();
   const aplKey = (apl) => apl.entries.map((e) => e.skill + '' + condKey(e.cond)).join('')
     + '' + [...(apl.excluded ?? [])].sort().join(',');
+  // SCORED AHEAD. Steepest ascent asks for a whole neighbourhood before it
+  // decides anything, so the lists of one that the memo does not hold are
+  // independent fights: `scoreMany`, where the caller gives it, plays them
+  // together. What it hands back waits here (`ahead`) and is taken up by
+  // `scoreOf` as the walk below reaches each list - in the same order, into
+  // the same memo, under the same counts as when each is played on being
+  // reached. A list the walk reaches that is not here (the memo let it go in
+  // between, `scoreMany` left it undefined) is played then, as ever.
+  let ahead = null;
+  const scoreAhead = (apls) => {
+    ahead = null;
+    const want = new Map();
+    for (const apl of apls) {
+      const k = aplKey(apl);
+      if (!memo.has(k) && !want.has(k)) want.set(k, apl);
+    }
+    if (want.size < 2) return;
+    const values = scoreMany([...want.values()]);
+    ahead = new Map();
+    let i = 0;
+    for (const k of want.keys()) ahead.set(k, values?.[i++]);
+  };
   const scoreOf = (apl) => {
     const k = aplKey(apl);
     const hit = memo.get(k);
     if (hit !== undefined) { cacheHits++; return hit; }
     evaluations++;
-    const v = score(apl);
+    const had = ahead?.get(k);
+    const v = had !== undefined ? had : score(apl);
     memo.set(k, v);
     if (memo.size > CACHE_CAP) memo.delete(memo.keys().next().value);
     return v;
@@ -646,7 +675,9 @@ export function searchApl({
     let best = at(cur);
     for (let step = 0; step < maxSteps; step++) {
       let bestNext = null, bestScore = best;
-      for (const cand of neighbours(cur)) {
+      const around = scoreMany ? [...neighbours(cur)] : neighbours(cur);
+      if (scoreMany) scoreAhead(around);
+      for (const cand of around) {
         const s = at(cand);
         if (s > bestScore + 1e-9) { bestScore = s; bestNext = cand; }
       }

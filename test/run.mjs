@@ -58,6 +58,8 @@ import { buildCatalog } from '../src/catalog.mjs';
 import { createEngine } from '../src/engine.mjs';
 import { emptyLoadout, illegalReason, pruneIllegal, evaluate as loadoutSheet } from '../src/loadout.mjs';
 import { optimize } from '../src/optimize.mjs';
+import { defaultPoolSize } from '../src/evalpool.mjs';
+import { createListScorer } from '../src/aplpool.mjs';
 import { simulate } from '../src/sim.mjs';
 import {
   makePolicy, derivedApl, repairApl, searchApl, vocabularyFor, condLabel, conjoin, contradictory,
@@ -78,7 +80,7 @@ import {
 import * as drift from '../src/drift.mjs';
 import { Cdb } from '../src/cdb.mjs';
 import { mkdirSync, utimesSync } from 'node:fs';
-import { tmpdir } from 'node:os';
+import { tmpdir, freemem } from 'node:os';
 import { join } from 'node:path';
 import { spawnSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
@@ -318,6 +320,25 @@ function group(heading) {
   running = { title: heading, counted: pass + failures.length, index: groupsSeen - 1, t0: performance.now() };
   process.stdout.write(`\n${heading}\n`);
 }
+// THE LONGEST GROUPS ARE WHOLE SEARCHES, and four fifths of a run was six of
+// them, each on one thread. A search prices on worker threads to the answer
+// it comes to on one (the group "the search prices its builds on worker
+// threads and answers exactly as on one" holds that, and each worker's first
+// price is held to this thread's as it runs), so the searches of those
+// groups are handed workers: as many as the machine has room for, eight at
+// most, in a run in one process; in a share of a --shards run, as many as
+// the run that started it found memory for beside the other shares
+// (`runShards`: SUITE_SEARCH_WORKERS, two or three for the longest shares,
+// none for the rest). 0 is the
+// search on this thread, as before.
+let searchWorkersKnown = null;
+function searchWorkers() {
+  if (searchWorkersKnown == null) {
+    const told = Number(process.env.SUITE_SEARCH_WORKERS);
+    searchWorkersKnown = Math.min(defaultPoolSize(), GROUPS ? (Number.isInteger(told) && told > 0 ? told : 0) : 8);
+  }
+  return searchWorkersKnown;
+}
 /**
  * A block threw. One failure, named by where in this file the block was when
  * it happened and by where the error was raised; the run goes on.
@@ -416,6 +437,29 @@ async function runShards(n) {
   }
   const shares = dealt.filter((s) => s.groups.length);
   for (const s of shares) s.groups.sort((a, b) => a - b);
+  // The worker threads each share's searches may price on (`searchWorkers`),
+  // by the memory free now: a share is taken to hold 3 GB of its own and a
+  // worker 2 GB (measured on the level-25 searches of the longest groups:
+  // a share with three workers held 6.3 to 8.8 GB), 4 GB are left to
+  // whatever else the machine runs, and what the shares leave beyond that
+  // goes to the shares the deal left longest, three workers apiece (two
+  // and two where four are left): the run ends when its longest
+  // share does, and that share is the one long group nothing can be dealt
+  // away from (the five shares of 2026-12-12 ended after 48 to 57 minutes
+  // and the one that held `optimiser` after 73). Five shares each with
+  // three, on 20 GB free, left 2 GB: the pools let their workers go
+  // (evalpool.mjs, the commit floor) and the long groups ran alone. One
+  // worker is none: the search waits on it where it would have priced
+  // itself (a level-25 Priest search: 525 s on one worker, 522 s on none).
+  const GB = 2 ** 30;
+  let workersLeft = Math.max(0, Math.floor((freemem() - 4 * GB - 3 * GB * shares.length) / (2 * GB)));
+  const workersOf = shares.map(() => 0);
+  for (const k of shares.map((s, i) => i).sort((a, b) => shares[b].est - shares[a].est || a - b)) {
+    const n = workersLeft === 4 ? 2 : Math.min(3, workersLeft);
+    if (n < 2 || !timed.length) break;
+    workersOf[k] = n;
+    workersLeft -= n;
+  }
   console.log(`${chosen.length} group${chosen.length === 1 ? '' : 's'}${ONLY ? ` of ${titles.length} (--only ${ONLY})` : ''} over ${shares.length} processes`
     + `${timed.length ? `, dealt by the times of ${timed.length} of them the last time they ran here` : ', dealt with no times known yet'}; each share's output is in ${work}`);
 
@@ -430,9 +474,11 @@ async function runShards(n) {
     const log = join(work, `share-${k + 1}.log`);
     writeFileSync(groupsFile, JSON.stringify(s.groups));
     const out = openSync(log, 'w');
-    const child = spawn(process.execPath, [...process.execArgv, self, '--groups', groupsFile, '--report', report], { stdio: ['ignore', out, out] });
+    const child = spawn(process.execPath, [...process.execArgv, self, '--groups', groupsFile, '--report', report],
+      { stdio: ['ignore', out, out], env: { ...process.env, SUITE_SEARCH_WORKERS: String(workersOf[k]) } });
     children.add(child);
-    console.log(`  ${tag}: ${s.groups.length} group${s.groups.length === 1 ? '' : 's'}${timed.length ? `, about ${clock(s.est)} by the last times` : ''}`);
+    console.log(`  ${tag}: ${s.groups.length} group${s.groups.length === 1 ? '' : 's'}${timed.length ? `, about ${clock(s.est)} by the last times` : ''}`
+      + `${workersOf[k] ? `, its searches on ${workersOf[k]} worker threads` : ''}`);
     let settled = false;
     const end = (code, signal, error = null) => {
       if (settled) return;
@@ -2841,7 +2887,7 @@ if (on) await (async () => { try {
   const target = engine.combat.foe('reference', 25);
 
   const runOnce = (extra = {}) => optimize(engine, {
-    loadout: JSON.parse(JSON.stringify(seed)), goal: 'dps', target, rank: 3, restarts: 2, ...extra,
+    loadout: JSON.parse(JSON.stringify(seed)), goal: 'dps', target, rank: 3, restarts: 2, workers: searchWorkers(), ...extra,
   });
 
   const a = runOnce();
@@ -2864,7 +2910,7 @@ if (on) await (async () => { try {
   ok('a shield exists to test handedness with', !!shield);
   shieldSeed.gear.Slot_OffhandWeapon = { item: shield.item.id, rarity: shield.rarity, stars: 0 };
   const withShield = optimize(engine, {
-    loadout: shieldSeed, goal: 'dps', target, rank: 3, restarts: 1,
+    loadout: shieldSeed, goal: 'dps', target, rank: 3, restarts: 1, workers: searchWorkers(),
     pinnedGear: new Set(['Slot_OffhandWeapon']),
   });
   ok('a pinned shield survives', withShield.loadout.gear.Slot_OffhandWeapon?.item === shield.item.id);
@@ -2901,7 +2947,7 @@ if (on) await (async () => { try {
     .find((c) => cat.itemById.get(c.item.id).skills.length > 0);
   pinnedSeed.gear.Slot_Weapon1 = { item: wpn.item.id, rarity: wpn.rarity, stars: 1 };
   const c = optimize(engine, {
-    loadout: pinnedSeed, goal: 'dps', target, rank: 3, restarts: 2,
+    loadout: pinnedSeed, goal: 'dps', target, rank: 3, restarts: 2, workers: searchWorkers(),
     pinnedGear: new Set(['Slot_Weapon1']),
     pinnedAug: new Set(['Slot_Weapon1/AugmentEnchantWeapon', 'Slot_Weapon1/AugmentDemon']),
   });
@@ -3038,7 +3084,7 @@ if (on) await (async () => { try {
 
   // The search must make that choice, and pinning must override it.
   const opt = optimize(engine, {
-    loadout: JSON.parse(JSON.stringify(l)), goal: 'dps', target, rank: 3, restarts: 1,
+    loadout: JSON.parse(JSON.stringify(l)), goal: 'dps', target, rank: 3, restarts: 1, workers: searchWorkers(),
     pinnedGear: new Set(['Slot_Weapon2']),
   });
   ok('the search fills the skill selection', (opt.loadout.skills?.Slot_Weapon2 ?? []).length === wp.slots,
@@ -3049,7 +3095,7 @@ if (on) await (async () => { try {
   const forced = [wp.options[wp.options.length - 1], wp.options[0]];
   const pinnedRun = optimize(engine, {
     loadout: { ...JSON.parse(JSON.stringify(l)), skills: { Slot_Weapon2: forced } },
-    goal: 'dps', target, rank: 3, restarts: 1,
+    goal: 'dps', target, rank: 3, restarts: 1, workers: searchWorkers(),
     pinnedGear: new Set(['Slot_Weapon2']), pinnedSkills: new Set(['Slot_Weapon2']),
   });
   ok('a pinned skill selection is respected',
@@ -3083,7 +3129,7 @@ if (on) await (async () => { try {
   ok('Warrior_Rage_Strike has no cooldown', !(rageStrike.cooldown > 0), String(rageStrike.cooldown));
   ok('and it declares a resource cost', rageStrike.costs.length > 0, JSON.stringify(rageStrike.costs));
   const w = emptyLoadout(cat, 'Warrior', 25);
-  const wOpt = optimize(engine, { loadout: w, goal: 'dps', target, rank: 3, restarts: 1 });
+  const wOpt = optimize(engine, { loadout: w, goal: 'dps', target, rank: 3, restarts: 1, workers: searchWorkers() });
   const rot = wOpt.evaluation.rotation;
   ok('a resource-gated skill is scored, not reported unmodelled',
     rot.active.some((x) => x.prof.id === 'Warrior_Rage_Strike')
@@ -3127,7 +3173,7 @@ if (on) await (async () => { try {
   // A prayer fires off the combo, not off its 1-second guard field.
   const smite = engine.combat.profile('Priest_Prayer_Smite', 3);
   ok('Priest_Prayer_Smite has a 1s cooldown field', smite.cooldown === 1, String(smite.cooldown));
-  const p = optimize(engine, { loadout: emptyLoadout(cat, 'Priest', 25), goal: 'dps', target, rank: 3, restarts: 1 });
+  const p = optimize(engine, { loadout: emptyLoadout(cat, 'Priest', 25), goal: 'dps', target, rank: 3, restarts: 1, workers: searchWorkers() });
   const prayerLine = p.evaluation.throughput.lines.find((l) => l.id === 'Priest_Prayer_Smite');
   ok('and it is scored as triggered, not as a 1s cooldown', !prayerLine || prayerLine.kind === 'triggered',
     prayerLine ? prayerLine.kind : '(not in the rotation)');
@@ -3151,9 +3197,13 @@ if (on) await (async () => { try {
     }
   }
 
-  // The rotation must never claim more than the clock.
+  // The rotation must never claim more than the clock. (The Warrior's search
+  // and the Priest's are the two above, asked the same question of the same
+  // engine: a search is deterministic - the optimiser's group holds that -
+  // so their answers are read here and not searched for a second time.)
   for (const cls of ['Warrior', 'Rogue', 'Mage', 'Priest']) {
-    const r = optimize(engine, { loadout: emptyLoadout(cat, cls, 25), goal: 'dps', target, rank: 3, restarts: 1 });
+    const r = cls === 'Warrior' ? wOpt : cls === 'Priest' ? p
+      : optimize(engine, { loadout: emptyLoadout(cat, cls, 25), goal: 'dps', target, rank: 3, restarts: 1, workers: searchWorkers() });
     ok(`${cls}: occupancy never exceeds 100%`, r.evaluation.throughput.busy <= 1 + 1e-9,
       (r.evaluation.throughput.busy * 100).toFixed(1) + '%');
     ok(`${cls}: the base-attack chain comes from one weapon only`,
@@ -5226,7 +5276,7 @@ if (on) await (async () => { try {
   const target = engine.combat.foe('reference', 25);
   const res = optimize(engine, {
     loadout: emptyLoadout(cat, 'Priest', 25), goal: 'dps', target, rank: 3,
-    restarts: 1, rarityRoll: true, exclude: /^GM_/,
+    restarts: 1, rarityRoll: true, exclude: /^GM_/, workers: searchWorkers(),
   });
   for (const [slotId, g] of Object.entries(res.loadout.gear)) {
     const ceil = cat.rarityCeiling(slotId).rarity;
@@ -23483,11 +23533,21 @@ if (on) await (async () => { try {
   }
   const target = eng.combat.foe('boss', level, null);
   const statuses = [];
-  const run = (workers, onProgress = null) => optimize(eng, {
-    loadout: JSON.parse(JSON.stringify(seed)), goal: 'dps', target, rank: 3, restarts: 1, maxPasses: 1, pinnedGear, workers, onProgress,
+  const run = (workers, onProgress = null, extra = {}) => optimize(eng, {
+    loadout: JSON.parse(JSON.stringify(seed)), goal: 'dps', target, rank: 3, restarts: 1, maxPasses: 1, pinnedGear, workers, onProgress, ...extra,
   });
   const one = run(0, (n, st) => statuses.push({ n, ...st }));
   const two = run(2);
+  const deep = run(2, null, { poolDepth: 2 });
+  const atOnce = run(2, null, { rankAtOnce: true });
+  // A reading of 1 MB of commit left, taken once: one of the two is let go.
+  const lowCommit = new Int32Array(new SharedArrayBuffer(8));
+  lowCommit[0] = 1; lowCommit[1] = 1;
+  const short = run(2, null, { poolCommit: { reading: lowCommit } });
+  // Climbs of two rungs (2 -> 16 -> 64 timelines), so that a climb has one
+  // after it to be asked ahead as spare work.
+  const rungs = run(2, null, { searchGiveBackFights: 2 });
+  const spared = run(2, null, { searchGiveBackFights: 2, spareClimbs: true });
   const answer = (r) => JSON.stringify({
     loadout: r.loadout, score: r.score, before: r.scoreBeforeTalents, trace: r.trace, talents: r.talentAlloc,
     evaluations: r.evaluations, timelines: r.timelines, indifferent: r.indifferent, dps: r.evaluation.throughput.dps,
@@ -23499,13 +23559,45 @@ if (on) await (async () => { try {
     (one.timelines.raised[64] ?? 0) > one.trace.length, `${JSON.stringify(one.timelines.raised)} for ${one.trace.length} seeds`);
   ok('two workers find the build one thread finds, at the same score, by the same steps', answer(one) === answer(two));
   ok('...pricing each build at each count of timelines exactly as often', counts(one) === counts(two), `${counts(one)} / ${counts(two)}`);
+  ok('each seed ranked once the next has climbed finds what ranking each as it ends finds, pricing as often',
+    answer(atOnce) === answer(two) && counts(atOnce) === counts(two) && two.trace.length > 1, `${counts(atOnce)} / ${counts(two)}; ${two.trace.length} seeds`);
+  ok('...and so do two workers each handed a second price behind the one it prices (poolDepth 2)',
+    answer(deep) === answer(one) && counts(deep) === counts(one) && deep.profile.workers.pool.lost === 0, `${counts(deep)} / ${counts(one)}`);
+  ok('...and so does a search whose commit runs short: a worker is let go, never the last, and none is lost',
+    answer(short) === answer(one) && counts(short) === counts(one)
+      && short.profile.workers.pool.retired === 1 && short.profile.workers.pool.commitLowMb === 1 && short.profile.workers.pool.lost === 0,
+    `${counts(short)} / ${counts(one)}; ${JSON.stringify(short.profile.workers.pool)}`);
+  ok('...and so does a search that asks each climb\'s next rung ahead as spare work, pricing each build as often',
+    answer(spared) === answer(rungs) && counts(spared) === counts(rungs) && (rungs.timelines.raised[16] ?? 0) > 0
+      && spared.profile.workers.pool.spare > 0 && spared.profile.workers.pool.lost === 0,
+    `${counts(spared)} / ${counts(rungs)}; raised ${JSON.stringify(rungs.timelines.raised)}; spare ${spared.profile.workers.pool.spare}`);
+  // Where the time went (the profile's `phases`): every price the search
+  // took is booked to one seed's phase, so the phases add up to its counts.
+  for (const [label, r] of [['one thread', one], ['two workers', two]]) {
+    const booked = {};
+    for (const ph of Object.values(r.profile.phases)) {
+      for (const b of Object.values(ph)) for (const [c, n] of Object.entries(b.n)) booked[c] = (booked[c] ?? 0) + n;
+    }
+    const want = Object.fromEntries(Object.entries(r.profile.priced).map(([k, e]) => [k, e.n]));
+    const seeds = Object.keys(r.profile.phases).filter((k) => /^seed \d+$/.test(k));
+    ok(`on ${label}, the phases book every price the search took, once, under a seed, the polish or the final checks`,
+      JSON.stringify(Object.entries(booked).sort()) === JSON.stringify(Object.entries(want).sort())
+        && seeds.length === r.trace.length && Object.keys(r.profile.phases).every((k) => /^(setup|seed \d+|polish|final)$/.test(k))
+        && Object.values(r.profile.phases).every((ph) => Object.values(ph).every((b) => b.ms >= 0)),
+      `${JSON.stringify(booked)} / ${JSON.stringify(want)}; ${Object.keys(r.profile.phases).join(', ')}`);
+  }
   // (How many of the two were checked and priced depends on how soon each
   // started on this machine: one slow to start may never be handed a price.)
   const pool = two.profile.workers?.pool;
+  ok('...and say where their time went: pricing, idle with nothing asked, idle while a price waited to be handed out',
+    pool.busyMs > 0 && pool.noWorkMs >= 0 && pool.starvedMs >= 0
+      && pool.busyMs + pool.noWorkMs + pool.starvedMs <= 2 * two.profile.ms * 1.05 + 1000, JSON.stringify(pool));
   ok('the workers priced, each one that did checked against this thread first, and none was lost or stopped',
     two.profile.workers?.size === 2 && !two.profile.workers.stopped && pool.priced > 0 && pool.checked >= 1 && pool.checked <= 2
       && pool.lost === 0 && pool.failed === 0,
     JSON.stringify(two.profile.workers));
+  ok('...each built its engine on what this thread read off the game\'s compiled code, parsing none of it again',
+    pool.parses === 0 && deep.profile.workers.pool.parses === 0, JSON.stringify({ two: pool.parses, deep: deep.profile.workers.pool.parses }));
   ok('a search on one thread starts no workers', one.profile.workers === null);
   // A worker whose first price fails (a build the engine refuses: this thread
   // meets the same error when it prices it itself) is checked on its next,
@@ -23574,8 +23666,8 @@ if (on) await (async () => { try {
   const bench = (...args) => spawnSync(process.execPath, [fileURLToPath(new URL('../bin/bench.mjs', import.meta.url)), ...args],
     { encoding: 'utf8', env: { ...process.env, NO_COLOR: '1' }, timeout: 120_000 });
   const elsewhere = bench('sheet', '--class', 'Warrior', '--workers', '2');
-  ok('--workers outside bench optimize is refused, not ignored',
-    elsewhere.status !== 0 && /--workers is read by `bench optimize` only/.test(elsewhere.stderr), elsewhere.stderr.trim());
+  ok('--workers outside the commands that search is refused, not ignored',
+    elsewhere.status !== 0 && /--workers is read by `bench optimize`, `bench rotation`, `bench weapons` and `bench layouts` only/.test(elsewhere.stderr), elsewhere.stderr.trim());
   const notACount = bench('optimize', '--class', 'Warrior', '--workers', 'two');
   ok('--workers that is not a whole number is refused',
     notACount.status !== 0 && /--workers needs a whole number/.test(notACount.stderr), notACount.stderr.trim());
@@ -23584,6 +23676,57 @@ if (on) await (async () => { try {
     ok(`${flag} outside bench optimize is refused, not ignored`,
       r.status !== 0 && r.stderr.includes(`${flag} is read by \`bench optimize\` only`), r.stderr.trim());
   }
+} catch (e) { crashed(e); } })();
+
+// --- the look-ahead skipped where it loses (screenLookahead) ----------------
+// Every fight is played in priority order and with an 8 s look-ahead, and the
+// better kept; the look-ahead is most of a price. With `screenLookahead` the
+// search's own 8 timelines of a build whose rotation's first full price had
+// priority order ahead by SCREEN_LEAD are played in priority order alone; the
+// settles still play both. Asked here of a level-10 Mage on Staff_Craft (gb,
+// priority order ahead by ~2.7% on its first pieces), head and chest open,
+// one pass: the answer must be the one the search finds playing both ways
+// throughout, on one thread and on two workers.
+group('the search skips the look-ahead over its own timelines where a rotation\'s first full price says it loses, and answers as when it plays both');
+if (on) await (async () => { try {
+  const eng = createEngine({ quiet: true, fight: { giveBackFights: 64, lookahead: 8 } });
+  const level = 10;
+  const seed = emptyLoadout(eng.cat, 'Mage', level);
+  const aptitude = eng.cat.classes.find((c) => c.unit === 'Mage').aptitude;
+  const open = new Set(['Slot_Head', 'Slot_Chest']);
+  const pinnedGear = new Set();
+  for (const sl of eng.cat.combatSlots()) {
+    if (open.has(sl.id)) continue;
+    const c = eng.cat.candidates(sl.id, { aptitude, charLevel: level })[0];
+    if (!c) continue;
+    seed.gear[sl.id] = { item: c.item.id, rarity: c.rarity, stars: 0 };
+    pinnedGear.add(sl.id);
+  }
+  const staff = eng.cat.candidates('Slot_Weapon1', { aptitude, charLevel: level }).find((c) => c.item.id === 'Staff_Craft');
+  seed.gear.Slot_Weapon1 = { item: staff.item.id, rarity: staff.rarity, stars: 0 };
+  delete seed.gear.Slot_OffhandWeapon;
+  pinnedGear.add('Slot_Weapon1'); pinnedGear.add('Slot_OffhandWeapon');
+  const target = eng.combat.foe('boss', level, null);
+  const run = (workers, extra = {}) => optimize(eng, {
+    loadout: JSON.parse(JSON.stringify(seed)), goal: 'dps', target, rank: 3, restarts: 1, maxPasses: 1, pinnedGear, workers, ...extra,
+  });
+  const both = run(0);
+  const one = run(0, { screenLookahead: true });
+  const two = run(2, { screenLookahead: true });
+  const answer = (r) => JSON.stringify({
+    loadout: r.loadout, score: r.score, before: r.scoreBeforeTalents, trace: r.trace, talents: r.talentAlloc,
+    evaluations: r.evaluations, raised: r.timelines.raised, settled: r.timelines.settled, dps: r.evaluation.throughput.dps,
+  });
+  const counts = (r) => JSON.stringify(Object.fromEntries(Object.entries(r.profile.priced).map(([k, e]) => [k, e.n])));
+  const sc = one.timelines.screen;
+  ok('(the case screens: some of its 8-timeline prices were played in priority order alone, none of them again both ways, and no settle of a screened rotation found the look-ahead ahead)',
+    sc?.screened > 0 && sc.redone === 0 && sc.missed === 0 && sc.screens > 0, JSON.stringify(sc));
+  ok('screened, the search finds the build playing both ways finds, at the same score, by the same steps, pricing as often',
+    answer(one) === answer(both) && counts(one) === counts(both), `${one.score} / ${both.score}; ${counts(one)} / ${counts(both)}`);
+  ok('...and so do two workers, screening the same prices',
+    answer(two) === answer(one) && counts(two) === counts(one) && JSON.stringify(two.timelines.screen) === JSON.stringify(sc)
+      && two.profile.workers.pool.lost === 0, `${JSON.stringify(two.timelines.screen)} / ${JSON.stringify(sc)}`);
+  ok('...and without the switch nothing is screened', both.timelines.screen === undefined, JSON.stringify(both.timelines.screen));
 } catch (e) { crashed(e); } })();
 
 // --- the search's two shortcuts, each with its way back ----------------------
@@ -32537,10 +32680,104 @@ if (on) await (async () => { try {
 
   // And the search itself must not return something worse than it started from.
   const score = (apl) => eng.evaluate(l, { target, rank: 3, policy: makePolicy(apl) }).throughput.dps;
-  const got = searchApl({ score, ids, vocabulary: vocab, restarts: 2, maxSteps: 6, startFrom: derived });
+  // (Each neighbourhood's lists played together on worker threads, as
+  // `bench rotation` plays them - aplpool.mjs; the answer and the count of
+  // fights are the ones the search comes to playing them one at a time,
+  // which the group after this one holds on a smaller search.)
+  const lists = searchWorkers() > 0 ? createListScorer({
+    engine: eng, size: searchWorkers(), scoreHere: (build, apl) => score(apl),
+    search: { target, rank: 3, goal: 'dps', refLoadout: l },
+  }) : null;
+  let got;
+  try {
+    got = searchApl({
+      score, ids, vocabulary: vocab, restarts: 2, maxSteps: 6, startFrom: derived,
+      ...(lists ? { scoreMany: (apls) => lists.scoreMany(l, apls) } : {}),
+    });
+  } finally { lists?.close(); }
   ok('the search never returns worse than the derived order',
     got.score >= asDerived - 1e-6, `${got.score.toFixed(2)} vs ${asDerived.toFixed(2)}`);
   ok('...and reports how many fights it took', got.evaluations > 50, String(got.evaluations));
+} catch (e) { crashed(e); } })();
+
+// --- a neighbourhood's lists, played together ---------------------------------
+// Steepest ascent scores a whole neighbourhood before it decides anything, so
+// `searchApl` hands the lists of one that it has not played to `scoreMany`,
+// where the caller gives it, and `bench rotation` plays them on worker
+// threads (aplpool.mjs). What is held here: the search comes to the same
+// list, score, trace and counts either way - on a score that costs nothing,
+// so the whole of a search is compared - and a list played on a worker
+// scores to the bit what it scores on this thread.
+group('a rotation search that plays a neighbourhood\'s lists together answers as one that plays them one at a time');
+if (on) await (async () => { try {
+  const ids = ['A', 'B', 'C', 'D'];
+  const read = parseAplText('A if rage>=5\nB if combopoint>=2\nC\nD');
+  const vocab = [...new Map(read.apl.entries.map((e) => [JSON.stringify(e.cond), e.cond])).values()];
+  ok('a vocabulary to search over', read.problems.length === 0 && vocab.length === 3, JSON.stringify(read.problems));
+  // A score any list has: the order's own weight, and a hash of the whole list.
+  const worth = (apl) => {
+    let h = 2166136261;
+    for (const ch of JSON.stringify([apl.entries, apl.excluded ?? []])) h = Math.imul(h ^ ch.charCodeAt(0), 16777619) >>> 0;
+    return apl.entries.reduce((s, e, i) => s + (ids.indexOf(e.skill) + 1) * (8 - i), 0) + h / 2 ** 32;
+  };
+  let played = 0;
+  const score = (apl) => { played++; return worth(apl); };
+  const ask = { score, ids, vocabulary: vocab, restarts: 4, maxSteps: 8, startFrom: derivedApl(ids) };
+  const facts = (r) => JSON.stringify([r.apl, r.score, r.evaluations, r.cacheHits, r.considered, r.trace]);
+  const plain = searchApl(ask);
+  ok('the search played one list at a time moves and repeats itself', plain.evaluations > 100 && plain.cacheHits > 0 && played === plain.evaluations,
+    `${plain.evaluations} fights, ${plain.cacheHits} repeats, ${played} played`);
+
+  played = 0;
+  let batches = 0, most = 0, ahead = 0, twice = 0;
+  const handed = new Set();
+  const together = searchApl({
+    ...ask,
+    scoreMany: (apls) => {
+      batches++;
+      most = Math.max(most, apls.length);
+      ahead += apls.length;
+      for (const a of apls) { const k = JSON.stringify([a.entries, a.excluded ?? []]); if (handed.has(k)) twice++; handed.add(k); }
+      return apls.map(worth);
+    },
+  });
+  ok('played together: the same list, score, fights, repeats and trace', facts(together) === facts(plain), `${facts(together).slice(0, 200)} vs ${facts(plain).slice(0, 200)}`);
+  ok('...the neighbourhoods handed over whole, every fight counted once', batches > 4 && most > 10 && ahead + played === together.evaluations,
+    `${batches} batches, ${most} at most, ${ahead} handed over + ${played} played here of ${together.evaluations}`);
+  ok('...and no list handed over twice', twice === 0, String(twice));
+
+  played = 0;
+  const gaps = searchApl({ ...ask, scoreMany: (apls) => apls.map((a, i) => (i % 3 ? worth(a) : undefined)) });
+  ok('a list scoreMany leaves undefined is played here, to the same answer', facts(gaps) === facts(plain) && played > plain.evaluations / 4, `${played} played here`);
+  const none = searchApl({ ...ask, scoreMany: () => null });
+  ok('...and so is every list when it hands back nothing', facts(none) === facts(plain));
+
+  // On worker threads, with a real fight.
+  if (defaultPoolSize() > 0) {
+    const eng = createEngine({ quiet: true, fight: { seconds: 60, targets: 1, lookahead: 0, giveBackFights: 1 } });
+    const target = eng.combat.foe('boss', 25);
+    const l = emptyLoadout(eng.cat, 'Warrior', 25);
+    l.profile = 'armorpen';
+    l.gear.Slot_Weapon1 = { item: 'GA_Craft', rarity: 'Legendary', stars: 5 };
+    l.gear.Slot_Weapon2 = { item: 'GA_Demon', rarity: 'Legendary', stars: 5 };
+    const ev = eng.evaluate(l, { target, rank: 3 });
+    const d = derivedApl(ev.throughput.lines.filter((x) => x.kind === 'active').map((x) => x.id));
+    const some = [d, { entries: [...d.entries].reverse(), excluded: [] },
+      { entries: d.entries.slice(1), excluded: [d.entries[0].skill] },
+      { entries: [...d.entries.slice(2), ...d.entries.slice(0, 2)], excluded: [] },
+      { entries: d.entries.slice(0, 2), excluded: d.entries.slice(2).map((e) => e.skill) },
+      { entries: [d.entries[d.entries.length - 1], ...d.entries.slice(0, -1)], excluded: [] }];
+    const here = (apl) => eng.evaluate(l, { target, rank: 3, policy: makePolicy(apl) }).throughput.dps;
+    const lists = createListScorer({ engine: eng, size: 2, scoreHere: (build, apl) => here(apl), search: { target, rank: 3, goal: 'dps', refLoadout: l } });
+    try {
+      const got = lists.scoreMany(l, some);
+      const want = some.map(here);
+      ok('lists played on worker threads score to the bit what they score here', !!got && got.length === some.length && got.every((v, i) => Object.is(v, want[i])),
+        `${JSON.stringify(got)} vs ${JSON.stringify(want)}`);
+      ok('...and they are not all one score', new Set(want).size > 2, JSON.stringify(want));
+      ok('...each worker\'s first held to this thread\'s, and none refused', lists.stats.checked >= 1 && !lists.disabled, `${lists.stats.checked} checked, ${lists.disabled || 'running'}`);
+    } finally { lists.close(); }
+  }
 } catch (e) { crashed(e); } })();
 
 // --- a priority list a person writes ------------------------------------------

@@ -35,6 +35,7 @@ import {
   existsSync, readFileSync, writeFileSync, readdirSync, statSync,
 } from 'node:fs';
 import { dirname, join } from 'node:path';
+import { availableParallelism, freemem } from 'node:os';
 import { fileURLToPath } from 'node:url';
 import { findGame } from '../src/lib/game.mjs';
 import { treeHash, loadSuiteStamp, suiteGate, liveAcceptanceGate, loadAcceptedStamp, loadFingerprint, levelsShaOf, recipeOf } from '../src/drift.mjs';
@@ -64,7 +65,7 @@ function git(args, { soft = false } = {}) {
 // --- arguments --------------------------------------------------------------
 
 function parseArgs(argv) {
-  const out = { bump: null, notes: '', notesOut: null, skipTests: false, zipOnly: false, unverified: false, check: false };
+  const out = { bump: null, notes: '', notesOut: null, skipTests: false, zipOnly: false, unverified: false, check: false, shards: null };
   for (let i = 0; i < argv.length; i++) {
     const a = argv[i];
     if (a === '--notes') out.notes = argv[++i] ?? '';
@@ -72,17 +73,26 @@ function parseArgs(argv) {
     else if (a === '--notes-out') out.notesOut = argv[++i] ?? null;
     else if (a.startsWith('--notes-out=')) out.notesOut = a.slice(12);
     else if (a === '--skip-tests') out.skipTests = true;
+    else if (a === '--shards' || a.startsWith('--shards=')) {
+      const v = a === '--shards' ? argv[++i] : a.slice(9);
+      if (!/^\d+$/.test(v ?? '') || Number(v) < 1 || Number(v) > 32) die(`--shards takes a whole number of processes from 1 to 32, got ${JSON.stringify(v ?? null)}`);
+      out.shards = Number(v);
+    }
     else if (a === '--unverified') out.unverified = true;
     else if (a === '--check') out.check = true;
     else if (a === '--zip-only') out.zipOnly = true;
     else if (a === '-h' || a === '--help') {
       say('usage: node tools/release.mjs <patch|minor|major|none> [--notes "..."] [--notes-out FILE]');
-      say('                              [--skip-tests] [--unverified]');
+      say('                              [--skip-tests] [--unverified] [--shards N]');
       say('       node tools/release.mjs --zip-only');
       say('       node tools/release.mjs --check');
       say('');
       say('  --skip-tests  do not run test/run.mjs here. The committed suite stamp');
       say('                (model/suite-pass.json) still has to vouch for this tree.');
+      say('  --shards N    how many processes test/run.mjs is spread over (its own');
+      say('                --shards: one result, one stamp). Left out, as many as this');
+      say('                machine has cores and memory for, eight at most; 1 runs it in');
+      say('                one process, as `node test/run.mjs` does.');
       say('  --unverified  release with nothing vouching for it. Said in the changelog');
       say('                entry and in the release notes. It never releases a model');
       say('                accepted with --preview: it stands in for a suite stamp only.');
@@ -480,8 +490,18 @@ function runSuite() {
     say('release: no Farever install on this machine, so test/run.mjs cannot run here');
     say('release: (it reads data.cdb and hlboot.dat) - the committed suite stamp has to vouch for this tree.');
   } else {
-    say(`release: running test/run.mjs against ${game}`);
-    const r = spawnSync(process.execPath, [join(ROOT, 'test', 'run.mjs')],
+    // The suite is hours in one process and its groups are independent of
+    // each other, so it is spread over processes (test/run.mjs --shards: the
+    // same groups, added up into the one result and the one stamp a run in
+    // one process writes). How many: a share is one thread and a few GB, so
+    // half the logical cores (the suite's long groups are fights, which gain
+    // nothing from a core's second thread), one per 4 GB of memory free now,
+    // eight at most; the suite gives the searches of its longest groups
+    // worker threads from the memory the shares leave. --shards 1 is the
+    // run in one process.
+    const shards = args.shards ?? Math.max(1, Math.min(8, Math.floor(availableParallelism() / 2), Math.floor(freemem() / (4 * 2 ** 30))));
+    say(`release: running test/run.mjs against ${game}${shards > 1 ? `, over ${shards} processes${args.shards ? '' : ' (--shards N says how many; 1 is one process)'}` : ''}`);
+    const r = spawnSync(process.execPath, [join(ROOT, 'test', 'run.mjs'), ...(shards > 1 ? ['--shards', String(shards)] : [])],
       { cwd: ROOT, stdio: 'inherit' });
     if (r.error) die(`could not run test/run.mjs: ${r.error.message}`);
     if (r.status !== 0)

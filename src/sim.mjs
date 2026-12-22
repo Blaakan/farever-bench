@@ -163,15 +163,20 @@ function splitTally(s, out, weight = 1, scale = 1, events = null) {
   }
   return cr.p * n;
 }
-// (The field names are looked up, not built: a name built by a template at
-// every hit was 3% of a search's time.)
-const SPLIT_LO = { nc: 'ncLo', c: 'cLo', p: 'pLo' };
-const SPLIT_HI = { nc: 'ncHi', c: 'cHi', p: 'pHi' };
+// (The fields are named, not built or looked up: a name built by a template
+// at every hit was 3% of a search's time, and a name looked up 2.5%.)
 function splitExtreme(sp, half, v) {
   if (!Number.isFinite(v)) return;
-  const lo = SPLIT_LO[half], hi = SPLIT_HI[half];
-  if (sp[lo] == null || v < sp[lo]) sp[lo] = v;
-  if (sp[hi] == null || v > sp[hi]) sp[hi] = v;
+  if (half === 'nc') {
+    if (sp.ncLo == null || v < sp.ncLo) sp.ncLo = v;
+    if (sp.ncHi == null || v > sp.ncHi) sp.ncHi = v;
+  } else if (half === 'c') {
+    if (sp.cLo == null || v < sp.cLo) sp.cLo = v;
+    if (sp.cHi == null || v > sp.cHi) sp.cHi = v;
+  } else {
+    if (sp.pLo == null || v < sp.pLo) sp.pLo = v;
+    if (sp.pHi == null || v > sp.pHi) sp.pHi = v;
+  }
 }
 // Two tallies of one line folded into one (`into` is changed): the sums add,
 // and each half's extremes are the wider of the two - kept only where every
@@ -610,11 +615,16 @@ export function giveBackDie(seed, k, K, shared) {
   return (key) => {
     let o = own.get(key);
     if (!o) {
-      o = { s: warmRng(scrambled(((keyHash(key) ^ seed) + Math.imul(k + 1, 0x9e3779b9)) >>> 0)), i: 0 };
+      o = { s: warmRng(scrambled(((keyHash(key) ^ seed) + Math.imul(k + 1, 0x9e3779b9)) >>> 0)), i: 0, sh: null };
       own.set(key, o);
     }
-    let sh = shared.get(key);
-    if (!sh) shared.set(key, (sh = { s: warmRng(scrambled((keyHash(key) ^ seed) >>> 0)), perms: [] }));
+    // (The key's shared stream is found once a timeline, at its first roll.)
+    let sh = o.sh;
+    if (!sh) {
+      sh = shared.get(key);
+      if (!sh) shared.set(key, (sh = { s: warmRng(scrambled((keyHash(key) ^ seed) >>> 0)), perms: [] }));
+      o.sh = sh;
+    }
     while (sh.perms.length <= o.i) {
       // (Filled by a plain loop: Array.from with a callback took 14 us a
       // permutation of 512 where this takes half of one, and a fight over
@@ -873,10 +883,71 @@ function runFight(spec) {
   // up, and a key by id alone priced every share at the one that stood when
   // the cache first met it (Sinister Fracture at 77% of its rolled worth).
   const foeKey = (d) => (d.rolledShare != null ? d.status + '~' + d.rolledShare : d.status);
+  // A KEY IS WRITTEN ONCE FOR THE STATUSES IT NAMES. A fight meets a few
+  // thousand sets of statuses and each in a great many orders (a status that
+  // ends and is laid again goes to the back), and the key is the same for
+  // every order: its names, sorted. So each name is given a number the first
+  // time a status carrying it is met (`keyPartOf`), a set is looked up by
+  // its numbers in order (`keyTrie`), and the string is sorted and joined
+  // only the first time the set is seen - every state of the set then holds
+  // the same string, which the pricing caches keyed on it find by identity.
+  // (A status's name and the share it is carried at are what it is keyed by
+  // and are not written again once it has stood in a state, which the tree of
+  // states below already rests on.)
+  const keyParts = new Map();
+  const keyPartOf = (byStatus, x, name) => {
+    let id = byStatus.get(x);
+    if (id === undefined) {
+      const part = name(x);
+      id = keyParts.get(part);
+      if (id === undefined) keyParts.set(part, (id = keyParts.size));
+      byStatus.set(x, id);
+    }
+    return id;
+  };
+  const selfParts = new Map(), foeParts = new Map(), foeOnlyParts = new Map();
+  const selfPartName = (b) => b.status, foePartName = (d) => '!' + foeKey(d);
+  const keyTrie = { next: new Map(), base: null, withCc: null };
+  const keySorted = [];
+  const keyNodeOf = (trie, k) => {
+    let node = trie;
+    for (let i = 0; i < k; i++) {
+      const id = keySorted[i];
+      let n = node.next.get(id);
+      if (!n) node.next.set(id, (n = { next: new Map(), base: null, withCc: null }));
+      node = n;
+    }
+    return node;
+  };
+  const keySort = (k, id) => {
+    let j = k;
+    while (j > 0 && keySorted[j - 1] > id) { keySorted[j] = keySorted[j - 1]; j--; }
+    keySorted[j] = id;
+  };
+  const keyWithCc = (node, cc) => {
+    let key = (node.withCc ??= new Map()).get(cc.key);
+    if (key === undefined) node.withCc.set(cc.key, (key = node.base + '|cc' + cc.key));
+    return key;
+  };
   const rekey = (st) => {
-    st.baseKey = st.self.map((b) => b.status).concat(st.target.map((d) => '!' + foeKey(d))).sort().join(',');
-    st.key = st.baseKey + (st.cc ? '|cc' + st.cc.key : '');
+    let k = 0;
+    for (let i = 0; i < st.self.length; i++) keySort(k++, keyPartOf(selfParts, st.self[i], selfPartName));
+    for (let i = 0; i < st.target.length; i++) keySort(k++, keyPartOf(foeParts, st.target[i], foePartName));
+    const node = keyNodeOf(keyTrie, k);
+    if (node.base === null) node.base = st.self.map((b) => b.status).concat(st.target.map((d) => '!' + foeKey(d))).sort().join(',');
+    st.baseKey = node.base;
+    st.key = st.cc ? keyWithCc(node, st.cc) : node.base;
     return st;
+  };
+  // ...and the key of what stands on the target alone, with the control on
+  // it (a tick's: `tickOutput`), kept the same way.
+  const foeTrie = { next: new Map(), base: null, withCc: null };
+  const foeKeyOf = (list, cc) => {
+    let k = 0;
+    for (let i = 0; i < list.length; i++) keySort(k++, keyPartOf(foeOnlyParts, list[i], foeKey));
+    const node = keyNodeOf(foeTrie, k);
+    if (node.base === null) node.base = list.map(foeKey).sort().join(',');
+    return cc ? keyWithCc(node, cc) : node.base;
   };
   // One state per run of the same statuses, in the same order, under the
   // same control: a fight comes back to a handful of them thousands of times,
@@ -899,6 +970,18 @@ function runFight(spec) {
     const ccLeaf = cc || STATE_NO_CC;
     let st = node.leaf.get(ccLeaf);
     if (!st) node.leaf.set(ccLeaf, (st = rekey({ self: selfUp, target: targetUp, ...(cc ? { cc } : {}), key: '' })));
+    return st;
+  };
+  // The same, of what two maps hold (status -> its end) in the order they
+  // hold it: the lists are made only for a state not met before.
+  const stateOfUp = (selfMap, foeMap, cc = null) => {
+    let node = stateTrie;
+    for (const b of selfMap.keys()) node = stateNode(node, b);
+    node = stateNode(node, STATE_SEP);
+    for (const d of foeMap.keys()) node = stateNode(node, d);
+    const ccLeaf = cc || STATE_NO_CC;
+    let st = node.leaf.get(ccLeaf);
+    if (!st) node.leaf.set(ccLeaf, (st = rekey({ self: [...selfMap.keys()], target: [...foeMap.keys()], ...(cc ? { cc } : {}), key: '' })));
     return st;
   };
   // CROWD CONTROL ON THE FOE. A rider behind `isCrowdControlled(hit.target)`
@@ -967,25 +1050,45 @@ function runFight(spec) {
   // of the windows standing (`ccMemo`, by their signatures): asked at every
   // refresh and every hit, it neither allocates nor hands two equal answers
   // that are different objects.
-  const ccMemo = new Map();
+  // (The signatures are kept as numbers - `ccSigId`, one to a distinct
+  // signature, which a window carries as `sid` - and the combinations as a
+  // tree of them, so asking builds no string: a signature ends on its own
+  // bar, so a run of them and their string are one and the same key.)
+  const ccMemo = { next: new Map(), hit: null };
+  const ccSigIds = new Map();
+  const ccSigId = (sig) => {
+    let id = ccSigIds.get(sig);
+    if (id === undefined) ccSigIds.set(sig, (id = ccSigIds.size));
+    return id;
+  };
   // ...and the windows that stood at the last asking, with their answer: the
-  // same windows in the same order are the same signature, so the string is
-  // built and looked up again only when what stands has changed.
-  const ccStand = [];
-  let ccLastStand = [], ccLastHit = null;
+  // same windows in the same order are the same signature, so the tree is
+  // walked again only when what stands has changed.
+  const ccStand = [], ccLastStand = [];
+  let ccLastN = 0, ccLastHit = null;
   const ccOver = (wins, h) => {
     if (!ccOf) return null;
     let k = 0, same = ccLastHit !== null;
-    for (const w of wins) {
+    for (let i = 0; i < wins.length; i++) {
+      const w = wins[i];
       if (!(w.from <= h && h < w.until)) continue;
       if (same && ccLastStand[k] !== w) same = false;
       ccStand[k++] = w;
     }
     if (!k) return CC_NONE;
-    if (same && k === ccLastStand.length) return ccLastHit;
-    let sig = '';
-    for (let i = 0; i < k; i++) sig += ccStand[i].sig;
-    let hit = ccMemo.get(sig);
+    if (same && k === ccLastN) return ccLastHit;
+    return ccStanding(k);
+  };
+  // What the first `k` windows of `ccStand` come to, standing together.
+  const ccStanding = (k) => {
+    let node = ccMemo;
+    for (let i = 0; i < k; i++) {
+      const id = ccStand[i].sid;
+      let n = node.next.get(id);
+      if (!n) node.next.set(id, (n = { next: new Map(), hit: null }));
+      node = n;
+    }
+    let hit = node.hit;
     if (!hit) {
       let miss = 1;
       const missBy = {};
@@ -1000,9 +1103,10 @@ function runFight(spec) {
       for (const ty of Object.keys(missBy).sort()) types[ty] = r4(1 - missBy[ty]);
       const any = r4(1 - miss);
       hit = { any, types, key: any + ':' + Object.entries(types).map(([ty, v]) => ty + v).join(',') };
-      ccMemo.set(sig, hit);
+      node.hit = hit;
     }
-    ccLastStand = ccStand.slice(0, k);
+    for (let i = 0; i < k; i++) ccLastStand[i] = ccStand[i];
+    ccLastN = k;
     ccLastHit = hit;
     return hit;
   };
@@ -1017,7 +1121,8 @@ function runFight(spec) {
       const q = Math.min(1, p), types = c.types ?? [];
       const lag = instant && c.atInstant != null ? c.atInstant : c.at;
       const from = press != null && lag != null ? press + lag : at;
-      return { by: id, from, until: from + c.duration, p: q, types, status: c.status, sig: `${types.join('+')}@${q}|` };
+      const sig = `${types.join('+')}@${q}|`;
+      return { by: id, from, until: from + c.duration, p: q, types, status: c.status, sig, sid: ccSigId(sig) };
     });
   };
   // What stands at EACH hit of a press that lands at `t0`, weighed by its
@@ -1147,7 +1252,24 @@ function runFight(spec) {
   };
   const cloneMemory = (memory) => new Map([...memory].map(([g, v]) => [g, v instanceof Map ? new Map(v) : v]));
   // The skill an event is OF: a recast entry is its row's second press.
-  const kindOf = (id) => String(id).split('#')[0];
+  // The key a roll of the timelines' die is read under, for a status
+  // (`instance:`, `apply:` and its id): written once a status, so the die
+  // finds its stream by the same string each roll.
+  const dieKeys = new Map();
+  const dieKey = (kind, status) => {
+    let by = dieKeys.get(kind);
+    if (!by) dieKeys.set(kind, (by = new Map()));
+    let k = by.get(status);
+    if (k === undefined) by.set(status, (k = kind + status));
+    return k;
+  };
+  // (Asked at every event, of a handful of ids: each is split once.)
+  const kindOfs = new Map();
+  const kindOf = (id) => {
+    let k = kindOfs.get(id);
+    if (k === undefined) kindOfs.set(id, (k = String(id).split('#')[0]));
+    return k;
+  };
   // WHERE A `distinct` GAIN IS ASKED, and under which skill. Combo Points'
   // script asks at two sites, against one memory: the use
   // (`onSkillProc(ctx)`, the used skill's kind) and the use's first hit
@@ -2277,13 +2399,61 @@ function runFight(spec) {
   // The links of each chain of sub-skills by its root's index (`chainLinks`
   // in runOne, which sets this when the order is final), for the rollout.
   let rollChainLinks = new Map();
+  // What the rollout asks of the bar at every step that the bar answers the
+  // same way all fight, once the order is final: for each active, the
+  // ultimates whose open window takes its slot, the parent a press handed its
+  // parent's slot waits on, the recasts that block it, the links of its chain
+  // (`rollChainLinks`, per run), and the mutations its press hands out as it
+  // starts. The questions are the ones the loop asked of the lists each step,
+  // in the same order; only the lists' own parts are worked out once.
+  let rollBar = null;
+  const rollBarOf = () => {
+    if (!rollBar) {
+      const atPress = new Map();
+      for (const mu of cdMutations) if (mu.atPress) atPress.set(mu.host, [...(atPress.get(mu.host) ?? []), mu]);
+      const some = (xs) => (xs.length ? xs : null);
+      rollBar = {
+        ultsOver: actives.map((a) => (ults.length && !a.ult
+          ? some(ults.filter((u) => u.ult.slot === a.prof.type).map((u) => actives.indexOf(u))) : null)),
+        parentOf: actives.map((a) => (a.recast?.after === 'parent'
+          ? actives.findIndex((p) => !p.recast && p.prof.id === a.recast.of) : null)),
+        blockedBy: actives.map((a) => (a.recast ? null
+          : some(actives.flatMap((c, j) => (c.recast?.blocks && c.recast.of === a.prof.id ? [j] : []))))),
+        atPress: actives.map((a) => atPress.get(a.prof.id) ?? null),
+        links: null, linksOf: null,
+      };
+    }
+    if (rollBar.links !== rollChainLinks) {
+      rollBar.links = rollChainLinks;
+      rollBar.linksOf = actives.map((_, i) => rollChainLinks.get(i) ?? null);
+    }
+    return rollBar;
+  };
+  // A rollout's cast in a state it has priced it in before is that price
+  // again: `cast` keeps every price by its skill and its state's key for the
+  // whole fight, and a state of the fight is one object for its statuses
+  // (`stateOf`), so the rollout keeps the same answers by its own handles -
+  // the state, and the active's index or the chain link's after them.
+  const rollCasts = new Map();
+  const castIn = (st, slot, prof) => {
+    let row = rollCasts.get(st);
+    if (!row) rollCasts.set(st, (row = []));
+    return row[slot] ?? (row[slot] = cast(prof, st));
+  };
   function rollout(pick, t0, state0, self0, foe0, live0, chainIdx0 = 0, timeCursors = null, memory0 = null, swingNow = -1) {
     const horizon = Math.min(t0 + lookahead, fight);
+    const { ultsOver, parentOf, blockedBy, atPress, linksOf } = rollBarOf();
     // Cheap copies: the horizon is short and these are all small.
     const cd = state0.map((s) => ({ charges: s.charges, nextCharge: s.nextCharge, cdScale: s.cdScale ?? 1, useAt: s.useAt, owed: s.owed ?? 0 }));
+    // A time no charge comes back before (`owe`): the step's recharge pass
+    // runs only once the clock reaches it, as before it found nothing to do.
+    let due = Infinity;
+    const owe = (i) => { if (cd[i].charges < actives[i].maxCharges && cd[i].nextCharge < due) due = cd[i].nextCharge; };
+    for (let i = 0; i < cd.length; i++) owe(i);
     // ...including the pools. Without them the rollout believes it can spend a
     // resource it does not have and scores a rotation nobody can play.
-    const bank = new Map([...pools].map(([k, p]) => [k, p.value]));
+    const bank = new Map();
+    for (const [k, p] of pools) bank.set(k, p.value);
     const affordable = (prof) => (prof.costs ?? []).every((c) => c.spendOnly || c.all || !bank.has(c.atb)
       || bank.get(c.atb) >= costOf(c, prof) - 1e-9);
     const spend = (prof) => {
@@ -2309,11 +2479,16 @@ function runFight(spec) {
       }
     };
     const self = new Map(self0), foe = new Map(foe0);
+    let selfDue = Infinity, foeDue = Infinity, tickDue = Infinity;
+    for (const e of self.values()) if (e < selfDue) selfDue = e;
+    for (const e of foe.values()) if (e < foeDue) foeDue = e;
     const dotsUp = new Map();
     for (const [d, st] of live0) {
       dotsUp.set(d, {
         expires: st.expires, nextTick: st.nextTick, out: st.out, stacks: st.stacks ?? 1,
       });
+      if (st.expires < tickDue) tickDue = st.expires;
+      if (st.nextTick < tickDue) tickDue = st.nextTick;
     }
     // Income from the clock keeps arriving inside the horizon too - without it
     // the rollout judged a Rage-funded cast unaffordable that the real loop
@@ -2321,14 +2496,23 @@ function runFight(spec) {
     // not from link 1: which swing comes next decides where the finisher lands.
     // (A window's clock stops at the window's end - `until`.)
     const cursors = timeCursors ? timeCursors.map((e) => ({ g: e.g, next: e.next, until: e.until ?? Infinity })) : null;
+    // (Each of these passes keeps a time nothing in it happens before - the
+    // next income, the first status to end, the next tick or end of a status
+    // ticking - and runs only once the clock reaches it.)
+    let clockDue = Infinity;
+    if (cursors) for (const e of cursors) if (e.next < clockDue) clockDue = e.next;
     const advanceClock = (until) => {
-      if (!cursors) return;
+      if (!cursors || until < clockDue) return;
+      clockDue = Infinity;
       for (const e of cursors) {
         while (e.next <= until && e.next <= e.until) { gain(e.g.atb, e.g.amount); e.next += e.g.every; }
+        if (e.next < clockDue) clockDue = e.next;
       }
     };
 
     let t = t0, total = 0, idx = chainIdx0, first = true;
+    // (`open`: a key whose charge is in and whose window stands.)
+    const open = (j) => cd[j].charges > 0 && t < state0[j].openUntil;
     // The lookahead runs the same one-clock rule as the fight. It used to
     // assume any cast reset the chain, which made a setup cast look free.
     // (Short of the banks: it keeps none, so a press that spends one - Flower
@@ -2342,10 +2526,16 @@ function runFight(spec) {
     // ...and the crowd control on the foe, which its own presses add to.
     const ccw = ccOf ? ccWins.filter((w) => w.until > t0) : null;
     const at = () => {
-      for (const [b, e] of self) if (e <= t) { self.delete(b); dirty = true; }
-      for (const [d, e] of foe) if (e <= t) { foe.delete(d); dirty = true; }
+      if (t >= selfDue) {
+        selfDue = Infinity;
+        for (const [b, e] of self) if (e <= t) { self.delete(b); dirty = true; } else if (e < selfDue) selfDue = e;
+      }
+      if (t >= foeDue) {
+        foeDue = Infinity;
+        for (const [d, e] of foe) if (e <= t) { foe.delete(d); dirty = true; } else if (e < foeDue) foeDue = e;
+      }
       const c = ccOver(ccw, t);
-      if (dirty) { st = stateOf([...self.keys()], [...foe.keys()], c); dirty = false; } else if (c) st = ccState(st, c);
+      if (dirty) { st = stateOfUp(self, foe, c); dirty = false; } else if (c) st = ccState(st, c);
       return st;
     };
     // A status gated on a count of ready prayers is left out of the rollout:
@@ -2353,15 +2543,23 @@ function runFight(spec) {
     // so it cannot say whether the press would hand the status out.
     const putUp = (applies) => {
       for (const b of applies?.self ?? []) {
-        if (timedIds.has(b.status) && readyAllows(b, null)) { self.set(b, t + lifeOf(b)); dirty = true; }
+        if (timedIds.has(b.status) && readyAllows(b, null)) {
+          const e = t + lifeOf(b);
+          self.set(b, e); dirty = true;
+          if (e < selfDue) selfDue = e;
+        }
       }
       for (const d of applies?.target ?? []) {
         if (!readyAllows(d, null)) continue;
-        foe.set(d, t + (d.duration > 0 ? d.duration : fight)); dirty = true;
+        const e = t + (d.duration > 0 ? d.duration : fight);
+        foe.set(d, e); dirty = true;
+        if (e < foeDue) foeDue = e;
       }
     };
     // Everything already ticking keeps ticking, at the value it snapshot.
     const tick = (until) => {
+      if (until < tickDue) return;
+      tickDue = Infinity;
       for (const [d, s] of dotsUp) {
         const k = d.scaleByStacks ? s.stacks : 1;
         while (s.nextTick <= Math.min(until, s.expires)) {
@@ -2369,6 +2567,10 @@ function runFight(spec) {
           s.nextTick += d.tick;
         }
         if (s.expires <= until) dotsUp.delete(d);
+        else {
+          if (s.expires < tickDue) tickDue = s.expires;
+          if (s.nextTick < tickDue) tickDue = s.nextTick;
+        }
       }
     };
     const startDots = (skillId) => {
@@ -2383,7 +2585,12 @@ function runFight(spec) {
           cur.expires = e;
           cur.out = out;
           cur.stacks = Math.min(d.stacks ?? 1, (cur.stacks ?? 1) + 1);
-        } else dotsUp.set(d, { expires: e, nextTick: t + d.tick, out, stacks: 1 });
+        } else {
+          const next = t + d.tick;
+          dotsUp.set(d, { expires: e, nextTick: next, out, stacks: 1 });
+          if (next < tickDue) tickDue = next;
+        }
+        if (e < tickDue) tickDue = e;
       }
     };
 
@@ -2394,29 +2601,24 @@ function runFight(spec) {
       else if (!(first && pick < 0)) {
         for (let i = 0; i < actives.length; i++) {
           if (cd[i].charges <= 0) continue;
+          const ai = actives[i];
           // (An ultimate only inside the window its status opened, and the
           // slot it takes answering with it meanwhile - the fight's own rules.)
-          if (actives[i].ult && !(t < state0[i].openUntil)) continue;
-          if (ults.length && !actives[i].ult && ults.some((u) => {
-            const j = actives.indexOf(u);
-            return u.ult.slot === actives[i].prof.type && cd[j].charges > 0 && t < state0[j].openUntil;
-          })) continue;
+          if (ai.ult && !(t < state0[i].openUntil)) continue;
+          if (ultsOver[i]?.some(open)) continue;
           // (A link of a chain of sub-skills only inside the window the fight
           // has open, once, and its root's key answering with it meanwhile.)
-          if (actives[i].recast?.sub && !(t < state0[i].openUntil)) continue;
-          if (actives[i].recast?.uses > 1 && t < (cd[i].useAt ?? -Infinity)) continue;
-          if (rollChainLinks.get(i)?.some((j) => cd[j].charges > 0 && t < state0[j].openUntil)) continue;
+          if (ai.recast?.sub && !(t < state0[i].openUntil)) continue;
+          if (ai.recast?.uses > 1 && t < (cd[i].useAt ?? -Infinity)) continue;
+          if (linksOf[i]?.some(open)) continue;
           // (A press a status hands its parent's slot: inside its window,
           // once the parent's cooldown is back, the parent off the bar
           // meanwhile - `slotHandOf`, the fight's own rules.)
-          if (actives[i].recast?.after === 'parent') {
-            const pi = actives.findIndex((p) => !p.recast && p.prof.id === actives[i].recast.of);
-            if (pi < 0 || !(cd[pi].charges > 0) || !(t < state0[i].openUntil)) continue;
-          }
-          if (actives.some((c, j) => c.recast?.blocks && c.recast.of === actives[i].prof.id && !actives[i].recast
-            && cd[j].charges > 0 && t < state0[j].openUntil)) continue;
-          if (t + actives[i].occupancy > horizon) continue;
-          if (!affordable(actives[i].prof)) continue;
+          const pi = parentOf[i];
+          if (pi !== null && (pi < 0 || !(cd[pi].charges > 0) || !(t < state0[i].openUntil))) continue;
+          if (blockedBy[i]?.some(open)) continue;
+          if (t + ai.occupancy > horizon) continue;
+          if (!affordable(ai.prof)) continue;
           chose = i; break;
         }
       }
@@ -2442,13 +2644,15 @@ function runFight(spec) {
           // (A chain's link has no clock to come back on: once a window.)
           if (a.recast?.uses > 1) { cd[chose].useAt = t + (a.recast.useCooldown ?? 0) * cooldownMult * scale; cd[chose].nextCharge = Infinity; }
           else if (a.recast?.sub) { cd[chose].charges = 0; cd[chose].nextCharge = Infinity; }
+          owe(chose);
         }
         // (What the press itself hands the other cooldowns as it starts -
         // `atPress`: Chrono Reset's charge back to every weapon skill - is
         // what it is worth here, as in the fight.)
-        for (const mu of cdMutations) {
-          if (!mu.atPress || mu.host !== a.prof.id || cd[mu.targetIdx].charges >= actives[mu.targetIdx].maxCharges) continue;
+        for (const mu of atPress[chose] ?? []) {
+          if (cd[mu.targetIdx].charges >= actives[mu.targetIdx].maxCharges) continue;
           if (mu.kind === 'reset') resetClock(cd[mu.targetIdx], actives[mu.targetIdx].maxCharges, t); else cd[mu.targetIdx].nextCharge -= mu.seconds;
+          owe(mu.targetIdx);
         }
         // (What it finds in a pool it empties, before it empties it.)
         const found = poolHeldBy(a.prof, (atb) => bank.get(atb));
@@ -2456,7 +2660,7 @@ function runFight(spec) {
         // (Read at its own hits, and its own control opened after it.)
         const hitAt = t + (a.execOffset ?? 0);
         const pst = ccw ? ccState(st, ccOverHits(ccw, t, a.execOffset ?? 0, a.prof.hitTimes)) : st;
-        const out = found && found.add !== 0 ? cast(a.prof, pst, { add: found.add }) : cast(a.prof, pst);
+        const out = found && found.add !== 0 ? cast(a.prof, pst, { add: found.add }) : castIn(pst, chose, a.prof);
         if (ccw) ccw.push(...ccWindowsOf(a.prof.id, hitAt, 1, t));
         // (A press worth the shots it hands its sub-skill is worth them here
         // too: `shotsPer`, as the fight prices it.)
@@ -2477,9 +2681,10 @@ function runFight(spec) {
       } else if (chain.length) {
         // (The finisher a status made the next swing, `swRepl`: that one first.)
         if (swingNow >= 0) { idx = swingNow; swingNow = -1; } else if (chainResets && t - lastSwingEnd > comboWindow) idx = 0;
-        const link = chain[idx++ % chain.length];
+        const li = idx++ % chain.length;
+        const link = chain[li];
         const hitAt = t + Math.min(link.prof.execOffset ?? 0, link.occupancy);
-        const out = cast(link.prof, ccw ? ccState(st, ccOver(ccw, hitAt)) : st);
+        const out = castIn(ccw ? ccState(st, ccOver(ccw, hitAt)) : st, actives.length + li, link.prof);
         if (ccw) ccw.push(...ccWindowsOf(link.prof.id, hitAt, 1, t));
         total += worth(out.damage, out.heal, out.shield);
         for (const g of out.gains ?? []) gain(g.atb, g.amount);
@@ -2494,10 +2699,14 @@ function runFight(spec) {
         tick(horizon); advanceClock(horizon);
         break;
       }
-      for (let i = 0; i < actives.length; i++) {
-        while (cd[i].charges < actives[i].maxCharges && cd[i].nextCharge <= t) {
-          cd[i].charges++;
-          cd[i].nextCharge += rechargeStep(cd[i], scaledCooldown(actives[i], cd[i].cdScale ?? 1));
+      if (t >= due) {
+        due = Infinity;
+        for (let i = 0; i < actives.length; i++) {
+          while (cd[i].charges < actives[i].maxCharges && cd[i].nextCharge <= t) {
+            cd[i].charges++;
+            cd[i].nextCharge += rechargeStep(cd[i], scaledCooldown(actives[i], cd[i].cdScale ?? 1));
+          }
+          owe(i);
         }
       }
     }
@@ -2647,6 +2856,26 @@ function runFight(spec) {
     return cut;
   };
 
+  // THE OBJECT A COUNT OF STACKS IS HELD AS, MADE ONCE A FIGHT. A stack the
+  // fight counts stands in its state as one object per count (`stackSync`'s
+  // deficit of a stack on the hero, `foeStacks`' count of one on the foe, a
+  // rolled debuff's share: `foeRollSync`), and each is its status and that
+  // count and nothing else - nothing writes to one once it is made. Made
+  // afresh by every timeline, the same count was a new object in each, the
+  // states they stand in (`stateOf`, kept by the objects in them) were never
+  // found again from one timeline to the next, and a fight over 512 timelines
+  // built and kept each of its states 512 times over: 53,065 states built for
+  // 1,909 different ones on the level-35 Rogue over 8 timelines, and
+  // gigabytes of them over 512. Kept here they are the same objects in every
+  // timeline, and a state is built the first time the fight comes to it.
+  const stackObjs = stackBuffs.map(() => new Map());   // per stack on the hero: deficit -> object
+  const foeStackObjs = [];                             // per stacking debuff: [count] -> object
+  const foeRollObjs = new Map();                       // per rolled debuff: share -> object
+  // (...and the object a status of the bank stands as, `bkObj` and
+  // `bkFoeSet`: one per plan row it was made from. A timeline still holds, by
+  // status, the one made from the first row it met with it.)
+  const bankObjs = new Map(), bankFoeObjs = new Map();
+
   // `back`: in a deterministic fight played over several timelines, the die
   // its cooldowns handed back on a roll are rolled on (`giveBackDie`), and
   // nothing else; null hands them out on the credit.
@@ -2666,12 +2895,15 @@ function runFight(spec) {
     // timelines' die, and only where a pool a crit feeds eats it (`critFed`,
     // "THE POOLS A CRIT FEEDS" in `runFight`): the hit's damage stays at its
     // expectation, and the crit share rolled is all a pool reads of it.
+    const critFeedDie = () => back('crit-feed');
     const priced = rand && rollCrit
       ? (prof, st, xr, life) => rollCrit(cast(prof, st, xr, life), rand)
       : back && rollCrit && critFed.length ? (prof, st, xr, life) => {
         const o = cast(prof, st, xr, life);
         if (!o?.critRoll) return o;
-        const r = rollCrit(o, () => back('crit-feed'));
+        // (`rollCrit.shares`: the two crit shares of the same roll, without
+        // the copy of the hit `rollCrit` makes around them.)
+        const r = rollCrit.shares ? rollCrit.shares(o, critFeedDie) ?? o : rollCrit(o, critFeedDie);
         return { ...o, critPhysical: r.critPhysical, critMagic: r.critMagic };
       } : cast;
     // THE CONTEXT A STATUS WENT UP IN (damage.mjs `contextOfStep`): what its
@@ -2778,7 +3010,7 @@ function runFight(spec) {
       if (!e) ccHits.set(id, (e = { hits: 0, any: 0, byType: {} }));
       e.hits++;
       e.any += c.any;
-      for (const [ty, v] of Object.entries(c.types)) e.byType[ty] = (e.byType[ty] ?? 0) + v;
+      for (const ty in c.types) e.byType[ty] = (e.byType[ty] ?? 0) + c.types[ty];
     };
     // How many times a returning weapon-skill charge extended a status
     // (`extendOn`), by status - for the build's report.
@@ -3858,7 +4090,7 @@ function runFight(spec) {
     // a standing mark for the burn, a share of it comes back as healing. Its
     // critical hits are its own (no rider of yours on a crit hears them).
     const golSt = golem ? {
-      next: 0, hits: [], queue: [], sorted: true,
+      next: 0, hits: [], queue: [],
       feedStacks: 0, feedUntil: -Infinity, charged: false, chargeCount: 0,
       overUntil: -Infinity, overCount: 0, cadenceCount: 0, cadenceGiven: 0,
       ready: golem.casts.map(() => 0), markUntil: -Infinity, marksSpent: 0, burstCount: 0, bursts: 0,
@@ -3866,7 +4098,15 @@ function runFight(spec) {
       heal: 0, chargedCasts: 0, overloadedCasts: 0,
     } : null;
     const golemPause = golem?.recovery?.pause ?? 0;
-    const golemOwnerEvent = (e) => { if (!golSt) return; golSt.queue.push(e); golSt.sorted = false; };
+    // (Its queue and its hits are kept in time order as they are added to, a
+    // new entry behind every one at its time or before: the order a stable
+    // sort by time gives them, without sorting either at every step.)
+    const inTimeOrder = (list, e) => {
+      let i = list.length;
+      while (i > 0 && list[i - 1].t > e.t) i--;
+      if (i === list.length) list.push(e); else list.splice(i, 0, e);
+    };
+    const golemOwnerEvent = (e) => { if (!golSt) return; inTimeOrder(golSt.queue, e); };
     const golemDamaged = (at, out, fromAttack) => {
       for (const db of golem.debuffs) {
         if (db.on === 'attack' && !fromAttack) continue;
@@ -3886,7 +4126,7 @@ function runFight(spec) {
       }
     };
     const golemPrice = (prof, add) => {
-      const st = stateDirty ? stateOf([...upSelf.keys()], [...upFoe.keys()], now.cc ?? null) : now;
+      const st = stateDirty ? stateOfUp(upSelf, upFoe, now.cc ?? null) : now;
       return add ? hit(prof, st, { add }) : hit(prof, st);
     };
     const golemOwner = (e) => {
@@ -3918,7 +4158,7 @@ function runFight(spec) {
       const n = Math.max(1, Math.round(out.hits ?? 1));
       const delay = c.prof.execOffset > 0 ? Math.min(c.prof.execOffset, c.castTime) : 0;
       const step = n > 1 ? (c.castTime - delay) / n : 0;
-      for (let i = 0; i < n; i++) golSt.hits.push({ t: at + delay + i * step, line: L, out, share: 1 / n, attack: false });
+      for (let i = 0; i < n; i++) inTimeOrder(golSt.hits, { t: at + delay + i * step, line: L, out, share: 1 / n, attack: false });
       return at + c.castTime + golemPause;
     };
     const golemAttack = (at, hitAt = null, away = false) => {
@@ -3941,7 +4181,7 @@ function runFight(spec) {
       // (...and a replayed one at another unit lands there: its use is the
       // golem's all the same - a charge spent, a count toward Cadence Surge.)
       if (away) { golSt.lines.get(g.attack.id).away++; return at + castTime + golemPause; }
-      golSt.hits.push({ t: hitAt ?? at + castTime, line: golSt.lines.get(g.attack.id), attack: true, charged });
+      inTimeOrder(golSt.hits, { t: hitAt ?? at + castTime, line: golSt.lines.get(g.attack.id), attack: true, charged });
       return at + castTime + golemPause;
     };
     const golemStart = (at) => {
@@ -4016,10 +4256,8 @@ function runFight(spec) {
     };
     const advanceGolem = (until) => {
       if (!golSt) return;
-      if (!golSt.sorted) { golSt.queue.sort((a, b) => a.t - b.t); golSt.sorted = true; }
       const end = Math.min(until, fight);
       for (let guard = 0; guard < 1e6; guard++) {
-        if (golSt.hits.length > 1) golSt.hits.sort((a, b) => a.t - b.t);
         const tq = golSt.queue.length ? golSt.queue[0].t : Infinity;
         const th = golSt.hits.length ? golSt.hits[0].t : Infinity;
         const tn = Math.min(tq, th, golSt.next);
@@ -4160,13 +4398,14 @@ function runFight(spec) {
     // success starts it at one. The mean of that is the count it is priced
     // at, quantised so a cache of states stays bounded (integers stay
     // exact). A rolled fight (--fights) rolls.
-    const selfStacks = stackBuffs.map((sb) => ({
+    const selfStacks = stackBuffs.map((sb, i) => ({
       sb,
       // `none` is the mass with no stack standing; each entry of `runs` is
       // the mass whose last success was the application at `t`, by count.
       none: 1, runs: [],
       count: 0, expires: -Infinity,
-      deficit: 0, obj: null, objs: new Map(),
+      // (`objs`: the fight's, the same in every timeline - `stackObjs`.)
+      deficit: 0, obj: null, objs: stackObjs[i],
       step: 1 / Math.ceil(20 / sb.cap),
       since: 0, area: 0, applications: 0,
     }));
@@ -4324,7 +4563,7 @@ function runFight(spec) {
         ccStale = false;
         if (cc.key !== now.cc?.key) stateDirty = true;
       }
-      if (stateDirty) { now = stateOf([...upSelf.keys()], [...upFoe.keys()], cc); stateDirty = false; stateRef.now = now; }
+      if (stateDirty) { now = stateOfUp(upSelf, upFoe, cc); stateDirty = false; stateRef.now = now; }
       return now;
     };
     // An INFUSION's part - a set's dot, a step its script plays - is priced
@@ -4934,7 +5173,11 @@ function runFight(spec) {
         return;
       }
       let fr = foeRolls.get(d);
-      if (!fr) foeRolls.set(d, (fr = { d, life, runs: [], k: 0, obj: null, objs: new Map() }));
+      if (!fr) {
+        let objs = foeRollObjs.get(d);
+        if (!objs) foeRollObjs.set(d, (objs = new Map()));
+        foeRolls.set(d, (fr = { d, life, runs: [], k: 0, obj: null, objs }));
+      }
       for (const r of fr.runs) r.m *= 1 - q;
       fr.runs.push({ t: at, m: q });
       foeRollSync(fr, at);
@@ -5011,11 +5254,13 @@ function runFight(spec) {
     // stack count, so the pricing cache keys on how many are up.
     // (...and the debuff a charge's hits lay, `acSt`: each spend one application.)
     const foeStacks = [...(rotation.foeDebuffs ?? []), ...(attackCharges ?? []).filter((b) => b.debuff)
-      .map((b) => ({ status: b.debuff.status, name: b.debuff.name, affixes: b.debuff.affixes, cap: b.debuff.cap, duration: b.debuff.duration, on: [`charge:${b.status}`] }))].map((fd) => ({
+      .map((b) => ({ status: b.debuff.status, name: b.debuff.name, affixes: b.debuff.affixes, cap: b.debuff.cap, duration: b.debuff.duration, on: [`charge:${b.status}`] }))].map((fd, i) => ({
       fd, stacks: 0, obj: null, expires: -Infinity, credit: 0, since: 0,
       applied: 0, consumed: 0, stackSeconds: 0, upSeconds: 0,
-      byStacks: Array.from({ length: fd.cap + 1 }, (_, k) => (k
-        ? { status: `${fd.status}#${k}`, affixes: fd.affixes, stacks: k, duration: fd.duration } : null)),
+      // (The fight's, the same in every timeline - `foeStackObjs`: the list is
+      // the plan's, in the plan's order, whichever timeline reads it.)
+      byStacks: (foeStackObjs[i] ??= Array.from({ length: fd.cap + 1 }, (_, k) => (k
+        ? { status: `${fd.status}#${k}`, affixes: fd.affixes, stacks: k, duration: fd.duration } : null))),
     }));
     // Bank the time spent at the current count, and let a lapsed one go.
     const settleFoe = (fs, at) => {
@@ -5079,7 +5324,7 @@ function runFight(spec) {
     // ahead of the fight's clock).
     function openedBy(g, out, share, at, hitAt = at) {
       if (!(share > 0) || !windowOpeners.length) return;
-      const host = String(g.prof.id).split('#')[0];
+      const host = kindOf(g.prof.id);
       for (const h of windowOpeners) {
         const o = h.window.opensOn;
         if (h === g) continue;
@@ -5308,8 +5553,7 @@ function runFight(spec) {
     // be read by the ones after it.)
     // ...the crowd control standing on it included (see "CROWD CONTROL ON THE
     // FOE": a tick is a hit, and Domination's clause rides it).
-    const targetKeyOf = (s) => (s.tkey ??= s.target.map(foeKey).sort().join(',')
-      + (s.cc ? '|cc' + s.cc.key : ''));
+    const targetKeyOf = (s) => (s.tkey ??= foeKeyOf(s.target, s.cc ?? null));
     const foeAt = [];
     const tickOutput = (d, st, at) => {
       if (!st.snap || st.fixedOut) return st.out;
@@ -5318,7 +5562,7 @@ function runFight(spec) {
       foeAt.length = 0;
       for (const [x, exp] of upFoe) if (exp > at) foeAt.push(x);
       const cc = ccOf ? ccAt(at) : null;
-      const key = (foeAt.length ? foeAt.map(foeKey).sort().join(',') : '') + (cc ? '|cc' + cc.key : '');
+      const key = foeKeyOf(foeAt, cc);
       if (key === targetKeyOf(st.snap)) return st.out;
       if (st.liveKey !== key) {
         st.liveKey = key;
@@ -5855,7 +6099,11 @@ function runFight(spec) {
     const bkObjs = new Map();
     const bkObj = (x) => {
       let o = bkObjs.get(x.status);
-      if (!o) bkObjs.set(x.status, (o = { status: x.status, name: x.statusName ?? x.status, affixes: x.affixes ?? [], duration: x.duration, types: x.types ?? [], stacks: 1, objectBank: true }));
+      if (!o) {
+        o = bankObjs.get(x);
+        if (!o) bankObjs.set(x, (o = { status: x.status, name: x.statusName ?? x.status, affixes: x.affixes ?? [], duration: x.duration, types: x.types ?? [], stacks: 1, objectBank: true }));
+        bkObjs.set(x.status, o);
+      }
       return o;
     };
     const bkGround = (at) => {
@@ -5945,8 +6193,12 @@ function runFight(spec) {
     const bkFoeSet = (h, until) => {
       let o = bk.foe.get(h.status);
       if (!o) {
-        bk.foe.set(h.status, (o = { status: h.status, name: h.statusName ?? h.status, affixes: [], duration: h.duration ?? h.life,
-          types: h.types ?? [], stacks: 1, objectBank: true, bankFoe: h.kind, life: h.duration ?? h.life }));
+        o = bankFoeObjs.get(h);
+        if (!o) {
+          bankFoeObjs.set(h, (o = { status: h.status, name: h.statusName ?? h.status, affixes: [], duration: h.duration ?? h.life,
+            types: h.types ?? [], stacks: 1, objectBank: true, bankFoe: h.kind, life: h.duration ?? h.life }));
+        }
+        bk.foe.set(h.status, o);
       }
       if (!upFoe.has(o)) stateDirty = true;
       upFoe.set(o, until);
@@ -6153,7 +6405,7 @@ function runFight(spec) {
         let fire = false;
         if (rand || back) {
           // Rolled, or on a timeline rolled on the timelines' die.
-          const roll = rand ?? (() => back(`instance:${d.status}`));
+          const roll = rand ?? (() => back(dieKey('instance:', d.status)));
           const whole = Math.floor(n);
           for (let i = 0; i < whole && !fire; i++) fire = roll() < w.chance;
           if (!fire && n > whole) fire = roll() < w.chance * (n - whole);
@@ -6234,8 +6486,8 @@ function runFight(spec) {
             // (`binomialTail` - one instance succeeds below p, as before), and
             // a part instance at its part of the chance.
             const whole = Math.floor(n);
-            reps = whole > 0 ? binomialTail(back(`apply:${d.status}`), whole, p, d.stacks ?? 1) : 0;
-            if (n > whole && back(`apply:${d.status}`) < p * (n - whole)) reps++;
+            reps = whole > 0 ? binomialTail(back(dieKey('apply:', d.status)), whole, p, d.stacks ?? 1) : 0;
+            if (n > whole && back(dieKey('apply:', d.status)) < p * (n - whole)) reps++;
           } else {
             // Deterministic thinning: let one application through every 1/p
             // events - the same mean gap between applications as the roll,
@@ -7300,7 +7552,7 @@ function runFight(spec) {
     const boltSt = boltLines.map((L) => ({ L, b: L.b, stacks: 0, expires: -Infinity, next: Infinity, queue: [], sorted: true, credit: 0, grounds: [] }));
     const boltQueue = (bs, e) => { bs.queue.push(e); bs.sorted = false; };
     const boltStrike = (bs, at) => {
-      const st = stateDirty ? stateOf([...upSelf.keys()], [...upFoe.keys()], now.cc ?? null) : now;
+      const st = stateDirty ? stateOfUp(upSelf, upFoe, now.cc ?? null) : now;
       const o = hit(bs.b.prof, st);
       const k = Math.max(1, bs.stacks);
       const L = bs.L;
@@ -7414,7 +7666,7 @@ function runFight(spec) {
         burnSt: burnSt.map((x) => x.lives),
         mcState: mcState.map((x) => x.count),
         golSt: golSt ? golSt.markUntil : null,
-        foeRolls: [...foeRolls].map(([d, fr]) => [d, { ...fr, runs: fr.runs.map((x) => (x && typeof x === 'object' ? { ...x } : x)), objs: new Map(fr.objs) }]),
+        foeRolls: [...foeRolls].map(([d, fr]) => [d, { ...fr, runs: fr.runs.map((x) => (x && typeof x === 'object' ? { ...x } : x)) }]),
         foeStacks: foeStacks.map((x) => ({ stacks: x.stacks, obj: x.obj, expires: x.expires })),
         groundsUp: groundsUp.map((x) => ({ ...x })),
         throwsOut: throwsOut.slice(),
@@ -8745,7 +8997,8 @@ function runFight(spec) {
             foeEvent('cc-apply', q, hitAt);
             foeApplied(c.status, q, hitAt);
             if (!c.lands) continue;
-            const w = { by: a.prof.id, from: hitAt, until: hitAt + c.duration, p: q, types: c.types, status: c.status, sig: `${c.types.join('+')}@${q}|` };
+            const sig = `${c.types.join('+')}@${q}|`;
+            const w = { by: a.prof.id, from: hitAt, until: hitAt + c.duration, p: q, types: c.types, status: c.status, sig, sid: ccSigId(sig) };
             ccWins.push(w);
             ccLog.push(w);
             ccStale = true;
@@ -9656,30 +9909,60 @@ function runFight(spec) {
       // the seconds of the fight the foe stood under some of it (in
       // expectation, overall and per type).
       crowdControl: ccOf ? (() => {
-        const cuts = [...new Set([0, fight, ...ccLog.flatMap((w) => [w.from, w.until])
-          .filter((x) => x > 0 && x < fight)])].sort((x, y) => x - y);
+        // The cuts: 0, the bell, and every start or end of a window between
+        // them, each once, in order.
+        const ends = [0, fight];
+        for (let j = 0; j < ccLog.length; j++) {
+          const w = ccLog[j];
+          if (w.from > 0 && w.from < fight) ends.push(w.from);
+          if (w.until > 0 && w.until < fight) ends.push(w.until);
+        }
+        const sorted = Float64Array.from(ends).sort();
+        const cuts = [];
+        for (let i = 0; i < sorted.length; i++) if (!i || sorted[i] !== sorted[i - 1]) cuts.push(sorted[i]);
         let seconds = 0;
         const byType = {};
         // What stands between two cuts is asked of the windows standing there
         // and no others, in the order the fight opened them - the same
         // windows `ccOver` would pick out of the whole log, so the same
         // answer, without reading every window of the fight at every cut.
-        const byFrom = ccLog.map((w, j) => j).filter((j) => !Number.isNaN(ccLog[j].from) && !Number.isNaN(ccLog[j].until))
-          .sort((x, y) => ccLog[x].from - ccLog[y].from || x - y);
-        const standing = new Set();
+        // (`standing` holds their places in the log, in order; the fight
+        // opens most windows in the order they start, so the sort by start is
+        // made only where it did not.)
+        const byFrom = [];
+        let inOrder = true;
+        for (let j = 0; j < ccLog.length; j++) {
+          const w = ccLog[j];
+          if (Number.isNaN(w.from) || Number.isNaN(w.until)) continue;
+          if (byFrom.length && ccLog[byFrom[byFrom.length - 1]].from > w.from) inOrder = false;
+          byFrom.push(j);
+        }
+        if (!inOrder) byFrom.sort((x, y) => ccLog[x].from - ccLog[y].from || x - y);
+        const standing = [];
         let next = 0;
         for (let i = 0; i + 1 < cuts.length; i++) {
           const mid = (cuts[i] + cuts[i + 1]) / 2, len = cuts[i + 1] - cuts[i];
-          while (next < byFrom.length && ccLog[byFrom[next]].from <= mid) standing.add(byFrom[next++]);
-          for (const j of standing) if (!(mid < ccLog[j].until)) standing.delete(j);
-          const c = ccOver([...standing].sort((x, y) => x - y).map((j) => ccLog[j]), mid);
+          while (next < byFrom.length && ccLog[byFrom[next]].from <= mid) {
+            const j = byFrom[next++];
+            let at = standing.length;
+            while (at > 0 && standing[at - 1] > j) at--;
+            if (at === standing.length) standing.push(j); else standing.splice(at, 0, j);
+          }
+          let k = 0;
+          for (let q = 0; q < standing.length; q++) {
+            const j = standing[q];
+            if (mid < ccLog[j].until) { standing[k] = j; ccStand[k++] = ccLog[j]; }
+          }
+          standing.length = k;
+          const c = k ? ccStanding(k) : CC_NONE;
           seconds += c.any * len;
-          for (const [ty, v] of Object.entries(c.types)) byType[ty] = (byType[ty] ?? 0) + v * len;
+          for (const ty in c.types) byType[ty] = (byType[ty] ?? 0) + c.types[ty] * len;
         }
         return {
           applications: ccLog.reduce((n, w) => n + w.p, 0), seconds, byType,
-          // ...each window, and what stood at each entry's priced hits.
-          windows: ccLog.map((w) => ({ by: w.by, status: w.status, types: w.types, from: w.from, until: w.until, p: w.p })),
+          // ...each window (`log`: the fold writes out the last timeline's,
+          // the only ones it keeps), and what stood at each entry's priced hits.
+          log: ccLog,
           hits: Object.fromEntries(ccHits),
         };
       })() : null,
@@ -11449,7 +11732,8 @@ function runFight(spec) {
         byType: Object.fromEntries(types.map((ty) => [ty, mean((x) => x.crowdControl?.byType?.[ty] ?? 0) / elapsed])),
         // (the windows of the last fight or timeline played; the figures
         // above are the mean of them all)
-        windows: last?.crowdControl?.windows ?? [], hits,
+        windows: (last?.crowdControl?.log ?? [])
+          .map((w) => ({ by: w.by, status: w.status, types: w.types, from: w.from, until: w.until, p: w.p })), hits,
       };
     })() : null,
     // The presses that land on their caster for a rider that waits for one

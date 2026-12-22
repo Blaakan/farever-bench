@@ -276,6 +276,7 @@ export const LAYOUTS_FLAGS = Object.freeze({
   json: outside('where one file of every pair is written, or whether a report goes to stdout'),
   show: outside('how many layouts are printed in full'),
   fresh: outside('whether a file on disk is read at all'),
+  workers: outside('how many threads each pair\'s search prices on - the answer is the same at any count'),
   capture: outside('read beside a modkit dump by bench verify, and by no other command'),
   // read by another command, for what it prints, how it exits or where it serves
   verbose: inert('how much bench optimize prints beside its answer'),

@@ -76,6 +76,19 @@ import { readHlb, fieldsRead, disasm } from './lib/hl.mjs';
 
 const cache = new Map();
 
+/**
+ * The facts this process has read, by install, for another thread to start
+ * from (`seedCodeFacts`): plain data, a few kilobytes, where the parse they
+ * were read off is three hundred megabytes of objects.
+ */
+export function codeFactsRead() {
+  return [...cache];
+}
+/** Facts another thread read off the same files (`codeFactsRead`), taken as read here. */
+export function seedCodeFacts(entries) {
+  for (const [key, facts] of entries ?? []) if (!cache.has(key)) cache.set(key, facts);
+}
+
 // Every fact this module reads, off one parse of the install's hlboot.dat:
 // {gear, scaling, unitMerge, tooltip, stackFactor, charge}, each {read: true, ...} or {read: false, why}.
 function factsOf(game) {

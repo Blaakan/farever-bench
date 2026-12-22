@@ -273,6 +273,17 @@ export function createEngine({ game, assume = {}, fight = {}, quiet = false, cla
   // the same weapon plus skill choice thousands of times.
   const rotationCache = new Map();
   function rotationFor(loadout, rank) {
+    const key = rotationKey(loadout, rank);
+    let r = rotationCache.get(key);
+    if (!r) {
+      r = plan.resolve(loadout, rank);
+      rotationCache.set(key, r);
+      if (rotationCache.size > 4000) rotationCache.delete(rotationCache.keys().next().value);
+    }
+    return r;
+  }
+  /** What decides a build's rotation, as a string: two builds with one key play one rotation. */
+  function rotationKey(loadout, rank) {
     // CLASS AND LEVEL FIRST. The key used to be built from gear, skills,
     // augments, runes and talents alone - all of which are empty on a naked
     // character - so evaluating a naked Rogue and then a naked Warrior through
@@ -292,7 +303,7 @@ export function createEngine({ game, assume = {}, fight = {}, quiet = false, cla
       const it = cat.itemById.get(g.item);
       return it?.skills?.length ? it.id : '';
     };
-    const key = loadout.class + '@' + loadout.level + '|' + rank + '|' + combat.rankPinKey()
+    return loadout.class + '@' + loadout.level + '|' + rank + '|' + combat.rankPinKey()
       + '|' + (loadout.gear.Slot_Weapon1?.item ?? '-')
       + '|' + (loadout.gear.Slot_Weapon2?.item ?? '-')
       + '|' + Object.entries(loadout.skills ?? {}).sort().map(([k, v]) => k + ':' + v.join('+')).join(';')
@@ -300,17 +311,10 @@ export function createEngine({ game, assume = {}, fight = {}, quiet = false, cla
       + '|' + Object.entries(loadout.augments ?? {}).filter(([, v]) => v).sort().join(',')
       + '|' + Object.values(loadout.runes ?? {}).flat().filter(Boolean).sort().join(',')
       + '|' + Object.entries(loadout.talents ?? {}).sort().map(([k, v]) => k + ':' + v).join(',');
-    let r = rotationCache.get(key);
-    if (!r) {
-      r = plan.resolve(loadout, rank);
-      rotationCache.set(key, r);
-      if (rotationCache.size > 4000) rotationCache.delete(rotationCache.keys().next().value);
-    }
-    return r;
   }
 
   /** Full evaluation: stat sheet, throughput, survivability, rotation lines. */
-  function evaluateOnce(loadout, { target, rank = 1, mix = 0.5, policy = null, goal = 'dps', fight = null, chainFeeds = null, useFeeds = null, foeSwaps = null, statusFeeds = null, foeWears = null, rowSteps = null, reach = null, holdChain = false, poolStart = null, conduitStacks = null, ccIntervals = null, targetHealth = opts.targetHealth, giveBackFights = null, behindFraction = null, catchVolley = null, trace = false } = {}) {
+  function evaluateOnce(loadout, { target, rank = 1, mix = 0.5, policy = null, goal = 'dps', fight = null, chainFeeds = null, useFeeds = null, foeSwaps = null, statusFeeds = null, foeWears = null, rowSteps = null, reach = null, holdChain = false, poolStart = null, conduitStacks = null, ccIntervals = null, targetHealth = opts.targetHealth, giveBackFights = null, behindFraction = null, catchVolley = null, trace = false, lookahead = null } = {}) {
     checkTargetHealth(targetHealth);
     const cls = classOf(cat, loadout);
     const tgt = target ?? combat.foe('reference', loadout.level);
@@ -536,6 +540,9 @@ export function createEngine({ game, assume = {}, fight = {}, quiet = false, cla
       // ...and the search prices its candidates over its own count of the
       // timelines a give-back is rolled over (optimize.mjs, SEARCH_GIVE_BACK_FIGHTS).
       ...(giveBackFights > 0 ? { giveBackFights } : {}),
+      // ...and, for one price, how far ahead its rotation looks (0: priority order
+      // alone), where the search knows the look-ahead loses (optimize.mjs, SCREEN_LEAD).
+      ...(lookahead != null ? { lookahead } : {}),
       ...(chainFeeds ? { chainFeeds } : {}),
       ...(useFeeds ? { useFeeds } : {}),
       // ...and when the fight's foe changes, to which (sim.mjs FIGHT_STORES).
@@ -5108,7 +5115,7 @@ export function createEngine({ game, assume = {}, fight = {}, quiet = false, cla
 
   return {
     cdb, ctx, cat, combat, plan, talents, profiles, opts, audit,
-    baseStatsFor, evaluate, makeScorer, statusTypesUp, socketsOf: (l) => socketsOf(cat, l),
+    baseStatsFor, evaluate, makeScorer, statusTypesUp, socketsOf: (l) => socketsOf(cat, l), rotationKey,
     meta: cdb.meta,
     // What another engine needs to be built as this one was, beside `opts`
     // (which carries the assumptions and the fight as they stand now): the

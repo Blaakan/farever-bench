@@ -69,7 +69,12 @@ node bin/bench.mjs optimize --class Warrior
 nothing fails, and a throw costs only its own group. `--shards <n>` runs
 the same groups over n processes at once and adds them up into one result
 (each takes a few GB of memory); a whole green run that way writes the
-same stamp a release checks as a run in one process.
+same stamp a release checks as a run in one process. The longest groups are
+whole gear searches and price on worker threads, as `bench optimize` does:
+eight at most in a run in one process; in a `--shards` run the memory
+the shares leave goes to the longest of them, two or three workers apiece.
+`node tools/release.mjs` runs the suite spread that way by itself
+(`--shards N` says over how many processes; `1` is one).
 
 **The numbers are your patch's, and the tool says when it has not caught up
 with it.** Every command opens with the fingerprint of the game files it
@@ -1147,6 +1152,10 @@ difference survives rolling the dice for real, and whether it transfers to
 other stat corners. The rotation is followed by the kit it was searched
 alongside — the talent allocation, the skills, the runes — because the two were
 optimised against each other, in alternating rounds, until neither moved.
+
+Both halves price on worker threads, as `bench optimize` does (`--workers <n>`;
+`0` for one thread): the kit search its builds, the rotation search the lists
+of each neighbourhood it scores. The answer is the same at any count.
 
 The gain is **+11.7%** here, where the same command found +2.9% before the
 September 30 update. Two lines of the list suggest why, and they are offered

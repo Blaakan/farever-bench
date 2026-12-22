@@ -49,6 +49,7 @@ import { emptyLoadout, classOf } from '../src/loadout.mjs';
 import { optimize, rankSlot } from '../src/optimize.mjs';
 import { progressReporter } from '../src/progress.mjs';
 import { defaultPoolSize } from '../src/evalpool.mjs';
+import { createListScorer } from '../src/aplpool.mjs';
 import {
   makePolicy, derivedApl, repairApl, searchApl, vocabularyFor, condLabel, parseAplText, aplText,
 } from '../src/rotation.mjs';
@@ -657,6 +658,15 @@ function parseWeights(args) {
 // so the derived rotation maximises it - a dps query no longer spends casts on
 // heals - while a blend keeps the fight's everything-counts criterion, because
 // the fight cannot see the blend's normalisation. Mirrors makeScorer.
+/** --workers: how many threads a search prices on - one a core but this one by default, as memory allows; 0 is this thread alone. */
+function workersFlag(args) {
+  if (args.flags.workers == null) return defaultPoolSize();
+  if (args.flags.workers === true) die('--workers needs a value: how many threads to price on, 0 for this one alone');
+  const workers = Number(args.flags.workers);
+  if (!Number.isInteger(workers) || workers < 0) die(`--workers needs a whole number, 0 or more, not ${args.flags.workers}`);
+  return workers;
+}
+
 function simGoalOf(s) {
   return (s.weights && Object.keys(s.weights).length) || s.goal === 'mixed' ? 'mixed' : s.goal;
 }
@@ -1813,6 +1823,9 @@ function compareAcrossProfiles(s, args, profileIds) {
   const base = loadBuild(args, s.engine, s.level, s.saved);
   const cls = s.engine.cat.classes.find((c) => c.unit === base.class);
   const restarts = s.numFlag('restarts', 1, { integer: true });
+  // (Each search of the sweep prices on worker threads, as `bench optimize`
+  // does - --workers, 0 for this thread alone; its answer is the same.)
+  const workers = workersFlag(args);
   const skills = s.engine.cdb.byId('skill');
 
   const seen = new Set();
@@ -1852,7 +1865,7 @@ function compareAcrossProfiles(s, args, profileIds) {
           loadout, pinnedGear, pinnedAug: new Set(), goal: s.goal, weights: s.weights, target,
           rank: s.rank, mix: s.mix, rarities: s.rarities, stars: s.stars,
           exclude: s.exclude, rarityRoll: s.rarityRoll, rarityCap: s.rarityCap,
-          talentPoints: s.talentPoints, allowEmpty: true, restarts,
+          talentPoints: s.talentPoints, allowEmpty: true, restarts, workers,
         });
         rows.push({
           id: c.item.id,
@@ -1940,6 +1953,9 @@ function sweepWeaponPairs(s, args, top) {
   const base = loadBuild(args, s.engine, s.level, s.saved);
   const cls = s.engine.cat.classes.find((c) => c.unit === base.class);
   const restarts = s.numFlag('restarts', 1, { integer: true });
+  // (Each search of the sweep prices on worker threads, as `bench optimize`
+  // does - --workers, 0 for this thread alone; its answer is the same.)
+  const workers = workersFlag(args);
 
   const seen = new Set();
   const weapons = [];
@@ -1982,7 +1998,7 @@ function sweepWeaponPairs(s, args, top) {
         loadout, pinnedGear, pinnedAug: new Set(), goal: s.goal, weights: s.weights, target,
         rank: s.rank, mix: s.mix, rarities: s.rarities, stars: s.stars,
         exclude: s.exclude, rarityRoll: s.rarityRoll, rarityCap: s.rarityCap,
-        talentPoints: s.talentPoints, allowEmpty: true, restarts,
+        talentPoints: s.talentPoints, allowEmpty: true, restarts, workers,
       });
       return {
         dps: r.score,
@@ -2939,12 +2955,7 @@ const commands = {
     // one a core but this one, as free memory allows. The answer is the same
     // at any count - the workers only price, and the search decides as it
     // always did, in its own order - so 0 is the one-thread search, slower.
-    let workers = defaultPoolSize();
-    if (args.flags.workers != null) {
-      if (args.flags.workers === true) die('--workers needs a value: how many threads to price on, 0 for this one alone');
-      workers = Number(args.flags.workers);
-      if (!Number.isInteger(workers) || workers < 0) die(`--workers needs a whole number, 0 or more, not ${args.flags.workers}`);
-    }
+    const workers = workersFlag(args);
 
     const t0 = Date.now();
     // The search's progress on stderr - redrawn in place on a terminal, plain
@@ -3640,6 +3651,9 @@ const commands = {
     const base = loadBuild(args, s.engine, s.level, s.saved);
     const cls = s.engine.cat.classes.find((c) => c.unit === base.class);
     const restarts = s.numFlag('restarts', 3, { integer: true });
+    // (Each search of the sweep prices on worker threads, as `bench optimize`
+    // does - --workers, 0 for this thread alone; its answer is the same.)
+    const workers = workersFlag(args);
     // 0 is a legitimate ask here - the summary table alone - so this one is
     // not run through numFlag's positive check.
     const show = args.flags.show != null && args.flags.show !== true
@@ -3937,7 +3951,7 @@ const commands = {
           goal: s.goal, weights: s.weights, target,
           rank: s.rank, mix: s.mix, rarities: s.rarities, stars: s.stars,
           exclude: s.exclude, rarityRoll: s.rarityRoll, rarityCap: s.rarityCap,
-          talentPoints: s.talentPoints, allowEmpty: true, restarts,
+          talentPoints: s.talentPoints, allowEmpty: true, restarts, workers,
         });
       } catch (e) {
         // A pair this class cannot legally hold. Its search threw, so no file
@@ -4092,13 +4106,19 @@ const commands = {
     });
     const skillName = (x) => ruleName(s.engine.cdb, x);
 
-    const kitSearch = (policy) => optimize(s.engine, {
+    // Both halves of the search price on worker threads, as `bench optimize`
+    // does (--workers, 0 for this thread alone): the kit searches their
+    // builds (a list a kit answers to goes to the workers as the list it is,
+    // `policyApl`), the rotation search the lists of each neighbourhood
+    // (aplpool.mjs). The answer is the same at any count.
+    const workers = workersFlag(args);
+    const kitSearch = (policy, policyApl = null) => optimize(s.engine, {
       loadout, ...pins, goal: s.goal, weights: s.weights, target,
       rank: s.rank, mix: s.mix, rarities: s.rarities, stars: s.stars,
       exclude: s.exclude, rarityRoll: s.rarityRoll, rarityCap: s.rarityCap,
       pinnedSkills: pins.pinnedSkills, talentPoints: s.talentPoints,
       allowEmpty: !args.flags['no-empty'], restarts: s.numFlag('kit-restarts', 3, { integer: true }),
-      policy,
+      policy, ...(policyApl ? { policyApl } : {}), workers,
     });
 
     const t0 = Date.now();
@@ -4133,21 +4153,37 @@ const commands = {
       // order itself, printed as the list it is.
       if (!best.apl) best.apl = seedApl;
       const vocabulary = vocabularyFor(ev.rotation, ev);
-      const score = (candidate) => {
-        totalFights++;
+      const scoreOn = (build, candidate) => {
         try {
-          return scorer.scoreFrom(s.engine.evaluate(kit.loadout, {
+          return scorer.scoreFrom(s.engine.evaluate(build, {
             target, rank: s.rank, mix: s.mix, policy: makePolicy(candidate), goal: simGoalOf(s),
           }));
         } catch { return -Infinity; }
       };
-      const got = searchApl({
-        score, ids, vocabulary, restarts, seed: 0x9e3779b9 + round,
-        onProgress: process.stderr.isTTY
-          ? (p) => process.stderr.write(`\r  round ${round}: ${p.evaluations} fights, best ${p.best.toFixed(1)}   `)
-          : null,
-        startFrom: seedApl,
-      });
+      const score = (candidate) => { totalFights++; return scoreOn(kit.loadout, candidate); };
+      // The workers this round's lists are played on, let go before the kit
+      // search that follows starts its own.
+      const lists = workers > 0 ? createListScorer({
+        engine: s.engine, size: workers, scoreHere: scoreOn,
+        search: { target, rank: s.rank, mix: s.mix, goal: s.goal, weights: s.weights, simGoal: simGoalOf(s), refLoadout: loadout },
+      }) : null;
+      let got;
+      try {
+        got = searchApl({
+          score, ids, vocabulary, restarts, seed: 0x9e3779b9 + round,
+          onProgress: process.stderr.isTTY
+            ? (p) => process.stderr.write(`\r  round ${round}: ${p.evaluations} fights, best ${p.best.toFixed(1)}   `)
+            : null,
+          startFrom: seedApl,
+          ...(lists ? {
+            scoreMany: (apls) => {
+              const values = lists.scoreMany(kit.loadout, apls);
+              for (const v of values ?? []) if (v !== undefined) totalFights++;
+              return values;
+            },
+          } : {}),
+        });
+      } finally { lists?.close(); }
       apl = got.apl;
       aplScore = got.score;
       totalRepeats += got.cacheHits ?? 0;
@@ -4162,7 +4198,8 @@ const commands = {
       // change that slots a NEW weapon skill would otherwise be judged with
       // that skill never pressed, so every such change looks like a loss. An
       // explicit drop still sticks.
-      const next = kitSearch(makePolicy(repairApl(apl, ids), { appendUnlisted: true }));
+      const answered = repairApl(apl, ids);
+      const next = kitSearch(makePolicy(answered, { appendUnlisted: true }), { apl: answered, opts: { appendUnlisted: true } });
       log.push({ round, what: 'kit', score: next.score });
       if (next.score > best.score + 1e-9) { kit = next; best = { kit, apl, score: next.score }; }
       else break;   // neither half moved; the loop has converged
@@ -4303,6 +4340,20 @@ const commands = {
       const t1 = Date.now();
       let fights = 0;
       const found = new Map();
+      // (The lists of every corner are played on the same workers: a job
+      // carries its build, so one pool serves the six - aplpool.mjs.)
+      const cornerLists = workers > 0 ? createListScorer({
+        engine: s.engine, size: workers,
+        scoreHere: (build, candidate) => {
+          try {
+            return scorer.scoreFrom(s.engine.evaluate(build, {
+              target, rank: s.rank, mix: s.mix, policy: makePolicy(candidate), goal: simGoalOf(s),
+            }));
+          } catch { return -Infinity; }
+        },
+        search: { target, rank: s.rank, mix: s.mix, goal: s.goal, weights: s.weights, simGoal: simGoalOf(s), refLoadout: loadout },
+      }) : null;
+      try {
       for (const p of corners) {
         const l2 = { ...best.kit.loadout, profile: p };
         const ev2 = s.engine.evaluate(l2, { target, rank: s.rank, mix: s.mix, goal: simGoalOf(s) });
@@ -4319,9 +4370,17 @@ const commands = {
         const got = searchApl({
           score: score2, ids: ids2, vocabulary: vocabularyFor(ev2.rotation, ev2),
           restarts, seed: 0x9e3779b9, startFrom: derivedApl(ids2),
+          ...(cornerLists ? {
+            scoreMany: (apls) => {
+              const values = cornerLists.scoreMany(l2, apls);
+              for (const v of values ?? []) if (v !== undefined) fights++;
+              return values;
+            },
+          } : {}),
         });
         found.set(p, { apl: got.apl, own: got.score, derived: scorer.scoreFrom(ev2) });
       }
+      } finally { cornerLists?.close(); }
       if (process.stderr.isTTY) process.stderr.write('\r' + ' '.repeat(50) + '\r');
 
       console.log('\n' + f.bold('DOES THE STAT SPREAD CHANGE THE ROTATION?')
@@ -4518,6 +4577,9 @@ const commands = {
     const base = loadBuild(args, s.engine, s.level, s.saved);
     const cls = s.engine.cat.classes.find((c) => c.unit === base.class);
     const restarts = s.numFlag('restarts', 1, { integer: true });
+    // (Each search of the sweep prices on worker threads, as `bench optimize`
+    // does - --workers, 0 for this thread alone; its answer is the same.)
+    const workers = workersFlag(args);
     const arsenal = !args.flags['no-arsenal'];
 
     // Every distinct mainhand this class can hold. Rarity is pinned to the
@@ -4560,7 +4622,7 @@ const commands = {
           loadout, pinnedGear, pinnedAug, goal: s.goal, weights: s.weights, target,
           rank: s.rank, mix: s.mix, rarities: s.rarities, stars: s.stars,
           exclude: s.exclude, rarityRoll: s.rarityRoll, rarityCap: s.rarityCap,
-          talentPoints: s.talentPoints, allowEmpty: true, restarts,
+          talentPoints: s.talentPoints, allowEmpty: true, restarts, workers,
         });
       } catch (err) {
         rows.push({ id: c.item.id, name: c.item.name ?? c.item.id, error: err.message, source: sourceCell(s.engine.cat, c.item, { charLevel: s.level, rarity: c.rarity }) });
@@ -10292,13 +10354,15 @@ Common flags
                           (bench shops) the shut offers and every shape too
   --no-empty              (optimize, rotation) the search may not leave a slot
                           empty - the off hand excepted
-  --workers <n>           (optimize) how many worker threads the search prices
-                          its builds on at once (default one a core but one,
-                          at most 15, a gigabyte each out of half the memory
-                          free when it starts). The answer is the same at any
-                          count: workers only price builds, and the search
-                          decides in its own order. 0 prices every build on
-                          one thread
+  --workers <n>           (optimize, rotation, weapons, layouts) how many worker
+                          threads a search prices its builds on at once - and,
+                          in rotation, the lists of a neighbourhood; in weapons
+                          and layouts, each search of the sweep (default one a
+                          core but one, at most 15, a gigabyte each out of
+                          half the memory free when it starts). The answer is
+                          the same at any count: workers only price builds,
+                          and the search decides in its own order. 0 prices
+                          every build on one thread
   --settle-seeds          (optimize) settle every seed's close comparisons over
                           more timelines, not the winner's polish alone:
                           slower. With --settle-unpaired, the search as it ran
@@ -10867,9 +10931,13 @@ async function main(argv) {
   }
   // --branch names the server `bench shops` judges offers for. Every other
   // command models the live server, and would take it without a word.
-  // --workers is the optimize search's; no other command prices on workers.
-  // ...and so are --settle-seeds and --settle-unpaired.
-  for (const flag of ['workers', 'settle-seeds', 'settle-unpaired']) {
+  // --workers is the searches' - optimize's, rotation's two halves, and each
+  // search of a weapons or layouts sweep; no other command prices on workers.
+  if (args.flags.workers != null && !['optimize', 'rotation', 'weapons', 'layouts'].includes(cmd)) {
+    die(`--workers is read by \`bench optimize\`, \`bench rotation\`, \`bench weapons\` and \`bench layouts\` only. \`bench ${cmd}\` would ignore it.`);
+  }
+  // ...and --settle-seeds and --settle-unpaired are the optimize search's.
+  for (const flag of ['settle-seeds', 'settle-unpaired']) {
     if (args.flags[flag] != null && cmd !== 'optimize') {
       die(`--${flag} is read by \`bench optimize\` only. \`bench ${cmd}\` would ignore it.`);
     }

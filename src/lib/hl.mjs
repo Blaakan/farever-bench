@@ -160,7 +160,15 @@ export function readHlb(path, { opOverrides = null } = {}) {
   return code;
 }
 
+// How many times this thread has parsed a boot: a pricing worker handed what
+// its caller read off one (evalpool.mjs) should never have to.
+let parses = 0;
+export function hlbParses() {
+  return parses;
+}
+
 function parseHlb(path, { opOverrides = null } = {}) {
+  parses++;
   const buf = readFileSync(path);
   const r = new Reader(buf);
   if (r.byte() !== 0x48 || r.byte() !== 0x4c || r.byte() !== 0x42) {

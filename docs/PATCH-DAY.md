@@ -284,7 +284,9 @@ failure. Never compare runs made on two different installs. While working,
 heavy on the machine. `node test/run.mjs --shards 4` spreads it over four
 processes, dealt by what each group took the last time it ran on this
 machine (`.cache/suite-times.json`), and writes the stamp when every group
-passed; it says which groups took longest.
+passed; it says which groups took longest. `node tools/release.mjs` runs it
+that way by itself, over as many processes as the machine has cores and
+memory for (eight at most; `--shards N` to say).
 
 ```bash
 node tools/smoke.mjs --quick        # every command a patch day relies on, minus the long searches

@@ -17,7 +17,7 @@
 // same code path on Windows, Linux and plain `node ui/server.mjs`.
 //
 // Protocol: the job arrives whole as workerData ({benchRoot, game, loadout,
-// pins, options}) and answers go back over parentPort - {type:'progress',
+// pins, options, facts}) and answers go back over parentPort - {type:'progress',
 // evals} at most ~4/s while the search runs, then exactly one of
 // {type:'done', envelope, view, search, score, elapsed} or {type:'error',
 // error} (`search` is what the search was allowed to do - see below). A
@@ -54,6 +54,8 @@ async function main() {
   // becomes a URL rather than a string.
   const url = (p) => pathToFileURL(join(benchRoot, p)).href;
   const { createEngine } = await import(url('src/engine.mjs'));
+  const { seedCodeFacts } = await import(url('src/codefacts.mjs'));
+  const { seedCodeLiterals } = await import(url('src/sources.mjs'));
   const { optimize } = await import(url('src/optimize.mjs'));
   const { defaultPoolSize } = await import(url('src/evalpool.mjs'));
   const { buildView, buildEnvelope, sanitizeLoadout, withheldItems } = await import(url('ui/view.mjs'));
@@ -62,6 +64,10 @@ async function main() {
   // server's own /api/sheet hands buildView, so the two views cannot differ.
   const { gameText } = await import(url('ui/api.mjs'));
 
+  // (What the server's engines read off the game's compiled code: this one
+  // need not parse it again - ui/api.mjs.)
+  seedCodeFacts(spec.facts?.code);
+  seedCodeLiterals(spec.facts?.literals);
   const engine = createEngine({
     quiet: true,
     game,
