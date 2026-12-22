@@ -71,7 +71,7 @@ export const FLAGS = {
   'with-unread-citations': one,
   accept: one, 'with-stale-citations': one, reanchor: one, write: one, only: one, against: one, row: one, fn: one,
   preview: one, reread: many, settle: many, evidence: one, void: one, reviewed: many,
-  'acquisition-from': one,
+  'acquisition-from': one, replaced: one,
   // ui
   open: one, port: one, host: one,
 };

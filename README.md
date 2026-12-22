@@ -1656,6 +1656,15 @@ Every recorded re-read is listed until the owner marks it with `--reviewed
 <function|all> --note "<who reviewed them>"`. Without `--accept` nothing is
 recorded, a missing fingerprint included.
 
+The report also says whether the fight moved since the accepted build
+(`FIGHT`): it did not when every change the work list raised needs nothing
+and no cited function's body moved, with each function cited since the last
+acceptance held to its body in the kept copy of that build `--replaced <dir>`
+names. An acceptance that finds the same fight records the replaced build
+(`combatSameAs` in `model/accepted-build.json`), and `tools/release.mjs`
+then takes a suite pass on that build for this one: a patch that changes no
+combat owes no new run of the suite.
+
 `--against <data.cdb or install dir>` diffs the data against an older copy
 instead of the fingerprint (the code half is still diffed against the
 fingerprint), and `--row <sheet>:<id>` prints what changed inside one row, a

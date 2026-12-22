@@ -7863,6 +7863,9 @@ const stampOf = (fp, log = null) => ({
   ...(levelsShaOf(fp.prefabs) && recipeOf(fp.prefabs) >= 2 ? { levelsRecipe: recipeOf(fp.prefabs) } : {}),
   ...(fp.steam ? { steam: fp.steam } : {}),
   ...(owedOf(fp, log) ? { owed: owedOf(fp, log) } : {}),
+  // The earlier builds whose fight this one is (combatVerdict): the release
+  // gate takes a suite pass on any of them for this build.
+  ...(Array.isArray(fp.combatSameAs) && fp.combatSameAs.length ? { combatSameAs: fp.combatSameAs } : {}),
 });
 export const acceptedStampOf = stampOf;
 
@@ -9457,13 +9460,106 @@ export function liveAcceptanceGate(accepted) {
   return { ok: true };
 }
 
+// A PATCH THAT LEAVES THE FIGHT AS IT WAS. The owner, 2026-12-22: "if the
+// combat hasnt been changed we don't need to waste time for nothing". A suite
+// stamp names the game build it passed on, and the gate below held it to the
+// accepted build's hashes alone: build 27572020 moved a boss skill's sound, a
+// loot table's name on a unit no priced target is, the credits and seven
+// functions nothing cites (the version, the compass, an event's season) - and
+// a full run of the suite, an hour and a half, was owed for it all the same.
+//
+// The acceptance judges it instead, on what its own drift report already
+// says, against the build it replaces (`--accept`, bin/bench.mjs). The fight
+// is the same when nothing the bench reads moved in a way that needs work:
+//
+//   rows     every work item the drift raised needs nothing (`needs: none`):
+//            texts, visuals or an enum's numbering only, a dev row, a foe's
+//            own skill, a unit no priced target is or inherits from, a
+//            script changed in its layout alone... The audit's measurements
+//            owed on every new build (`measurement-owed`, premised on the
+//            build's identity) are no change: they are raised on any build,
+//            and stay owed as they were.
+//   code     no function the bench cites changed its body (CHANGED, even
+//            re-read), lost it (STRIPPED) or went missing; and every one
+//            cited since the last acceptance, which the record holds no body
+//            of, has the same body in the build it replaces - which takes
+//            that build's bytecode in hand (--replaced <its copy>), or the
+//            answer is no.
+//
+// What the record cannot tell is a no, with the reason: the suite runs. A
+// yes is written into the acceptance (`combatSameAs`, the fingerprint and
+// model/accepted-build.json): the build it replaces, and the builds that one
+// was the same fight as, so a run of patches that each change no fight
+// carries one pass. Uncited code the patch moved is not the bench's: no
+// number reads it, and no check here does either.
+export const STANDING_WORK = new Set(['measurement-owed']);
+export function combatVerdict({ diff, work = [], report = [], neverRecorded = [], code = null, oldCode = null, codeError = null }) {
+  const no = [];
+  if (codeError || !code) no.push(`the bytecode could not be read${codeError ? ` (${codeError})` : ''}, so whether a cited function moved cannot be told`);
+  const moved = work.filter((w) => !STANDING_WORK.has(w.kind) && w.needs !== 'none' && !w.acceptCloses);
+  if (moved.length) {
+    const byNeed = new Map();
+    for (const w of moved) byNeed.set(w.needs, [...(byNeed.get(w.needs) ?? []), w]);
+    no.push(`${moved.length} change${moved.length === 1 ? '' : 's'} the drift sends to work (${[...byNeed].map(([n, ws]) => `${ws.length} ${n}`).join(', ')}): ${moved.slice(0, 4).map((w) => `${w.kind} ${w.id}`).join(', ')}${moved.length > 4 ? ', ...' : ''}`);
+  }
+  const changed = report.filter((c) => c.body === 'CHANGED' && c.state !== 'STUB');
+  const stripped = report.filter((c) => c.body === 'STRIPPED');
+  const missing = report.filter((c) => c.state === 'MISSING');
+  const names = (xs) => [...new Set(xs.map((c) => c.qualified ?? c.name))];
+  if (changed.length) no.push(`${names(changed).length} cited function${names(changed).length === 1 ? '' : 's'} changed ${names(changed).length === 1 ? 'its body' : 'their bodies'} (${names(changed).slice(0, 4).join(', ')}${names(changed).length > 4 ? ', ...' : ''})`);
+  if (stripped.length) no.push(`${names(stripped).length} cited function${names(stripped).length === 1 ? ' is' : 's are'} stripped to a stub (${names(stripped).slice(0, 4).join(', ')})`);
+  if (missing.length) no.push(`${missing.length} citation${missing.length === 1 ? ' finds' : 's find'} no function (${names(missing).slice(0, 4).join(', ')})`);
+  if (neverRecorded.length) {
+    const byName = oldCode?.fnNames ? byQualifiedOf(oldCode) : null;
+    const other = byName ? neverRecorded.filter((b) => {
+      const oi = byName.get(b.qualified);
+      if (oi == null || b.findex == null) return true;
+      return bodyShape(oldCode, oi)?.shape !== bodyShape(code, b.findex)?.shape;
+    }) : neverRecorded;
+    if (!byName) no.push(`${neverRecorded.length} function${neverRecorded.length === 1 ? ' is' : 's are'} cited since the last acceptance and the record holds no body to hold ${neverRecorded.length === 1 ? 'it' : 'them'} to - pass --replaced <a kept copy of the build this replaces> to compare ${neverRecorded.length === 1 ? 'it' : 'them'} there`);
+    else if (other.length) no.push(`${other.length} function${other.length === 1 ? '' : 's'} cited since the last acceptance ${other.length === 1 ? 'is' : 'are'} not the same in the build this replaces (${other.slice(0, 4).map((b) => b.qualified).join(', ')})`);
+  }
+  // What did move, said with the yes: the rows, each needing nothing.
+  const rows = work.filter((w) => !STANDING_WORK.has(w.kind) && (w.needs === 'none' || w.acceptCloses));
+  const said = rows.length
+    ? `${rows.length} change${rows.length === 1 ? '' : 's'} needing nothing (${rows.slice(0, 4).map((w) => `${w.kind} ${w.id}`).join(', ')}${rows.length > 4 ? ', ...' : ''})`
+    : 'no row the bench reads moved';
+  const cited = report.length ? 'no cited function moved' : null;
+  return { same: no.length === 0, why: no.length ? no : [[said, cited].filter(Boolean).join('; ')] };
+}
+
+// The acceptance's record of it: the build the stored fingerprint was, as an
+// entry, then the builds that one was the same fight as. None when the
+// verdict is no; the stored list as it is when the two are the same build
+// (an acceptance made again). Capped: a release is cut long before twelve
+// quiet patches pass.
+export const COMBAT_SAME_CAP = 12;
+export function combatSameAs(stored, verdict, { at = null } = {}) {
+  if (!stored?.cdbSha) return null;
+  const sameBuild = (e) => e.cdbSha === stored.cdbSha && (e.bootSha ?? null) === (stored.bootSha ?? null);
+  const earlier = Array.isArray(stored.combatSameAs) ? stored.combatSameAs : [];
+  if (verdict === 'same-build') return earlier.length ? earlier : null;
+  if (!verdict?.same) return null;
+  const lv = levelsShaOf(stored.prefabs);
+  const entry = {
+    at: stored.at ?? null, cdbSha: stored.cdbSha, bootSha: stored.bootSha ?? null,
+    ...(lv ? { levelsSha: lv } : {}), ...(lv && recipeOf(stored.prefabs) >= 2 ? { levelsRecipe: recipeOf(stored.prefabs) } : {}),
+    ...(stored.steam?.build ? { build: stored.steam.build } : {}),
+    judged: at, why: verdict.why.join('; '),
+  };
+  return [entry, ...earlier.filter((e) => !sameBuild(e))].slice(0, COMBAT_SAME_CAP);
+}
+
 export function suiteGate({ stamp, tree, accepted, installed = null }) {
   if (!accepted) return { ok: false, reason: 'no accepted build is recorded (model/accepted-build.json) - run `bench update` and accept a build before releasing numbers computed on it' };
   const live = liveAcceptanceGate(accepted);
   if (!live.ok) return { ok: false, preview: true, reason: live.reason };
   if (!stamp) return { ok: false, reason: 'no model/suite-pass.json - nothing says test/run.mjs ever passed on this tree; run it to the end on a machine that owns the game and commit the stamp it writes' };
   if (stamp.tree !== tree) {
-    const elsewhere = installed?.cdbSha && installed.cdbSha !== accepted.cdbSha;
+    // An install the acceptance judged the same fight (combatVerdict) writes a
+    // stamp the gate takes: no other build to go to.
+    const elsewhere = installed?.cdbSha && installed.cdbSha !== accepted.cdbSha
+      && !(accepted.combatSameAs ?? []).some((e) => e.cdbSha === installed.cdbSha && (!e.bootSha || !installed.bootSha || e.bootSha === installed.bootSha));
     const what = !elsewhere ? '' : installed.acceptedAs === 'live' ? '; or accept this build (`bench update --accept`), run the suite on it, and commit both'
       : installed.verdict === 'preview' ? '; this install is a preview, and accepting it releases nothing'
         : installed.verdict ? `; this install is ${installed.verdict === 'live-behind' ? 'behind the live build' : 'not known to be the live build'}, and accepting it (--preview) releases nothing`
@@ -9473,6 +9569,16 @@ export function suiteGate({ stamp, tree, accepted, installed = null }) {
         + `run the suite with FAREVER_DIR=<a copy of the accepted build>, where one was kept${what}. A copy is kept by tools/custody.mjs, run when a build is accepted - it copies the build installed then, never an earlier one` : '') };
   }
   if (stamp.cdbSha !== accepted.cdbSha || (stamp.bootSha && accepted.bootSha && stamp.bootSha !== accepted.bootSha)) {
+    // A build the acceptance judged the same fight (combatVerdict): its pass
+    // is this build's - its data, its code and, where both sides recorded
+    // them by one recipe, its level files.
+    const same = (accepted.combatSameAs ?? []).find((e) => e.cdbSha === stamp.cdbSha
+      && (!e.bootSha || !stamp.bootSha || e.bootSha === stamp.bootSha)
+      && (!e.levelsSha || !stamp.levelsSha || (e.levelsRecipe ?? 1) !== (stamp.levelsRecipe ?? 1) || e.levelsSha === stamp.levelsSha));
+    if (same) {
+      const named = (x) => `${x.build ? `build ${x.build}, ` : ''}cdb ${String(x.cdbSha).slice(0, 12)}`;
+      return { ok: true, carried: same, reason: `test/run.mjs passed (${stamp.passed ?? '?'} checks, ${String(stamp.at).slice(0, 10)}) on this tree and on ${named(same)}, and the model is accepted on ${named({ build: accepted.steam?.build, cdbSha: accepted.cdbSha })} (${String(accepted.at).slice(0, 10)}), which its acceptance judged the same fight: ${same.why}` };
+    }
     return { ok: false, reason: `the suite passed on game build cdb ${String(stamp.cdbSha).slice(0, 12)} and the model is accepted on ${String(accepted.cdbSha).slice(0, 12)} (${String(accepted.at).slice(0, 10)}) - the patch work is not finished: \`bench update\`, then --accept, then the suite again` };
   }
   // ...and the level files, where both sides recorded theirs: a patch that

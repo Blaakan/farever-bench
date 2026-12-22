@@ -301,7 +301,7 @@ carry the capture's rows: keep `--out` private.
 ## 6. Accept
 
 ```bash
-bench update --accept --acquisition-from <the kept copy of the previous build>             # the live build
+bench update --accept --replaced <the kept copy of the previous build> --acquisition-from <the same copy>   # the live build
 bench update --accept --preview --acquisition-from <the kept copy of the previous build>   # a test branch's build
 ```
 
@@ -327,9 +327,26 @@ voided, and marks it when the rows it stands on move. It also keeps the
 accepted rows and function listings in `.cache/` of the working tree that ran
 it, which later reports diff against: run it in the tree you keep.
 
-Then run the whole suite on the accepted build - with `FAREVER_DIR` set to
-its custody copy once the install has moved on - which writes
-`model/suite-pass.json` on a green run, and commit the four files together.
+It also says whether the fight moved since the build it replaces (`FIGHT`
+in the report, `THE SAME FIGHT` or `THE FIGHT MAY HAVE MOVED` after
+`Accepted`). The fight is the same when every change the work list raised
+needs nothing (texts, visuals, a foe's own skill, a unit no priced target
+is...; the audit's measurements owed on every build do not count) and no
+cited function changed its body, lost it or went missing. A function cited
+since the last acceptance has no body on the record, so it is held to its
+body in the kept copy `--replaced` names; without that copy the answer is no.
+
+- **The same fight:** the acceptance records the replaced build in
+  `combatSameAs` (with the builds that one was the same fight as), and the
+  release gate takes a suite pass on any of them for this build. When the
+  tree has not moved since its last green run, commit the three files and
+  stop: there is no suite to run. When it has moved, run the suite once, on
+  this build or on any of those.
+- **The fight may have moved:** run the whole suite on the accepted build.
+
+Run the suite with `FAREVER_DIR` set to a custody copy, never the live
+install (a Steam update in the middle of a run mixes two builds). A green
+run writes `model/suite-pass.json`; commit it with the rest.
 `node tools/release.mjs --check` says whether the tree may be released, and
 why not.
 

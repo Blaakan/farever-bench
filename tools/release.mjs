@@ -345,7 +345,7 @@ function unreleasedOf(src) {
 // anything is written, on every bump and on `none`).
 function acceptedForGate() {
   const fp = loadAcceptedStamp(ROOT) ?? loadFingerprint(ROOT);
-  return fp ? { at: fp.at, cdbSha: fp.cdbSha, bootSha: fp.bootSha ?? null, levelsSha: fp.levelsSha ?? levelsShaOf(fp.prefabs), steam: fp.steam ?? null } : null;
+  return fp ? { at: fp.at, cdbSha: fp.cdbSha, bootSha: fp.bootSha ?? null, levelsSha: fp.levelsSha ?? levelsShaOf(fp.prefabs), steam: fp.steam ?? null, combatSameAs: fp.combatSameAs ?? [] } : null;
 }
 function releaseGate() {
   return suiteGate({ stamp: loadSuiteStamp(ROOT), tree: treeHash(ROOT), accepted: acceptedForGate(), installed: installedHashes() });

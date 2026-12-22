@@ -46162,6 +46162,78 @@ if (on) await (async () => { try {
       && drift.loadSuiteStamp(tmp).tree === drift.treeHash(tmp));
   rmSync(tmp, { recursive: true, force: true });
 
+  // A PATCH THAT LEAVES THE FIGHT AS IT WAS (drift.mjs combatVerdict): the
+  // acceptance records the build it replaces as the same fight, and a suite
+  // pass on that build releases this one. Build 27572020 moved a boss skill's
+  // sound, a loot table's name on a unit nothing prices, the credits and
+  // seven functions nothing cites - and owed a full run of the suite.
+  {
+    const quiet = [
+      { kind: 'skill-changed', id: 'Boss_Slam', needs: 'none', why: 'only its texts, names or visuals changed' },
+      { kind: 'unit-changed', id: 'Yeti', needs: 'none', why: 'not a target the model prices', role: 'unpriced' },
+      { kind: 'measurement-owed', id: 'gear-bake', needs: 'in-game', why: 'verified on a measurement of another build' },
+    ];
+    const same = [{ name: 'computeDamage', qualified: 'ent.Unit.computeDamage', state: 'OK', body: 'SAME' }];
+    const hlCode = readHlb(requireBoot([]));
+    const v = drift.combatVerdict({ diff: {}, work: quiet, report: same, code: hlCode });
+    ok('rows that need nothing, and the audit\'s measurements owed on every build, leave the fight as it was', v.same === true && /2 changes needing nothing/.test(v.why[0]) && /no cited function moved/.test(v.why[0]), JSON.stringify(v));
+    const no = (o, re, name) => {
+      const r = drift.combatVerdict({ diff: {}, work: quiet, report: same, code: hlCode, ...o });
+      ok(name, r.same === false && re.test(r.why.join('; ')), JSON.stringify(r));
+    };
+    no({ work: [...quiet, { kind: 'skill-changed', id: 'Frozen_Orb', needs: 'in-game', why: 'its steps moved' }] }, /1 change the drift sends to work \(1 in-game\): skill-changed Frozen_Orb/,
+      'a row the drift sends to work is a fight that may have moved');
+    no({ report: [...same, { name: 'getDamageScale', qualified: 'st.skill.SkillContext.getDamageScale', state: 'OK', body: 'CHANGED' }] }, /changed its body \(st\.skill\.SkillContext\.getDamageScale\)/,
+      '...and so is a cited function whose body changed, re-read or not');
+    no({ report: [...same, { name: 'addStatus', qualified: 'ent.GameObject.addStatus', state: 'OK', body: 'STRIPPED' }] }, /stripped to a stub/, '...one stripped to a stub');
+    no({ report: [...same, { name: 'gone', qualified: 'x.Gone', state: 'MISSING' }] }, /finds no function/, '...a citation that finds no function');
+    no({ code: null, codeError: 'no hlboot.dat' }, /bytecode could not be read \(no hlboot\.dat\)/, '...and bytecode that cannot be read');
+    // A function cited since the last acceptance has no body on the record:
+    // held to the replaced build's bytecode, or the answer is no.
+    const idx = (q) => [...hlCode.fnNames].find(([, n]) => String(n) === q)?.[0];
+    const fresh = [{ qualified: 'ent.Unit.computeDamage', findex: idx('ent.Unit.computeDamage') }];
+    ok('premise: this install names ent.Unit.computeDamage and ent.Hero.generateWorldLootItem', idx('ent.Unit.computeDamage') != null && idx('ent.Hero.generateWorldLootItem') != null);
+    no({ neverRecorded: fresh }, /cited since the last acceptance and the record holds no body to hold it to - pass --replaced/,
+      'a function cited since the last acceptance, with no copy of the replaced build in hand, is a no that says how to answer it');
+    ok('...with the replaced build\'s bytecode, the same body there is a yes',
+      drift.combatVerdict({ diff: {}, work: quiet, report: same, code: hlCode, oldCode: hlCode, neverRecorded: fresh }).same === true);
+    no({ oldCode: hlCode, neverRecorded: [{ qualified: 'ent.Unit.computeDamage', findex: idx('ent.Hero.generateWorldLootItem') }] }, /not the same in the build this replaces \(ent\.Unit\.computeDamage\)/,
+      '...and another body there a no');
+
+    // The record: the replaced build, then the ones it was the same fight as.
+    const A = { at: '2026-12-18T16:42:20.074Z', cdbSha: 'aaa', bootSha: 'bbb', steam: { build: '27509207' } };
+    const rec = drift.combatSameAs(A, v, { at: '2026-12-22T10:10:04.824Z' });
+    ok('a yes records the build it replaces, with when it was judged and why',
+      rec?.length === 1 && rec[0].cdbSha === 'aaa' && rec[0].bootSha === 'bbb' && rec[0].build === '27509207' && rec[0].judged === '2026-12-22T10:10:04.824Z' && /needing nothing/.test(rec[0].why), JSON.stringify(rec));
+    ok('...a no records nothing', drift.combatSameAs(A, { same: false, why: ['x'] }) === null);
+    const B = { at: '2026-12-22T10:10:04.824Z', cdbSha: 'ccc', bootSha: 'ddd', steam: { build: '27572020' }, combatSameAs: rec };
+    const chain = drift.combatSameAs(B, v, { at: '2026-12-30T00:00:00.000Z' });
+    ok('...and a run of quiet patches carries one pass: the replaced build first, then the ones it was the same fight as',
+      chain.map((e) => e.cdbSha).join() === 'ccc,aaa');
+    ok('...an acceptance made again on the same build keeps the record it had', drift.combatSameAs(B, 'same-build') === rec);
+    ok('...the record is capped', drift.combatSameAs({ ...B, combatSameAs: Array.from({ length: 20 }, (_, i) => ({ cdbSha: `c${i}`, bootSha: 'x' })) }, v).length === drift.COMBAT_SAME_CAP);
+    const tmp2 = mkdtempSync(join(tmpdir(), 'bench-stamp-'));
+    drift.syncAcceptedStamp(tmp2, { ...B, combatSameAs: chain });
+    ok('model/accepted-build.json carries it', JSON.stringify(drift.loadAcceptedStamp(tmp2).combatSameAs) === JSON.stringify(chain));
+    rmSync(tmp2, { recursive: true, force: true });
+
+    // The gate takes a pass on any of them.
+    const acceptedB = { at: B.at, cdbSha: 'ccc', bootSha: 'ddd', steam: { build: '27572020', verdict: 'live', branch: 'public' }, combatSameAs: chain };
+    const onA = { at: '2026-12-21T00:00:00.000Z', cdbSha: 'aaa', bootSha: 'bbb', tree: 'T1', passed: 10543 };
+    const g = drift.suiteGate({ stamp: onA, tree: 'T1', accepted: acceptedB });
+    ok('a suite pass on a build the acceptance judged the same fight releases the accepted build, and says so',
+      g.ok === true && /build 27509207/.test(g.reason) && /build 27572020/.test(g.reason) && /the same fight/.test(g.reason) && g.carried?.cdbSha === 'aaa', g.reason);
+    ok('...not on another tree', drift.suiteGate({ stamp: onA, tree: 'T2', accepted: acceptedB }).ok === false);
+    ok('...not when its hlboot.dat is not that build\'s', drift.suiteGate({ stamp: { ...onA, bootSha: 'other' }, tree: 'T1', accepted: acceptedB }).ok === false);
+    ok('...not when the acceptance judged no build the same fight', drift.suiteGate({ stamp: onA, tree: 'T1', accepted: { ...acceptedB, combatSameAs: undefined } }).ok === false);
+    ok('...nor when its level files are not that build\'s, by one recipe',
+      drift.suiteGate({ stamp: { ...onA, levelsSha: 'l2', levelsRecipe: 3 }, tree: 'T1', accepted: { ...acceptedB, combatSameAs: [{ ...chain[1], levelsSha: 'l1', levelsRecipe: 3 }] } }).ok === false);
+    ok('...and a stamp for another tree, written on such a build, is told to run there, not on a copy of the accepted one',
+      !/FAREVER_DIR=/.test(drift.suiteGate({ stamp: { ...onA, tree: 'T0' }, tree: 'T1', accepted: acceptedB, installed: { cdbSha: 'aaa', bootSha: 'bbb' } }).reason)
+        && /FAREVER_DIR=/.test(drift.suiteGate({ stamp: { ...onA, tree: 'T0' }, tree: 'T1', accepted: acceptedB, installed: { cdbSha: 'zzz', bootSha: 'bbb' } }).reason));
+    ok('bench update takes --replaced', Object.hasOwn((await import('../src/flags.mjs')).FLAGS, 'replaced'));
+  }
+
   // And tools/release.mjs is wired to it. `--check` evaluates the gate and
   // nothing else - no suite, no write - so it can be asked from here: its
   // answer must be the gate's answer for this very tree.

@@ -82,7 +82,7 @@ import {
   deferredCitations, rowLines, fingerprintAgainst,
   levelsOfRecord, treeHash,
   installLevelsSha, alignHashes, rowListing, talentTreesAdded,
-  explainChanged, describeBodyDiff, saveAcceptedBodies, loadAcceptedBodies, bodyListing, listingDiff,
+  explainChanged, describeBodyDiff, saveAcceptedBodies, combatVerdict, combatSameAs, loadAcceptedBodies, bodyListing, listingDiff,
   LISTING_VERSION, acceptedBodyOf, recordedBody, describeCallees, fnTarget, uncomparedSchema,
 } from '../src/drift.mjs';
 // The front and the back of `bench update`: which build this is and on whose
@@ -4692,6 +4692,24 @@ const commands = {
     // in .cache/ on the machine that accepted.
     const committed = loadFingerprint(repoRoot);
     let stored = committed, oldCdb = null, oldCode = null, oldCodeError = null;
+    // --replaced <a kept copy of the build the stored fingerprint is>: its
+    // bytecode, for the functions cited since that acceptance - the record
+    // holds no body for them, and whether the fight moved (combatVerdict)
+    // holds each to its body there. Only a copy of THAT build: its data and
+    // code hash to the stored fingerprint's.
+    let replacedCode = null, replacedCdb = null, replacedNote = null;
+    if (args.flags.replaced != null) {
+      const p = args.flags.replaced;
+      if (typeof p !== 'string' || !existsSync(join(p, 'hlboot.dat'))) throw new Error('--replaced needs a kept copy of the build the stored fingerprint is: an install folder, with its data.cdb and hlboot.dat');
+      let meta = null;
+      try { replacedCdb = loadCdb({ game: p, quiet: true }); meta = replacedCdb.meta; } catch (e) { replacedNote = `--replaced: ${p} could not be read (${e.message.split('\n')[0]})`; }
+      if (meta && (meta.cdbSha !== committed?.cdbSha || (committed?.bootSha && meta.bootSha !== committed.bootSha))) {
+        replacedNote = `--replaced: ${p} is not the build the stored fingerprint is (cdb ${String(meta.cdbSha).slice(0, 12)} against ${String(committed?.cdbSha).slice(0, 12)}) - not read`;
+        replacedCdb = null;
+      } else if (meta) {
+        try { replacedCode = readHlb(join(p, 'hlboot.dat')); } catch (e) { replacedNote = `--replaced: its hlboot.dat could not be read (${e.message})`; }
+      }
+    }
     if (args.flags.against) {
       if (typeof args.flags.against !== 'string') throw new Error('--against needs a path: a data.cdb file or an install folder');
       const p = args.flags.against;
@@ -4712,6 +4730,8 @@ const commands = {
     } else if (committed) {
       const raw = loadAcceptedRows(repoRoot, committed.cdbSha);
       if (raw) oldCdb = new Cdb(raw, { game: acceptedRowsPath(repoRoot), cdbSha: raw.cdbSha, bootSha: null });
+      // ...or the rows of the --replaced copy, which are that build's own.
+      if (!oldCdb && replacedCdb) oldCdb = replacedCdb;
     }
     // --acquisition-from <folder | file>: how items were obtained on the build
     // before this one stands in for a stored fingerprint that holds no record
@@ -5549,6 +5569,14 @@ const commands = {
       // holds - and none that did not complete (later than the committed
       // fingerprint's: incompleteAcceptance).
       const sum = recordAcceptance(worklog, { work, report: cites.report, fp: current, at: current.at, build: buildOf(cdb.meta, identity), inForce: committed?.at ?? null });
+      // Whether the fight moved since the build this replaces (combatVerdict):
+      // a yes records that build, and the ones it was the same fight as, so
+      // the release gate takes a suite pass on any of them for this one. An
+      // acceptance made again on the same build keeps the record it had.
+      const sameBuild = committed && committed.cdbSha === current.cdbSha && (committed.bootSha ?? null) === (current.bootSha ?? null);
+      const fight = sameBuild ? null : combatVerdict({ diff, work, report: code ? cites.report : [], neverRecorded, code, oldCode: replacedCode, codeError });
+      const carried = combatSameAs(committed, sameBuild ? 'same-build' : fight, { at: current.at });
+      if (carried) current.combatSameAs = carried; else delete current.combatSameAs;
       try {
         writeAcceptance(repoRoot, { fp: current, log: worklog });
       } catch (e) {
@@ -5569,6 +5597,12 @@ const commands = {
       console.log(f.bold(`\nAccepted: ${what}`)
         + f.dim(` Commit model/fingerprint.json, model/accepted-build.json and model/worklog.json with the work that justified accepting.`));
       if (usedReads.size) console.log(f.dim(`  ${usedReads.size} changed function${usedReads.size === 1 ? ' was' : 's were'} accepted on the re-read${usedReads.size === 1 ? '' : 's'} recorded in model/worklog.json, now dated with this acceptance`));
+      if (fight) {
+        const was = `${committed.steam?.build ? `build ${committed.steam.build}` : `cdb ${String(committed.cdbSha).slice(0, 12)}`}`;
+        if (fight.same) console.log(f.bold(`  THE SAME FIGHT as ${was}: ${fight.why.join('; ')}.`) + f.dim(' A suite pass on it releases this build (model/accepted-build.json combatSameAs); the code moves on, and the suite with it.'));
+        else console.log(f.warn(`  THE FIGHT MAY HAVE MOVED since ${was}, so the suite runs on this build before a release: ${fight.why.join('; ')}.`));
+        if (replacedNote) console.log(f.warn(`  ${replacedNote}`));
+      }
       console.log((left.open ? f.warn : f.dim)(`  OWED ${left.open} item${left.open === 1 ? '' : 's'}, recorded in model/worklog.json and printed by every later bench update until settled: `
         + `${left['in-game']} in-game, ${left.sheet} SHEET, ${left.model} model, ${left.server} server-only`
         + ` (${sum.raised} raised now, ${sum.replaced} raised again, ${sum.merged} earlier item${sum.merged === 1 ? '' : 's'} merged into what this drift raised on the same rows,`
@@ -5999,7 +6033,19 @@ const commands = {
 
     printOwed();
     printProtocols();
-    writeJson({ clusters: groups, itemsAdded: kinds, work });
+    // Whether the fight moved since the accepted build (combatVerdict), said
+    // before --accept as after it: a yes lets a suite pass on that build
+    // release this one.
+    let fightNow = null;
+    if (committed && !(committed.cdbSha === current.cdbSha && (committed.bootSha ?? null) === (current.bootSha ?? null))) {
+      fightNow = combatVerdict({ diff, work, report: code ? cites.report : [], neverRecorded, code, oldCode: replacedCode, codeError });
+      const was = committed.steam?.build ? `build ${committed.steam.build}` : `cdb ${String(committed.cdbSha).slice(0, 12)}`;
+      console.log(fightNow.same
+        ? f.bold(`\nFIGHT      the same as ${was}: ${fightNow.why.join('; ')}`) + f.dim(' - --accept records it, and a suite pass on that build then releases this one')
+        : f.warn(`\nFIGHT      may have moved since ${was}, so the suite runs on this build: ${fightNow.why.join('; ')}`));
+      if (replacedNote) console.log(f.warn(`           ${replacedNote}`));
+    }
+    writeJson({ clusters: groups, itemsAdded: kinds, work, fight: fightNow });
     if (args.flags.accept) accept('the fingerprint now records this build.', work);
     else {
       // (What the acceptance settles itself, acceptCloses, is not left open.)
@@ -9957,7 +10003,15 @@ const USAGE = `farever-bench ${VERSION} - a gear bench for Farever
                    build (an install
                    folder, read by this reader) or a record
                    \`bench shops --json\` saved on it (with no --branch); the
-                   rest of the report stays the stored side's
+                   rest of the report stays the stored side's; --replaced
+                   <a kept copy of the build the stored fingerprint is> lets
+                   --accept hold the functions cited since that acceptance
+                   to their bodies there, for whether the fight moved:
+                   an acceptance that finds it did not (every change the
+                   drift raised needs nothing, no cited body moved) records
+                   the build it replaces as the same fight, and
+                   tools/release.mjs takes a suite pass on that build for
+                   this one
   bench audit      every assumption and gap in the model; a verified row, or
                    any row that carries a measurement, that does not stand on
                    this install - measured on another build, read on code that
