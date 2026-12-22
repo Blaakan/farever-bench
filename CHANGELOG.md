@@ -8,6 +8,8 @@ them together and refuses to run when they disagree.
 
 ## [Unreleased]
 
+The model is accepted on build 27572020, the live build since 2026-12-22.
+
 ### Fixed
 - **Snow Dance and Blink wait for Spinning Crescent's catch.** The catch
   lands 3 to 5 m from the target, back toward you, 1.5 s after the crescent
@@ -86,6 +88,20 @@ them together and refuses to run when they disagree.
   searches for an order.
 
 ### Changed
+- **The model follows build 27572020 (2026-12-22).** No price moves: the
+  patch changes no combat rule. In the game's data, one boss skill gained a
+  sound, one unit's loot table was renamed and the credits grew. In its
+  code, the version number, the data's checksum, the compass, the prompt
+  shown over some objects, the Snowball Fight event and when an event's
+  season starts.
+- **A patch that changes no combat needs no new run of the test suite.**
+  `bench update` now says whether the fight moved since the accepted build
+  (`FIGHT`): it did not when every change it found needs nothing and no
+  game function the bench reads changed. Functions cited since the last
+  acceptance are compared in a kept copy of that build (`--replaced <dir>`).
+  When it did not, `--accept` records the build it replaces, and
+  `tools/release.mjs` takes a suite pass on that build for this one. Build
+  27572020 is the same fight as 27509207.
 - **The bench's own play keeps a weapon skill for Chaincast.** With no list
   given, the fight now tries each weapon skill kept for Chaincast: pressed
   first while Chaincast is up, and held otherwise unless it would be back in

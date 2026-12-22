@@ -1,7 +1,7 @@
 {
- "at": "2026-12-18T16:42:20.074Z",
- "cdbSha": "ebd926258b7c54629ab2e45f6c7922fe04c55da5fe56e97ecb0a55067b50e90f",
- "bootSha": "dd4e39f7df332b844863aede9d4804518730061c1bab244246ba3b7197c0d255",
+ "at": "2026-12-22T10:25:28.823Z",
+ "cdbSha": "18fc30a9fcdd6e6d78d92dbfbe00f5f62038b8e5c37dc6033aaa91dd098f5243",
+ "bootSha": "5ae460beebc32fc85c2a8de7251066d7a1fdbe7ced4b7f9440b1522484a08157",
  "hashVersion": 2,
  "sheets": {
   "skill": {
@@ -963,7 +963,7 @@
    "FaerieEliteDemon_NightRain": "673c18a34016",
    "FaerieEliteDemon_NightRain_Status": "346250af65fc",
    "SuperEliteDemon_Auto": "8232bf8155a4",
-   "SuperEliteDemon_Slam": "b77b8be92b9b",
+   "SuperEliteDemon_Slam": "d1fccff1a6ae",
    "SuperEliteDemon_Leap": "9969c6031931",
    "SuperEliteDemon_Storm": "dd966f9c34a3",
    "SuperEliteDemon_Rage_Status": "71e3889547ee",
@@ -4490,7 +4490,7 @@
    "OgreBagon_Spark1": "e4685f131cf0",
    "OgreBagon_Z4W_E": "ff0c0998836a",
    "OgreBagon_Z4W_E_3": "0b2247c0da37",
-   "Yetiri": "685345e3a959",
+   "Yetiri": "3128035113f7",
    "OgreBagon_Lava_Z4W_Claw": "d46d706a06a4",
    "OgreBagon_Lava_Z4W_Claw_FS": "9233acd03e92",
    "OgreBagon_Lava_Z4W_Claw_U": "b78bc84fc70c",
@@ -11456,7 +11456,7 @@
    "OgreBagon_Spark1": "91540f233749",
    "OgreBagon_Z4W_E": "bd1f099f3746",
    "OgreBagon_Z4W_E_3": "757cee9acfa4",
-   "Yetiri": "122e0ae60d39",
+   "Yetiri": "c4e5c6e47bbf",
    "OgreBagon_Lava_Z4W_Claw": "9c661c9a33b7",
    "OgreBagon_Lava_Z4W_Claw_FS": "87f1b76f6df2",
    "OgreBagon_Lava_Z4W_Claw_U": "cef0fcd9af49",
@@ -32559,6 +32559,77 @@
    "listing": 4,
    "trailing": []
   },
+  "SkillContext.initVars@48791": {
+   "findex": 48791,
+   "qualified": "st.skill.SkillContext.initVars",
+   "ops": 54,
+   "shape": "44a26a394f3f",
+   "shape2": "93730f074e81",
+   "listing": 4,
+   "trailing": []
+  },
+  "getDamageScale@48788": {
+   "findex": 48788,
+   "qualified": "st.skill.SkillContext.getDamageScale",
+   "ops": 77,
+   "shape": "2700ce6aebba",
+   "shape2": "642c005afe16",
+   "listing": 4,
+   "trailing": [
+    "lib.$Log.logErrorDB: 4 nulls last"
+   ]
+  },
+  "BaseSkill.getCtx@12077": {
+   "findex": 12077,
+   "qualified": "st.skill.BaseSkill.getCtx",
+   "ops": 21,
+   "shape": "13a6a684083e",
+   "shape2": "e5b6d5ff123a",
+   "listing": 4,
+   "trailing": [
+    "st.skill.$SkillContext.__constructor__: 3 nulls last"
+   ]
+  },
+  "BaseSkill.start@12129": {
+   "findex": 12129,
+   "qualified": "st.skill.BaseSkill.start",
+   "ops": 64,
+   "shape": "e9d4f032374b",
+   "shape2": "05fd456b3891",
+   "listing": 4,
+   "trailing": []
+  },
+  "Skill.isAutoPassive@16928": {
+   "findex": 16928,
+   "qualified": "st.skill.Skill.isAutoPassive",
+   "ops": 31,
+   "shape": "b35c157601bd",
+   "shape2": "8f15eab2215a",
+   "listing": 4,
+   "trailing": []
+  },
+  "SkillArea.initData@48689": {
+   "findex": 48689,
+   "qualified": "st.skill.SkillArea.initData",
+   "ops": 105,
+   "shape": "ab7aa7ce348a",
+   "shape2": "2f74d8eeddb4",
+   "listing": 4,
+   "trailing": [
+    "ent.Entity.attachToEntity: 1 null last",
+    "st.State.setOwnerPlayer: 1 null last",
+    "st.skill.$SkillContext.__constructor__: 3 nulls last"
+   ]
+  },
+  "SkillStep.requestProjectile@48945": {
+   "findex": 48945,
+   "qualified": "st.skill.SkillStep.requestProjectile",
+   "ops": 32,
+   "shape": "6565becd81ef",
+   "shape2": "25276b5588a8",
+   "listing": 4,
+   "trailing": []
+  },
   "SkillStep.start@5988": {
    "findex": 48901,
    "qualified": "st.skill.SkillStep.start",
@@ -33242,24 +33313,6 @@
    "ops": 2,
    "shape": "a9cf0020f46e",
    "shape2": "3e6f0f059622",
-   "listing": 4,
-   "trailing": []
-  },
-  "$HSkill.matchesEffectConds@3844": {
-   "findex": 3861,
-   "qualified": "$HSkill.matchesEffectConds",
-   "ops": 77,
-   "shape": "4655db14e16a",
-   "shape2": "954ee3c54f36",
-   "listing": 4,
-   "trailing": []
-  },
-  "getStepEffectVal@3827": {
-   "findex": 3844,
-   "qualified": "$HSkill.getStepEffectVal",
-   "ops": 173,
-   "shape": "73421d13516a",
-   "shape2": "fb5d309ecf87",
    "listing": 4,
    "trailing": []
   },
@@ -38678,6 +38731,15 @@
     "st.skill.BaseSkill.rpcStart: 3 nulls last"
    ]
   },
+  "Priest_Talent_AscendantVerdict.onSkillProc@40820": {
+   "findex": 40820,
+   "qualified": "script.skills.Priest_Talent_AscendantVerdict.onSkillProc",
+   "ops": 47,
+   "shape": "56b80f53a187",
+   "shape2": "f41c649e3ca8",
+   "listing": 4,
+   "trailing": []
+  },
   "ent.Element.getShopItems@7660": {
    "findex": 19937,
    "qualified": "ent.Element.getShopItems",
@@ -39457,6 +39519,17 @@
    "shape2": "4f38f059e787",
    "listing": 4,
    "trailing": []
+  },
+  "ent.Hero.getNextAttackSkill@13465": {
+   "findex": 13465,
+   "qualified": "ent.Hero.getNextAttackSkill",
+   "ops": 122,
+   "shape": "1a0253a746fb",
+   "shape2": "0d7cba679522",
+   "listing": 4,
+   "trailing": [
+    "hl.types.ArrayObj.indexOf: 1 null last"
+   ]
   },
   "GameObject.addAffix@4550": {
    "findex": 12632,
@@ -41938,12 +42011,24 @@
   }
  },
  "steam": {
-  "build": "27509207",
+  "build": "27572020",
   "branch": "public",
   "verdict": "live",
   "live": null,
-  "manifest": "1930786126978668499",
+  "manifest": "5832606406215818703",
   "source": "steam",
   "basis": "Steam's app manifest alone - the public branch, fully installed; appinfo.vdf was not found"
- }
+ },
+ "combatSameAs": [
+  {
+   "at": "2026-12-18T16:42:20.074Z",
+   "cdbSha": "ebd926258b7c54629ab2e45f6c7922fe04c55da5fe56e97ecb0a55067b50e90f",
+   "bootSha": "dd4e39f7df332b844863aede9d4804518730061c1bab244246ba3b7197c0d255",
+   "levelsSha": "8c7cc964d32b108f9b9e5b8e16b0b6365de970b4a049a782d91aeeb678732004",
+   "levelsRecipe": 3,
+   "build": "27509207",
+   "judged": "2026-12-22T10:25:28.823Z",
+   "why": "2 changes needing nothing (skill-changed SuperEliteDemon_Slam, unit-changed Yetiri); no cited function moved"
+  }
+ ]
 }

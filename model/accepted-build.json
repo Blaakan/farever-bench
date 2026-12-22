@@ -1,15 +1,15 @@
 {
- "at": "2026-12-18T16:42:20.074Z",
- "cdbSha": "ebd926258b7c54629ab2e45f6c7922fe04c55da5fe56e97ecb0a55067b50e90f",
- "bootSha": "dd4e39f7df332b844863aede9d4804518730061c1bab244246ba3b7197c0d255",
+ "at": "2026-12-22T10:25:28.823Z",
+ "cdbSha": "18fc30a9fcdd6e6d78d92dbfbe00f5f62038b8e5c37dc6033aaa91dd098f5243",
+ "bootSha": "5ae460beebc32fc85c2a8de7251066d7a1fdbe7ced4b7f9440b1522484a08157",
  "levelsSha": "8c7cc964d32b108f9b9e5b8e16b0b6365de970b4a049a782d91aeeb678732004",
  "levelsRecipe": 3,
  "steam": {
-  "build": "27509207",
+  "build": "27572020",
   "branch": "public",
   "verdict": "live",
   "live": null,
-  "manifest": "1930786126978668499",
+  "manifest": "5832606406215818703",
   "source": "steam",
   "basis": "Steam's app manifest alone - the public branch, fully installed; appinfo.vdf was not found"
  },
@@ -18,5 +18,17 @@
   "sheet": 408,
   "model": 845,
   "server": 51
- }
+ },
+ "combatSameAs": [
+  {
+   "at": "2026-12-18T16:42:20.074Z",
+   "cdbSha": "ebd926258b7c54629ab2e45f6c7922fe04c55da5fe56e97ecb0a55067b50e90f",
+   "bootSha": "dd4e39f7df332b844863aede9d4804518730061c1bab244246ba3b7197c0d255",
+   "levelsSha": "8c7cc964d32b108f9b9e5b8e16b0b6365de970b4a049a782d91aeeb678732004",
+   "levelsRecipe": 3,
+   "build": "27509207",
+   "judged": "2026-12-22T10:25:28.823Z",
+   "why": "2 changes needing nothing (skill-changed SuperEliteDemon_Slam, unit-changed Yetiri); no cited function moved"
+  }
+ ]
 }
