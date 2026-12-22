@@ -9,6 +9,17 @@ them together and refuses to run when they disagree.
 ## [Unreleased]
 
 ### Fixed
+- **Snow Dance and Blink wait for Spinning Crescent's catch.** The catch
+  lands 3 to 5 m from the target, back toward you, 1.5 s after the crescent
+  hits, and you have to stand in it. The bench timed it but never checked
+  where you stood, so it dashed away with Snow Dance right after each throw
+  and still caught every crescent. Now no skill the game flags as movement
+  (Snow Dance's first cast, Blink) is pressed from the throw until the catch
+  lands. The walk to the spot is not counted, and every crescent is still
+  caught. The Snowballs line says how many catches a dash waited for. Eye of
+  the Storm with Stalagmite Ripper goes from 5,499.8 to 4,809.4, Winterwaker
+  with Stalagmite Ripper from 4,861.3 to 4,219.9. A recorded fight still
+  replays your own presses as you made them.
 - **Pyroclasm comes back on any Magic crit you deal.** At rank 3 each of
   your Magic critical strikes has a 20% chance to reset it. The bench rolled
   that only on your presses and swings, so a conduit, a Flame Bomb, a
@@ -50,6 +61,9 @@ them together and refuses to run when they disagree.
   ahead of Blazing Beam: 2,244.1 to 2,718.0 with Flame Bomb, 2,245.9 to
   2,557.2 with Blazing Beam. Only builds with Chaincast play the extra
   fights, so no other class moves. A Mage price takes about a quarter longer.
+  A full Mage search, with the catch rule below, picks Eye of the Storm with
+  Stalagmite Ripper, Spinning Crescent kept for Chaincast: 4,850.1. The
+  search took 1 h 18 min on 3 threads.
 - **Priority lists are played as written around Chaincast.** The fight used
   to swap the press a list chose on Chaincast for a weapon skill that hit
   harder. Now it only does that in its own order. The two in-game Mage lists
