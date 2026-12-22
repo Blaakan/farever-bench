@@ -1,0 +1,20 @@
+# Mage, level 35: Winterwaker (Staff_Magefrost) in the main hand, Radiance (Staff_Craft) in the arsenal, with Pyroclasm
+# and either Flame Bomb or Blazing Beam, and Chaincast taken.
+# A priority list, highest first: a line a press, <skill id> [if <condition> & <condition>]; a skill on no line is
+# never pressed. bench sheet --rotation-file <this file> prices it; the driver's priority op plays it in game.
+# Frozen Orb is kept for Chaincast: the weapon skill pressed on Chaincast comes straight back, so Frozen Orb, pressed
+# only then, is ready again for the next one. Pressed whenever it is ready, Chaincast goes to Ice Lance or Pyroclasm
+# and Frozen Orb is cast about half as often. On the top Mage build of 2026-12-08 with Radiance in the arsenal (build
+# 27509207, 200 s on one boss): with Flame Bomb 2,771 and with Blazing Beam 2,704, where the order the bench derives
+# prices 2,244 and 2,246.
+
+Staff_Magefrost_Skill2 if buff.Mage_Talent_Chaincast_Status.up         # Frozen Orb, only on Chaincast
+Staff_Magefrost_Skill1 if buff.Staff_Magefrost_Passive_Proc.up            # Ice Lance on Hand of Frost: counts as 10 Freezing Cold spent, a certain crit
+Staff_Magefrost_Skill1 if debuff.Staff_Magefrost_Passive_Stack.stacks>=10 # Ice Lance on 10 Freezing Cold stacks on the target
+Staff_Craft_S1                                                          # Pyroclasm
+Staff_Magefrost_Skill1                                                  # Ice Lance, on fewer stacks
+Mage_RayOfSpark                                                         # Spark Beam
+Staff_Craft_S2                                                          # Blazing Beam, when taken
+Mage_ShieldOfSpark                                                      # Spark Shield
+Mage_MysticEmpowerment                                                  # Mystic Empowerment
+Mage_ChronoReset                                                        # Chrono Reset

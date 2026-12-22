@@ -9,6 +9,34 @@ them together and refuses to run when they disagree.
 ## [Unreleased]
 
 ### Fixed
+- **Snow Dance and Blink wait for Spinning Crescent's catch.** The catch
+  lands 3 to 5 m from the target, back toward you, 1.5 s after the crescent
+  hits, and you have to stand in it. The bench timed it but never checked
+  where you stood, so it dashed away with Snow Dance right after each throw
+  and still caught every crescent. Now no skill the game flags as movement
+  (Snow Dance's first cast, Blink) is pressed from the throw until the catch
+  lands. The walk to the spot is not counted, and every crescent is still
+  caught. The Snowballs line says how many catches a dash waited for. Eye of
+  the Storm with Stalagmite Ripper goes from 5,499.8 to 4,809.4, Winterwaker
+  with Stalagmite Ripper from 4,861.3 to 4,219.9. A recorded fight still
+  replays your own presses as you made them.
+- **Pyroclasm comes back on any Magic crit you deal.** At rank 3 each of
+  your Magic critical strikes has a 20% chance to reset it. The bench rolled
+  that only on your presses and swings, so a conduit, a Flame Bomb, a
+  Snowball volley or another triggered hit that crit gave nothing. Blazing
+  Beam, which always crits, looked better than Flame Bomb because of it. On
+  the top Mage build with Radiance in the arsenal instead (Winterwaker in the
+  main hand): Pyroclasm and Flame Bomb 2,073.4 to 2,244.1, Pyroclasm and
+  Blazing Beam 2,139.8 to 2,245.9. No saved build moves: none of them has
+  Pyroclasm.
+- **A priority list sees Chaincast.** `buff.Mage_Talent_Chaincast_Status.up`
+  was never true, because the fight kept Chaincast apart from the statuses a
+  list reads. It reads it now, and
+  `buff.Mage_Talent_Chaincast_Accum_Status.stacks` counts the skills used
+  toward the next one.
+- **Tooltips give a status's cap at your rank.** Blizzard says Ice Stake
+  stacks up to 10 from rank 2, and Freezing Cold says 15, as the fight
+  already counted them. They said 5 and 10 at every rank.
 - **Power-driven Current's Blast is priced off Eye of the Storm.** The bench
   read it off the weapon in your main hand. With Horns of the Wind in hand, a
   Blast priced 478 where a player's Mage fight of 2026-12-21 logged 313. It now
@@ -48,6 +76,35 @@ them together and refuses to run when they disagree.
   time, its skill and what it dealt. It zooms, fits the whole fight, and
   scrolls sideways. The priority list the fight was played with sits under
   both. `/api/sheet` and the optimizer's answer carry the two (ui/API.md).
+- **Frozen Orb kept for Chaincast.** The weapon skill you press on Chaincast
+  comes straight back, so Frozen Orb, pressed only then, is ready for every
+  Chaincast. `rotations/mage-winterwaker-ripper.txt` now does this: 4,497.5
+  to 4,760.3 on the top Mage build (Winterwaker and Stalagmite Ripper).
+  `rotations/mage-winterwaker-radiance.txt` is new, for Winterwaker with
+  Radiance: 2,771.0 with Flame Bomb, 2,703.8 with Blazing Beam.
+- **`bench rotation` tries Chaincast** (up or down) as a condition when it
+  searches for an order.
+
+### Changed
+- **The bench's own play keeps a weapon skill for Chaincast.** With no list
+  given, the fight now tries each weapon skill kept for Chaincast: pressed
+  first while Chaincast is up, and held otherwise unless it would be back in
+  time for the next one. It plays each of these next to the old order and
+  keeps the best. The sheet names the skill it kept and what each choice came
+  to, and `--write-rotation` writes it as the list's first line. The top Mage
+  build (Winterwaker and Stalagmite Ripper) goes from 4,208.2 to 4,861.3 with
+  Spinning Crescent kept, above its hand-written list (4,760.3). With
+  Radiance in the arsenal instead, Frozen Orb is kept, and Flame Bomb is now
+  ahead of Blazing Beam: 2,244.1 to 2,718.0 with Flame Bomb, 2,245.9 to
+  2,557.2 with Blazing Beam. Only builds with Chaincast play the extra
+  fights, so no other class moves. A Mage price takes about a quarter longer.
+  A full Mage search, with the catch rule above, picks Eye of the Storm with
+  Stalagmite Ripper, Spinning Crescent kept for Chaincast: 4,850.1. The
+  search took 1 h 18 min on 3 threads.
+- **Priority lists are played as written around Chaincast.** The fight used
+  to swap the press a list chose on Chaincast for a weapon skill that hit
+  harder. Now it only does that in its own order. The two in-game Mage lists
+  move by 0.1% at most.
 
 ## [0.9.0] - 2026-12-19
 

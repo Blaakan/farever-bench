@@ -356,10 +356,51 @@ export function simulate(spec) {
     return best;
   };
   if (spec.policy) return spec.policy.pressSet ? spendChoice({ ...spec, lookahead: 0 }) : runFight({ ...spec, lookahead: 0 });
+  // WHICH WEAPON SKILL TO KEEP FOR CHAINCAST. Chaincast goes up on every
+  // `armEveryActiveCasts` uses (4, its talent's var1) and the next weapon
+  // skill spends it: that press pays no Spark, fires every conduit whatever
+  // the gauge, gets its own cooldown straight back, and takes what rides
+  // the chain (Kinetic Surge's bracket, High Voltage's status)
+  // (Mage_SparkMaster.onPreSkillProc, Mage_Talent_Chaincast.onMageChainCast).
+  // Pressed in the order's ranks, the chain falls on whatever weapon skill
+  // is ready next; a player keeps one for it, and the skill pressed only on
+  // the chain is ready for every chain. Which one is not a rule of the game:
+  // it is what the skill hits for, the cooldown and the Spark the chain hands
+  // it, and what the uses between two chains are - all of them in the fight.
+  // So each weapon skill that can take the chain is PLAYED kept for it
+  // (`keepForChain`, in the order's ranks, no lookahead) beside the order
+  // that keeps none, and the best is kept and said on its line. A recast
+  // is not a candidate: it rides its parent's press, and has no cooldown
+  // of its own to hand back.
+  const chainBuild = (spec.empowerments ?? []).some((e) => e.chainSpend && (e.armEveryActiveCasts ?? 0) > 0);
+  const keepCandidates = chainBuild
+    ? (spec.rotation.active ?? []).filter((e) => WEAPON_SKILL_TYPES.has(e.prof.type) && !e.recast && (e.prof.cooldown ?? 0) > 0)
+    : [];
+  const keepChoice = (s) => {
+    const base = spendChoice(s);
+    if (!keepCandidates.length) return base;
+    const plays = [{ id: null, r: base }];
+    for (const e of keepCandidates) plays.push({ id: e.prof.id, name: e.prof.name ?? e.prof.id, r: spendChoice({ ...s, keepForChain: e.prof.id }) });
+    let kept = plays[0];
+    for (const p of plays) if (total(p.r) > total(kept.r) + 1e-9) kept = p;
+    const best = kept.r;
+    best.chainKept = {
+      kept: kept.id,
+      plays: plays.map((p) => ({ id: p.id, name: p.name ?? null, total: total(p.r) })),
+    };
+    const line = kept.id ? (best.lines ?? []).find((l) => l.id === kept.id) : null;
+    if (line) {
+      const said = plays.filter((p) => p !== kept).map((p) => `${+total(p.r).toFixed(1)} ${p.id ? `with ${p.name} kept` : 'with none kept'}`);
+      line.why = `${line.why ? `${line.why}; ` : ''}kept for Chaincast: pressed while Chaincast stands, which hands its cooldown back, `
+        + `and otherwise only where it is back before the next one (each weapon skill that can take Chaincast was played kept for it: `
+        + `${+total(kept.r).toFixed(1)} with this one, ${said.join(', ')})`;
+    }
+    return best;
+  };
   const play = (placing) => {
     const s = placing ? { ...spec, placing } : spec;
-    if (!(spec.lookahead > 0)) return spendChoice(s);
-    const greedy = spendChoice({ ...s, lookahead: 0 });
+    if (!(spec.lookahead > 0)) return keepChoice(s);
+    const greedy = keepChoice({ ...s, lookahead: 0 });
     const ahead = spendChoice(s);
     const best = total(ahead) > total(greedy) + 1e-9 ? ahead : greedy;
     best.rotationSearched = {
@@ -655,7 +696,7 @@ export const FIGHT_STORES = {
   blkSt: { side: 'hero', line: ['fires', 'damage', 'heal', 'shield', 'hits', 'split'] },
   mkSt: { side: 'split', foe: ['until'], line: ['fires', 'laid', 'byCombo', 'damage', 'heal', 'shield', 'hits', 'split'] },
   mcState: { side: 'split', foe: ['count'], line: ['fed', 'fires', 'damage', 'hits'] },
-  cvState: { side: 'hero', line: ['throws', 'caught', 'uses', 'volleys', 'thrown', 'damage', 'hits', 'split'] },
+  cvState: { side: 'hero', line: ['throws', 'caught', 'uses', 'volleys', 'thrown', 'damage', 'hits', 'split', 'held'] }, cvMovers: 'fixed',
   statusMarks: 'fixed', statusHitCredit: 'hero',
   wsResetReadyAt: 'hero', wsResetShield: 'report', wsResetFires: 'report', summonCursor: 'hero',
   golSt: { side: 'split', foe: ['markUntil'], line: ['lines', 'heal'] },
@@ -663,7 +704,7 @@ export const FIGHT_STORES = {
   swings: 'report', combos: 'report', busy: 'report', fillerTime: 'report', physicalHits: 'report',
   damageEvents: 'hero', now: 'scratch', stateDirty: 'scratch',
   selfStacks: 'hero', capFor: 'scratch', capOf: 'scratch', selfSpans: 'hero', stRoutes: 'hero', fedEntries: 'hero', ENTRY_SLACK: 'fixed', stAuras: 'fixed',
-  sw: 'hero', critGains: 'hero', fbState: 'hero', sbState: 'hero', pbState: 'hero', lifeSelf: 'hero',
+  sw: 'hero', critGains: 'hero', critResets: 'fixed', fbState: 'hero', sbState: 'hero', pbState: 'hero', lifeSelf: 'hero',
   foeRolls: 'foe', foeRefuses: 'fixed', eventCount: 'report',
   foeStacks: { side: 'split', foe: ['stacks', 'obj', 'expires'] },
   applyDepth: 'scratch', applyCounters: 'hero', castEvents: 'fixed', timeIncome: 'hero',
@@ -764,6 +805,8 @@ function runFight(spec) {
     ccOnFoe = null,
     ccIfOnFoe = null,
     holdSpender = 0,
+    // The weapon skill kept for Chaincast, by id, or null (`keepIdx`).
+    keepForChain = null,
     stackBuffs = [],
     // A state the hero enters and what rides it (engine.mjs, "A STATE THE
     // HERO ENTERS"): { routes, gains, resets, extends, auras }, or null.
@@ -1661,6 +1704,15 @@ function runFight(spec) {
     }
   }
   if (orderOnly) return { order: actives.map((a) => a.prof.id), landers: landerFacts };
+  // A WEAPON SKILL KEPT FOR CHAINCAST (`keepForChain`, one of the ways
+  // `simulate` plays): the press that spends the chain gets its own cooldown
+  // back (`chainSpend.resetsCooldown`), so a skill pressed only on the chain
+  // is ready for every one. -1 where nothing is kept. `keepUses` are the
+  // other presses the chain's counter hears (an active skill's own press;
+  // a recast and an ultimate ride another's).
+  const keepIdx = keepForChain ? actives.findIndex((a) => a.prof.id === keepForChain && !a.recast) : -1;
+  const keepUses = keepIdx < 0 ? [] : actives.map((a, i) => i)
+    .filter((i) => i !== keepIdx && ACTIVE_SKILL_TYPES.has(actives[i].prof.type) && !actives[i].recast && !actives[i].ult);
 
   // --- statuses that tick ---------------------------------------------------
   // Every damage-over-time this rotation can apply, with what applies it. A DoT
@@ -3127,7 +3179,13 @@ function runFight(spec) {
     // chance (`fixed + base x (1 + p(cd - 1))`). Counted: presses, swings,
     // conduit fires and triggered steps; not a status's ticks - a floor.
     const selfProcState = (rotation.selfProcs ?? []).map((sp) => ({ sp, q: [] }));
-    const noteCrits = (at, crits, events, share = 1) => {
+    // (`rolled`: the caller rolls the cooldowns your Magic crits hand back
+    // itself - `applyDots`, a press's or a swing's - so they are not rolled
+    // twice. Every other caller is one more Magic damage instance of yours
+    // that crit: `critResets`, below.)
+    let critResets = null;
+    const noteCrits = (at, crits, events, share = 1, rolled = false) => {
+      if (!rolled && crits > 0) critResets?.(at, crits, events, share);
       if (!selfProcState.length || !(crits > 0)) return;
       const p = Math.min(1, share * anyOf(1, crits, events));
       for (const s of selfProcState) s.q.push([at, p]);
@@ -3687,7 +3745,26 @@ function runFight(spec) {
     // projectiles, of which `volleyLands` reach the target - priced at the
     // state of the use. A use the catch has not landed by finds none.
     const cvState = (rotation.catchVolleys ?? []).filter((v) => v.prof)
-      .map((v) => ({ v, stacks: 0, due: [], throws: 0, caught: 0, uses: 0, volleys: 0, thrown: 0, damage: 0, hits: 0, split: null }));
+      .map((v) => ({ v, stacks: 0, due: [], throws: 0, caught: 0, uses: 0, volleys: 0, thrown: 0, damage: 0, hits: 0, split: null, held: 0, heldAt: null }));
+    // ...and A MOVE WAITS FOR THE CATCH (skills.mjs `movers`: the presses
+    // whose row carries IsMovement - Snow Dance's dash, Blink): from the
+    // throw to its landing the hero stands where the catch will land, so
+    // none of them is ready (`cvHold`, the ready test) - in a fight that
+    // chooses its presses, as a hold is; a recorded press (`scheduled`) is
+    // the hand that chose. None for a fight that takes no catch. `held`
+    // counts the catches a move waited on.
+    const cvMovers = new Set(catchShare > 0 ? cvState.flatMap((s) => (s.v.movers ?? []).map((m) => m.id)) : []);
+    const cvHold = (at) => {
+      let flying = false;
+      for (const s of cvState) {
+        let d = null;
+        for (const x of s.due) if (x > at + 1e-9) { d = x; break; }
+        if (d == null || !(s.v.movers ?? []).length) continue;
+        flying = true;
+        if (s.heldAt !== d) { s.heldAt = d; s.held++; }
+      }
+      return flying;
+    };
     const cvSettle = (at) => {
       for (const s of cvState) {
         while (s.due.length && s.due[0] <= at + 1e-9) {
@@ -6367,10 +6444,50 @@ function runFight(spec) {
       const plays = ru.plays ?? ru.uses;
       recastUseOf.get(ru.parent).push({ ...ru, plays, time: throwSpan({ ...ru, plays }), fires: 0, chains: 0 });
     }
+    // A COOLDOWN YOUR MAGIC CRITS HAND BACK (`mu.on === 'magic-crit'`:
+    // Pyroclasm's rank-3 `if (dmg.isMagic && dmg.critical && rank >= 3)` in
+    // onInflictDamage, Staff_Craft_S1), rolled on a Magic damage instance of
+    // yours that is not a press or a swing: a conduit volley, a counter's pop
+    // (Flame Bomb), a volley caught off a throw, a triggered line's hit, a
+    // register's projectiles. onInflictDamage is raised for every damage the
+    // owner deals, not only a cast's own - Flame Bomb's counter, the same
+    // hook, climbs on the same events (`mcFeed`). A press and a swing roll it
+    // in `applyDots`, with the rest of what rides them. The events of `share`
+    // plays roll as that many: one success among them is all a reset needs.
+    critResets = (at, crits, events, share = 1) => {
+      for (const mu of cdMutations) {
+        if (mu.on !== 'magic-crit' || fedMu.has(mu)) continue;
+        const readOff = pressReads.has(mu);
+        if (mu.charge && !readOff && !acSt.some((x) => x.b.status === mu.charge && x.stacks > 0)) continue;
+        if (readOff) {
+          if (state[mu.targetIdx].charges < actives[mu.targetIdx].maxCharges) pendingReset.add(mu.targetIdx);
+          continue;
+        }
+        const n = (events > 0 ? events : crits) * share;
+        const p = mu.kind === 'reset' ? anyOf(mu.chance, crits * share, n) : mu.chance * crits * share;
+        if (!(p > 0)) continue;
+        let fire = 0;
+        if (rand) fire = rand() < p ? 1 : 0;
+        else if (back && p < 1) fire = back(mu.rollKey) < p ? 1 : 0;
+        else { mu.credit += p; if (mu.credit >= 1) { mu.credit -= 1; fire = 1; } }
+        if (!fire) continue;
+        if (mu.instant) mu.instantUntil = at + mu.instant.window;
+        if (mu.arms && tBank?.register && mu.arms === tBank.register.status) {
+          tBank.procUntil = at + tBank.register.life;
+          tBank.armed++;
+        }
+        const stT = state[mu.targetIdx];
+        const aT = actives[mu.targetIdx];
+        if (stT.charges >= aT.maxCharges) continue;   // nothing to give back
+        if (mu.atPress) noteGiven(mu);
+        if (mu.kind === 'reset') resetClock(stT, aT.maxCharges, at);
+        else stT.nextCharge -= mu.seconds;
+      }
+    };
     const applyDots = (skillId, at, ev = {}) => {
       const { weaponSkill = false, attack = false, combo = false, cast: wasCast = false } = ev;
       // (What it landed of Magic crits puts up what your crits put on you.)
-      if (ev.magicCrits > 0) noteCrits(at, ev.magicCrits, ev.magicCritHits);
+      if (ev.magicCrits > 0) noteCrits(at, ev.magicCrits, ev.magicCritHits, 1, true);
       // A cast-attached status applies once per cast; the per-hit channels
       // roll their chance on every damage instance the event landed - a
       // dual-dagger swing rolls twice.
@@ -7780,6 +7897,15 @@ function runFight(spec) {
             see(n, Infinity);
           }
           for (const w of wsRegs) if (w.armed && w.r.status === id) see(w.stacks > 0 ? w.stacks : 1, w.until ?? Infinity);
+          // ...and the Mage chain (`comboRegs` with `chainSpend`): its arm
+          // (Chaincast's status, up until a weapon skill spends it or its
+          // life runs out) and its counter (the uses counted toward the next
+          // arm, frozen while one stands), so a list can hold a press for it.
+          for (const r of comboRegs) {
+            if (!r.chainSpend) continue;
+            if (r.chainSpend.status === id && chainUp(r, t)) see(1, r.armedAt + r.armWindow);
+            if (r.chainSpend.counter === id && !chainUp(r, t) && r.every > 0) see(r.count % r.every, Infinity);
+          }
         }
         return { up, stacks, until };
       };
@@ -7815,6 +7941,8 @@ function runFight(spec) {
           if (pi == null || !(state[pi].charges > 0)) continue;
         }
         if (handHeld(i, t)) continue;
+        // A move while a catch is in the air waits for it (`cvHold`).
+        if (cvMovers.has(actives[i].prof.id) && !scheduled?.has(actives[i].prof.id) && cvHold(t)) continue;
         // The slot an armed ultimate takes (its status's skillOverride: the
         // Signature slot) answers with the ultimate, not with its own skill.
         if (!actives[i].ult && ults.length && ults.some((u, k) => u.ult.slot === actives[i].prof.type && ultArmed(k, t))) continue;
@@ -7859,6 +7987,47 @@ function runFight(spec) {
         // audit, like every cast it leaves out for being worth nothing).
         if (sphereSt && actives[i].prof.id === sphereSt.parent && sphereSt.charges < 1 && lyingAt(t) < 1) continue;
         ready.push(i);
+      }
+      // THE SKILL KEPT FOR CHAINCAST (`keepIdx`). While Chaincast stands it
+      // is the press, ahead of everything the order ranks: another weapon
+      // skill would spend the chain, and a class skill pressed meanwhile is a
+      // use the counter does not hear (Mage_Talent_Chaincast.onSkillProc
+      // counts only while the status is down). While it does not stand, the
+      // kept skill waits for it - unless it would be back before the next
+      // one goes up.
+      //
+      // When that is (`armAt`): the kept skill's press is one use, and the
+      // `owed` after it are the other presses the counter hears, each made
+      // as soon as it is ready (its charge back, or now), back to back, each
+      // holding the hero its occupancy and coming back a cooldown after it
+      // starts - the soonest the order could make them, which is how it
+      // presses. (A cooldown a press or a spend cuts comes back sooner than
+      // that, so the kept skill is held a little more than it need be; the
+      // play that keeps none is beside it.)
+      if (keepIdx >= 0 && !policy) {
+        const r = comboRegs.find((x) => x.chainSpend && x.every > 0 && !fedRegs.has(x));
+        const at = ready.indexOf(keepIdx);
+        if (r && at >= 0) {
+          if (chainUp(r, t)) {
+            ready.splice(at, 1);
+            ready.unshift(keepIdx);
+          } else {
+            const k = actives[keepIdx];
+            const owed = r.every - (r.count % r.every) - 1;
+            let armAt = t + k.occupancy;
+            const back = keepUses.map((i) => (state[i].charges > 0 ? t : state[i].nextCharge));
+            for (let n = 0; n < owed && Number.isFinite(armAt); n++) {
+              let j = -1;
+              for (let q = 0; q < back.length; q++) if (j < 0 || back[q] < back[j]) j = q;
+              if (j < 0 || !Number.isFinite(back[j])) { armAt = Infinity; break; }
+              const u = actives[keepUses[j]];
+              const start = Math.max(armAt, back[j]);
+              armAt = start + u.occupancy;
+              back[j] = start + u.execOffset + u.cooldown;
+            }
+            if (t + k.execOffset + k.cooldown > armAt + 1e-9) ready.splice(at, 1);
+          }
+        }
       }
 
       // Pick one. Without a lookahead this is the priority order, which is what
@@ -7964,7 +8133,10 @@ function runFight(spec) {
       // whole rest of the upgrade was worth - a strictly better item scoring
       // strictly lower. The rollout could not catch it: it never models the
       // register at all, so it prices every arm at zero.
-      if (pressed >= 0 && anyArmRival && chain.length && armWorth[pressed] >= 0
+      // (Not under a list, which is played as written - a line that keeps a
+      // skill for Chaincast is the list's own hold - nor on the skill the
+      // fight keeps for it.)
+      if (pressed >= 0 && !policy && pressed !== keepIdx && anyArmRival && chain.length && armWorth[pressed] >= 0
         && comboRegs.some((r) => chainUp(r, t))) {
         const occ = actives[pressed].occupancy, w0 = armWorth[pressed];
         for (let j = 0; j < actives.length; j++) {
@@ -9526,7 +9698,7 @@ function runFight(spec) {
         .map((w) => ({ status: w.r.status, from: w.r.from, volleys: w.volleys, thrown: w.thrown, damage: w.damage, hits: w.hits })),
       catchVolleys: cvState.map((s) => ({
         id: s.v.prof.id, throws: s.throws, caught: s.caught, uses: s.uses, volleys: s.volleys, thrown: s.thrown,
-        damage: s.damage, hits: s.hits, split: s.split,
+        damage: s.damage, hits: s.hits, split: s.split, held: s.held,
       })),
       comboMarkFires: comboMark ? comboMark.fires : 0,
       detonations: detoState.map((s) => ({ status: s.d.status, fires: s.fires, stacks: s.stacks, damage: s.damage })),
@@ -9895,8 +10067,9 @@ function runFight(spec) {
     for (const v of last.catchVolleys ?? []) {
       damage += v.damage;
       const e = (acc.catchVolley ??= new Map()).get(v.id)
-        ?? { throws: 0, caught: 0, uses: 0, volleys: 0, thrown: 0, damage: 0, hits: 0, split: { ncDamage: 0, ncHits: 0, cDamage: 0, cHits: 0 }, whole: true };
+        ?? { throws: 0, caught: 0, uses: 0, volleys: 0, thrown: 0, damage: 0, hits: 0, held: 0, split: { ncDamage: 0, ncHits: 0, cDamage: 0, cHits: 0 }, whole: true };
       for (const k of ['throws', 'caught', 'uses', 'volleys', 'thrown', 'damage', 'hits']) e[k] += v[k];
+      e.held += v.held ?? 0;
       if (v.split) for (const k of Object.keys(e.split)) e.split[k] += v.split[k];
       else if (v.damage > 0) e.whole = false;
       acc.catchVolley.set(v.id, e);
@@ -10540,7 +10713,9 @@ function runFight(spec) {
       why: `${v.fromName ?? v.from} thrown ${r1(per(e.throws))} times and caught ${r1(per(e.caught))} of them (${pct(catchShare)}% of the throws taken as walked into, --catches), `
         + `each catch setting ${v.name} to ${v.laid} stack${v.laid === 1 ? '' : 's'}; ${r1(per(e.volleys))} of the ${r1(per(e.uses))} weapon-skill uses after them `
         + `spent one and threw ${v.count} projectiles, ${pct(volleyLands)}% of them taken to reach the target (--volley-lands): `
-        + `${r1(e.thrown / e.volleys)} a volley`,
+        + `${r1(e.thrown / e.volleys)} a volley`
+        + (catchShare > 0 && v.movers?.length ? `; ${v.movers.map((m) => m.name).join(' and ')} not pressed while a catch was in the air (it moves you off the spot), `
+          + `${r1(per(e.held))} of the catches waited on` : ''),
     });
   }
 

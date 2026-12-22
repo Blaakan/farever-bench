@@ -8746,7 +8746,20 @@ export function buildSkillPlan(cdb, ctx, cat, combat, { classSkillSlots = CLASS_
     // See `catchVolleyOf`. The press is the throw; the fight keeps the
     // stacks a catch sets and spends one on each weapon-skill use after it,
     // pricing the volley at the use (sim.mjs `cvState`).
+    //
+    // WHAT WAITS FOR THE CATCH (`movers`): the presses of the arsenal whose
+    // row carries the flag IsMovement (BaseSkill.isMovement, flags & 16) -
+    // Snow Dance's dash, Blink. The catch lands where the crescent bounced,
+    // 3 to 5 units toward the hero (getRandomPosInRangeTowards, at the
+    // throw's hit), and is caught by standing in it 1.5 s later; a move in
+    // between takes the hero off it. So the fight presses none of them from
+    // the throw to the landing (sim.mjs `cvHold`). The walk to the spot is
+    // not billed: the hero is taken to stand in it.
     const catchVolleys = [];
+    const moveBitCv = cdb.enumValues('skill', 'flags').indexOf('IsMovement');
+    const movers = moveBitCv < 0 ? [] : [...new Map(active
+      .filter((a) => (((skills.get(a.prof.id)?.flags ?? 0) >> moveBitCv) & 1) === 1)
+      .map((a) => [a.prof.id, { id: a.prof.id, name: a.prof.name }])).values()];
     for (const a of active) {
       if (a.recast || (a.prof.type !== 'WeaponSkill' && a.prof.type !== 'WeaponSubSkill')) continue;
       const cv = catchVolleyOf(a.prof.id, rank, runes);
@@ -8758,7 +8771,7 @@ export function buildSkillPlan(cdb, ctx, cat, combat, { classSkillSlots = CLASS_
         });
         continue;
       }
-      catchVolleys.push({ ...cv, source: a.source ?? null, fromName: a.prof.name });
+      catchVolleys.push({ ...cv, source: a.source ?? null, fromName: a.prof.name, movers });
     }
     // A GainAtb a CAST carries is income the fight produces - Mage_RayOfSpark
     // returns 18% of MaxSpark per cast - so the pool it fills is trackable
@@ -19100,6 +19113,10 @@ export function buildSkillPlan(cdb, ctx, cat, combat, { classSkillSlots = CLASS_
       if (!armId || !skills.has(armId)
         || !new RegExp(`(?:set|add)Status\\s*\\(\\s*owner\\s*,\\s*(?:Skill\\.)?${armId}\\s*\\)`).test(body)) continue;
       const armWindow = combat.profile(armId, rank, runes)?.duration ?? 0;
+      // ...and the COUNTER: the status the uses are kept on until the arm
+      // (`getStatusCount(owner, <it>)`, Mage_Talent_Chaincast_Accum_Status),
+      // so a list can read how many are counted.
+      const counterId = /getStatusCount\s*\(\s*owner\s*,\s*(?:Skill\.)?([A-Za-z0-9_]+)\s*\)/.exec(body)?.[1] ?? null;
       // Chaincast's payoff also resets the consuming cast's cooldown a frame
       // later - wait(0, () -> ctx.activeSkill?.resetCooldown()) - which live
       // play respends within ~0.5s, the whole reason Censer skills beat
@@ -19183,7 +19200,8 @@ export function buildSkillPlan(cdb, ctx, cat, combat, { classSkillSlots = CLASS_
         // same shape `resolve` reads it in.
         strikeFrom: ownedIds.filter((rid) => new RegExp('hasStatus\\s*\\(\\s*owner\\s*,\\s*(?:Skill\\.)?' + armId
           + '\\s*\\)\\s*\\)\\s*\\{\\s*\\w+\\.dmgMult\\s*\\+=').test(liveScript(skills.get(rid)?.script ?? ''))),
-        chainSpend: { on: 'weapon-skill', freeSpark: true, resetsCooldown, status: armId },
+        chainSpend: { on: 'weapon-skill', freeSpark: true, resetsCooldown, status: armId,
+          counter: counterId && counterId !== armId && skills.has(counterId) ? counterId : null },
       });
     }
     return out;

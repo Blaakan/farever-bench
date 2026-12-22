@@ -1196,14 +1196,24 @@ The conditions are the ones `bench rotation` prints, plus stacks:
 
 Stacks are counted live for Freezing Cold on the target, Snowballs and
 the next-weapon-skill registers; any other status counts as one stack
-while it stands.
+while it stands. Chaincast is read too: `buff.Mage_Talent_Chaincast_Status`
+is up while its free weapon skill waits, and
+`buff.Mage_Talent_Chaincast_Accum_Status.stacks` counts the skills used
+toward the next one.
 
 `bench sheet --rotation-file <list>` prices it. A line the bench cannot
 read, or a condition on something that is not a status in the data,
 stops the run and names the line. `bench sheet --write-rotation <file>`
 writes the order the fight derived for a build, as a list to start from.
+For a Mage with Chaincast, that order keeps one weapon skill for Chaincast.
+The fight plays each weapon skill kept that way, plus the order that keeps
+none, and uses whichever does best. The sheet names the skill on its line,
+and the written list puts it first, pressed only while Chaincast is up.
 The lists live in `rotations/`, the first of them
 [`mage-winterwaker-ripper.txt`](rotations/mage-winterwaker-ripper.txt).
+It and [`mage-winterwaker-radiance.txt`](rotations/mage-winterwaker-radiance.txt)
+press Frozen Orb only on Chaincast: the skill pressed then comes straight
+back, so Frozen Orb is ready for every Chaincast.
 The in-game driver (farever-hlx) plays the same file with perfect input,
 so a list can be checked in game as written. (It does not know `swung` or a
 prayer's id yet.)

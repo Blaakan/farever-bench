@@ -2792,7 +2792,14 @@ const commands = {
           policy: (ctx) => { order ??= ctx.actives.map((a) => a.via ?? a.prof.id); return ctx.ready.length ? ctx.ready[0] : -1; },
         });
       }
-      const apl = playedApl ?? derivedApl([...new Set(order ?? [])]);
+      let apl = playedApl ?? derivedApl([...new Set(order ?? [])]);
+      // ...with the weapon skill the fight kept for Chaincast (sim.mjs
+      // `keepChoice`) pressed on Chaincast alone, at the top.
+      const kept = playedApl ? null : ev.throughput.chainKept?.kept;
+      const chainStatus = (ev.empowerments ?? []).find((e) => e.chainSpend?.status)?.chainSpend.status;
+      if (kept && chainStatus) {
+        apl = { ...apl, entries: [{ skill: kept, cond: { kind: 'buff', id: chainStatus, want: true } }, ...apl.entries.filter((e) => e.skill !== kept)] };
+      }
       const nameOf = (id) => ruleName(s.engine.cdb, id);
       const header = [
         `farever-bench ${VERSION}, cdb ${String(s.engine.meta.cdbSha).slice(0, 8)}: ${playedApl ? 'the list played' : 'the order the fight derived'} for ${loadout.class ?? 'this build'}, ${ev.throughput.dps.toFixed(1)} dps`,
@@ -4125,7 +4132,7 @@ const commands = {
       // can express - so when that happens the honest answer is the derived
       // order itself, printed as the list it is.
       if (!best.apl) best.apl = seedApl;
-      const vocabulary = vocabularyFor(ev.rotation);
+      const vocabulary = vocabularyFor(ev.rotation, ev);
       const score = (candidate) => {
         totalFights++;
         try {
@@ -4310,7 +4317,7 @@ const commands = {
         };
         if (process.stderr.isTTY) process.stderr.write(`\r  searching ${p}: ${fights} fights   `);
         const got = searchApl({
-          score: score2, ids: ids2, vocabulary: vocabularyFor(ev2.rotation),
+          score: score2, ids: ids2, vocabulary: vocabularyFor(ev2.rotation, ev2),
           restarts, seed: 0x9e3779b9, startFrom: derivedApl(ids2),
         });
         found.set(p, { apl: got.apl, own: got.score, derived: scorer.scoreFrom(ev2) });
@@ -8244,7 +8251,7 @@ const commands = {
       };
       if (ids.length > 1 && ev.rotation) {
         const t0 = Date.now();
-        const got = searchApl({ score: (apl) => dpsOf(makePolicy(apl)), ids, vocabulary: vocabularyFor(ev.rotation), restarts, startFrom: derivedApl(ids) });
+        const got = searchApl({ score: (apl) => dpsOf(makePolicy(apl)), ids, vocabulary: vocabularyFor(ev.rotation, ev), restarts, startFrom: derivedApl(ids) });
         const free = dpsOf(policy);
         searchedOrder = { apl: got.apl, score: got.score, free, fights: got.evaluations, seconds: (Date.now() - t0) / 1000, restarts, kept: got.score > free + 1e-9 };
         if (searchedOrder.kept) {

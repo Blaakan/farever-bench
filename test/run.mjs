@@ -5819,6 +5819,40 @@ if (on) await (async () => { try {
     `${vals.out} | ${JSON.stringify(vals.notes)}`);
 } catch (e) { crashed(e); } })();
 
+// A status's cap is restated by its rank: Ice Stake stacks to 5, and to 10
+// from rank 2 (`props.rankOverride`). Blizzard's "stacking up to
+// ::ref_stacks:: times" printed the row's 5 at every rank, while the fight
+// stacks it to 10.
+group('a ::stacks:: token reads the cap the rank restates');
+if (on) await (async () => { try {
+  const text = await import('../src/text.mjs');
+  const sheet = (name, lines) => ({ name, columns: [], lines });
+  const rows = [
+    { id: 'Host', texts: { name: 'Host', desc: 'up to ::ref_stacks:: times', refs: { ref: 'Stake' } } },
+    { id: 'Stake', texts: { name: 'Stake' }, props: { status: { maxStacks: 5 },
+      rankOverride: [{ minRank: 2, props: { maxStacks: 10 } }] } },
+    { id: 'Host2', texts: { name: 'Host2', desc: 'up to ::ref_stacks:: times', refs: { ref: 'Open' } } },
+    { id: 'Open', texts: { name: 'Open' }, props: { status: { maxStacks: 3 }, rankOverride: [{ minRank: 3, props: { maxStacks: -1 } }] } },
+  ];
+  const c = new Cdb({ sheets: [sheet('skill', rows), ...['gameTerm', 'attribute', 'affinity', 'unit', 'faction', 'icon', 'item', 'rarity', 'itemType', 'statusType', 'gameBeat', 'aptitude'].map((n) => sheet(n, []))] }, { game: null });
+  const fill = (id, rank) => text.fillDesc(c, c.byId('skill').get(id).texts.desc, { skillRow: c.byId('skill').get(id), rank });
+  ok('the row\'s cap below the override\'s rank, the override\'s from it',
+    fill('Host', 1) === 'up to 5 times' && fill('Host', 2) === 'up to 10 times' && fill('Host', 3) === 'up to 10 times',
+    [1, 2, 3].map((r) => fill('Host', r)).join(' / '));
+  ok('...and an override to no cap is a miss, as the row\'s own -1 is', fill('Host2', 2) === 'up to 3 times' && fill('Host2', 3) === `up to ${text.MISS} times`,
+    `${fill('Host2', 2)} / ${fill('Host2', 3)}`);
+  // On the install: Blizzard's sentence names the cap the fight reads, at each rank.
+  const eng = createEngine({ quiet: true });
+  const bz = eng.cdb.byId('skill').get('Staff_Magefrost_Combo');
+  const stake = eng.cdb.byId('skill').get(bz?.texts?.refs?.ref ?? '');
+  ok('(Blizzard\'s text quotes a status\'s cap, and the cap moves with the rank)', /::ref_stacks::/.test(bz?.texts?.desc ?? '')
+    && eng.plan.maxStacksOf(stake?.id, 1) !== eng.plan.maxStacksOf(stake?.id, 3), `${stake?.id}: ${eng.plan.maxStacksOf(stake?.id, 1)} / ${eng.plan.maxStacksOf(stake?.id, 3)}`);
+  for (const r of [1, 3]) {
+    const out = text.fillDesc(eng.cdb, bz.texts.desc, { skillRow: bz, own: bz.vars ?? {}, rank: r });
+    ok(`Blizzard at rank ${r} says the fight's cap`, out.includes(`up to ${eng.plan.maxStacksOf(stake.id, r)} times`), out);
+  }
+} catch (e) { crashed(e); } })();
+
 
 // --- talent ranks ----------------------------------------------------------
 // 48 of the 88 nodes hold TWO points (`props.talent.maxPoints`), and their
@@ -13582,7 +13616,7 @@ if (on) await (async () => { try {
     && /const searchAsked = args\.flags\['search-rotation'\] \?\? \(bossMode === 'search' \? true : undefined\);/.test(src));
   ok('...over the presses the window pressed, from the free fight\'s order, with the build\'s own vocabulary',
     /\.filter\(\(x\) => x\.kind === 'active' && policy\.allowed\.has\(x\.id\)\)/.test(src)
-      && /searchApl\(\{ score: \(apl\) => dpsOf\(makePolicy\(apl\)\), ids, vocabulary: vocabularyFor\(ev\.rotation\), restarts, startFrom: derivedApl\(ids\) \}\)/.test(src));
+      && /searchApl\(\{ score: \(apl\) => dpsOf\(makePolicy\(apl\)\), ids, vocabulary: vocabularyFor\(ev\.rotation, ev\), restarts, startFrom: derivedApl\(ids\) \}\)/.test(src));
   ok('...and keeps the order found only where it scores above pressing each whenever ready, both over the same timelines',
     /kept: got\.score > free \+ 1e-9/.test(src) && /const free = dpsOf\(policy\);/.test(src));
   ok('the ledger says the order played, or that none was better', /searched over the window's presses \(--search-rotation\), the fight plays/.test(src)
@@ -22207,6 +22241,193 @@ if (on) await (async () => { try {
     const refused = (ev.throughput.unmodelled ?? []).some((u) => u.id === passive || u.id === bomb);
     ok('...and Flame Bomb is one line or one refusal', (lines === 1 && !refused) || (lines === 0 && refused), `${lines} line(s), refused: ${refused}`);
   }
+} catch (e) { crashed(e); } })();
+
+// --- a list sees the Mage chain -----------------------------------------------
+// The weapon skill pressed while Chaincast's arm stands comes straight back
+// off cooldown, so which skill to keep for the arm is a press a list decides:
+// Frozen Orb, pressed only on the arm, came back every chain. A list asking
+// `buff.Mage_Talent_Chaincast_Status.up` read nothing - the fight keeps the
+// arm on its register, not as a status in its maps - so the line was never
+// true. It now reads the arm, and the counter Chaincast keeps the uses on
+// (Mage_Talent_Chaincast_Accum_Status), and an order search tries the arm.
+group('a list sees the Mage chain: its arm while it stands, and the uses counted toward the next');
+if (on) await (async () => { try {
+  const eng = createEngine({ quiet: true });
+  const row = (id) => eng.cdb.byId('skill').get(id);
+  // The counter is read off the talent's own script, where it keeps the count.
+  const counter = /getStatusCount\s*\(\s*owner\s*,\s*(?:Skill\.)?(\w+)\s*\)/.exec(row('Mage_Talent_Chaincast').script ?? '')?.[1];
+  ok('(Chaincast keeps its count on a status of yours)', !!counter && !!row(counter), String(counter));
+  const chain = eng.plan.empowermentsOf(['Mage_Talent_Chaincast', 'Mage_SparkMaster'], { rank: 3 })[0]?.chainSpend;
+  ok('the chain names its arm and that counter', chain?.status === 'Mage_Talent_Chaincast_Status' && chain.counter === counter,
+    JSON.stringify(chain));
+
+  // The fight, on a schedule this test controls: Big (100 s) and Small (1 s),
+  // both weapon skills; every third use arms the chain.
+  const P = (id, cooldown, type, extra = {}) => ({ id, name: id, cooldown, occupancy: 1, charges: 1, isCombo: false, type, ...extra });
+  const act = (prof) => ({ prof, source: 't', applies: { self: [], target: [] } });
+  const swing = { prof: { ...P('Swing', 0, 'Attack'), isFiller: true }, applies: { self: [], target: [] } };
+  const reg = { status: 'Arm', skill: null, from: 'C', chainFrom: 'C', chance: 0, on: 'combo', consume: 'combo',
+    armEveryActiveCasts: 3, armWindow: 15, firesConduits: false, conduitVolleys: 0,
+    chainSpend: { on: 'weapon-skill', freeSpark: true, resetsCooldown: true, status: 'Arm', counter: 'Count' } };
+  const rot = { active: [act(P('Big', 100, 'WeaponSkill')), act(P('Small', 1, 'WeaponSkill'))], filler: [swing],
+    triggered: [], passive: [], dots: [], unmodelled: [], runes: [], rank: 3 };
+  const run = (text, log = null) => {
+    const pick = makePolicy(parseAplText(text).apl);
+    return simulate({
+      rotation: rot, cast: (prof) => ({ damage: prof.id === 'Big' ? 100 : 1, heal: 0, shield: 0, hits: 1 }),
+      dotOutput: () => ({ damage: 0, heal: 0 }), fight: 30, empowerments: [reg],
+      policy: (ctx) => {
+        const i = pick(ctx);
+        if (log && i >= 0) log.push({ id: ctx.actives[i].prof.id, count: ctx.status('Count', 'buff').stacks, arm: ctx.status('Arm', 'buff').up });
+        return i;
+      },
+    });
+  };
+  const casts = (r, id) => r.lines.find((x) => x.id === id)?.casts ?? 0;
+  const log = [];
+  const kept = run('Big if buff.Arm.up\nSmall', log);
+  ok('Big kept for the arm comes back every chain', casts(kept, 'Big') >= 8, String(casts(kept, 'Big')));
+  ok('...where pressed whenever ready it is pressed once, and the arm goes to Small',
+    casts(run('Big\nSmall'), 'Big') === 1, String(casts(run('Big\nSmall'), 'Big')));
+  ok('...every press of it saw the arm up', log.filter((x) => x.id === 'Big').every((x) => x.arm), JSON.stringify(log.slice(0, 8)));
+  const smalls = log.filter((x) => x.id === 'Small').map((x) => x.count);
+  ok('the counter reads 0, 1, 2 before the first arm, and never the third use: that one arms',
+    smalls[0] === 0 && smalls[1] === 1 && smalls[2] === 2 && smalls.every((n) => n <= 2), smalls.join(','));
+  ok('...and the press that spends the arm is the first use of the next',
+    smalls[3] === 1 && log.filter((x) => x.id === 'Big').every((x) => x.count === 0), smalls.join(','));
+
+  // The order search tries the arm, up and down, where the build has a chain.
+  const vocab = vocabularyFor(rot, { empowerments: [reg] }).map((c) => condLabel(c));
+  ok('an order search offers the arm, up and down', vocab.includes('buff.Arm.up') && vocab.includes('buff.Arm.down'), vocab.join(' '));
+  ok('...and no time left on it: the next weapon skill spends it', !vocab.some((c) => /Arm\.remains/.test(c)));
+  ok('...and nothing of it without a chain', !vocabularyFor(rot).map((c) => condLabel(c)).some((c) => /Arm/.test(c)));
+} catch (e) { crashed(e); } })();
+
+// --- the order the fight derives keeps a weapon skill for Chaincast ----------
+// The press that spends Chaincast gets its own cooldown back, so a player
+// keeps one weapon skill for it - the one the chain is worth most to - and
+// that skill comes back for every chain. Pressed in the order's ranks, the
+// chain went to whatever weapon skill was ready next: the top Mage build read
+// 4,208.2 where the same order with Spinning Crescent kept for the chain reads
+// 4,861.3. The fight now plays each weapon skill kept for the chain beside
+// the order that keeps none, and keeps the best (sim.mjs `keepChoice`).
+group('the order the fight derives keeps a weapon skill for Chaincast where that pays, played against keeping none');
+if (on) await (async () => { try {
+  const P = (id, cooldown, type, extra = {}) => ({ id, name: id, cooldown, occupancy: 1, charges: 1, isCombo: false, type, ...extra });
+  const act = (prof) => ({ prof, source: 't', applies: { self: [], target: [] } });
+  const swing = { prof: { ...P('Swing', 0, 'Attack'), isFiller: true }, applies: { self: [], target: [] } };
+  const reg = { status: 'Arm', skill: null, from: 'C', chainFrom: 'C', chance: 0, on: 'combo', consume: 'combo',
+    armEveryActiveCasts: 3, armWindow: 15, firesConduits: false, conduitVolleys: 0,
+    chainSpend: { on: 'weapon-skill', freeSpark: true, resetsCooldown: true, status: 'Arm', counter: 'Count' } };
+  const fight = (actives, worth, extra = {}) => simulate({
+    rotation: { active: actives.map(act), filler: [swing], triggered: [], passive: [], dots: [], unmodelled: [], runes: [], rank: 3 },
+    cast: (prof) => ({ damage: worth[prof.id] ?? 0, heal: 0, shield: 0, hits: 1 }),
+    dotOutput: () => ({ damage: 0, heal: 0 }), fight: 30, ...extra,
+  });
+  const casts = (r, id) => r.lines.find((x) => x.id === id)?.casts ?? 0;
+
+  // Big (100 s) and Small (1 s), both weapon skills, every third use arms.
+  const two = [P('Big', 100, 'WeaponSkill'), P('Small', 1, 'WeaponSkill')];
+  const worth = { Big: 100, Small: 1 };
+  const kept = fight(two, worth, { empowerments: [reg] });
+  ok('Big is kept for the chain', kept.chainKept?.kept === 'Big', JSON.stringify(kept.chainKept));
+  ok('...and comes back every chain', casts(kept, 'Big') >= 8, String(casts(kept, 'Big')));
+  const none = kept.chainKept?.plays?.find((p) => p.id == null);
+  ok('...against the order that keeps none, played beside it and worth less', !!none && none.total < kept.dps - 1e-9,
+    JSON.stringify(kept.chainKept?.plays));
+  ok('...every weapon skill that can take the chain played kept for it', ['Big', 'Small'].every((id) => kept.chainKept.plays.some((p) => p.id === id)));
+  ok('...and the line says so', /kept for Chaincast/.test(kept.lines.find((l) => l.id === 'Big')?.why ?? ''),
+    kept.lines.find((l) => l.id === 'Big')?.why);
+  const list = simulate({
+    rotation: { active: two.map(act), filler: [swing], triggered: [], passive: [], dots: [], unmodelled: [], runes: [], rank: 3 },
+    cast: (prof) => ({ damage: worth[prof.id] ?? 0, heal: 0, shield: 0, hits: 1 }),
+    dotOutput: () => ({ damage: 0, heal: 0 }), fight: 30, empowerments: [reg],
+    policy: makePolicy(parseAplText('Big if buff.Arm.up\nSmall').apl),
+  });
+  near('...and it prices what the list that keeps Big for the arm prices', kept.dps, list.dps, 1e-9);
+
+  // A class skill is no candidate (it cannot spend the chain), nor a press
+  // with no cooldown to hand back.
+  const mixed = fight([P('Big', 100, 'WeaponSkill'), P('Class', 100, 'ClassSkill'), P('Free', 0, 'WeaponSkill')],
+    { Big: 100, Class: 100, Free: 1 }, { empowerments: [reg] });
+  ok('the candidates are the weapon skills with a cooldown', JSON.stringify(mixed.chainKept?.plays.map((p) => p.id)) === '[null,"Big"]',
+    JSON.stringify(mixed.chainKept?.plays));
+
+  // Where keeping costs - two equal skills whose own cooldowns bring them
+  // back before the chain does - the order that keeps none is kept.
+  const even = fight([P('A', 2, 'WeaponSkill'), P('B', 2, 'WeaponSkill')], { A: 10, B: 10 }, { empowerments: [reg] });
+  const evenNone = even.chainKept?.plays.find((p) => p.id == null)?.total;
+  ok('where no skill kept beats keeping none, none is kept', even.chainKept?.kept === null
+    && even.chainKept.plays.every((p) => p.total <= evenNone + 1e-9), JSON.stringify(even.chainKept));
+
+  // A build with no chain plays one way, as before.
+  const plain = fight(two, worth);
+  ok('no chain, no plays', plain.chainKept === undefined && casts(plain, 'Big') === 1, JSON.stringify(plain.chainKept));
+
+  // On the bench: a Mage with Chaincast and nothing else, Winterwaker and
+  // Stalagmite Ripper. --write-rotation writes the skill kept for the chain
+  // as the list's first line, pressed on the chain alone, and that list
+  // prices what the derived order priced.
+  const dir = mkdtempSync(join(tmpdir(), 'bench-chain-keep-'));
+  try {
+    const build = join(dir, 'b.json');
+    writeFileSync(build, JSON.stringify({ build: { class: 'Mage', level: 35, augments: {}, runes: {},
+      gear: { Slot_Weapon1: { item: 'Staff_Magefrost', rarity: 'Legendary', stars: 5 }, Slot_Weapon2: { item: 'Crescent_Dance', rarity: 'Legendary', stars: 5 } },
+      skills: { Slot_Weapon1: ['Staff_Magefrost_Skill1', 'Staff_Magefrost_Skill2'], Slot_Weapon2: ['Crescent_Dance_Skill1', 'Crescent_Dance_Skill2'] },
+      talents: { Mage_Talent_Chaincast: 1 } } }));
+    const bench = (...args) => spawnSync(process.execPath, [fileURLToPath(new URL('../bin/bench.mjs', import.meta.url)), ...args],
+      { encoding: 'utf8', env: { ...process.env, NO_COLOR: '1', FAREVER_BENCH_UPLOAD_LINK: 'none' }, timeout: 300_000 });
+    const dpsOf = (text) => Number((/^damage \/ s\s+([\d,.]+)/m.exec(text)?.[1] ?? 'NaN').replace(/,/g, ''));
+    const file = join(dir, 'derived.txt');
+    const kit = ['--build', build, '--lookahead', '0', '--give-back-fights', '1'];
+    const derived = bench('sheet', ...kit, '--write-rotation', file);
+    const kept = derived.stdout.split('\n').find((l) => /kept for Chaincast/.test(l)) ?? '';
+    ok('the sheet names the skill kept for Chaincast, with what each choice came to', /with none kept/.test(kept), kept.slice(0, 300) || derived.stderr.trim());
+    const first = readFileSync(file, 'utf8').split('\n').find((l) => l && !l.startsWith('#')) ?? '';
+    ok('--write-rotation writes it first, pressed on the chain alone', /^\w+ if buff\.Mage_Talent_Chaincast_Status\.up$/.test(first), first);
+    near('...and the list prices what the derived order priced', dpsOf(bench('sheet', ...kit, '--rotation-file', file).stdout), dpsOf(derived.stdout), 0.051);
+  } finally { rmSync(dir, { recursive: true, force: true }); }
+} catch (e) { crashed(e); } })();
+
+// --- a cooldown your Magic crits hand back ------------------------------------
+// Pyroclasm's rank-3 reset waits on "all your Magic critical strikes"
+// (Staff_Craft_S1.onInflictDamage: `dmg.isMagic && dmg.critical`), a hook
+// raised for every damage you deal. The fight rolled it on presses and swings
+// alone: a conduit volley, a Flame Bomb, a Snowball volley crit for nothing,
+// and Blazing Beam - every tick a forced crit, inside a press - was the one
+// Radiance skill that fed it.
+group('a cooldown your Magic crits hand back is rolled on every Magic crit of yours, a press\'s once');
+if (on) await (async () => { try {
+  const P = (id, cooldown, type, extra = {}) => ({ id, name: id, cooldown, occupancy: 1, charges: 1, isCombo: false, type, ...extra });
+  const act = (prof) => ({ prof, source: 't', applies: { self: [], target: [] } });
+  const swing = { prof: { ...P('Swing', 0, 'Attack'), isFiller: true }, applies: { self: [], target: [] } };
+  // Pyro: 30 s, its own hit never crits. S: 1 s, spends a Spark point from a
+  // pool that never comes down to the gauge, so every press fires the conduit.
+  const Pyro = act(P('Pyro', 30, 'WeaponSkill'));
+  const S = act(P('S', 1, 'ClassSkill', { costs: [{ atb: 'Spark', amount: 1, spendOnly: true }] }));
+  const conduit = { prof: P('Conduit', 0, 'MageConduit'), source: 't', rule: { kind: 'per-conduit-trigger', chance: 1 } };
+  const reset = (chance) => [{ host: 'Pyro', target: 'Pyro', on: 'magic-crit', kind: 'reset', chance, critGated: false }];
+  const play = ({ active = [Pyro, S], triggered = [conduit], cdMutations = [], crits = {} }) => simulate({
+    rotation: { active, filler: [swing], triggered, passive: [], dots: [], unmodelled: [], runes: [], rank: 3, cdMutations },
+    cast: (prof) => ({ damage: prof.id === 'Pyro' ? 100 : 1, heal: 0, shield: 0, hits: 1, magicCrits: crits[prof.id] ?? 0, magicCritHits: 1 }),
+    dotOutput: () => ({ damage: 0, heal: 0 }), fight: 60,
+    resources: { Spark: { max: 100000, start: 100000 } }, sparkGauge: { atb: 'Spark', ratio: 0.5, finisherCost: 0, residues: 0 },
+  });
+  const casts = (r, id) => r.lines.find((x) => x.id === id)?.casts ?? 0;
+  const bare = play({ cdMutations: reset(1) });
+  const fed = play({ cdMutations: reset(1), crits: { Conduit: 1 } });
+  ok('(every press of S fires the conduit)', (bare.lines.find((x) => x.id === 'Conduit')?.hits ?? 0) >= casts(bare, 'S') && casts(bare, 'S') > 20,
+    `${bare.lines.find((x) => x.id === 'Conduit')?.hits} volleys, ${casts(bare, 'S')} presses`);
+  ok('a conduit volley that crits hands the reset over: Pyro after every volley', casts(fed, 'Pyro') >= casts(fed, 'S') - 1 && casts(fed, 'Pyro') >= 5 * casts(bare, 'Pyro'),
+    `${casts(bare, 'Pyro')} with no crit, ${casts(fed, 'Pyro')} with, ${casts(fed, 'S')} presses of S`);
+  ok('...and nothing without the reset', casts(play({ crits: { Conduit: 1 } }), 'Pyro') === casts(bare, 'Pyro'));
+  // A press's own crit is rolled where the press is, once: at 50%, every
+  // second press of S hands Pyro back, not every one.
+  const S0 = act(P('S', 1, 'ClassSkill'));
+  const own = play({ active: [Pyro, S0], triggered: [], cdMutations: reset(0.5), crits: { S: 1 } });
+  ok('a press\'s own crit rolls the reset once', Math.abs(casts(own, 'Pyro') - casts(own, 'S') / 2) <= 1,
+    `${casts(own, 'Pyro')} Pyro, ${casts(own, 'S')} S`);
 } catch (e) { crashed(e); } })();
 
 // --- a node owned twice arms one chain, not two -------------------------------
@@ -63329,6 +63550,63 @@ if (on) await (async () => { try {
     ok('a throw is ranked on the volleys its catch buys: pressed whenever ready over a weapon skill whose own hit is larger',
       casts(ranked, 'Throw') >= 9 && line(ranked)?.hits > 0, `${casts(ranked, 'Throw')} throws, ${line(ranked)?.hits ?? 0} snowballs`);
     ok('...and on its own hit alone where nothing is caught: never, the other skill always ready', casts(never, 'Throw') === 0, `${casts(never, 'Throw')} throws`);
+  }
+  // A MOVE WAITS FOR THE CATCH (skills.mjs `movers`, sim.mjs `cvHold`): from
+  // the throw to its landing no press whose row carries IsMovement is ready -
+  // the catch lands near where the crescent bounced and a dash takes the hero
+  // off it. Here a Dash ready every second outranks everything but the throw.
+  {
+    const mvRot = (v) => ({
+      active: ['Throw', 'Dash', 'Use'].map((id, k) => ({ prof: P(id, [10, 1, 2][k]), source: 't', applies: { self: [], target: [] } })),
+      filler: [{ prof: { ...P('Swing', 0), type: 'Attack', isFiller: true }, applies: { self: [], target: [] } }],
+      triggered: [], passive: [], dots: [], unmodelled: [], runes: [], rank: 3, catchVolleys: v ? [v] : [],
+    });
+    const watch = (v, shares, presses = null) => {
+      const seen = [], thrownAt = [];
+      const policy = (ctx) => {
+        const ids = ctx.ready.map((i) => ctx.actives[i].prof.id);
+        seen.push({ t: ctx.t, ids });
+        for (const id of ['Throw', 'Dash', 'Use']) {
+          const i = ctx.actives.findIndex((a) => a.prof.id === id);
+          if (ctx.ready.includes(i)) { if (id === 'Throw') thrownAt.push(ctx.t); return i; }
+        }
+        return -1;
+      };
+      if (presses) policy.presses = () => presses;
+      const r = simulate({ rotation: mvRot(v), cast: () => ({ damage: 1, heal: 0, shield: 0, hits: 1 }), dotOutput: () => ({ damage: 0, heal: 0 }), fight: 100, policy, ...shares });
+      const inAir = (t) => thrownAt.some((at) => t > at + 1e-9 && t < at + 1.65 - 1e-9);
+      return { r, flying: seen.filter((s) => inAir(s.t)), landed: seen.filter((s) => !inAir(s.t)) };
+    };
+    const movers = [{ id: 'Dash', name: 'Dash' }];
+    const held = watch(V({ movers }), { catchShare: 1, volleyLands: 1 });
+    ok('a move is never ready while a catch is in the air, from the throw to its landing',
+      held.flying.length > 0 && held.flying.every((s) => !s.ids.includes('Dash')), `${held.flying.filter((s) => s.ids.includes('Dash')).length} of ${held.flying.length} decisions in the air offered the dash`);
+    ok('...and is pressed as before once it has landed', casts(held.r, 'Dash') > 50 && held.landed.some((s) => s.ids.includes('Dash')), `${casts(held.r, 'Dash')} dashes`);
+    const lineHeld = line(held.r)?.why ?? '';
+    ok('...the line says which presses waited and on how many catches', /Dash not pressed while a catch was in the air .*, \d+(\.\d)? of the catches waited on$/.test(lineHeld)
+      && Number(/(\d+(?:\.\d)?) of the catches waited on/.exec(lineHeld)?.[1]) === casts(held.r, 'Throw'), lineHeld);
+    const free = watch(V(), { catchShare: 1, volleyLands: 1 });
+    ok('control: with no move named the dash is ready in the air, and pressed more', free.flying.some((s) => s.ids.includes('Dash')) && casts(free.r, 'Dash') > casts(held.r, 'Dash'),
+      `${casts(free.r, 'Dash')} against ${casts(held.r, 'Dash')} dashes`);
+    const none = watch(V({ movers }), { catchShare: 0, volleyLands: 1 });
+    ok('...nor for a fight that takes no catch', none.flying.some((s) => s.ids.includes('Dash')) && !/waited on/.test(line(none.r)?.why ?? ''));
+    const replay = watch(V({ movers }), { catchShare: 1, volleyLands: 1 }, new Set(['Dash']));
+    ok('...nor for a recorded press: the hand that chose it took it', replay.flying.some((s) => s.ids.includes('Dash')));
+    // The arsenal's own: Snow Dance's row carries the flag, Spinning
+    // Crescent's does not; Blink's does, and it waits where the fight presses
+    // it (a slotted Blink is no press of a damage fight without a rune).
+    const bit = eng.cdb.enumValues('skill', 'flags').indexOf('IsMovement');
+    const flagged = (id) => ((skills.get(id)?.flags ?? 0) >> bit & 1) === 1;
+    const lb = emptyLoadout(eng.cat, 'Mage', 35);
+    lb.gear.Slot_Weapon1 = { item: 'Staff_Magefrost', rarity: 'Rare', stars: 0, level: 35 };
+    lb.gear.Slot_Weapon2 = { item: 'Crescent_Dance', rarity: 'Rare', stars: 0, level: 35 };
+    lb.skills = { Slot_Weapon2: ['Crescent_Dance_Skill1', 'Crescent_Dance_Skill2'], 'class/ClassSkill': ['Mage_Blink'] };
+    const res = eng.plan.resolve(lb, 3);
+    const named = (res.catchVolleys[0]?.movers ?? []).map((m) => m.id).sort();
+    const want = [...new Set(res.active.map((a) => a.prof.id))].filter(flagged).sort();
+    ok('the moves are the arsenal\'s presses whose row carries IsMovement, read off the flag: Snow Dance\'s dash, and Blink where it is pressed',
+      bit >= 0 && flagged('Crescent_Dance_Skill1') && flagged('Mage_Blink') && !flagged('Crescent_Dance_Skill2')
+        && named.join() === want.join() && named.includes('Crescent_Dance_Skill1'), `${named.join(', ')} / ${want.join(', ')}`);
   }
 
   // AS A WINDOW PLAYED IT. `bench verify` prices a window at its own shares:
