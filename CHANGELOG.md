@@ -8,7 +8,36 @@ them together and refuses to run when they disagree.
 
 ## [Unreleased]
 
+## [0.10.0] - 2026-12-22
+
 The model is accepted on build 27572020, the live build since 2026-12-22.
+The whole test suite passed on this version: 10,677 checks, none failed.
+
+**Best build of each class**, as the bench prices it: level 35, full
+upgrades, weapon mastery rank 3, 200 seconds on one boss.
+
+| Class | DPS | Main hand | Arsenal | Infusions |
+|---|---|---|---|---|
+| Mage | ~4,850 | Eye of the Storm | Stalagmite Ripper | Energizing Flux x4, Balance of Justice x2, Overwhelming Tides x2 |
+| Mage, Winterwaker | ~4,220 | Winterwaker | Stalagmite Ripper | Balance of Justice x4, Hive Venom x2, Overwhelming Tides x2 |
+| Priest | ~3,570 | Flying Blades of the Tormented Bird | Censer of Wool Hollow | Balance of Justice x2, Hive Venom x2, Overwhelming Tides x2, Seals of Atonement x2 |
+| Priest, no links to break | ~3,030 | Censer of Wool Hollow | Eye of the Storm | Balance of Justice x4, Hive Venom x2, Overwhelming Tides x2 |
+| Rogue | ~3,120 | Twin Pillars of Justice | Blade of the Four Winds | Fermentation x6, Overwhelming Tides x2 |
+| Warrior | ~2,930 | Blade of the Four Winds | Twin Pillars of Justice | Fermentation x6, Overwhelming Tides x2 |
+
+The first Mage build comes from a new search with this version's two Mage
+rules: Spinning Crescent kept for Chaincast, and no dash between a crescent's
+throw and its catch. The Winterwaker build keeps Frozen Orb for Chaincast.
+The other builds are the best of earlier searches (the Priest's of
+2026-12-19, the Rogue's and the Warrior's of 2026-12-08) at today's prices,
+so a new search could find better ones. The Priest's first build needs you
+to step away after every weapon skill, to break Thunderlink's link. Break
+about four links in five, as the players in our logs did, and it prices
+about 2,470.
+
+The UI shows about 3,280 and 3,000 for the two Priest builds. It plays the
+plain priority order, where the command line also tries one that looks 8
+seconds ahead and keeps the better. The other classes read the same in both.
 
 ### Fixed
 - **Snow Dance and Blink wait for Spinning Crescent's catch.** The catch
