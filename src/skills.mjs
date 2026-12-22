@@ -8746,7 +8746,20 @@ export function buildSkillPlan(cdb, ctx, cat, combat, { classSkillSlots = CLASS_
     // See `catchVolleyOf`. The press is the throw; the fight keeps the
     // stacks a catch sets and spends one on each weapon-skill use after it,
     // pricing the volley at the use (sim.mjs `cvState`).
+    //
+    // WHAT WAITS FOR THE CATCH (`movers`): the presses of the arsenal whose
+    // row carries the flag IsMovement (BaseSkill.isMovement, flags & 16) -
+    // Snow Dance's dash, Blink. The catch lands where the crescent bounced,
+    // 3 to 5 units toward the hero (getRandomPosInRangeTowards, at the
+    // throw's hit), and is caught by standing in it 1.5 s later; a move in
+    // between takes the hero off it. So the fight presses none of them from
+    // the throw to the landing (sim.mjs `cvHold`). The walk to the spot is
+    // not billed: the hero is taken to stand in it.
     const catchVolleys = [];
+    const moveBitCv = cdb.enumValues('skill', 'flags').indexOf('IsMovement');
+    const movers = moveBitCv < 0 ? [] : [...new Map(active
+      .filter((a) => (((skills.get(a.prof.id)?.flags ?? 0) >> moveBitCv) & 1) === 1)
+      .map((a) => [a.prof.id, { id: a.prof.id, name: a.prof.name }])).values()];
     for (const a of active) {
       if (a.recast || (a.prof.type !== 'WeaponSkill' && a.prof.type !== 'WeaponSubSkill')) continue;
       const cv = catchVolleyOf(a.prof.id, rank, runes);
@@ -8758,7 +8771,7 @@ export function buildSkillPlan(cdb, ctx, cat, combat, { classSkillSlots = CLASS_
         });
         continue;
       }
-      catchVolleys.push({ ...cv, source: a.source ?? null, fromName: a.prof.name });
+      catchVolleys.push({ ...cv, source: a.source ?? null, fromName: a.prof.name, movers });
     }
     // A GainAtb a CAST carries is income the fight produces - Mage_RayOfSpark
     // returns 18% of MaxSpark per cast - so the pool it fills is trackable

@@ -70,7 +70,8 @@ export const DEFAULT_ASSUME = {
   // the share of a volley thrown all around the hero that reaches the one
   // target (Snowballs' twenty a use). Both are the player's feet and where
   // they stand, in no row, and the fight plays them as a player playing the
-  // build well does: every throw caught and every snowball on the target
+  // build well does: every throw caught - standing for it, no dash or blink
+  // while it is in the air (sim.mjs cvHold) - and every snowball on the target
   // (the owner, 2026-12-08: the model prices optimal play; a log validates
   // its numbers and does not set how it plays). Players catch far fewer: on
   // Emsay's six Storm boss fights of 2026-12-06 (build 27147161) 194 of 623
@@ -3743,13 +3744,17 @@ export function createEngine({ game, assume = {}, fight = {}, quiet = false, cla
     },
     {
       severity: 'assumption',
-      what: 'a throw the hero catches, and a volley thrown around the hero, are priced as the build played well: every Spinning Crescent caught, every Snowball on the target',
+      what: 'a throw the hero catches, and a volley thrown around the hero, are priced as the build played well: every Spinning Crescent caught, with no dash or blink while it is in the air, every Snowball on the target',
       why: 'READ on build 26954612: Spinning Crescent\'s throw that hits plays its Catch area 1.5 s later (travelTime) ' +
            '3 to 5 units from the impact toward its owner (getRandomPosInRangeTowards), whose filter admits its owner; ' +
            'its hit sets Snowballs to vars.var1 (3) stacks, and each weapon-skill use spends one and throws ' +
            'vars.var1 (12, 20 from rank 2) snowballs from a ring around the hero (generation shape Circle). ' +
            'Whether the hero walks into the catch and how many of the ring reach the target are where the player ' +
-           'stands - in no row. MEASURED on Emsay\'s six Storm boss fights of 2026-12-06 (build 27147161): 194 ' +
+           'stands - in no row. The catch is stood in, so a press whose row carries IsMovement (BaseSkill.isMovement, ' +
+           'flags & 16: Snow Dance\'s dash, Blink) waits from the throw to the landing - it takes the hero off the spot - ' +
+           'and the walk to the spot is not billed (skills.mjs movers, sim.mjs cvHold). On the level-35 Mage\'s top ' +
+           'builds of 2026-12-21 it took Eye of the Storm and Stalagmite Ripper from 5,499.8 dps to 4,809.4 (62 throws ' +
+           'to 52), and Winterwaker and Stalagmite Ripper from 4,861.3 to 4,219.9. MEASURED on Emsay\'s six Storm boss fights of 2026-12-06 (build 27147161): 194 ' +
            'catches of 623 throws, and 2,205 snowballs of 500 volleys on the boss, 4.4 a volley - 37% of rank 1\'s ' +
            'twelve, as first read, and 22% of the twenty from rank 2 (the owner gives her Spinning Crescent rank 3); ' +
            '12 to 43% caught a fight; at a training dummy on 2026-11-28, 22 of 28 and 822 ' +

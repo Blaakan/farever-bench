@@ -696,7 +696,7 @@ export const FIGHT_STORES = {
   blkSt: { side: 'hero', line: ['fires', 'damage', 'heal', 'shield', 'hits', 'split'] },
   mkSt: { side: 'split', foe: ['until'], line: ['fires', 'laid', 'byCombo', 'damage', 'heal', 'shield', 'hits', 'split'] },
   mcState: { side: 'split', foe: ['count'], line: ['fed', 'fires', 'damage', 'hits'] },
-  cvState: { side: 'hero', line: ['throws', 'caught', 'uses', 'volleys', 'thrown', 'damage', 'hits', 'split'] },
+  cvState: { side: 'hero', line: ['throws', 'caught', 'uses', 'volleys', 'thrown', 'damage', 'hits', 'split', 'held'] }, cvMovers: 'fixed',
   statusMarks: 'fixed', statusHitCredit: 'hero',
   wsResetReadyAt: 'hero', wsResetShield: 'report', wsResetFires: 'report', summonCursor: 'hero',
   golSt: { side: 'split', foe: ['markUntil'], line: ['lines', 'heal'] },
@@ -3733,7 +3733,26 @@ function runFight(spec) {
     // projectiles, of which `volleyLands` reach the target - priced at the
     // state of the use. A use the catch has not landed by finds none.
     const cvState = (rotation.catchVolleys ?? []).filter((v) => v.prof)
-      .map((v) => ({ v, stacks: 0, due: [], throws: 0, caught: 0, uses: 0, volleys: 0, thrown: 0, damage: 0, hits: 0, split: null }));
+      .map((v) => ({ v, stacks: 0, due: [], throws: 0, caught: 0, uses: 0, volleys: 0, thrown: 0, damage: 0, hits: 0, split: null, held: 0, heldAt: null }));
+    // ...and A MOVE WAITS FOR THE CATCH (skills.mjs `movers`: the presses
+    // whose row carries IsMovement - Snow Dance's dash, Blink): from the
+    // throw to its landing the hero stands where the catch will land, so
+    // none of them is ready (`cvHold`, the ready test) - in a fight that
+    // chooses its presses, as a hold is; a recorded press (`scheduled`) is
+    // the hand that chose. None for a fight that takes no catch. `held`
+    // counts the catches a move waited on.
+    const cvMovers = new Set(catchShare > 0 ? cvState.flatMap((s) => (s.v.movers ?? []).map((m) => m.id)) : []);
+    const cvHold = (at) => {
+      let flying = false;
+      for (const s of cvState) {
+        let d = null;
+        for (const x of s.due) if (x > at + 1e-9) { d = x; break; }
+        if (d == null || !(s.v.movers ?? []).length) continue;
+        flying = true;
+        if (s.heldAt !== d) { s.heldAt = d; s.held++; }
+      }
+      return flying;
+    };
     const cvSettle = (at) => {
       for (const s of cvState) {
         while (s.due.length && s.due[0] <= at + 1e-9) {
@@ -7910,6 +7929,8 @@ function runFight(spec) {
           if (pi == null || !(state[pi].charges > 0)) continue;
         }
         if (handHeld(i, t)) continue;
+        // A move while a catch is in the air waits for it (`cvHold`).
+        if (cvMovers.has(actives[i].prof.id) && !scheduled?.has(actives[i].prof.id) && cvHold(t)) continue;
         // The slot an armed ultimate takes (its status's skillOverride: the
         // Signature slot) answers with the ultimate, not with its own skill.
         if (!actives[i].ult && ults.length && ults.some((u, k) => u.ult.slot === actives[i].prof.type && ultArmed(k, t))) continue;
@@ -9653,7 +9674,7 @@ function runFight(spec) {
         .map((w) => ({ status: w.r.status, from: w.r.from, volleys: w.volleys, thrown: w.thrown, damage: w.damage, hits: w.hits })),
       catchVolleys: cvState.map((s) => ({
         id: s.v.prof.id, throws: s.throws, caught: s.caught, uses: s.uses, volleys: s.volleys, thrown: s.thrown,
-        damage: s.damage, hits: s.hits, split: s.split,
+        damage: s.damage, hits: s.hits, split: s.split, held: s.held,
       })),
       comboMarkFires: comboMark ? comboMark.fires : 0,
       detonations: detoState.map((s) => ({ status: s.d.status, fires: s.fires, stacks: s.stacks, damage: s.damage })),
@@ -10018,8 +10039,9 @@ function runFight(spec) {
     for (const v of last.catchVolleys ?? []) {
       damage += v.damage;
       const e = (acc.catchVolley ??= new Map()).get(v.id)
-        ?? { throws: 0, caught: 0, uses: 0, volleys: 0, thrown: 0, damage: 0, hits: 0, split: { ncDamage: 0, ncHits: 0, cDamage: 0, cHits: 0 }, whole: true };
+        ?? { throws: 0, caught: 0, uses: 0, volleys: 0, thrown: 0, damage: 0, hits: 0, held: 0, split: { ncDamage: 0, ncHits: 0, cDamage: 0, cHits: 0 }, whole: true };
       for (const k of ['throws', 'caught', 'uses', 'volleys', 'thrown', 'damage', 'hits']) e[k] += v[k];
+      e.held += v.held ?? 0;
       if (v.split) for (const k of Object.keys(e.split)) e.split[k] += v.split[k];
       else if (v.damage > 0) e.whole = false;
       acc.catchVolley.set(v.id, e);
@@ -10663,7 +10685,9 @@ function runFight(spec) {
       why: `${v.fromName ?? v.from} thrown ${r1(per(e.throws))} times and caught ${r1(per(e.caught))} of them (${pct(catchShare)}% of the throws taken as walked into, --catches), `
         + `each catch setting ${v.name} to ${v.laid} stack${v.laid === 1 ? '' : 's'}; ${r1(per(e.volleys))} of the ${r1(per(e.uses))} weapon-skill uses after them `
         + `spent one and threw ${v.count} projectiles, ${pct(volleyLands)}% of them taken to reach the target (--volley-lands): `
-        + `${r1(e.thrown / e.volleys)} a volley`,
+        + `${r1(e.thrown / e.volleys)} a volley`
+        + (catchShare > 0 && v.movers?.length ? `; ${v.movers.map((m) => m.name).join(' and ')} not pressed while a catch was in the air (it moves you off the spot), `
+          + `${r1(per(e.held))} of the catches waited on` : ''),
     });
   }
 

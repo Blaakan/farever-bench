@@ -63226,6 +63226,63 @@ if (on) await (async () => { try {
       casts(ranked, 'Throw') >= 9 && line(ranked)?.hits > 0, `${casts(ranked, 'Throw')} throws, ${line(ranked)?.hits ?? 0} snowballs`);
     ok('...and on its own hit alone where nothing is caught: never, the other skill always ready', casts(never, 'Throw') === 0, `${casts(never, 'Throw')} throws`);
   }
+  // A MOVE WAITS FOR THE CATCH (skills.mjs `movers`, sim.mjs `cvHold`): from
+  // the throw to its landing no press whose row carries IsMovement is ready -
+  // the catch lands near where the crescent bounced and a dash takes the hero
+  // off it. Here a Dash ready every second outranks everything but the throw.
+  {
+    const mvRot = (v) => ({
+      active: ['Throw', 'Dash', 'Use'].map((id, k) => ({ prof: P(id, [10, 1, 2][k]), source: 't', applies: { self: [], target: [] } })),
+      filler: [{ prof: { ...P('Swing', 0), type: 'Attack', isFiller: true }, applies: { self: [], target: [] } }],
+      triggered: [], passive: [], dots: [], unmodelled: [], runes: [], rank: 3, catchVolleys: v ? [v] : [],
+    });
+    const watch = (v, shares, presses = null) => {
+      const seen = [], thrownAt = [];
+      const policy = (ctx) => {
+        const ids = ctx.ready.map((i) => ctx.actives[i].prof.id);
+        seen.push({ t: ctx.t, ids });
+        for (const id of ['Throw', 'Dash', 'Use']) {
+          const i = ctx.actives.findIndex((a) => a.prof.id === id);
+          if (ctx.ready.includes(i)) { if (id === 'Throw') thrownAt.push(ctx.t); return i; }
+        }
+        return -1;
+      };
+      if (presses) policy.presses = () => presses;
+      const r = simulate({ rotation: mvRot(v), cast: () => ({ damage: 1, heal: 0, shield: 0, hits: 1 }), dotOutput: () => ({ damage: 0, heal: 0 }), fight: 100, policy, ...shares });
+      const inAir = (t) => thrownAt.some((at) => t > at + 1e-9 && t < at + 1.65 - 1e-9);
+      return { r, flying: seen.filter((s) => inAir(s.t)), landed: seen.filter((s) => !inAir(s.t)) };
+    };
+    const movers = [{ id: 'Dash', name: 'Dash' }];
+    const held = watch(V({ movers }), { catchShare: 1, volleyLands: 1 });
+    ok('a move is never ready while a catch is in the air, from the throw to its landing',
+      held.flying.length > 0 && held.flying.every((s) => !s.ids.includes('Dash')), `${held.flying.filter((s) => s.ids.includes('Dash')).length} of ${held.flying.length} decisions in the air offered the dash`);
+    ok('...and is pressed as before once it has landed', casts(held.r, 'Dash') > 50 && held.landed.some((s) => s.ids.includes('Dash')), `${casts(held.r, 'Dash')} dashes`);
+    const lineHeld = line(held.r)?.why ?? '';
+    ok('...the line says which presses waited and on how many catches', /Dash not pressed while a catch was in the air .*, \d+(\.\d)? of the catches waited on$/.test(lineHeld)
+      && Number(/(\d+(?:\.\d)?) of the catches waited on/.exec(lineHeld)?.[1]) === casts(held.r, 'Throw'), lineHeld);
+    const free = watch(V(), { catchShare: 1, volleyLands: 1 });
+    ok('control: with no move named the dash is ready in the air, and pressed more', free.flying.some((s) => s.ids.includes('Dash')) && casts(free.r, 'Dash') > casts(held.r, 'Dash'),
+      `${casts(free.r, 'Dash')} against ${casts(held.r, 'Dash')} dashes`);
+    const none = watch(V({ movers }), { catchShare: 0, volleyLands: 1 });
+    ok('...nor for a fight that takes no catch', none.flying.some((s) => s.ids.includes('Dash')) && !/waited on/.test(line(none.r)?.why ?? ''));
+    const replay = watch(V({ movers }), { catchShare: 1, volleyLands: 1 }, new Set(['Dash']));
+    ok('...nor for a recorded press: the hand that chose it took it', replay.flying.some((s) => s.ids.includes('Dash')));
+    // The arsenal's own: Snow Dance's row carries the flag, Spinning
+    // Crescent's does not; Blink's does, and it waits where the fight presses
+    // it (a slotted Blink is no press of a damage fight without a rune).
+    const bit = eng.cdb.enumValues('skill', 'flags').indexOf('IsMovement');
+    const flagged = (id) => ((skills.get(id)?.flags ?? 0) >> bit & 1) === 1;
+    const lb = emptyLoadout(eng.cat, 'Mage', 35);
+    lb.gear.Slot_Weapon1 = { item: 'Staff_Magefrost', rarity: 'Rare', stars: 0, level: 35 };
+    lb.gear.Slot_Weapon2 = { item: 'Crescent_Dance', rarity: 'Rare', stars: 0, level: 35 };
+    lb.skills = { Slot_Weapon2: ['Crescent_Dance_Skill1', 'Crescent_Dance_Skill2'], 'class/ClassSkill': ['Mage_Blink'] };
+    const res = eng.plan.resolve(lb, 3);
+    const named = (res.catchVolleys[0]?.movers ?? []).map((m) => m.id).sort();
+    const want = [...new Set(res.active.map((a) => a.prof.id))].filter(flagged).sort();
+    ok('the moves are the arsenal\'s presses whose row carries IsMovement, read off the flag: Snow Dance\'s dash, and Blink where it is pressed',
+      bit >= 0 && flagged('Crescent_Dance_Skill1') && flagged('Mage_Blink') && !flagged('Crescent_Dance_Skill2')
+        && named.join() === want.join() && named.includes('Crescent_Dance_Skill1'), `${named.join(', ')} / ${want.join(', ')}`);
+  }
 
   // AS A WINDOW PLAYED IT. `bench verify` prices a window at its own shares:
   // the throws' end rows, the catches (the throw's hit on its own caster) and
